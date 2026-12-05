@@ -1,0 +1,489 @@
+# HANDOVER — Urist harness status board
+
+The one authoritative status board for the Urist project (Dwarf
+Fortress 0.47.05 autonomous-play harness, repo `nordicnode/urist`).
+If you are a new AI picking this up: read this file first, then the
+coordinator log tail (`~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/coordinator-log.md`),
+then `git log --merges`.
+
+**Maintenance rule (Mikey, 2026-12-04 ~22:26 PT): no merge closes
+without the HANDOVER.md entry updated in the same change.** The
+merging coordinator updates this file in the merge commit (or the
+same push): move the item from In Progress to Implemented with its
+commit and live-proof status, or record why it closed without a
+merge. The README stays user-facing (no changelog, no ticket
+numbers); this file is the internal record and may carry them.
+
+- Last updated: 2026-12-05 ~06:30 UTC. HEAD = origin/main = `c86b6b5`.
+- Sources: git history (`git log --merges`, 177 merges, 718 commits),
+  the coordinator log (14,467 lines), the per-track briefs in
+  `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
+  and the gap register (`hidden_files/gap-register.md`, which lags
+  the log — the log is the source of truth). Every entry below was
+  checked against one of those sources; where a status is not
+  recorded anywhere it says so instead of guessing.
+
+## Current state (2026-12-05 ~06:27 UTC)
+
+- **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
+  region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
+  (100.73.234.47, Tailscale). Daemon port 8766, DFHack RPC 5000,
+  Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
+  `/home/mikey/urist`, state dir
+  `/home/mikey/.config/df-agent-harness-scratch-s2`.
+- **Daemon:** healthy, pid 875497, NRestarts=0. Decider
+  deepseek-v4-flash (GLM tried and reverted 2026-12-03 — too slow:
+  median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
+  writer. Thinking ON on decision calls; max_tokens cap 8192,
+  budget 90/75/15.
+- **Live numbers** (trend tick 135647481): drink **160** (rising:
+  112 → 160), food **49** (falling: 66 → 49 — watch), wood 302,
+  stone 0, citizens 18. Latest decisions 1528/1529, both ok=1.
+  daemon_error 46 total, all pre-move, none since the move to his
+  machine. diary_error 281 (validation rejections of AI diary
+  entries; validator doing its job, diary still writes).
+- **Catalog:** full 43,200 / live 37,500 pins passed at the
+  brewable gate. Headroom was 69 compact / 324 live at 04:15 UTC —
+  TIGHT; re-measure on the rebased tree at every gate.
+- **Deploys are standing-approved** (Mikey 2026-12-04): deploy every
+  merge immediately, no per-deploy approval. Nothing sent/posted as
+  him, no spending, no deletions without his explicit say-so. Never
+  reboot his machine.
+- **Standing mandates:** no-stop (never stop or wait for a decision);
+  at least 3 parallel tracks at all times, backfill immediately on
+  every finish; live-target turns serialize through the coordinator;
+  tracks verify on scratch only, never touch the live daemon/fort.
+  Model effectiveness is the top priority; measure by outcomes
+  (dwarves stop dying of thirst/hunger, idle falls, food/drink
+  stabilize). Every run, live and scratch, gets reviewed; findings
+  go into the fix queue as they surface. DF 0.47.05 is deliberate;
+  dig-now is never acceptable.
+
+## Finish line (Mikey, 2026-11-29 ~23:19 PT)
+
+Loop resumed and stable, M1 day passed, year-tier proven, GLM Tier 1
+and 2 closed, scenarios S2–S6 verified.
+
+| Item | Status |
+|------|--------|
+| Loop resumed and stable | DONE — S2 live on his machine, deciding (latest 1529) |
+| M1 day passed | OPEN — M1 merged 7f61a7e; live proof pending a re-mark (detector verified live on the real S2 journal; if the model never re-marks, record the negative honestly) |
+| Year-tier proven | OPEN — queued (scope carefully; long serial run) |
+| GLM Tier 1 and 2 closed | OPEN — brief written, queued |
+| Scenarios S2–S6 verified | PARTIAL — S0–S3 verified; S5 verified + merged (seed 510277, 55 matches); S4 gen2 running (gen1: 30 matches at true 250y, seed 410031, region 9); S6 gen running (610279 accepted at 33) |
+
+## Implemented — merged items (curated, Dec 4–5 era)
+
+Each row: merge commit, what it does in one line, live-proof status.
+Status meanings: **live-proved** = the behaviour was observed on the
+real game with decision/event ids cited; **deployed** = merged and
+running on the live daemon, item-specific live proof still owed or
+not recorded; **scratch-proved** = proved live on a scratch fort,
+S2 proof still owed; **N/A** = docs/design only, no live behaviour.
+Anything not listed here is in the full merge inventory appendix.
+Dec 3 and earlier: see the appendix; the coordinator log covers
+Dec 3–5 in detail.
+
+| Commit | What it does | Live-proof status |
+|--------|--------------|-------------------|
+| `c86b6b5` | Brewable-stock-truth: stacks-led Stocks head, live field count, gather-first brew tail, in-flight brews held | Deployed ~06:25 UTC; fresh decisions 1528/1529 ok=1 on new code — 1528 cites "only 2 more brews are possible" (the new fort-wide language landing). Full S2 proof (model gathering before brewing on the corrected picture) still owed opportunistically |
+| `ab9ecb5` | Block-rung-visibility: SURVIVAL block mirrors the eat-suspend rung's full trigger | **Live-proved on S2** — decisions 1520/1521 (tick 160248), model suspended two stuck dwarves' jobs the same tick the block named them |
+| `396e4fb` | Thirst-death-diagnosis: suggestion routes to the slab step, gather when cooking is impossible | Deployed; live proof decision 1495 (llm queue_job, ok=1). Mechanism scratch-proved: thirst deaths = insanity, sane dwarves vermin-subsist |
+| `ce61569` | Screen-preset-durable-home: SMALL REGION 250Y preset gets a durable home in screen_seeds.py | Deployed; 250y preset piece (1) closed |
+| `5bdb0ed` | Scenario-S5-verify: S5 harsh-biome verified | Deployed; S5 verified (seed 510277, 55 matches, two live gens agree) |
+| `813d2d8` | Docs-integrations-cleanup-2: move 8 INTEGRATION docs to docs/integrations/, repoint references | Deployed; docs only — N/A |
+| `d2bdba0` | Full-industry-chain: forge a weapon end to end via named MakeWeapon manager order | Scratch-proved (gold short sword end to end). S2 smelt/forged-item proof owed — S2 has no smelter, fuel, or ore |
+| `9011e3c` | Cook-task-office: cook task ensures the manager office, fails fast without one | Deployed; cook-path evidence landed (decision 1455 PrepareMeal) |
+| `f8329aa` | Noble-replace: appoint_noble replaces occupied seats via 'r' | Deployed; live proof per coordinator log |
+| `173644a` | Forge-labor-precondition: planner rule 3 fires a forge build only behind a forge-labor precondition | Deployed; live proof per coordinator log |
+| `9dea626` | Eval-acceptance-live-url: point eval + acceptance runs at the live S2 daemon (8766) | Deployed; tooling, no fort behaviour — N/A |
+| `f9e5f3b` | M1-driver-live-url: point the driver at the live S2 daemon (8766) | Deployed; tooling — N/A |
+| `dc23d95` | Appoint-noble-off-by-one: navigate the noble chooser closed-loop | Deployed; live proof per coordinator log |
+| `fff0d63` | Forge-anvil-labor-comment: narrow VG-55 correction to the proven forge labor | Deployed with 3bc0172 (fix-up) |
+| `3bc0172` | Forge-anvil-ground-truth: FORGE_ANVIL_STEP proven live; VG-55 labor-gate correction | Scratch-proved (forge step at stage 3, anvil consumed). Weapon spec blocked — scratch fort's only pick-wielding dwarf sat frozen ~2h, no bar to spec from |
+| `ac5dc29` | Scratch-daemon-defaults: move scratch default off the live port 8766 | Deployed; safety fix, no fort behaviour — N/A |
+| `6280388` | Alloy-bar-token: alloy bar token ground truth | Deployed; live proof per coordinator log |
+| `338a68f` | Smelt-ore-manager-ground-truth: smelt ore via material-specific manager orders | Scratch-proved (gold boulders 6→5, charcoal 2→1, gold bars 4→8; 1 boulder + 1 fuel → 4 bars). Catalog cap raised deliberately 41000 → 43200 (live pin 36000 → 37500). S2 live smelt owed |
+| `b7ba157` | Stocks-boulder-rows: emit BOULDER and ROUGH rows in by_material; metal chain reads ore_on_hand | Deployed; live proof per coordinator log |
+| `b3294fb` | Ore-drop-rate-reconciliation: verify mining boulder rates live; fix 25%-flat wording | Deployed; live proof per coordinator log |
+| `c6c77c8` | Fort-centre-landmarks: read the overview, slice, and enriched area descriptions from the live fort centre | Deployed in the 9-merge block (fresh decisions 1219/1220 on new code). Item proof per coordinator log |
+| `f3b173d` | Drain-flood-two-box-ordering: pin no-stair two-box dig order flood-first | Deployed in the 9-merge block. Live proof owed: next real S2 flood's drain |
+| `7139690` | Survey-summary-distances: measure the survey from the live fort centre; name water by the same evidence as its note | Deployed in the 9-merge block (nearest water 35 and 20 tiles from the live centre) |
+| `fdf32e1` | Artifact-dialog-gate: capture-then-dismiss the announcement BOX popup | Deployed in the 9-merge block. Live proof owed: next real S2 artifact announcement |
+| `2c8d4ef` | Drain-flood-action: drain_flood as a live-loop action (Design A) | Deployed in the 9-merge block. Live proof owed: next real S2 flood's drain (flood pocket isolation proved via flood_watch 4269) |
+| `3656ab7` | No-surface-fort-followups: fort region stands in for the surface | Deployed in the 9-merge block |
+| `7c139ee` | R2-20-industries: fire-safe furnace rule, charcoal/ash chain, module + wiring | Deployed in the 9-merge block |
+| `053c52d` | Area-label-lottery: deterministic fort-centre anchor + surface fallback | Deployed in the 9-merge block |
+| `7f11bba` | Systemd-notifyaccess-template: NotifyAccess=all on both Type=notify DF units | Deployed; infra — N/A |
+| `0a85cc3` | R2-16-justice: justice observe + surface + planner preparation | Deployed in the 9-merge block. Live proof owed: next real S2 crime |
+| `abba88c` | Flood-lived-block-fix: gate the lived-block clause on tile-level connectivity | Deployed; live proof per coordinator log |
+| `75ee352` | CI-green-fix: make wiki-dependent offline tests hermetic via fixture | Deployed; CI green, merge pause lifted — N/A |
+| `1ebc7ba` | R2-16-justice-design: INTEGRATION-R2-16.md (design only, no code) | Design only — N/A |
+| `52eb653` | Planner-farm-rule-alignment: planner farm rule reads the season plan | Deployed; farm planner half PROVEN (decision 943 FINGER_MILLET). Model-follows-suggestion half still owed |
+
+Proof-only tracks (no code change, nothing merged): breaking-dwarf-proof
+(1h/1g/1e0 fire on scratch; breaking dwarf never handed labor; relief
+landed), survival-escalation-proof (ladder fires on eat-suspend rung
+4×; SURVIVAL block never appeared; supply rungs never fired),
+observation-layer-audit (inventory-only, 14 ranked findings — see
+Queued), clothing-chain (garment leg proved end to end on scratch;
+weave link broken — see Queued).
+
+## In progress — running tracks (2026-12-05 ~06:30 UTC)
+
+Verified via the coordinator's child list. One worktree per track;
+coordinator merges; scratch verification only, never the live fort.
+
+| Track (agent) | Branch / worktree | What it builds |
+|---|---|---|
+| scenario-s4-verify (9ab0136a) | `track/scenario-s4-verify` / `/home/mikey/urist-worktrees/scenario-s4-verify` | S4 verification. Gen1 done (30 matches at true 250y, seed 410031, region 9); gen2 launched 05:46:59 UTC with `--compare`, DF 829426. Owes full-history verification + handoff |
+| scenario-s6-verify (1e42bcc4) | `track/scenario-s6-verify` / his machine | S6 verification. Gen DF 803488 (`-gen 11 610279`); branch pushed 3570c69; gen2 staging |
+| farming-follow-through (49568362) | `track/farming-follow-through` / VM `~/workspace/df-agent-harness-worktrees/farming-follow-through` | VERIFY-PARTIAL. Plan → suggestion → farm task → PlantSeeds PROVEN; "crop growing in the ground" NOT proven (seeds delivered, never consumed, no plant object). Next: working-reference comparison vs the region5 fort, fix at root + re-prove, or a precise finding with the guard owed |
+| ladder-futile-proposals (643df904) | `track/ladder-futile-proposals` / `/home/mikey/urist-worktrees/ladder-futile-proposals` | Counting fix: only actions that actually changed state reset the ignored-need count (a failed brew must not reset it) |
+| display-default (0e442f4c) | `track/display-default` / `/home/mikey/urist-worktrees/display-default` | Safety: scratch UI actions must never default to the live display :99; daemon resolves its display from its own config, fails loud if unconfigured. Slot guard: code first, DF only when a slot frees |
+| brew-shortage-gather-injection (a98359cb) | `track/brew-shortage-gather-injection` / `/home/mikey/urist-worktrees/brew-shortage-gather-injection` | Injection fix: when a brew is short on plants, the ladder injects a gather for the actual blocker, not another doomed brew. Slot guard |
+| audit-death-diagnosis-insanity (7fc46125) | `track/audit-death-diagnosis-insanity` / `/home/mikey/urist-worktrees/audit-death-diagnosis-insanity` | Audit #1+#10: `diagnose_death` names insanity and drops the supply-failure claim; `recent_death_needs` excludes insane deaths; `unit_death` briefing qualified. Slot guard; catalog headroom TIGHT |
+
+## Queued — every owed item, in priority order
+
+Brief paths are under
+`~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`
+unless noted. "Unbriefed" means no brief file exists yet — write one
+from the cited evidence before spawning. Priority: deaths/survival
+first, then model-effectiveness, then the rest (closure mandate:
+merged, deployed, live-proved where owed, or explicitly closed with
+the reason logged).
+
+### Observation-layer audit findings (ranked; #14 is a constraint)
+
+| # | Item | Brief / status |
+|---|------|----------------|
+| #3 | History outcome 300-char cap cuts the verified-alternative tail | Unbriefed |
+| #8 | Snapshot never names a gather box except in the LOOP line | Unbriefed |
+| #2-general | diagnose.py brew/cook branches unreachable — route `queue_job` failures by `kwargs["job"]` | Unbriefed — **scope check first:** brewable-stock-truth (`c86b6b5`) already implemented reason-based routing for brew/cook failures; re-check the remaining scope against that merge before briefing; may be reduced or closed |
+| #4 | Loop detector keys on free-text rationale | Unbriefed |
+| #7 | Site hint: probe_site must name shrub/tree/sapling | Unbriefed |
+| #9 | Live snapshot carries forbidden query-route pointers | Unbriefed |
+| #6 | resume_job/suspend_job invite a dwarf NAME (smallest) | Unbriefed |
+| #13 | Stocks "food N" gloss (smallest) | Unbriefed |
+| #12 | needs:craft vanishing MakeCrafts job | Unbriefed |
+| #11 | Ghost item assumes mason's workshop exists | Unbriefed |
+| #5 | Persistent loops never escalate | Unbriefed |
+
+### Model-effectiveness and follow-ups
+
+| Item | Brief / status |
+|------|----------------|
+| Diary-brew-completion-feed (investigation) | Unbriefed. Verify whether brew completions reach the day-events feed the diary validator checks — diary_error 5532/5533 reject a true drink rise (93→103) because "no brewing was recorded today" |
+| Clothing-weave-reachability | `clothing-weave-reachability-brief.md`. Get cavern thread into the fort (collect webs / thread stockpile the loom can reach) AND make "Chain: chain clear" reachability-aware. From the clothing-chain proof: 2,237 thread items, all at z=27–43, zero at fort level; WeaveCloth 0/4 completed |
+| Dig-ok1 stone | Unbriefed. dig_to_completion ok=1 but stone still 0; the model dug a down-stair at (92,96,64) for the slab chain |
+| GLM Tier 1/2 | `glm-tier1-tier2-brief.md` (finish-line item) |
+| Year-tier | Unbriefed — scope carefully, long serial run (finish-line item). Note: `r2-6-year-tier` (2446534) merged year tier as pure logic; what is owed is proving it live |
+| Appoint incidentals | Unbriefed. remote-server.json allow_remote note; ui._screenshot xwd no-op on his machine; stale FREEINFERENCE_DEFAULT_MODEL comment in m1_driver.py ~75 |
+| Planner brewable-units reasons + Kitchen name lists | Unbriefed candidates (brewable handoff follow-ups). The live "8 brewable plants" citation is suspect, unproven |
+| Stuck-craft job_13392 silencing rule 1f | Candidate, unbriefed |
+| Deaths-fort-attribution | `deaths-fort-attribution-brief.md`. ~30 unit_death rows for units 10763–10781 with no history; those units do not exist in the game's unit list (verified via Lua) — world-history death noise surfaced as fort deaths |
+
+### Gated / blocked / verifying
+
+| Item | Brief / status |
+|------|----------------|
+| Screen-method-rebaseline | `screen-method-rebaseline-brief.md`. **Gated on S4/S6 landing** |
+| Clear-other-regions-fort-saves | `clear-other-regions-fort-saves-brief.md`. **Gated on S4/S6 landing** |
+| H9 merge-gate + pruner enablement | `reliability-h9-brief.md`. Policy approved 2026-12-03 (keep N=24, prune anything older than 7 days past that, 10 GiB disk threshold, one weekly keep; deletions authorized under that policy only). Completion not recorded — verify before claiming done |
+| Quicksave probe-guard completion; H2 1800s step | `quicksave-probe-guard-brief.md`, `reliability-h2-1800-brief.md`. H2's 1800s step is BLOCKED on the probe-guard fix + a re-measurement |
+| Stuck-job suppress v1 | `stuck-job-part-b-v1-brief.md`. Track completed Dec 3, merge-ready per the log — but no suppress merge exists in git history; **verify in the coordinator log before claiming merged or queued** |
+| Reliability H7 | `reliability-h7-brief.md` |
+| Watcher-install + supervisor repoint to S2 | `supervisor-s2-repoint-brief.md`. recover.sh re-installed urist-stack.target with the OLD region2 config; the S2 loop is MANUAL and a VM reboot would start the wrong fort |
+| Phase 4 M3+M4 scoping | `error-surfacing-m3m4-brief.md` (also m5/m6, m8/m9/m10, phase1-m2, phase2-m7, phase3-m1 briefs exist). After the M1 proof |
+| Typed IDs + semantic macros | `typed-ids-macros-brief.md`. Prefixed IDs (job_4717, bldg_19, item_8821) + lock_door macro; verify DF mechanics live. Mikey-approved Gemini suggestion |
+| Logs cleanup | `logs-cleanup-brief.md`. 54 eval log files tracked under logs/ despite .gitignore; untrack, verify with git ls-files |
+| README architecture diagram | `readme-diagram-brief.md`. ASCII/Mermaid: DF 0.47.05 + DFHack <-> Urist HTTP/MCP Daemon <-> LLM Driver / Rule Fallback. User-facing rules apply |
+
+### Explicitly NOT queued (do not pick up)
+
+Removing `third_party/downloads/` (the two tarballs are the DF +
+DFHack installers, tracked deliberately so a fresh clone runs) and a
+public read-only mirror of the live fort / spectator (exposes the
+live machine; out of scope). Both declined by Mikey.
+
+## Live proofs still owed (opportunistic — do not manufacture)
+
+- Real smelt on S2 (no smelter, no fuel, no ore — needs wood furnace
+  → charcoal → smelter → mined ore first).
+- Real forged item on S2 (forge step proven on scratch; weapon spec
+  blocked — no bar to spec from, no guessing allowed).
+- Artifact-dialog-gate: next real S2 artifact announcement.
+- Survival-escalation ladder firing on S2 on a need the model keeps
+  futilely "addressing" (ladder-futile-proposals track).
+- Brew-shortage: ladder injecting a gather after a short brew
+  instead of another brew.
+- Brewable-stock-truth: model gathering before brewing on the
+  corrected in-stock vs gatherable picture (partial evidence:
+  decision 1528 cites "only 2 more brews are possible").
+- Audit #1+#10: an insane death diagnosed as insanity, not supply
+  failure.
+- Breaking-dwarf response on S2 (scratch CLOSED).
+- Farm: model following the suggestion + farm task planting it
+  (planner half PROVEN, decision 943 FINGER_MILLET).
+- Next real S2 crime (justice live proof).
+- Next real S2 flood's drain (flood pocket isolation proved via
+  flood_watch 4269).
+- Dig-ok1 stone: stone dug and mason workshop built on S2.
+- Clothing: weave completing / garment replacement on S2.
+- Diary gap markers: next real failed S2 day must leave a marker
+  (gap register R3-P2-1).
+- Planner death diagnoses: next real death-by-thirst/hunger must
+  produce the escalated planner response (`:death` goal key)
+  (gap register R3-P2-2).
+- M1 day passed (finish-line item; re-mark proof pending — if the
+  model never re-marks, record the negative honestly).
+
+## Known gaps and open questions
+
+- **Six S2 citizens dead (4 children), 11 dead total** — six
+  diagnosed thirst/hunger deaths (Goden, Mistêm, Avuz, Kib, Kadol,
+  Stukos), 6 ghosts + 5 unburied corpses. Flag for Mikey, still
+  unreported at last update — tell him at next report, not via the
+  5-min cron. Mechanism known: thirst deaths = insanity (Stukos
+  died melancholy with drink in stock); sane dwarves vermin-subsist.
+- **Live child hunger deaths (Kib 54214, Kadol 57924) NOT
+  reproduced** by sane starvation — open question.
+- **Food 49 falling (66 → 49); drink 160 rising (112 → 160).**
+  The 33 → 67 gather bump did not hold; watch the next trend
+  sample.
+- **"Pause flag did not stick" flake** on the designate_gather
+  path, Space fallback disabled (decision 1518, one occurrence).
+  Queue if it recurs.
+- **diary_error 281** and counting (validation rejections; the
+  validator is doing its job, diary still writes — diary-quality
+  watch, not a crisis).
+- **Catalog headroom TIGHT** — re-measure at every gate.
+- **Gap register open items** (register lags the log — re-check
+  each against the log before acting): R3-P1-1 (no building
+  history in Store), R3-P1-2 (live wiki shells out to an external
+  export), R3-P1-4 (diary quality bar has no automated regression
+  protection), R3-P2-5 (scoring milestones farm/trade/mood always
+  False), R3-P2-6 (clean base is a single 19 MB gitignored copy),
+  R3-P2-7 (plain-reboot survival unproven), R3-P2-10 (reports.lua
+  has no announcement-type field), R3-P2-11 (suggestion
+  rejection-reason audit trail, UNVERIFIED), R2-1 (loop detector
+  intervention — M1 day still owed), R2-5 (trade-screen route),
+  R2-6 (evaluation framework — day tier done, S2–S6 live twice
+  each + two-year headline suite still open), R2-9 (clean-machine
+  rehearsal), R2-10..R2-21 (breadth systems: military, hospital,
+  wells/pumps, traps, flood, burrows, justice, moods, engraving,
+  clothing, industries, farming/animal breadth — several since
+  landed in part; check the log), R2-22..R2-35 (Free Pi JWT expiry,
+  stale-cache invalidation, diary validator gaps, HARNESS_ROLE /
+  MISTAKES tensions, step remainders, design-doc UNVERIFIED debt —
+  104 marks), RA-1/RA-2/RA-3 (reopened by the uniform-bar audit:
+  weather/combat duplication, stale "just arrived" baselines,
+  _advance_clock transport exception), LP-13 (the Udibendok
+  fort-survival emergency — historical; the fort fell, the stress
+  protocol merged + wired + deployed + partially live-proved).
+- **S1 and S3 are dead** (S1 fell 2026-12-02 ~21:05 PT, Fikod
+  killed by a reanimated corpse; S3 fell ~21:53 PT, zombie
+  outbreak). State dirs never reused. Mikey chose a new fort both
+  times; restores declined.
+- **Scratch-DF / memory watch:** 5 scratch DFs = crash #9's count
+  (crash #9 hit at 7.08/7.9 GB with five scratch DFs). His machine
+  was at 10.2 used / 5.7 available at 05:47 UTC. Tracks must check
+  the live count before starting a scratch DF; S4/S6 gen DFs are
+  transient and free their slots when generation finishes.
+
+## How to use this file (new AI)
+
+1. Read this file. 2. Read the coordinator log tail (it is the
+   running record; timestamps run ~15–35 min ahead of real UTC —
+   trust `date -u`). 3. Check `git log --merges` and the live
+   daemon health before believing any status here. 4. If a status
+   here contradicts the log or the live game, the live evidence
+   wins — fix this file in the same change. 5. When you merge
+   anything, update this file in the same change (maintenance rule
+   above). 6. Never claim the model used information until a
+   decision shows it; report the gap alongside the win.
+
+## Appendix — full merge inventory (all 177 merges, from git log)
+
+Every merge on origin/main, newest first. Subject lines are the
+merge messages verbatim. Live-proof status for each is in the
+curated Implemented section above where established; anything not
+there has its status in the coordinator log, not here.
+- `c86b6b5` (2026-12-05) Merge track/brewable-stock-truth: stacks-led Stocks head, live field count, gather-first brew tail, in-flight brews held
+- `ab9ecb5` (2026-12-05) Merge track/block-rung-visibility: SURVIVAL block names the eat-suspend rung trigger
+- `396e4fb` (2026-12-05) Merge track/thirst-death-diagnosis: route the suggestion to the slab step and gather when cooking is impossible
+- `ce61569` (2026-12-05) Merge track/screen-preset-durable-home: SMALL REGION 250Y preset gets a durable home
+- `5bdb0ed` (2026-12-05) Merge track/scenario-s5-verify: S5 harsh-biome VERIFIED (seed 510277, two live gens agree)
+- `813d2d8` (2026-12-05) Merge track/docs-integrations-cleanup-2: move 8 INTEGRATION docs to docs/integrations/, repoint references
+- `d9a9a77` (2026-12-04) Merge origin/main (d2bdba0 full-industry-chain) into track/docs-integrations-cleanup-2
+- `d2bdba0` (2026-12-05) Merge track/full-industry-chain: forge a weapon end to end via named MakeWeapon manager order
+- `9011e3c` (2026-12-04) Merge track/cook-task-office: cook task ensures the manager office, fails fast without one
+- `f8329aa` (2026-12-04) Merge track/noble-replace: appoint_noble replaces occupied seats via 'r'
+- `173644a` (2026-12-04) Merge track/forge-labor-precondition: planner rule 3 fires a forge build only behind a forge-labor precondition
+- `9dea626` (2026-12-04) Merge track/eval-acceptance-live-url: point eval + acceptance runs at the live S2 daemon (8766) with --daemon-url/--token-path/--state-dir flags
+- `f9e5f3b` (2026-12-04) Merge track/m1-driver-live-url: point the driver at the live S2 daemon (8766) with --daemon-url/--token-path/--state-dir flags
+- `dc23d95` (2026-12-04) Merge track/appoint-noble-off-by-one: navigate the noble chooser closed-loop
+- `fff0d63` (2026-12-04) Merge track/forge-anvil-labor-comment: narrow VG-55 correction to the proven forge labor
+- `3bc0172` (2026-12-04) Merge track/forge-anvil-ground-truth: FORGE_ANVIL_STEP proven live; VG-55 labor-gate correction
+- `ac5dc29` (2026-12-04) Merge track/scratch-daemon-defaults: move scratch default off the live port 8766
+- `6280388` (2026-12-04) Merge track/alloy-bar-token: read bar/thread reagents as INORGANIC, not METAL
+- `338a68f` (2026-12-04) Merge track/smelt-ore-manager-ground-truth: smelt ore via material-specific manager orders (ground truth job #1271)
+- `b7ba157` (2026-12-04) Merge track/stocks-boulder-rows: emit BOULDER and ROUGH rows in by_material; metal chain reads ore_on_hand
+- `b3294fb` (2026-12-04) Merge track/ore-drop-rate-reconciliation: verify mining boulder rates live; fix 25%-flat wording
+- `c6c77c8` (2026-12-04) Merge track/fort-centre-landmarks: read the overview, slice, and enriched area descriptions from the live fort centre
+- `f3b173d` (2026-12-04) Merge track/drain-flood-two-box-ordering: pin no-stair two-box dig order flood-first
+- `7139690` (2026-12-04) Merge track/survey-summary-distances: measure the survey from the live fort centre; name water by the same evidence as its note
+- `fdf32e1` (2026-12-04) Merge track/artifact-dialog-gate: capture-then-dismiss the announcement BOX popup
+- `2c8d4ef` (2026-12-04) Merge track/drain-flood-action: drain_flood as a live-loop action (Design A)
+- `3656ab7` (2026-12-04) Merge track/no-surface-fort-followups: fort region stands in for the surface
+- `7c139ee` (2026-12-04) Merge track/r2-20-industries: fire-safe furnace rule, charcoal/ash chain, module + wiring
+- `053c52d` (2026-12-04) Merge track/area-label-lottery: deterministic fort-centre anchor + surface fallback
+- `7f11bba` (2026-12-04) Merge track/systemd-notifyaccess-template: NotifyAccess=all on both Type=notify DF units
+- `0a85cc3` (2026-12-04) Merge track/r2-16-justice: justice observe + surface + planner preparation
+- `abba88c` (2026-12-04) Merge track/flood-lived-block-fix: gate the lived-block clause on tile-level connectivity
+- `75ee352` (2026-12-04) Merge track/ci-green-fix: make wiki-dependent offline tests hermetic via fixture
+- `1ebc7ba` (2026-12-04) Merge track/r2-16-justice-design: INTEGRATION-R2-16.md (design only, no code)
+- `52eb653` (2026-12-04) Merge track/planner-farm-rule-alignment: planner farm rule reads the season plan
+- `a472afd` (2026-12-04) Merge track/quicksave-check-grace: one grace re-list before the stop-time quicksave check declares failure
+- `d41ad40` (2026-12-04) Merge track/ldpath-stale-fix: single deblibs source of truth, delete stale ldpath files
+- `70b3212` (2026-12-04) Merge track/flood-area-precision: lived-room test stops P1 on isolated wet pockets (S2)
+- `c87915d` (2026-12-04) Merge track/runtime-enums-fixture: re-derive runtime-enums fixture from live DF (index == live value)
+- `4aacb65` (2026-12-04) Merge track/flood-edge-outlet: map-edge outlets truncate to a sump; claim watch names the cancel
+- `282f3ce` (2026-12-04) Merge track/r2-19-clothing: make the clothing chain visible and actuatable
+- `a41e8ec` (2026-12-04) Merge track/r2-21-farming-phase1: farming Phase 1 (season plan + crop choice)
+- `3c314d3` (2026-12-04) Merge track/cook-manager-orders: cook through manager orders
+- `63189f7` (2026-12-04) Merge track/r2-14-flood-wiring: wire flood module into the live loop
+- `ab5fc24` (2026-12-04) Merge track/dig-ok1-no-designation: fix dig-site ground-level overshoot so the fort can dig for stone
+- `faba0d4` (2026-12-04) Merge track/r2-18-engraving: designate_smooth + designate_engrave actions, verified live on scratch
+- `10ace67` (2026-12-04) Merge track/vg46-planner-path: log the Space-retry guard decision; resolve fresh-announcement refusals at once
+- `69f5ee5` (2026-12-04) Merge track/r2-17-moods: strange-mood handling — probe, mood-start event, attention, planner rules
+- `5e7e0e1` (2026-12-04) Merge track/r2-15-burrows: burrow creation + civilian alerts, wired end to end
+- `94e8fbd` (2026-12-04) Merge track/bare-plain-jobs: material job_items for slab/craft/engrave; cook disproved
+- `02773c2` (2026-12-04) Merge track/cancels-reorder: watcher-corroborated completion beats batch-wide cancels
+- `34f7235` (2026-12-04) Merge track/death-backfill-stale-replay: gate the death backfill on attribution to the running fort
+- `ccfebbd` (2026-12-04) Merge track/survival-escalation: P0 SURVIVAL block + escalation ladder
+- `33d10ba` (2026-12-04) Merge track/hospital-healthcare: hospital planning into the live loop (R2-11)
+- `7300966` (2026-12-04) Merge track/breaking-dwarf-early-response: safety net + early band for breaking dwarves
+- `7719001` (2026-12-04) Merge track/region5-derive-sites-stall: bound _derive_sites with a shared slice cache and a 120s deadline
+- `acb46c9` (2026-12-04) Merge track/shutdown-quicksave-flake: dismiss blocking dialogs, poll the real save duration
+- `6bd0755` (2026-12-04) Merge track/planner-prerequisite-chain: dig stone before a stone-blocked build, and make the slab
+- `ceda77e` (2026-12-04) Merge track/idle-and-breaking-dwarf: idle hands + breaking-dwarf intervention path
+- `199c655` (2026-12-04) Merge track/verified-sites-and-gather: harness-side memory for blocked sites and picked-out gather areas
+- `41ae950` (2026-12-04) Merge track/military-invasion-response: seal the fort and stand down (R2-10)
+- `8e7f86d` (2026-12-04) Merge track/reports-announcement-type: carry the game's announcement type through reports (R3-P2-10)
+- `9307c87` (2026-12-04) Merge track/llm-death-cause: the model learns WHY a dwarf died
+- `55d8af4` (2026-12-04) Merge track/diary-quality-regression: machine-check the three diary re-check 8 blind spots (R3-P1-4)
+- `f13f3f5` (2026-12-03) Merge origin/main (standalone-urllib 28d824b) into track/jobs-hardening
+- `f100ce2` (2026-12-03) Merge origin/main (stop-timeout c175dc9) into track/jobs-hardening
+- `28d824b` (2026-12-03) Merge origin/main (stop-timeout c175dc9) into track/standalone-urllib
+- `c3d6964` (2026-12-03) Merge origin/main (probe-guard fc3b702) into track/jobs-hardening
+- `61cf824` (2026-12-03) Merge origin/main (probe-guard fc3b702) into track/standalone-urllib
+- `89817af` (2026-12-03) Merge track/dig-readback-nilguard: nil-guard getTileBlock reads (live S1 dig read-back failure)
+- `171d753` (2026-12-03) Merge track/reliability-h456: watcher as S1 user unit, dead-end denylist, backup integrity check
+- `ef428f9` (2026-12-03) Merge track/small-followups: chop fix wording, gather surface derivation, diary threat episodes
+- `0a3c193` (2026-12-03) Merge track/spectator-gui-p1: spectator dashboard phase 1 (generated spectator.html + serving route)
+- `6810892` (2026-12-03) Merge track/error-surfacing-m2: designate spawn evidence as a count; history outcomes capped at 300 chars
+- `bbff785` (2026-12-03) Merge track/readme-rewrite: terse README with real screenshots and live decision log
+- `ff62f2c` (2026-12-03) Merge track/death-diagnosis-tick-kill: dict announcements no longer kill planner ticks
+- `d8e9821` (2026-12-03) Merge track/threat-hold-fix: hold-and-decide (threat hold no longer freezes the game)
+- `0a09a3e` (2026-12-02) Merge track/stuck-job-visibility: stuck-job visibility in the decider snapshot
+- `163c05a` (2026-12-02) Merge track/decider-queued-backoff: queued-job counts + backoff visibility in the decider snapshot
+- `cc00e1f` (2026-12-02) Merge track/runaway-guard: max_tokens cap 8192 + budget 90/75/15 + response-id capture
+- `61b7bd0` (2026-12-02) Merge track/scratch-init-preserve-config: scratch_daemon init merges config instead of clobbering it (G7)
+- `eaccf1b` (2026-12-02) Merge track/decider-information: give the LLM decider the information it needs (Buildings map, Dig section, Placement, derived priority/domain, live catalog without tasks/query, budget 30/20/10)
+- `e9e5fdd` (2026-12-02) Merge track/z174-doc-scrub: scrub stale Udibendok-era z-levels from docstrings/comments
+- `7f601cf` (2026-12-02) Merge track/llm-call-timing: time every model-call attempt (model_call_timing journal event + log line)
+- `9683f05` (2026-12-02) Merge track/g5-deep-dig-llm: let the LLM decider dig a deep site
+- `11cbd2a` (2026-12-02) Merge track/llm-live-play-step2: ModelDecider + fallback contract (LLM live play step 2)
+- `9983afb` (2026-12-02) Merge track/g4-deep-dig-stage-stuck: G4 deep-dig stage advances on tile classes, not job observation
+- `080251d` (2026-12-02) Merge track/g3-dig-site-cancelled: G3 game cancels the derived dig site — the embark wagon stands on it
+- `269318b` (2026-12-02) Merge track/g2-ghost-seed-fresh-dir: G2 ghost seed treats missing events.jsonl as 'no ghosts yet'
+- `ec880ec` (2026-12-02) Merge track/vg35-reattempt-s1: VG-35 re-attempt design for S1 (forbid-item timing control)
+- `680e7c4` (2026-12-02) Merge track/vg57-option-modal: dismissable Esc menu + nobles list; appoint_noble focus guards
+- `b226149` (2026-12-02) Merge track/forbid-item-action: forbid/unforbid item action (set_item_forbidden, VG-35b trigger enabler)
+- `e4d48c9` (2026-12-02) Merge track/urvad-stressor: Urvad stressor investigation — dig blocked on ghosts, not on the protocol
+- `6d9d53d` (2026-12-02) Merge track/vg35b-trigger: VG-35b trigger design — no safe controlled trigger exists on Udibendok
+- `f4955f0` (2026-12-02) Merge track/bed-count-fix: count only placeable beds as bed stock
+- `fc5395a` (2026-12-02) Merge track/vg55-labor-gating: construction labor does not gate ConstructBuilding uptake
+- `b2a97a9` (2026-12-02) Merge track/vg35b-suspended-construction: wire the reachability probe into the planner tick
+- `18c4c42` (2026-12-02) Merge track/stocks-stone-fix: exclude construction material from usable stone/wood stocks
+- `07e4947` (2026-12-02) Merge track/slab-diagnosis: slab job types ConstructSlab 212 / EngraveSlab 213 (live values)
+- `0953537` (2026-12-02) Merge track/vg50-gametype-fix: fort_loaded_world gametype DWARF -> DWARF_MAIN
+- `9f36a79` (2026-12-02) Merge track/vg46-space-fallback: stop the set_paused Space fallback firing outside the dialog advance
+- `12eb2fd` (2026-12-02) Merge track/pick-sticks: census-accurate claim-watch reason + stairwell descent fix
+- `6a600cb` (2026-12-02) Merge track/df-window-keys: wait for the title screen before skipping the intro
+- `76e2ed2` (2026-12-02) Merge track/dig-completion: no miner holds a pick (subtype 7); claim watch + pick census
+- `aa86c4c` (2026-12-02) Merge track/appoint-readback: never return the X root window from df_window_id fallback
+- `4c78e4c` (2026-12-02) Merge track/runb-gather-stall: stop re-designating jobbed shrubs; gate gather backlog; scale HERBALIST want
+- `7cf48ec` (2026-12-02) Merge track/ui-window-lookup: geometry fallback for df_window_id when the game window has no WM_CLASS
+- `019382d` (2026-12-01) Merge track/vg53-ground-level-fix: highest corroborated building z, not the modal
+- `864d54a` (2026-12-01) Merge track/vg53-gather-box-diag: one gather_box_diag journal row per derivation
+- `812f9ac` (2026-12-01) Merge track/vg53-food-gather-fallback: gather fallback when the kitchen exists but has nothing to cook
+- `d7af388` (2026-12-01) Merge track/vg52-kitchen-controls: kitchen controls (set_kitchen_exclusion + planner rules 2b1)
+- `c1c7d5b` (2026-12-01) Merge track/lp26-udibendok-proof: LP-26 Udibendok proof vehicle (second daemon instance + run plan)
+- `4a35a88` (2026-12-01) Merge track/vg49-breaking-point-dwarf: breaking-point diagnoser verdict + LP-26 bars re-spec
+- `13ddc38` (2026-12-01) Merge track/throughput-step-d: M1 driver cap 2 -> 6, drop logging, matching outcome feedback
+- `c074687` (2026-12-01) Merge track/throughput-step-b: per-domain budgets + aging + domain tiebreak
+- `6ea843a` (2026-12-01) Merge track/throughput-step-a: batch verification (one postcondition collect per tick)
+- `63dc02a` (2026-12-01) Merge track/vg51-followup: VG-51 gate decision journaling; force-pause clock semantics; capture failure modes
+- `8f249f7` (2026-12-01) Merge track/throughput-step-e: throughput step E pending-work observability (Work queue, P12 attention split, P9 job ages)
+- `2458b67` (2026-12-01) Merge track/decision-log-window: decision-log window steps 2-3 (Journal lock T2a, GET /v1/decisions, decisions.html)
+- `15b2721` (2026-12-01) Merge track/vg51-dialog-exit: VG-51 ignore combat-report textviewers; phase-name the tick read; bus-report fallback
+- `2a1e333` (2026-12-01) Merge track/vg50-menu-stall: VG-50 world-based fort-loaded check, DFHack menu dismiss, menu_stalled journal
+- `2ee6caa` (2026-12-01) Merge track/vg35b-suspended-construction: VG-35b game-suspended construction is visible to the rule loop
+- `de296c2` (2026-12-01) Merge track/vg48-tick-regression: VG-48 tick regression was the New Year wrap
+- `c53d3b8` (2026-12-01) Merge track/vg47-brew-fix: VG-47 brew queue — cap count at fail-fast affordable, skip postcondition on failed actions
+- `3d70db1` (2026-12-01) Merge track/lp26-stress-fix: LP-26 wood kitchen/craft, slab-chain labor toggles, imminent-break guard
+- `d014bb2` (2026-12-01) Merge track/vg35-audit: VG-35 suspend/resume journaling audit (read-only report)
+- `a825999` (2026-12-01) Merge track/decision-log-step4: M1 reasoning per turn + model_call/tick join (decision-log window step 4)
+- `a896bee` (2026-12-01) Merge track/decision-log-step1: journal kwargs + statuses + tick index (decision-log window step 1)
+- `063cc83` (2026-12-01) Merge track/diary-disable: diary_enabled kill-switch skips the live-loop diary write (Mikey 2026-11-30)
+- `6b18a08` (2026-12-01) Merge track/diary-nits: single ledger line; ghost parents dropped from the feed (diary nits)
+- `edb8e88` (2026-12-01) Merge track/llm-liveplay-p3p1: catalog cap fits all actions; snapshot carries decisions/events (LLM live play P3+P1)
+- `193ac16` (2026-12-01) Merge track/vg42-space-hole: set_paused Space fallback never fires inside the dialog advance (VG-42)
+- `92b550c` (2026-12-01) Merge track/vg36e-mtime-fallback: failure-path save-dir mtime falls back to last-known dir, never bare region2 (VG-36e)
+- `46a3aaa` (2026-11-30) Merge track/vg44-quicksave-backup-collision: quicksave must never overwrite an existing dated backup (VG-44)
+- `cb22d20` (2026-11-30) Merge track/vg43-lp16-gameover-capture-handling: capture held game-over text + fort-ended detection and clean stop (VG-43/LP-16)
+- `b9d61a2` (2026-11-30) Merge track/vg36c-no-unpause-advance: no-unpause dialog advance (VG-36c)
+- `6807b00` (2026-11-30) Merge track/vg36d-dialog-instrumentation: dialog-advance step instrumentation + kill-switch
+- `66c551c` (2026-11-30) Merge track/vg41-durable-death-refutation: durable death refutation via journal
+- `21fbfc4` (2026-11-30) Merge track/vg40-diary-feed-death-gate: corroboration gate on diary-feed death events
+- `41be6cc` (2026-11-30) Merge track/diary-death-gate: corroboration gate on death recording
+- `b77b890` (2026-11-30) Merge track/vg36b-dialog-focus: H8 quicksave warning + VG-36b dialog-advance focus logging
+- `10c346a` (2026-11-30) Merge track/h3-preflight: H3 pre-flight save check + stop the blind relaunch churn
+- `7d7752c` (2026-11-30) Merge VG-35: construction-boundary re-suspension + gather gate
+- `c9b7392` (2026-11-30) Merge VG-34: construction-job starvation — suspend to create the idle boundary, guard against duplicate placement
+- `51b1f35` (2026-11-30) Merge VG-33: build_workshop fails fast on missing construction labor; LP-26 relief rule enables it
+- `0cc3f7e` (2026-11-30) Merge LP-26: stress relief — craft orders, cooked meals, slab specs
+- `d8393c7` (2026-11-30) Merge VG-30: verify trap material after construction, not at placement
+- `8919267` (2026-11-30) Merge VG-29 + VG-26: widen rule 1e to long hauling/gather jobs; fix suspend stale-race
+- `d2ab991` (2026-11-30) Merge VG-25: build_trap probes TRAPPARTS, not TRAPCOMP, for the construction material
+- `f8af5d1` (2026-11-30) Merge VG-23: create an eat boundary — suspend a hungry dwarf's PickupEquipment job so Eat can fire, resume after the meal
+- `d8568d1` (2026-11-30) Merge lever-wiring (LEVER-1 §6): plan_link job steps, pull/link/build_lever actions, Lever snapshot section, Trap read-back
+- `96232cd` (2026-11-30) Merge LP-23 diagnosis: fort falls at 219020 because Logem dies at 219017
+- `af25c38` (2026-11-30) Merge LP-21 fix: harness sees (and saves) an insane dwarf
+- `149943d` (2026-11-30) Merge VG-10b: crash recovery restarts the daemon; retry when df-main is up but daemon is down
+- `f403608` (2026-11-29) Merge LP-21 diagnosis: planner goes silent when the sole citizen goes insane
+- `4beeab3` (2026-11-29) Merge GLM Phase 0 (P4): benchmark scoring measures lives/needs
+- `0addbcc` (2026-11-29) Merge VG-10: LP-19 watcher fires when DF dies with the daemon
+- `2446534` (2026-11-29) Merge track/r2-6-year-tier: year tier as pure logic (R2-6)
+- `59a362f` (2026-11-29) Merge track/trading-value-read: per-item value read (probe_item_values.lua + valuation.py)
+- `c59732c` (2026-11-29) Merge track/lp20-tick-freeze: planner tick frozen by list(None) in _derive_sites + LP-15 diary date_words crash
+- `62a0b2e` (2026-11-29) Merge track/lp17-announcement-popup: in-dwarfmode announcement popup capture-then-dismiss
+- `4af6413` (2026-11-29) Merge track/trading-depot-site: depot site derivation with a wagon probe
+- `32287a0` (2026-11-29) Merge track/lp8-diary: LP-8 diary half (missed-days catch-up + fresh per-dwarf feed)
+- `0fc23c1` (2026-11-29) Merge origin/main (embark dialog fix, S2 gen 1 record, S2 verification) into main
+- `8f2dd0d` (2026-11-29) Merge LP-14: absolute game clock so the year boundary stops wiping the timeline
+- `7034c31` (2026-11-29) LP-13 fort survival: trend rules, distress gate, deep-stone dig, slab route
+- `85cada5` (2026-11-29) Merge track/embark-e-probe (38a5cf6): confirm the embark warning dialog
+- `26e07ca` (2026-11-29) Merge track R2-13 traps (bbb5ca5)
+- `1bb2464` (2026-11-29) Merge track R2-10 military / invasion response (7ed6d02)
+- `25801af` (2026-11-29) Merge origin/main b2426f0 (generate_scenario --diagnose mode)
+- `12097c1` (2026-11-29) Merge track/trading (trading implementation: depot, buy/sell, pipeline, offer, agreement, liaison, animals)
+- `1a086f1` (2026-11-29) Merge track/fortress-history (fortress history: one record per season)
+- `000bcde` (2026-11-29) Merge track/r2-5-trade-screen (R2-5 trade-screen route)
+- `41605ba` (2026-11-29) Merge track/r2-8-perf-scale (R2-8 performance at scale)
+- `cfcc1bb` (2026-11-29) Merge track/r2-4-watcher (R2-4 watcher continuity)
+- `4a09cec` (2026-11-29) Merge track/r2-3-suspended-job (R2-3 suspended-job diagnosis)
+- `6a3e951` (2026-11-29) Merge track/r2-2-postcondition (R2-2 postcondition verifier)

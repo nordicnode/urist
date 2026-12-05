@@ -128,5 +128,11 @@ def status(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
         "wounded": sum(1 for c in s["citizen_list"]
                        if (c.get("wound_count") or 0) > 0),
         "buildings": s["building_summary"],
+        # GLM Tier 2: the poller's last state is returned
+        # silently — a caller could not tell a fresh null from a
+        # 60s-stale missing stocks section. Freshness names the
+        # ages per section (None: never collected) and whether
+        # stocks are fresh / stale / missing.
+        "freshness": ctx.get_freshness(),
         "meta": {"tick": s["tick"]},
     })

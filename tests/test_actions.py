@@ -201,6 +201,15 @@ class FakeGame:
                             "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
                             "brewable": True, "units": 33}]}
         self.spawn_jobs = True       # tier-2: game spawns FellTree/etc.
+        # Plants whose mark the game consumes on a tick without ever
+        # spawning a job (live: dead STRING_BEAN (41,44,65) had its
+        # mark consumed at ~59s with no job, 2026-12-05; 4 live
+        # shrubs stayed sterile the same way). Positions as tuples.
+        self.sterile_plants = set()
+        # Plants that despawn on a tick (live: the same (41,44)
+        # shrub despawned after its mark was consumed — dead shrubs
+        # rot). Positions as tuples.
+        self.despawn_plants = set()
         self.suspend_noop = False  # True: act_job_suspend reports ok
         # without flipping the flag (read-back verification test).
         # VG-35b: items for set_item_forbidden — (id, type, forbid,
@@ -469,9 +478,14 @@ class FakeGame:
                     changed.append(p)
                     # A dead shrub never yields a job (the live
                     # game creates none for it); the mark still sets.
-                    if self.spawn_jobs and not (
-                            p["kind"] == "shrub"
-                            and p.get("dead") is True):
+                    # A sterile plant (tests set per case) likewise
+                    # never yields one: its mark is consumed on a
+                    # tick instead (see FakeClient.call).
+                    sterile = (
+                        p["kind"] == "shrub"
+                        and p.get("dead") is True) \
+                        or tuple(p["pos"]) in self.sterile_plants
+                    if self.spawn_jobs and not sterile:
                         jtype = ("FellTree" if p["kind"] == "tree"
                                  else "GatherPlants")
                         self.jobs.append(
@@ -994,12 +1008,23 @@ class FakeClient:
             return _SingleBool(self.game.paused), ""
         if method == "SetPauseState":
             self.game.paused = bool(msg.Value)
-            if not self.game.paused and self.game.process_cancels:
-                # Ticks process pending cancellations: the jobs vanish.
-                self.game.jobs = [
-                    j for j in self.game.jobs
-                    if j["id"] not in self.game.pending_removal_ids]
-                self.game.pending_removal_ids.clear()
+            if not self.game.paused:
+                if self.game.process_cancels:
+                    # Ticks process pending cancellations: the jobs vanish.
+                    self.game.jobs = [
+                        j for j in self.game.jobs
+                        if j["id"] not in self.game.pending_removal_ids]
+                    self.game.pending_removal_ids.clear()
+                # Ticks consume sterile marks and despawn plants.
+                for pl in self.game.plants:
+                    if pl["marked"] and tuple(pl["pos"]) \
+                            in self.game.sterile_plants:
+                        pl["marked"] = False
+                if self.game.despawn_plants:
+                    self.game.plants = [
+                        pl for pl in self.game.plants
+                        if tuple(pl["pos"])
+                        not in self.game.despawn_plants]
             return None, ""
         raise AssertionError(f"unexpected RPC {method!r}")
 
@@ -2014,6 +2039,99 @@ class TestPlants(unittest.TestCase):
         self.assertTrue(self.game.paused, "game must be re-paused")
 
 
+    def test_mark_consumed_without_job_is_failure(self):
+        # The mislabel, live-grounded: dead STRING_BEAN (41,44,65)
+        # had its mark consumed at ~59s with no job and was reported
+        # ok=True "already gathered/felled" (sterile-shrub-gather,
+        # exp2.log). A mark consumed with no job is NOT a success:
+        # the plant is still standing, ungathered.
+        self.game.sterile_plants = {(97, 98, 42)}
+        box = (97, 98, 42, 97, 98, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=5.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertEqual(r.error_kind, "mark_consumed", r.reason)
+        self.assertNotIn("already gathered/felled", r.reason)
+        self.assertIn("without a GatherPlants job", r.reason)
+        self.assertIn("still standing but unmarked", r.reason)
+        self.assertIn("nothing was gathered/felled", r.reason)
+        ev = r.detail["job_evidence"]
+        self.assertTrue(ev.get("mark_consumed"))
+        self.assertEqual(ev.get("unmarked_count"), 1)
+        # Ground truth: the shrub is still there, unmarked.
+        probe = actions._run_helper(
+            self.client, "probe_plants.lua",
+            {"x0": 97, "y0": 98, "z0": 42, "x1": 97, "y1": 98,
+             "z1": 42, "kind": "shrub"})
+        self.assertEqual(probe["total"], 1)
+        self.assertFalse(probe["plants"][0]["marked"])
+
+    def test_mark_consumed_with_rot_reports_both(self):
+        # Mark consumed AND a dead shrub rotted in the same wait:
+        # the failure names both, and neither counts as a harvest.
+        self.game.sterile_plants = {(97, 98, 42)}
+        self.game.despawn_plants = {(90, 90, 42)}
+        box = (90, 90, 42, 97, 98, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=5.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertEqual(r.error_kind, "mark_consumed", r.reason)
+        self.assertNotIn("already gathered/felled", r.reason)
+        self.assertNotIn("harvested", r.reason)
+        self.assertIn("still standing but unmarked", r.reason)
+        self.assertIn("dead shrub(s) rotted away", r.reason)
+        ev = r.detail["job_evidence"]
+        self.assertEqual(ev.get("unmarked_count"), 1)
+        self.assertEqual(ev.get("rotted_count"), 1)
+
+    def test_mark_consumed_settles_when_only_dead_marks_remain(self):
+        # The wait must not burn the whole timeout on dead shrubs
+        # whose marks will never clear: once the live plant's mark
+        # is consumed and only dead shrubs remain marked, the outcome
+        # is settled — dead shrubs can never yield a job.
+        self.game.sterile_plants = {(97, 98, 42)}
+        box = (90, 90, 42, 97, 98, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=30.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertEqual(r.error_kind, "mark_consumed", r.reason)
+        self.assertLess(r.took_ms, 15000,
+                        "must not burn the 30s bound on dead marks")
+        self.assertIn("still standing but unmarked", r.reason)
+        self.assertIn("dead shrub(s) still marked", r.reason)
+        ev = r.detail["job_evidence"]
+        self.assertEqual(ev.get("unmarked_count"), 1)
+        self.assertEqual(ev.get("dead_still_marked"), 1)
+
+    def test_dead_rot_alone_keeps_waiting_for_live_mark(self):
+        # A dead shrub rotting mid-wait must NOT read as "plants
+        # harvested" while live shrubs are still marked and may yet
+        # job: the wait continues, and the outcome is the honest
+        # timeout when no job appears.
+        self.game.spawn_jobs = False
+        self.game.despawn_plants = {(90, 90, 42)}
+        box = (90, 90, 42, 99, 106, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=3.0)
+        self.assertFalse(r.ok, r.reason)
+        self.assertEqual(r.error_kind, "timeout", r.reason)
+        self.assertNotIn("harvested", r.reason)
+        self.assertNotIn("mark_consumed", r.reason)
+
+    def test_live_plant_vanishing_still_counts_as_harvested(self):
+        # The genuine already-gathered case must stay a success: a
+        # LIVE plant that vanishes during the wait was gathered, even
+        # though the poll never saw its job.
+        self.game.spawn_jobs = False
+        self.game.despawn_plants = {(97, 98, 42)}
+        box = (97, 98, 42, 97, 98, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=5.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("plants harvested", r.reason)
+        self.assertTrue(r.detail["job_evidence"].get("harvested"))
+
+
 class TestSummarizeSeen(unittest.TestCase):
     """M2 (error surfacing): the mark-path reason summarizes the
     spawn evidence as a count; the full payload stays in
@@ -2043,13 +2161,17 @@ class TestSummarizeSeen(unittest.TestCase):
                 "GatherPlants"),
             "plants harvested (total now 210)")
 
-    def test_unmarked_plants_shape_counts(self):
+    def test_unmarked_plants_shape_never_claims_success(self):
+        # The mark-consumed shape must never render as "already
+        # gathered/felled": a plant that lost its mark while still
+        # standing was NOT gathered. It is a failure now, and if the
+        # shape ever reaches the summarizer it gets the generic clause.
         plants = [{"pos": [70, 70, 55], "marked": False}
                   for _ in range(3)]
         self.assertEqual(
             actions._summarize_seen(
                 {"unmarked_plants": plants}, "GatherPlants"),
-            "3 plant(s) already gathered/felled")
+            "game saw the designation")
 
     def test_malformed_seen_never_dumps_payload(self):
         # Untrusted/malformed shapes get a generic clause, never

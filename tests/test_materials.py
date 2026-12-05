@@ -173,6 +173,41 @@ class TestCheckJob(unittest.TestCase):
         self.assertEqual(short[0]["need"], 5)
         self.assertEqual(short[0]["have"], 3)
 
+    def test_in_flight_count_counts_claimed_brews_only(self):
+        # A claimed brew leaves the world job list — it lives on
+        # the citizen's current job (units.lua job_type +
+        # reaction). Bed-making and idle citizens must not count.
+        units = {"citizens": [
+            {"id": 1, "job": {"job_type": 211,
+                              "reaction": "BREW_DRINK_FROM_PLANT"}},
+            {"id": 2, "job": {"job_type": 211,
+                              "reaction": "MAKE WOODEN BED"}},
+            {"id": 3, "job": None},
+            {"id": 4, "job": {"type": "CustomReaction"}},
+        ]}
+        self.assertEqual(
+            materials.in_flight_count(
+                units, 211, "BREW_DRINK_FROM_PLANT"), 1)
+        self.assertEqual(
+            materials.in_flight_count(
+                units, 211, "MAKE WOODEN BED"), 1)
+        self.assertEqual(materials.in_flight_count({}, 211), 0)
+        self.assertEqual(materials.in_flight_count(None, 211), 0)
+
+    def test_brews_held_adds_queued_and_in_flight(self):
+        state = {
+            "jobs": {"list": [
+                {"job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}]},
+            "units": {"citizens": [
+                {"id": 1, "job": {"job_type": 211,
+                                  "reaction":
+                                  "BREW_DRINK_FROM_PLANT_GROWTH"}}]},
+        }
+        self.assertEqual(materials.brews_held(state), 2)
+        self.assertEqual(materials.brews_held({}), 0)
+        self.assertEqual(materials.brews_held(None), 0)
+
     def test_brew_covered_when_stocked(self):
         self.assertEqual(
             materials.check_job("brew", _stocks(), count=3,
@@ -350,6 +385,9 @@ class TestRequirementsForState(unittest.TestCase):
         self.assertIn("have 48 plants in 12 stacks, 3 empty barrels",
                       brew[0])
         self.assertIn("enough for 3 more brews", brew[0])
+        # Fort-wide: both stills share the one stock — the model
+        # read this per-still and doubled it (scratch dec. 15).
+        self.assertIn("fort-wide", brew[0])
 
     def test_brew_line_capped_by_stacks_not_units(self):
         # 48 units in 3 stacks, 8 empty barrels: the line caps at
@@ -561,8 +599,10 @@ class TestCatalogMaterials(unittest.TestCase):
         desc = catalog.describe("queue_job")
         constraints = " ".join(desc["constraints"])
         self.assertIn("Materials per copy", constraints)
+        # Stacks-first: the stacks are the binding number, so
+        # the catalog lists them first (scratch decision 15).
         self.assertIn(
-            "brew: 1 brewable plant + 1 brewable plant stack + "
+            "brew: 1 brewable plant stack + 1 brewable plant + "
             "1 empty barrel", constraints)
         self.assertIn("cook: 1 raw food stack", constraints)
         self.assertIn("make_bed: 1 wood (log)", constraints)

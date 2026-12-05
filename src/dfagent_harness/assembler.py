@@ -602,7 +602,9 @@ def trends_dict(store: Optional[Store], tick: Optional[int],
 
 
 def _stocks(state: dict[str, Any], store: Optional[Store],
-            tick: Optional[int]) -> tuple[str, str]:
+            tick: Optional[int],
+            gather_brewable_unmarked: Optional[int] = None,
+            gather_box: Optional[Any] = None) -> tuple[str, str]:
     stocks = state.get("stocks") or {}
     if "stocks" not in state:
         return ("Stocks: unavailable (section failed to collect).",
@@ -622,13 +624,66 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     # query turn (M1 tick 6: three brewers enabled, no brew queued,
     # no check of whether plants existed to brew). The stacks are
     # the binding number — one brew consumes one whole stack (DF
-    # wiki Still page, 2026-12-03) — so they print with the units
-    # ("brewable plants 57 (3 stacks)"); an old collect without
-    # the key prints the units alone, exactly as before.
+    # wiki Still page, 2026-12-03) — so they LEAD ("brewable
+    # plants 9 stacks (11 plants; 1 stack = 1 brew)"): the old
+    # units-first form ("brewable plants 11 (9 stacks)") made the
+    # model read 11 plants as 11 brews and ask for 6 brews
+    # against 9 stacks with 6 already queued (scratch decision
+    # 15, tick 14966). An old collect without the stacks key
+    # prints the units alone, exactly as before. The brews
+    # already queued hold one stack each, so the remaining brews
+    # are the fort-wide number (min(stacks, empty barrels) -
+    # queued, floored at 0) — the model read the Materials
+    # line's "enough for 3 more brews" per-still and doubled it
+    # ("using the second Still doubles brewing capacity", same
+    # decision). The ungathered field count rides here too: the
+    # model never saw the ~1,029 brewable shrubs in the gather
+    # box (they lived only in the daemon's gather_box_diag
+    # journal rows), so a brew shortage never read as "gather".
+    # The count is the daemon's live shrub probe
+    # (_derive_gather_box, previous tick's — the same one-tick
+    # lag the gather box itself already has); None (no probe
+    # yet, or a probe error) omits the clause, never a guess.
     stacks = _brewable_plant_stacks(stocks)
     if stacks is not None:
-        head.append(f"brewable plants {_brewable_plants(stocks)} "
-                    f"({stacks} stacks)")
+        units = _brewable_plants(stocks)
+        head.append(f"brewable plants {stacks} stacks "
+                    f"({units} plants; 1 stack = 1 brew)")
+        from . import materials as _materials
+        # Queued OR in progress (brews_held): a claimed brew
+        # leaves the world job list, so the queued count alone
+        # understated the held stock and the model over-brewed
+        # (2026-12-05: 6 more brews against 6 in flight).
+        queued_brews = _materials.brews_held(state)
+        barrels = stocks.get("empty_barrels")
+        cap = stacks if not isinstance(barrels, int) \
+            or isinstance(barrels, bool) else min(stacks, barrels)
+        remaining = max(0, cap - queued_brews)
+        if queued_brews:
+            head.append(
+                f"{queued_brews} brews already queued or in "
+                f"progress — "
+                f"{remaining} more brews possible (fort-wide)")
+        else:
+            head.append(
+                f"{remaining} more brews possible (fort-wide)")
+        if (isinstance(gather_brewable_unmarked, int)
+                and not isinstance(gather_brewable_unmarked, bool)):
+            if gather_brewable_unmarked > 0:
+                clause = ("brewable ungathered in the field: "
+                          f"{gather_brewable_unmarked} shrubs")
+                if (isinstance(gather_box, (list, tuple))
+                        and len(gather_box) == 6
+                        and all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in gather_box)):
+                    box_txt = "[" + ", ".join(
+                        str(v) for v in gather_box) + "]"
+                    clause += f" (gather box {box_txt})"
+                head.append(clause)
+            else:
+                head.append("brewable ungathered in the field: "
+                            "0 shrubs — nothing left to gather")
     else:
         head.append(f"brewable plants {_brewable_plants(stocks)}")
     # Empty barrels and food stacks, same reason (reinforced
@@ -3349,14 +3404,12 @@ def _material_blocker_suggestion(
     if not isinstance(buildings, dict):
         buildings = {}
     if what == "brew":
-        # Brews already queued hold a barrel + plant each (run #12:
-        # 4 brews against 2 empty barrels) — the suggestion must
-        # not point at a brew the fort cannot run.
-        already_queued = (
-            _materials_mod.queued_count(
-                state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT")
-            + _materials_mod.queued_count(
-                state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT_GROWTH"))
+        # Brews already queued or in progress hold a barrel +
+        # plant each (run #12: 4 brews against 2 empty barrels;
+        # 2026-12-05: 6 in flight invisible to the queued count)
+        # — the suggestion must not point at a brew the fort
+        # cannot run.
+        already_queued = _materials_mod.brews_held(state)
         shortages = _materials_mod.check_job(
             "brew", stocks, count=1, buildings=buildings,
             already_queued=already_queued)
@@ -3523,12 +3576,7 @@ def _brew_opportunity(state: dict[str, Any]
         still_id = _built_workshop_id(state, "Still")
         if still_id is None:
             return None
-        brews = (
-            _materials_mod.queued_count(
-                state.get("jobs"), 211, "BREW_DRINK_FROM_PLANT")
-            + _materials_mod.queued_count(
-                state.get("jobs"), 211,
-                "BREW_DRINK_FROM_PLANT_GROWTH"))
+        brews = _materials_mod.brews_held(state)
         if brews > 0:
             return None
         buildings = state.get("buildings")
@@ -3967,6 +4015,7 @@ def assemble(state: dict[str, Any],
              stuck: Optional[list[dict[str, Any]]] = None,
              patterns: Optional[list[dict[str, Any]]] = None,
              gather_box: Optional[Any] = None,
+             gather_brewable_unmarked: Optional[int] = None,
              blocked_sites: Optional[list[dict[str, Any]]] = None,
              picked_out: Optional[list[dict[str, Any]]] = None,
              suppressed: Optional[list[dict[str, Any]]] = None,
@@ -4048,6 +4097,13 @@ def assemble(state: dict[str, Any],
     concrete alternative area. None (no derivation yet, or no
     unmarked brewable shrubs) renders the line without an
     alternative, never a guessed box.
+    ``gather_brewable_unmarked`` is the same derivation's count
+    of unmarked brewable shrubs in the field (daemon.
+    _gather_brewable_unmarked, the previous tick's probe — the
+    same one-tick lag as the box): the Stocks head prints it as
+    the ungathered number beside the in-stock stacks. None (no
+    probe yet, or a probe error) omits the clause, never a
+    guessed count.
     ``blocked_sites`` is the blocked-sites memory's live records
     (daemon._blocked_sites.live(), the previous tick's — the same
     convention as placement): the Placement section lists them
@@ -4241,7 +4297,10 @@ def assemble(state: dict[str, Any],
     status_text, status_short = _guard("status",
                                        lambda: _status(state))
     stocks_text, stocks_short = _guard(
-        "stocks", lambda: _stocks(state, store, abs_tick))
+        "stocks", lambda: _stocks(
+            state, store, abs_tick,
+            gather_brewable_unmarked=gather_brewable_unmarked,
+            gather_box=gather_box))
     kitchen_text, kitchen_short = _guard("kitchen",
                                          lambda: _kitchen(state))
     clothing_text, clothing_short = _guard(
@@ -4445,8 +4504,11 @@ def assemble(state: dict[str, Any],
         _section("status", status_text, status_short, 99),
         _section("stocks", stocks_text, stocks_short, 70,
                  cut=lambda: _cut_or_first(
-                     lambda: _stocks(state, None, tick)[0].split(
-                         "\n")[0],
+                     lambda: _stocks(
+                         state, None, tick,
+                         gather_brewable_unmarked=(
+                             gather_brewable_unmarked),
+                         gather_box=gather_box)[0].split("\n")[0],
                      stocks_text)),
         _section("kitchen", kitchen_text, kitchen_short, 65,
                  cut=lambda: kitchen_text.split("\n")[0]),

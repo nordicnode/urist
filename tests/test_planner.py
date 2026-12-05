@@ -22,6 +22,7 @@ from dfagent_harness.planner import (  # noqa: E402
     Journal,
     Planner,
     _bed_sites,
+    _brew_short_on_plants,
     _cook_affordable,
     _distressed,
     decide,
@@ -192,6 +193,158 @@ class DecideDrinkTests(unittest.TestCase):
         self.assertFalse([d for d in decisions
                           if d.domain == "needs"
                           and "drink" in d.decision.lower()])
+
+
+class DecideBrewShortGatherTests(unittest.TestCase):
+    """Brew-short step rule (2026-12-05): when no brew can land
+    for lack of brewable plants, the drink step is the gather
+    for the actual blocker — not another brew, and not a
+    second-still build while the fort has nothing to brew with.
+
+    The staged shape mirrors live S2 (decisions 1497/1514):
+    brewable plants in stock, but every stack held by queued
+    brews, so the fail-fast refuses the next brew ("need N in
+    total, have M").
+    """
+
+    BOX = (70, 87, 175, 92, 98, 175)
+
+    def _brew_job(self):
+        return {"job_type": 211,
+                "reaction": "BREW_DRINK_FROM_PLANT",
+                "type": "CustomReaction", "pos": [89, 86, 42]}
+
+    def _short_state(self, drink=2, units=18, stacks=6, queued=6,
+                     barrels=9):
+        state = load_state()
+        _set_stock(state, drink_units=drink,
+                   brewable_stacks=stacks, empty_barrels=barrels)
+        state["stocks"]["by_material"] = [
+            {"type": "PLANT", "units": units,
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL"}]
+        _add_building(state, "Workshop", "Still", bid=10)
+        state["jobs"]["list"] = [self._brew_job()
+                                 for _ in range(queued)]
+        return state
+
+    def _summary(self, units, stacks, queued, barrels):
+        jobs = [{"job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}
+                for _ in range(queued)]
+        s = {"by_material": [
+            {"type": "PLANT", "units": units,
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL"}],
+            "jobs": jobs, "barrels": barrels}
+        if stacks is not None:
+            s["brewable_stacks"] = stacks
+        return s
+
+    def test_stacks_bind(self):
+        self.assertTrue(_brew_short_on_plants(
+            self._summary(18, 6, 6, 9)))
+
+    def test_units_bind(self):
+        self.assertTrue(_brew_short_on_plants(
+            self._summary(2, None, 2, 9)))
+
+    def test_units_bind_with_stacks_known(self):
+        self.assertTrue(_brew_short_on_plants(
+            self._summary(2, 6, 2, 9)))
+
+    def test_zero_units_short(self):
+        self.assertTrue(_brew_short_on_plants(
+            self._summary(0, 0, 0, 9)))
+
+    def test_barrels_bind_not_plants(self):
+        self.assertFalse(_brew_short_on_plants(
+            self._summary(18, 6, 0, 0)))
+
+    def test_barrels_held_by_queued_not_plants(self):
+        self.assertFalse(_brew_short_on_plants(
+            self._summary(18, 6, 9, 9)))
+
+    def test_affordable_not_short(self):
+        self.assertFalse(_brew_short_on_plants(
+            self._summary(18, 6, 0, 9)))
+
+    def test_stacks_unknown_units_suffice(self):
+        self.assertFalse(_brew_short_on_plants(
+            self._summary(18, None, 0, 9)))
+
+    def test_stacks_malformed_reads_unknown(self):
+        self.assertFalse(_brew_short_on_plants(
+            self._summary(18, "6", 0, 9)))
+        self.assertTrue(_brew_short_on_plants(
+            self._summary(1, "6", 1, 9)))
+
+    def test_critical_short_plants_gathers_not_brews(self):
+        decisions = decide(self._short_state(), sites=_sites(),
+                           gather_box=self.BOX)
+        self.assertEqual(decisions[0].goal_key, "drink:gather")
+        self.assertEqual(decisions[0].action, "designate_gather")
+        self.assertEqual(decisions[0].kwargs["box"], list(self.BOX))
+        self.assertEqual(decisions[0].priority, 1)
+        self.assertFalse([d for d in decisions
+                          if d.action == "queue_job"
+                          and d.kwargs.get("job") == "brew"])
+
+    def test_critical_short_plants_no_box_holds(self):
+        decisions = decide(self._short_state(), sites=_sites(),
+                           gather_box=None)
+        held = [d for d in decisions
+                if d.goal_key == "drink:gather:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("no brew can land", held[0].reason)
+        self.assertFalse([d for d in decisions
+                          if d.action == "queue_job"
+                          and d.kwargs.get("job") == "brew"])
+
+    def test_warn_short_plants_gathers(self):
+        decisions = decide(self._short_state(drink=15),
+                           sites=_sites(), gather_box=self.BOX)
+        gathers = [d for d in decisions
+                   if d.goal_key == "drink:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].action, "designate_gather")
+        self.assertEqual(gathers[0].priority, 3)
+        self.assertFalse([d for d in decisions
+                          if d.action == "queue_job"
+                          and d.kwargs.get("job") == "brew"])
+
+    def test_short_plants_gather_respects_backlog_cap(self):
+        # LP-26 Run B: 20 GatherPlants already queued — the
+        # gather the short rule wants is stripped, never
+        # designated into a full backlog.
+        state = self._short_state()
+        state["jobs"]["list"] += [
+            {"id": 9000 + i, "type": "GatherPlants",
+             "pos": [40 + i, 113, 50]} for i in range(20)]
+        decisions = decide(state, sites=_sites(),
+                           gather_box=self.BOX)
+        self.assertFalse([d for d in decisions
+                          if d.action == "designate_gather"])
+
+    def test_stock_suffices_brews_not_gathers(self):
+        decisions = decide(self._short_state(queued=0),
+                           sites=_sites(), gather_box=self.BOX)
+        self.assertEqual(decisions[0].goal_key, "drink:brew")
+        self.assertEqual(decisions[0].action, "queue_job")
+        self.assertEqual(decisions[0].kwargs["job"], "brew")
+        self.assertEqual(decisions[0].kwargs["count"], 5)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:gather"])
+
+    def test_barrels_short_makes_barrels_not_gathers(self):
+        # Plants suffice but 0 empty barrels: the barrel step
+        # keeps its precedence — the gather must not displace it.
+        decisions = decide(
+            self._short_state(queued=0, barrels=0),
+            sites=_sites(), gather_box=self.BOX)
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "drink:barrels"])
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "drink:gather"])
 
 
 _MISSING = object()  # sentinel: build a job dict with no "pos" key
@@ -5904,6 +6057,27 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
         self.assertEqual(gathers[0].kwargs["box"], list(self.BOX))
         self.assertEqual(gathers[0].priority, 1)
 
+    def test_thirst_death_gathers_when_brew_short_on_plants(self):
+        # Brew-short (2026-12-05): 18 brewable units but 0
+        # stacks, so the fail-fast refuses every brew — the
+        # death response is the gather, not the "no brew path"
+        # held note.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 18)
+        _set_stock(state, brewable_stacks=0, empty_barrels=9)
+        got = decide(state, gather_box=self.BOX,
+                     deaths=[self._thirst()])
+        gathers = [d for d in got
+                   if d.goal_key == "drink:gather:death"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].action, "designate_gather")
+        self.assertEqual(gathers[0].kwargs["box"], list(self.BOX))
+        self.assertEqual(gathers[0].priority, 1)
+        self.assertIn("died of thirst", gathers[0].reason)
+        self.assertFalse([d for d in got
+                          if d.goal_key == "drink:death:held"])
+
     def test_thirst_death_no_still_builds_still(self):
         state = load_state()
         got = decide(state, sites=_sites(),
@@ -6814,6 +6988,100 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             self.assertEqual(
                 [r for r in records
                  if r["goal_key"].startswith("labor:")], [])
+            journal.close()
+
+    def _short_drink_state(self, queued=6):
+        # Drink critical, a still standing, 18 brewable units in
+        # 6 stacks with `queued` brews already holding them:
+        # 6 queued means 0 brews affordable for lack of plants.
+        state = self._critical_drink_state()
+        _set_stock(state, brewable_stacks=6, empty_barrels=9)
+        state["stocks"]["by_material"] = [
+            {"type": "PLANT", "units": 18,
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL"}]
+        state["jobs"]["list"] = [
+            {"job_type": 211, "reaction": "BREW_DRINK_FROM_PLANT",
+             "type": "CustomReaction", "pos": [89, 86, 42]}
+            for _ in range(queued)]
+        return state
+
+    def test_ignores_twice_then_harness_gathers_when_brew_short(
+            self):
+        box = (70, 87, 175, 92, 98, 175)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._short_drink_state()
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             gather_box=box,
+                             snapshot_text="snapshot")
+            # Tick 1: patience — the count accrues on the gather
+            # need, not the brew: no brew can land, so the need
+            # the model ignored is the gather.
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"],
+                {"drink:gather": 1})
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       gather_box=box,
+                                       snapshot_text="snapshot")
+            # Tick 2: the ladder injects the gather at the front —
+            # the step for the actual blocker — journaled as
+            # rule/survival_escalation, never as a model decision.
+            self.assertEqual(records[0]["goal_key"], "drink:gather")
+            self.assertEqual(records[0]["action"], "designate_gather")
+            self.assertEqual(records[0]["kwargs"]["box"], list(box))
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertIn("SURVIVAL ESCALATION",
+                          records[0]["reason"])
+            rows = self._rows_for(journal, "drink:gather")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["decider"], "rule")
+            self.assertEqual(rows[0]["fallback_reason"],
+                             "survival_escalation")
+            events = self._events(journal, "survival_escalation")
+            self.assertEqual(len(events), 1)
+            self.assertIn("drink:gather", events[0]["detail"])
+            self.assertIn("2 ignored tick(s)",
+                          events[0]["detail"])
+            self.assertEqual(
+                planner.status()["survival_escalated_this_tick"],
+                ["drink:gather"])
+            journal.close()
+
+    def test_brew_unchanged_when_stock_suffices(self):
+        # Same ignoring model, same gather box — but 0 brews
+        # queued against 6 stacks, so a brew CAN land: the
+        # gather must not displace it.
+        box = (70, 87, 175, 92, 98, 175)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._ignoring_decider())
+            state = self._short_drink_state(queued=0)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_brew()):
+                planner.tick(state, manager=True, sites=_sites(),
+                             gather_box=box,
+                             snapshot_text="snapshot")
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       gather_box=box,
+                                       snapshot_text="snapshot")
+            self.assertEqual(records[0]["goal_key"], "drink:brew")
+            self.assertEqual(records[0]["action"], "queue_job")
+            self.assertEqual(records[0]["kwargs"]["job"], "brew")
+            self.assertEqual(
+                planner.status()["survival_escalated_this_tick"],
+                ["drink:brew"])
+            self.assertFalse([r for r in records
+                              if r["goal_key"] == "drink:gather"])
             journal.close()
 
 

@@ -196,9 +196,49 @@ requires its seed to be ON the job tile — job 179 stuck 500+ s
 with the seed on the adjacent tile, and completed ~15 s after the
 seed was teleported onto the tile (diagnostic surgery, scratch
 only). The farm task's finish wait now detects that stall and
-suspends the stuck job instead of hanging. The root-cause hunt
-(why no plant is created downstream of a completed PlantSeeds
-job) is a separate queued investigation.
+suspends the stuck job instead of hanging. The root-cause hunt ran 2026-12-05 — see §Root-cause hunt below.
+
+## Root-cause hunt (2026-12-05): the job completes, the plant is never created
+
+Autopsy on the same save/plot/planter (region5-00239-01-08, plot #5,
+spring, Melbil 8173 / Etur 4981), 1–2 s polling with one Lua probe
+per poll: 13 PlantSeeds jobs (1104–1112, 1338/1339, 1389/1390), all
+with correct job_items (SEEDS, mat 422/172), all vanished silently —
+no "cancels Plant Seeds" announcement on any of them — and zero
+plants in the rect in every poll, zero plants on the whole z=49
+level, zero plump-helmet PLANT items anywhere, no HarvestPlants job
+for the rect. Job 1104 traced end to end: Melbil fetched seed 3794,
+carried it to the tile, stood on the tile ~33 s, job vanished, seed
+left on the job tile held by the plot (in_building, BUILDING_HOLDER
+5), no plant.
+
+A plant created directly on a plot tile via Lua (df.plant, material
+172, grow_counter 0, is_shrub false, at (84,85,49)) persists and
+grows (grow_counter 0 → 3426 over the watches; a wild-shrub control
+advances at the same rate) — the tile, the plot, and the game's
+plant processing all accept plants. The failure is in the game's
+PlantSeeds job-completion step: the job runs, the seed ends up on
+the tile held by the plot, the plant object is never created.
+
+Seeds left on the plot vanish irregularly afterwards (9 of 11
+tracked seeds gone by tick 94274, 2 still sitting there 38,000+
+ticks after their jobs) and new seeds appear on the plot tiles (25
+→ 56 plump seeds over the watches), consistent with starving
+dwarves eating and dropping seeds — but no eat was caught
+item-by-item, so the vanish mechanism is unproven (vermin is the
+other candidate). The earlier growdur-timing reading (seeds
+vanishing ~30,000 ticks after their job) does not hold: seed 3853
+survived past 38,000 ticks.
+
+What is still needed: the binary-level reason the job's
+plant-creation step fails. Two routes: (a) a UI-built plot /
+UI-set crop struct diff against the constructBuilding +
+plant_id-write path (needs the keystroke-rule decision — UI
+keystrokes for game actions are Mikey's call); (b) REA on the
+PlantSeeds completion code. No harness-side input is wrong by any
+observable measure (job, seed, crop index, plot struct, tile
+state), so no harness fix is available until one of those routes
+names the missing state.
 
 ## Live investigation: why PlantSeeds jobs often do nothing (2026-11-27)
 

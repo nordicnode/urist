@@ -215,11 +215,45 @@ class TokenAccountant:
         text (or "" to drop the section) and priority is the cut
         order (lower = cut first). Returns (surviving, cuts).
         Never-cut sections are never passed a cut.
+
+        The token ladder (GLM Tier 2): the WARNING / COMPACTION /
+        NEVER thresholds existed as constants but nothing enforced
+        them — a snapshot of any size sailed through fit() with
+        only the target cut order. Now the pre-cut total picks a
+        stage, and the stage is recorded in ``cuts`` (the daemon
+        journals the cuts list, so an oversize snapshot is visible
+        in the journal, not silent):
+        - total > WARNING_TOKENS: a WARNING entry names the
+          oversize; the normal cut order still runs.
+        - total > COMPACTION_TOKENS: aggressive compaction — every
+          cuttable section is dropped outright (no compacted
+          forms); only the never-cut core is sent.
+        - total > NEVER_TOKENS: the same core-only result, marked
+          NEVER — no snapshot over NEVER tokens ever leaves fit().
+        After the cut loop, if the total is still over target, a
+        second pass drops the remaining cuttable sections entirely:
+        a compacted form that still leaves the snapshot over
+        target is not a fit. The never-cut sections are the floor:
+        they alone can keep the total over target, and that is
+        accepted — they are never cut by design.
         """
         total = sum(self.count(s["text"]) for s in sections)
         cuts: list[str] = []
         if total <= self.target:
             return sections, cuts
+        if total > WARNING_TOKENS:
+            cuts.append(f"WARNING: snapshot {total} tokens exceeds "
+                        f"warning threshold ({WARNING_TOKENS})")
+        if total > NEVER_TOKENS:
+            cuts.append(f"NEVER: snapshot {total} tokens exceeds "
+                        f"never threshold ({NEVER_TOKENS}); sent "
+                        "never-cut core only")
+        aggressive = total > COMPACTION_TOKENS
+        if aggressive:
+            cuts.append(f"COMPACTION: snapshot {total} tokens "
+                        f"exceeds compaction threshold "
+                        f"({COMPACTION_TOKENS}); dropped every "
+                        "cuttable section")
         # Cut in priority order (lowest priority first).
         ordered = sorted(
             (s for s in sections if s["name"] not in NEVER_CUT),
@@ -228,7 +262,15 @@ class TokenAccountant:
             if total <= self.target:
                 break
             old = self.count(s["text"])
-            new_text = s["cut"]()
+            if aggressive:
+                new_text = ""
+            elif s.get("cut") is not None:
+                new_text = s["cut"]()
+            else:
+                # A cuttable section with no cut callable: drop it
+                # rather than crash fit() (the suggestion section
+                # has no cut; previously reaching it raised).
+                new_text = ""
             if not new_text:
                 cuts.append(f"dropped {s['name']} "
                             f"({old} tokens)")
@@ -242,6 +284,30 @@ class TokenAccountant:
                                 f"({old} -> {new} tokens)")
                     s["text"] = new_text
                     total -= (old - new)
+        if total > self.target:
+            # Second pass: a compacted form that still leaves the
+            # snapshot over target is not a fit — drop what
+            # remains, in the same order. Only when the never-cut
+            # floor itself fits the target: when the floor alone
+            # exceeds it (a tiny test budget, or a huge attention
+            # section), no dropping reaches the target, and the
+            # second pass would only destroy the compacted forms
+            # the design keeps (history's short form, the jobs
+            # failure feedback) for nothing.
+            _floor = sum(self.count(s["text"]) for s in sections
+                         if s["name"] in NEVER_CUT)
+            if _floor <= self.target:
+                for s in ordered:
+                    if total <= self.target:
+                        break
+                    if not s.get("text"):
+                        continue
+                    old = self.count(s["text"])
+                    cuts.append(f"dropped {s['name']} "
+                                f"({old} tokens)")
+                    s["text"] = ""
+                    s["dropped"] = True
+                    total -= old
         return [s for s in sections if s.get("text")], cuts
 
 
@@ -315,6 +381,23 @@ def _cut_or_first(build: Callable[[], str], text: str) -> str:
         return build()
     except Exception:  # noqa: BLE001 - the cut is a compaction, never fatal
         return text.split("\n")[0]
+
+
+def _jobs_cut_text(jobs_text: str) -> str:
+    """The Jobs section's cut form: first line + the
+    Blocked/cancelled block. The old cut kept the first line only
+    ("Jobs: N active.") and dropped the failure feedback the
+    comment above _jobs calls never-dropped — the model lost the
+    blocked jobs' reasons exactly when the snapshot was under
+    pressure. The block is the section's tail, so slicing from
+    its header keeps it whole (its entries are already capped at
+    MAX_EXCEPTION_ITEMS in the full text)."""
+    lines = jobs_text.split("\n")
+    head = lines[0] if lines else "Jobs: unavailable."
+    for i, line in enumerate(lines):
+        if line.strip().startswith("Blocked/cancelled:"):
+            return "\n".join([head] + lines[i:])
+    return head
 
 
 def _header(state: dict[str, Any]) -> tuple[str, str]:
@@ -4687,7 +4770,7 @@ def assemble(state: dict[str, Any],
                  cut=lambda: dig_text.split("\n")[0]),
         _section("jobs", jobs_text, jobs_short, 55,
                  cut=lambda: _cut_or_first(
-                     lambda: _jobs(state)[0].split("\n")[0],
+                     lambda: _jobs_cut_text(jobs_text),
                      jobs_text)),
         _section("stuck", stuck_text, stuck_short, 60,
                  cut=lambda: stuck_text.split("\n")[0]),

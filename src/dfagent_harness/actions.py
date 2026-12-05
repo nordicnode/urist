@@ -3442,16 +3442,17 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
     # the old code took it from the buildings section, comparing
     # buildings to jobs under one label.
     jobs_before = _read_section(client, "jobs", timeout=timeout)
-    already_queued = _materials.queued_count(
-        jobs_before, spec["job_type"], spec["reaction_name"])
-    # In-flight copies hold the same materials but leave the
-    # world job list when claimed (2026-12-05: 6 brews queued
-    # against 6 stacks with 6 already in progress) — count the
-    # citizens currently working one too, or the fail-fast
-    # passes a queue that can never run.
     units_before = _read_section(client, "units", timeout=timeout)
-    already_queued += _materials.in_flight_count(
-        units_before, spec["job_type"], spec["reaction_name"])
+    # Already-held copies hold the same materials: queued in the
+    # world job list OR in progress on a citizen (2026-12-05: 6
+    # brews queued against 6 stacks with 6 already in progress).
+    # A claimed job stays in the world job list until it starts,
+    # so the plain sum of the two counts double-counts it — the
+    # deduped held_count (one per job id) is the number every
+    # brew-availability check uses.
+    already_queued = _materials.held_count(
+        jobs_before, units_before, spec["job_type"],
+        spec["reaction_name"])
     shortages = _materials.check_job(
         job, stocks, count=count,
         buildings=before, already_queued=already_queued)

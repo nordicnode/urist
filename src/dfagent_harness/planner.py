@@ -620,30 +620,30 @@ def _held_brews(summary: dict[str, Any]) -> int:
     """Brews already HELD — queued in the world job list OR in
     progress on a citizen — the same count materials.brews_held
     computes over the full state, read here off the summary's
-    own sections (``jobs`` + ``citizen_list``). DF moves an
-    assigned job off the world job list and onto the unit, so
-    the queued count alone misses brews already in progress —
-    and they hold the same stock: live 2026-12-05 the model
-    queued 6 more brews against 6 stacks while 6 brews were
-    already in flight, because the planner's remaining-brews
-    number only ever saw the unassigned list. Both reactions
-    count, exactly as brews_held does (a fruit brew holds a
-    barrel the same way). A missing/unreadable section reads
-    as 0 held, never an invented shortage (the fail-open
-    convention brews_held itself uses) — a summary without a
-    citizen list (an old collect, or a hand-built test
-    summary) simply counts queued brews, as before."""
+    own sections (``jobs`` + ``citizen_list``). A claimed brew
+    stays in the world job list until it starts, so the queued
+    count alone misses brews already in progress — and they hold
+    the same stock: live 2026-12-05 the model queued 6 more
+    brews against 6 stacks while 6 brews were already in flight,
+    because the planner's remaining-brews number only ever saw
+    the unassigned list. Both reactions count, exactly as
+    brews_held does (a fruit brew holds a barrel the same way),
+    and a claimed-but-not-started brew counts once, by job id —
+    materials.held_count, the same function brews_held uses, so
+    the planner can never drift from it again. A
+    missing/unreadable section reads as 0 held, never an invented
+    shortage (the fail-open convention brews_held itself uses) —
+    a summary without a citizen list (an old collect, or a
+    hand-built test summary) simply counts queued brews, as
+    before."""
     from . import materials as _materials
     jobs = {"list": summary.get("jobs") or []}
     citizens = {"citizens": summary.get("citizen_list") or []}
-    return (_materials.queued_count(
-                jobs, 211, "BREW_DRINK_FROM_PLANT")
-            + _materials.queued_count(
-                jobs, 211, "BREW_DRINK_FROM_PLANT_GROWTH")
-            + _materials.in_flight_count(
-                citizens, 211, "BREW_DRINK_FROM_PLANT")
-            + _materials.in_flight_count(
-                citizens, 211, "BREW_DRINK_FROM_PLANT_GROWTH"))
+    return (_materials.held_count(
+                jobs, citizens, 211, "BREW_DRINK_FROM_PLANT")
+            + _materials.held_count(
+                jobs, citizens, 211,
+                "BREW_DRINK_FROM_PLANT_GROWTH"))
 
 
 def _brew_affordable(summary: dict[str, Any]) -> int:

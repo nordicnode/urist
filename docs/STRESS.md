@@ -333,6 +333,26 @@ time, and rule 1e, which still suspends his job at hunger
 30,000. This amendment is a policy call the coordinator
 confirms at merge: it deliberately overrides the §4 bar item 2
 below for these labors only.
+- Audit #12 (2026-12-05): the relief labor belongs to the neediest
+  dwarf, not to whoever already holds it — and it must be the labor
+  for the material the queue will pick (stone → STONE_CRAFT, wood →
+  WOOD_CRAFT). The need is per-dwarf and only the maker is relieved:
+  live on S2, Cog (STONE_CRAFT holder, focus ~+350) made every craft
+  while Udib's focus fell −69585 → −130735 — the old nobody-holds
+  gate left Udib permanently ineligible, so the rule re-queued one
+  craft per completion and the loop detector fired. `craft_step` now
+  toggles the matched labor on the neediest dwarf whenever he lacks
+  it, even when an incumbent holds it. Scratch run 1 proved the
+  first version still wrong: it toggled only STONE_CRAFT while the
+  queue picked wood (stone 0, wood ~277u), so Udib gained a labor
+  for crafts that were never queued and Cog kept claiming the wood
+  ones — and the futility block cleared the instant it engaged,
+  because its cause check looked for STONE_CRAFT, which Udib already
+  held. (The jobs did not vanish: 236 of 244 queued MakeCrafts
+  completed — the audit's "vanishing job" was a misreading of the
+  re-queue loop. The stuck job_13392 is a different shape — a job
+  that sits unworked and silences the rule — already handled by the
+  stuck-job suppressor.)
 - UNVERIFIED: a labor_toggle STONE_CRAFT / COOK on Logem fires
   only while the matching need is deeply unmet, and no other
   labor_toggle on him fires in the same window (live).

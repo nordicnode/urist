@@ -287,6 +287,33 @@ that could unblock it.
   placement while one is pending). The meal shares goal key
   `food:cook` with the survival cook rules (same action, same
   cause on failure).
+- Audit #12 (2026-12-05): the craft-labor toggle fires for the
+  neediest dwarf whenever HE lacks the labor for the material the
+  queue will pick (stone → STONE_CRAFT, wood → WOOD_CRAFT) — even
+  when another dwarf already holds it. The old gate (toggle only
+  when nobody holds it) left the neediest dwarf permanently
+  ineligible while an incumbent crafter held it: live on S2, Cog
+  made every craft (focus ~+350) while Udib's CraftObject focus
+  fell −69585 → −130735, because the need is per-dwarf and only
+  the maker is relieved — the rule re-queued one craft per
+  completion (236 completions of 244 queued, job_accounting) and
+  the loop detector fired. The queue also backs off: after 4
+  executed queues (the 1st sets the baseline; the next 3 futile,
+  `CRAFT_FUTILE_MAX`, planner `_craft_futility_observe`), the
+  queue is blocked in the failure memory (`loop_blocked` event,
+  `loop_warnings` in the snapshot) until the cause clears — the
+  need lifts, the neediest dwarf gains the labor the block reason
+  names in "Enable <LABOR>", or his focus rises above the
+  engagement focus. Scratch run 1 proved the first version of
+  both halves wrong: the toggle named only STONE_CRAFT while the
+  queue picked wood (stone 0), so Udib stayed ineligible for the
+  crafts actually queued — and the block cleared the instant it
+  engaged, because its cause check looked for STONE_CRAFT, which
+  he already held. The toggle step is never blocked: enabling
+  the labor on the needy dwarf is the fix path. (The stuck
+  MakeCrafts job_13392 is a different shape — a job that sits
+  unworked and silences the rule — already handled by the
+  stuck-job suppressor, not this backoff.)
   Gated on the last dwarf not being insane (an insane dwarf will
   not craft or eat; the slab route remains the lever there).
 - The labor steps are the STRESS.md §2.5 relief exception: a

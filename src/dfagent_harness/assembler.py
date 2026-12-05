@@ -4269,7 +4269,8 @@ def _affordances(state: dict[str, Any],
                  dig_site: Optional[dict[str, Any]] = None,
                  farm_plan: Optional[dict[Any, Any]] = None,
                  manager_present: Optional[bool] = None,
-                 trading: Optional[dict[str, Any]] = None
+                 trading: Optional[dict[str, Any]] = None,
+                 surface_z: Optional[int] = None
                  ) -> tuple[str, str]:
     """The Affordances section (snapshot-affordance-layer,
     2026-12-05): per action family, AVAILABLE or BLOCKED with
@@ -4284,7 +4285,8 @@ def _affordances(state: dict[str, Any],
         state, sites=sites, gather_box=gather_box,
         gather_brewable_unmarked=gather_brewable_unmarked,
         dig_site=dig_site, farm_plan=farm_plan,
-        manager_present=manager_present, trading=trading)
+        manager_present=manager_present, trading=trading,
+        surface_z=surface_z)
     return render_affordances(items)
 
 
@@ -4295,7 +4297,8 @@ def _affordances_compact(state: dict[str, Any],
                          dig_site: Optional[dict[str, Any]] = None,
                          farm_plan: Optional[dict[Any, Any]] = None,
                          manager_present: Optional[bool] = None,
-                         trading: Optional[dict[str, Any]] = None
+                         trading: Optional[dict[str, Any]] = None,
+                         surface_z: Optional[int] = None
                          ) -> str:
     """Affordances reduced to one line (the cut-order
     compaction): ready names, then each blocked family with
@@ -4306,7 +4309,8 @@ def _affordances_compact(state: dict[str, Any],
         state, sites=sites, gather_box=gather_box,
         gather_brewable_unmarked=gather_brewable_unmarked,
         dig_site=dig_site, farm_plan=farm_plan,
-        manager_present=manager_present, trading=trading)
+        manager_present=manager_present, trading=trading,
+        surface_z=surface_z)
     return render_affordances_compact(items)
 
 def assemble(state: dict[str, Any],
@@ -4831,13 +4835,32 @@ def assemble(state: dict[str, Any],
     # gather_box for the derived inputs (farm_plan,
     # manager_present): the snapshot is assembled before the
     # daemon derives this tick's.
+    #
+    # The farm family's light rule needs the surface z. The
+    # caller's surface_z comes from the areas cache, which is
+    # empty whenever no planner tick has run (a paused loop, the
+    # HTTP route on a fresh daemon) — the exact case the farm
+    # line exists for. Fall back to the same LP-10/VG-53
+    # definition the areas derive from: the highest corroborated
+    # building z, read off this state's own building list (no
+    # probe, no pause). Still None on an unreadable list, and
+    # the family then omits rather than guesses.
+    _afford_surface_z = surface_z
+    if _afford_surface_z is None:
+        try:
+            from .spatial import ground_building_z
+            _afford_surface_z = ground_building_z(
+                (state.get("buildings") or {}).get("list") or [])
+        except Exception:  # noqa: BLE001 - no surface, farm omits
+            _afford_surface_z = None
     afford_text, afford_short = _guard(
         "affordances",
         lambda: _affordances(
             state, sites=sites, gather_box=gather_box,
             gather_brewable_unmarked=gather_brewable_unmarked,
             dig_site=dig_site, farm_plan=farm_plan,
-            manager_present=manager_present, trading=trading))
+            manager_present=manager_present, trading=trading,
+            surface_z=_afford_surface_z))
 
     # The suggestion comes from the top attention item. The sites
     # (probe-verified free workshop sites, derived by the daemon)
@@ -4877,7 +4900,8 @@ def assemble(state: dict[str, Any],
                              gather_brewable_unmarked),
                          dig_site=dig_site, farm_plan=farm_plan,
                          manager_present=manager_present,
-                         trading=trading),
+                         trading=trading,
+                         surface_z=_afford_surface_z),
                      afford_text)),
         _section("opportunities", opp_text, opp_short, 45,
                  cut=lambda: _cut_or_first(

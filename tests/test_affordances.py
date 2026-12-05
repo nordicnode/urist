@@ -607,9 +607,23 @@ class TestFarm(unittest.TestCase):
         self.assertIn("no farm plot built", item["blocker"])
         self.assertIn("build_farm_plot", item["unblock"])
 
-    def test_omitted_when_plan_none(self):
+    def test_none_plan_without_plots_names_the_build_step(self):
+        # No plan is not "nothing to say" when the building
+        # list is readable: a fort with no plot gets the build
+        # step (the paused-loop snapshot still answers).
+        state = _state()
+        state["buildings"] = {"summary": [], "list": []}
+        item = _by_family(_items(state, farm_plan=None))["farm"]
+        self.assertEqual(item["status"], "blocked")
+        self.assertIn("no farm plot built", item["blocker"])
+
+    def test_none_plan_with_unreadable_buildings_stays_out(self):
+        # A missing building section is a failed read, never
+        # "no farm plot".
+        state = _state()
+        state.pop("buildings", None)
         self.assertNotIn(
-            "farm", _by_family(_items(_state(), farm_plan=None)))
+            "farm", _by_family(_items(state, farm_plan=None)))
 
     def test_omitted_when_plots_need_nothing(self):
         # Empty plan + plots exist: nothing needs planting —
@@ -622,6 +636,93 @@ class TestFarm(unittest.TestCase):
                       "construction_stage": 3}]}
         self.assertNotIn(
             "farm", _by_family(_items(state, farm_plan={})))
+
+
+class TestFarmLight(unittest.TestCase):
+    """The farm family without a season plan (the planner loop
+    paused / the HTTP route): plot z against surface_z decides
+    the light rule. Found by the fixed-baseline A/B (2026-12-05):
+    the model proposed MUSHROOM_HELMET_PLUMP on sunlit plots
+    twice while the snapshot carried no farm line at all."""
+
+    def _plots(self, *entries):
+        state = _state()
+        state["buildings"] = {"summary": [], "list": [
+            {"id": i + 3, "type": "FarmPlot",
+             "construction_stage": 3, **e}
+            for i, e in enumerate(entries)]}
+        return state
+
+    def test_all_above_ground_names_the_underground_block(self):
+        state = self._plots({"z": 175, "crop_index": -1},
+                            {"z": 175, "crop_index": -1})
+        item = _by_family(_items(
+            state, farm_plan=None, surface_z=175))["farm"]
+        self.assertEqual(item["status"], "available")
+        self.assertIn("2 fallow plot(s) are above ground",
+                      item["detail"])
+        self.assertIn("underground crops", item["detail"])
+        self.assertIn("below the surface", item["detail"])
+
+    def test_below_surface_plots_take_underground_crops(self):
+        state = self._plots({"z": 174, "crop_index": -1})
+        item = _by_family(_items(
+            state, farm_plan=None, surface_z=175))["farm"]
+        self.assertEqual(item["status"], "available")
+        self.assertIn("1 fallow plot(s) below the surface",
+                      item["detail"])
+        self.assertIn("underground crops", item["detail"])
+
+    def test_mixed_split_names_both(self):
+        state = self._plots({"z": 174, "crop_index": -1},
+                            {"z": 175, "crop_index": -1})
+        item = _by_family(_items(
+            state, farm_plan=None, surface_z=175))["farm"]
+        self.assertIn("1 fallow plot(s) below the surface",
+                      item["detail"])
+        self.assertIn("1 above ground", item["detail"])
+
+    def test_planted_plots_are_not_counted(self):
+        # crop_index >= 0 is planted this season; no fallow plot
+        # means nothing to say (the action is unnecessary).
+        state = self._plots({"z": 175, "crop_index": 3})
+        self.assertNotIn("farm", _by_family(_items(
+            state, farm_plan=None, surface_z=175)))
+
+    def test_missing_surface_z_is_not_guessed(self):
+        state = self._plots({"z": 175, "crop_index": -1})
+        self.assertNotIn("farm", _by_family(_items(
+            state, farm_plan=None)))
+
+    def test_missing_crop_index_is_a_failed_read(self):
+        # A missing crop_index is never "fallow" (buildings.lua
+        # contract): the family stays out rather than guess.
+        state = self._plots({"z": 175})
+        self.assertNotIn("farm", _by_family(_items(
+            state, farm_plan=None, surface_z=175)))
+
+    def test_malformed_z_is_not_guessed(self):
+        state = self._plots({"z": "175", "crop_index": -1})
+        self.assertNotIn("farm", _by_family(_items(
+            state, farm_plan=None, surface_z=175)))
+
+    def test_empty_plan_still_names_the_light_split(self):
+        # The daemon's route passes an empty plan (the planner
+        # found nothing to plant); the fallow plots' light is
+        # still the answer to "why can no crop go here".
+        state = self._plots({"z": 175, "crop_index": -1})
+        item = _by_family(_items(
+            state, farm_plan={}, surface_z=175))["farm"]
+        self.assertEqual(item["status"], "available")
+        self.assertIn("above ground", item["detail"])
+
+    def test_plan_still_wins_when_present(self):
+        state = self._plots({"z": 175, "crop_index": -1})
+        item = _by_family(_items(
+            state, farm_plan={3: {"plant": "CAVE_WHEAT"}},
+            surface_z=175))["farm"]
+        self.assertEqual(item["detail"],
+                         "plant CAVE_WHEAT on plot #3")
 
 
 class TestManagerOrderDepot(unittest.TestCase):

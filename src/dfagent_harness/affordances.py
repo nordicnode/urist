@@ -821,7 +821,51 @@ def _has_farm_plot(state: Any) -> bool:
                for b in lst)
 
 
-def _farm(state: Any, farm_plan: Any) -> Optional[dict[str, Any]]:
+def _farm_light(state: Any, surface_z: Any
+                ) -> Optional[tuple[int, int]]:
+    """(below, above) fallow plot counts, or None when the
+    split cannot be read.
+
+    The plot's z against the fort's surface z is the one
+    ground-truth light signal the collect already carries
+    (buildings.lua gives each FarmPlot's z; spatial.areas
+    gives surface_z). A plot at or above the surface is
+    sunlit (light "all"); below it is underground (light
+    "dark" or a mix). Only FALLOW plots are counted — a plot
+    whose crop_index is -1 (planted plots are >= 0; a missing
+    crop_index is a failed read, never "fallow"). Any
+    unreadable input (no surface_z, no building list, a
+    non-int z) returns None: the light claim is never
+    guessed. The biome half of the action's check (which
+    above-ground crops a tile supports) is NOT derivable
+    from the collect — the action's own probe remains its
+    backstop."""
+    if not isinstance(surface_z, int) or isinstance(surface_z, bool):
+        return None
+    lst = _building_list(state)
+    if lst is None:
+        return None
+    below = above = 0
+    for b in lst:
+        if not isinstance(b, dict) or b.get("type") != "FarmPlot":
+            continue
+        crop_index = b.get("crop_index")
+        if not isinstance(crop_index, int) or isinstance(crop_index, bool):
+            return None
+        if crop_index >= 0:
+            continue
+        z = b.get("z")
+        if not isinstance(z, int) or isinstance(z, bool):
+            return None
+        if z < surface_z:
+            below += 1
+        else:
+            above += 1
+    return below, above
+
+
+def _farm(state: Any, farm_plan: Any,
+          surface_z: Any = None) -> Optional[dict[str, Any]]:
     """Plant a crop: the daemon's season plan
     (farm_plan.compute_season_plan output, previous tick's —
     the same convention as the dig site). A plot with a crop
@@ -830,15 +874,65 @@ def _farm(state: Any, farm_plan: Any) -> Optional[dict[str, Any]]:
     all is BLOCKED with the build step. A None plan (not
     derived yet) or a plan for plots that need nothing stays
     out — the action is not futile there, it is unnecessary.
+
+    The plan is absent or empty whenever the planner loop is
+    paused (the HTTP route's snapshots and the A/B arms) — the
+    exact case the fixed-baseline A/B exposed: the model
+    proposed an underground crop on sunlit plots twice with no
+    farm line at all. With no plan content, the fallow plots'
+    z against the surface (``_farm_light``) still decides the
+    light rule:
+    AVAILABLE with a detail naming which plots can take
+    underground crops and which cannot. It is not BLOCKED on
+    an all-above-ground fort because an above-ground crop can
+    still be valid there (its biome check belongs to the
+    action's probe, not the collect); the detail names the
+    constraint instead of guessing the biome verdict.
     """
-    if farm_plan is None or not isinstance(farm_plan, dict):
-        return None
+    if not isinstance(farm_plan, dict):
+        farm_plan = None
     if not farm_plan:
-        if not _has_farm_plot(state):
+        # No plan CONTENT — None (the loop is paused, the route
+        # assembled it) or {} (the planner found nothing to
+        # plant): the readable building list still decides. An
+        # unreadable list stays out (never "no plot" on a
+        # failed read).
+        lst = _building_list(state)
+        if lst is None:
+            return None
+        if not any(isinstance(b, dict)
+                   and b.get("type") == "FarmPlot" for b in lst):
             return _blocked(
                 "farm", "no farm plot built",
                 "build one on soil (build_farm_plot)")
-        return None
+        split = _farm_light(state, surface_z)
+        if split is None:
+            return None
+        below, above = split
+        if below == 0 and above == 0:
+            return None
+        if below == 0:
+            return _available(
+                "farm",
+                detail=(f"all {above} fallow plot(s) are above ground "
+                        "(sunlit) — only above-ground crops can be "
+                        "planted there; underground crops (plump "
+                        "helmets, cave wheat, pig tails, sweet pods, "
+                        "quarry bushes, dimple cups) need a plot "
+                        "below the surface (build_farm_plot "
+                        "underground)"))
+        if above == 0:
+            return _available(
+                "farm",
+                detail=(f"{below} fallow plot(s) below the surface — "
+                        "underground crops can be planted "
+                        "(set_farm_crop)"))
+        return _available(
+            "farm",
+            detail=(f"{below} fallow plot(s) below the surface "
+                    "(underground crops only there), "
+                    f"{above} above ground (above-ground crops "
+                    "only)"))
     for pid, entry in farm_plan.items():
         if not isinstance(entry, dict):
             continue
@@ -915,7 +1009,8 @@ def affordance_items(state: Any, *,
                      dig_site: Any = None,
                      farm_plan: Any = None,
                      manager_present: Any = None,
-                     trading: Any = None) -> list[dict[str, Any]]:
+                     trading: Any = None,
+                     surface_z: Any = None) -> list[dict[str, Any]]:
     """The affordance items for this snapshot, in FAMILIES
     order. Each item is {"family", "status", "blocker",
     "unblock", "detail"}: status is "available" or "blocked";
@@ -942,7 +1037,7 @@ def affordance_items(state: Any, *,
             _build(state, sites),
             _dig(state, dig_site),
             _gather(state, gather_box, gather_brewable_unmarked),
-            _farm(state, farm_plan),
+            _farm(state, farm_plan, surface_z),
             _manager_order(manager_present),
             _depot(state, trading)):
         if item is not None:

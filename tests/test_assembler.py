@@ -743,7 +743,12 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         # a short ready line instead). A deliberate snapshot
         # addition, not catalog drift: the section diffs to a
         # one-liner when unchanged, and its cut form is one line.
-        self.assertEqual(uncut["tokens"], 1465)
+        # 1490 after the affordance-farm-light track (2026-12-05):
+        # +25 for the farm line the fixture's fallow plot now
+        # yields from the building list (the surface z comes from
+        # ground_building_z, so no areas cache is needed) — the
+        # same deliberate-addition class, not catalog drift.
+        self.assertEqual(uncut["tokens"], 1490)
 
     def test_fit_no_cuts_under_target(self):
         acct = TokenAccountant()

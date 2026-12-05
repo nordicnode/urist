@@ -5819,7 +5819,16 @@ class Planner:
             self._survival_pending_families.clear()
             self._survival_pending_tick = 0
             return
-        model_families = model_survival_families(decisions)
+        # Only the model's OWN decisions are pending: the
+        # decisions list also carries the safety net's rows
+        # (_merge_safety_net) and the ladder's own injection,
+        # and neither is the model's proposal - the landing side
+        # credits only "llm:" rows (see _finish_action), so a
+        # safety-net row recorded here could never land and
+        # would be misread as a confirmed model failure.
+        model_families = model_survival_families(
+            [d for d in decisions
+             if self._row_credit(d)[0].startswith("llm:")])
         # Landed counting (2026-12-05): resolve last tick's
         # proposals against what actually landed. A pending
         # family is judged only against the landing record of

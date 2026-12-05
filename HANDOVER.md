@@ -295,7 +295,12 @@ live machine; out of scope). Both declined by Mikey.
 
 ## How to use this file (new AI)
 
-1. Read this file. 2. Read the coordinator log tail (it is the
+1. Read this file — including "How to test and verify" and
+"Running on Mikey's machine" below, which stand alone as the
+test/verification procedure and the his-machine operating facts.
+Then read the repo's `AGENTS.md` for the full uniform bar and
+project layout (where it disagrees with this file, this file
+wins — `AGENTS.md` is partly VM-era). 2. Read the coordinator log tail (it is the
    running record; timestamps run ~15–35 min ahead of real UTC —
    trust `date -u`). 3. Check `git log --merges` and the live
    daemon health before believing any status here. 4. If a status
@@ -304,6 +309,264 @@ live machine; out of scope). Both declined by Mikey.
    anything, update this file in the same change (maintenance rule
    above). 6. Never claim the model used information until a
    decision shows it; report the gap alongside the win.
+
+## How to test and verify
+
+This section stands alone. A new AI on Mikey's machine should be
+able to gate and deploy from here without reconstructing anything
+from the log. Where the repo's `AGENTS.md` disagrees with this
+section, this section wins — `AGENTS.md` is partly VM-era (see
+"Where AGENTS.md is out of date" under "Running on Mikey's machine").
+
+### The uniform bar (Mikey, 2026-11-27 ~19:20 PT)
+
+One consistent bar across all harness work. A thing is either
+working, verified live against the real game with real mechanics,
+or it is not done. No weaker pass for any area; every closed item
+cites its proof. **A claim without proof stays open** — a code
+reference, a commit hash, or a docstring is not live proof.
+
+Any code change, minimum, all four:
+
+1. **Live verification** against the real game with real mechanics
+   (scratch fort — never the live fort; see below).
+2. **The offline suite green**, with the EXACT invocation from
+   `AGENTS.md` — copy it, do not paraphrase, do not improvise it:
+
+   `.venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py' -k "not TestBriefingsLive and not TestCatalogLive and not TestDiagnoseLive and not TestSitesLive and not TestTasksLive and not TestWikiLive"`
+
+   Do NOT use `-k "not live"`: `-k` matching is case-insensitive,
+   so "live" also deselects the scoring tests whose names contain
+   "lives" (silently dropping 3 tests). The full suite takes ~6
+   minutes. Worktrees have no `.venv` — run the suite with the
+   main checkout's venv from the worktree dir.
+3. **Pre-push self-review logged.** Before ANY push, the authoring
+   agent re-reads the full diff as a critic — not as the author —
+   and checks: every function taking untrusted input (model
+   replies, HTTP bodies, Lua JSON) validates types; every error
+   path ends the right thing (tick vs run, 400 vs 502); no
+   duplicated blocks; no stale comments or docs; every new public
+   endpoint has an OFFLINE test that hits it, not only a live
+   test. Log the gate in the coordinator log for each push
+   ("pre-push review done, no issues" or the findings). A push
+   without the gate logged is a process violation. Any function
+   parsing untrusted input gets a malformed-input test table
+   (non-dict kwargs, non-list actions, prose-wrapped JSON, fenced
+   blocks — and the same rule for HTTP body coercions and Lua JSON
+   consumers as they are touched).
+4. **Ruff clean** (`check` only; `format --check` flags
+   pre-existing drift and is not a gate).
+
+Also: **dig-now is NEVER an acceptable dig mechanism** (digging
+goes through the harness's dig action with real designations,
+verified live). **Everything through the harness API** — no UI
+keystrokes or screenshots for game actions (embark and save-load
+keystrokes are pre-game setup, quarantined — the only exception).
+**Do NOT modify dfkit** (read-only reference at most). **Fix the
+root cause, not the symptom; address the issue, do NOT sidestep
+it** (do not route around `queue_job`, do not avoid workshop
+jobs, do not make the model stop queueing jobs). **Test fixtures
+encoding game values must be grounded in live-observed values,
+not assumed** (a suite passing while sharing the code's wrong
+assumption proves nothing). **A planner rule that queues a job
+with no JOB_SPEC fails every tick** — gate-check every job name a
+new planner rule queues against JOB_SPECS. **Catalog headroom is
+TIGHT** (compact 43,131/43,200 at the last measure) — re-measure
+on the rebased tree at every gate.
+
+Git rules: fetch first; **never force-push**; never discard
+commits; commit with tests; never `git add -A` (stage files by
+name). Commits as nordicnode, `-c` BEFORE the subcommand:
+`git -c user.name=nordicnode -c user.email=nordicnode@users.noreply.github.com commit`.
+README is user-facing, NOT a changelog (no per-merge entries, no
+VG/LP numbers) — checked at each gate. A track's checkpoint commit
+can carry uncommitted-by-rule files — verify tracked-ness with
+`git ls-tree origin/main <path>`, never `git ls-files`.
+
+Live-loop invariants (do not change without Mikey's word):
+decider `deepseek-v4-flash` on FreeInference (GLM tried and
+reverted 2026-12-03 — too slow: median ~42s/call vs DeepSeek
+1.3–2.9s); diary writing ON, diary writer explicitly
+`deepseek-v4-flash`; thinking stays ON on decision calls;
+max_tokens cap 8192, budget 90/75/15. **Single-consumer rule on
+the live FreeInference key** — only the live daemon (plus the
+reconciliation worker) uses it; tracks run pytest only and never
+touch the key. FreeInference/Free Pi are dev-only providers; the
+harness stays provider-agnostic.
+
+### Scratch verification procedure
+
+- **One worktree per track.** The coordinator merges; tracks
+  never merge each other. A track owns its files only.
+- **Scratch forts only — never touch the live daemon or the live
+  fort, not even read-only live tests.** Live-target turns
+  (deploy, live proof, any daemon/DF touch on S2) serialize
+  through the coordinator, one at a time.
+- **Scratch daemons start loop-paused** (`loop_paused: true`),
+  and stay paused until the track explicitly resumes for a
+  verification run.
+- **Port / display discipline — claim distinct ports per track.**
+  Two DFs on the same RPC port cause split-brain navigation
+  (keys to one window, screen reads from the other DF) — this
+  bit the S6 track on port 5005. Scratch daemons/DFs seen live:
+  displays :91/:92/:93, RPC 5006/5009/5017, daemon ports
+  8779/8787. Check what is already listening before starting
+  yours.
+- **Slot guard: 5 scratch DFs = crash #9's count.** Crash #9 hit
+  at 7.08/7.9 GB with five scratch DFs up. Check the live count
+  (and memory) before starting a scratch DF; code first, DF only
+  when a slot frees. S4/S6 gen DFs are transient and free their
+  slots when generation finishes.
+- **Teardown at the gate** (finished tracks' scratch daemons AND
+  scratch DFs must be stopped): daemon via the worktree
+  `dfh.py stop --state-dir...`, SIGTERM the pid directly if the
+  pid file is stale — **the daemon ignores SIGTERM, allow ~30s
+  before SIGKILL** (TimeoutStopSec=180). DF by PID only via
+  `reload_fort.kill_df`, cwd-confirmed SIGKILL — **DF ignores
+  SIGTERM**. **Never bare-pkill a display server or a DF by
+  name** — it matches by process name and kills every DF at once
+  (it killed the main fort while targeting a scratch DF on
+  2026-11-27). Never trust a pgrep/ps `-f` match whose pattern
+  appears in the invoking command — verify via the listening
+  port (8766 for live).
+- **Verify against the live game, not a mock.** A mock or a unit
+  test alone is not verification. For a scratch proof, cite the
+  decision/event ids and the before/after state (stocks, jobs,
+  ticks). Never claim the model used information until a decision
+  shows it.
+
+### Deploy procedure (standing-approved, 2026-12-04 ~14:59 PT)
+
+Deploys need no per-deploy approval from Mikey. Deploy every
+merge immediately. Standing limits still hold: no spending,
+nothing sent/posted as him, no deletions without his explicit
+say-so. All daemon HTTP calls are issued from his machine via
+SSH (the VM cannot reach the daemon's HTTP port at all).
+
+1. Record the max decision id in the live journal (python3
+   sqlite3 on the S2 state dir's `journal.db` — the sqlite3 CLI
+   is NOT installed on his machine).
+2. Pause: `POST /v1/control/daemon/pause` with
+   `Authorization: Bearer <token from ~/.config/df-agent-harness-scratch-s2/token>`
+   (query-param token is rejected). Health is checked against
+   `http://100.73.234.47:8766`, not `127.0.0.1` (the daemon binds
+   the Tailscale IP only).
+3. On his machine: `git pull --ff-only origin main` (his local
+   `main` has no upstream), verify HEAD is the merge commit.
+4. `systemctl --user restart urist-daemon.service` (user unit —
+   see below). A supervisor restart after a crash/replacement IS
+   a deploy of whatever HEAD is.
+5. Poll `/v1/health` up to 10 minutes (cold daemon start takes
+   ~1–7.5 min). After a crash recovery the daemon may stay
+   INACTIVE — `systemctl reset-failed + start urist-daemon.service`.
+   `loop_paused: true` persists in the state dir's `config.json`
+   across restarts — a recovered daemon starts paused and needs an
+   explicit resume POST; check every time.
+6. Resume: `POST /v1/control/daemon/resume` with the same Bearer
+   token. Verify a fresh decision landed on the new code (id
+   above the pause max, ok=1) and zero new daemon errors
+   (`daemon_events` kind `daemon_error` — 46 total, all pre-move,
+   none since the move to his machine; quote it that way, never
+   bare "46").
+7. Log the deploy in the coordinator log (pause max, pull HEAD,
+   health poll time, new pid, NRestarts, resume, fresh decision
+   ids) and report the live-proof status.
+
+## Running on Mikey's machine
+
+The live fort runs on Mikey's own machine, not the VM. The VM
+stack is disabled and VM replacements no longer affect the live
+fort. **Never reboot his machine.** His machine is his — code on
+the VM, push to GitHub, run the game on his machine.
+
+- **Host:** Tailscale `100.73.234.47` (`cachyos-x8664`).
+  SSH only via `~/workspace/tools/ssh-via-proxy.sh` with `mikey@`
+  as the host (first arg) — direct Tailscale SSH from the VM is
+  blocked; the proxy path is the only route. Log every session in
+  `~/urist/HAL-activity.log` on his machine.
+- **Repo:** `/home/mikey/urist` (origin `nordicnode/urist`).
+  Track worktrees: `/home/mikey/urist-worktrees/<track>`.
+- **Live fort:** S2 Mörulethad, save
+  `gen2-region7-00332-01-15` (aquifer scenario, seed 110276,
+  region 7). State dir
+  `/home/mikey/.config/df-agent-harness-scratch-s2`. Daemon port
+  **8766**, DFHack RPC **5000**, Xvfb **:99**. DF install
+  `/home/mikey/urist/third_party/df_47_05`.
+- **Units are USER units** (`systemctl --user ...`), verified
+  live 2026-12-05: daemon —
+  `/home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/dfh.py daemon --port 8766 --df-port 5000 --state-dir /home/mikey/.config/df-agent-harness-scratch-s2`
+  (no `EnvironmentFile`); df-main —
+  `/home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/supervisor/run_df.py --df-dir /home/mikey/urist/third_party/df_47_05 --display :99 --reload-cmd /home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/reload_fort.py gen2-region7-00332-01-15 --exact --force --name main`
+  (df-main pins the base save `--exact --force`; a bare reload
+  must never silently resolve to the newest dated backup).
+  `fort-watch` stays OUT of the user stack.
+- **Fish shell:** his shell is fish — wrap remote commands in
+  `bash -c "..."` or ship a script file and run `bash -s` with
+  stdin. Fish limits: no bash for-loops, no heredocs, `$status`
+  not `$?`, no `$VAR` meant for the remote shell inside a
+  double-quoted SSH command (use `bash -s` + stdin script).
+- **Suspend (only if Mikey asks):**
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus qdbus6 org.freedesktop.PowerManagement /org/freedesktop/PowerManagement org.freedesktop.PowerManagement.Suspend`
+  (the KDE `suspendToRam` method does not exist on this Plasma
+  version; the freedesktop `Suspend()` does). Hibernate() is a
+  no-op: the machine has zram-only swap (15.5G /dev/zram0, no
+  disk swap), so hibernate-to-disk is impossible — use Suspend().
+  Sleep is an expected pause for the live loop: flag it plainly,
+  never wake the machine.
+- **Keys/tokens — paths only, NEVER values:**
+  FreeInference key `~/.freeinference/api_key.txt` (0600);
+  S2 daemon token
+  `~/.config/df-agent-harness-scratch-s2/token`; Free Pi JWT
+  `~/.free-pi/agent/jwt.txt` (0600). Never reproduce a key or
+  token value in chat, memory, or files.
+- **Do NOT set AUTOSAVE:SEASONAL** on the live DF — LP-22 stands
+  (DF's own save path crashes this DF; the harness saves on
+  demand; AUTOSAVE=NONE, AUTOBACKUP=YES).
+- **Do not re-raise:** debt repayment, California divorce,
+  immigration-lawyer consult, Ben Discord/battery, rentals
+  (paused 2026-10-22), killed background checks, Vyce (account
+  disabled, never touch), removing `third_party/downloads/` or a
+  public live-fort mirror (both explicitly NOT queued). Never
+  message Jenn on his behalf. Never frame the England move as his
+  choice. The letter to Jenn is save-only, private, never sent.
+
+### Where AGENTS.md is out of date (VM-era — do not copy it)
+
+- **Daemon address:** AGENTS.md says HTTP on `127.0.0.1:8765`
+  by default. The live daemon binds the Tailscale IP only
+  (`100.73.234.47:8766`); the VM cannot reach it at all. All
+  daemon HTTP calls go through SSH from his machine.
+- **Supervisor / recovery:** AGENTS.md describes system units
+  in `/etc/systemd/system` and recovery after a VM replacement
+  via `recover.sh` + `install-supervisor.sh`. That is the VM
+  stack, which is disabled. On his machine the units are USER
+  units (see above); `recover.sh` re-installed
+  `urist-stack.target` with the OLD region2 config, so the S2
+  loop is manual under the user units and a stack target must
+  never be blindly re-installed. VM replacements no longer
+  affect the live fort.
+- **M1 model:** AGENTS.md says DeepSeek V4.1 Flash via Free Pi.
+  Stale. The live decider is `deepseek-v4-flash` via
+  FreeInference; Free Pi is a fallback. GLM 5.3 Flash was tried
+  and reverted the same day (too slow).
+- **Performance claims:** "The game runs at ~7 FPS on this VM"
+  is VM-era; his machine is the live host now.
+- **Daemon restarts:** "restart it with `dfh.py start`" is
+  VM-era; on his machine use the user unit
+  (`systemctl --user restart urist-daemon.service`).
+- **Token location:** AGENTS.md's `~/.config/df-agent-harness/token`
+  is the default/scratch token; the S2 token lives in the S2
+  state dir (`~/.config/df-agent-harness-scratch-s2/token`).
+- **Default port 8765** in AGENTS.md is the scratch default; the
+  live daemon is on 8766 and scratch daemons must use other
+  ports.
+
+What is still current in AGENTS.md: the exact offline pytest
+invocation, the uniform acceptance criteria, the
+live-verification discipline, the M1 workflow guards, the
+pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
+and the project layout. Read it alongside this section; where
+they disagree, this section wins.
 
 ## Appendix — full merge inventory (all 177 merges, from git log)
 

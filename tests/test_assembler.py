@@ -814,6 +814,149 @@ class TestSuggest(unittest.TestCase):
         st["stocks"]["drink_units"] = 120
         self.assertIsNone(suggest(st, []))
 
+    def test_dying_dwarf_food_no_cookable_suggests_gather(self):
+        # Live S2 336-03-07: a starving dwarf, eat-now 2, kitchen
+        # present — but the only raw food is process-only plants
+        # (red spinach, root hide) the cook refuses, and the cook
+        # cancels daily with "Needs unrotten cookable solid
+        # item". Suggesting cook points at a job the fort cannot
+        # run; the suggestion must name gather instead.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — he will eat if food "
+                          "is in stock.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 2}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"},
+                     {"id": 2, "type": "Workshop",
+                      "subtype": "Kitchen"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 7
+        st["stocks"]["edible_raw_units"] = 0
+        st["stocks"]["edible_raw_stacks"] = 0
+        st["stocks"]["raw_food_stacks"] = 2
+        st["items"] = {"by_type": []}
+        out = suggest(st, items)
+        self.assertIn("designate_gather", out)
+        self.assertTrue(
+            out.startswith("Suggested action: gather food first"),
+            out)
+
+    def test_dying_dwarf_food_no_cookable_suggests_gather_live(self):
+        # Same case, live loop: the gather route names the
+        # catalog action, never queue_job cook.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — he will eat if food "
+                          "is in stock.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 2}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"},
+                     {"id": 2, "type": "Workshop",
+                      "subtype": "Kitchen"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 7
+        st["stocks"]["edible_raw_units"] = 0
+        st["stocks"]["edible_raw_stacks"] = 0
+        st["stocks"]["raw_food_stacks"] = 2
+        st["items"] = {"by_type": []}
+        out = suggest(st, items, live=True)
+        self.assertIn("designate_gather", out)
+        self.assertTrue(
+            out.startswith("Suggested action: gather food first"),
+            out)
+
+    def test_dying_dwarf_food_cookable_suggests_cook(self):
+        # Control: edible raw on hand, the cook suggestion stands.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — he will eat if food "
+                          "is in stock.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 2}],
+            "list": [{"id": 1, "type": "Workshop",
+                      "subtype": "Still"},
+                     {"id": 2, "type": "Workshop",
+                      "subtype": "Kitchen"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 25
+        st["stocks"]["edible_raw_units"] = 5
+        st["stocks"]["edible_raw_stacks"] = 2
+        st["items"] = {"by_type": []}
+        out = suggest(st, items)
+        self.assertIn("run the cook task", out)
+        self.assertNotIn("designate_gather", out)
+
+    def test_dying_dwarf_drink_insane_with_ghost_suggests_slab(self):
+        # Live S2: a dwarf dying insane of thirst with drink in
+        # stock, a named ghost haunting, stone on hand — the
+        # suggestion must surface the slab route (the lever the
+        # snapshot already briefs), not the proactive brew.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Stukos is dying of thirst "
+                          "(thirst 70301) — insane: he will not "
+                          "drink reliably even with drink in "
+                          "stock, so brewing will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 33
+        st["stocks"]["stone_units"] = 500
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertIn("memorial", out)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertNotIn("queue_job brew", out)
+        self.assertNotIn("run the brew task", out)
+
+    def test_dying_dwarf_drink_insane_no_stone_no_slab(self):
+        # Same case with no stone (live S2: stone 0): the slab
+        # route is blocked, so no slab is suggested and the
+        # fall-through applies as before.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Stukos is dying of thirst "
+                          "(thirst 70301) — insane: he will not "
+                          "drink reliably even with drink in "
+                          "stock, so brewing will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 33
+        st["stocks"]["stone_units"] = 0
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertNotIn("memorial", out or "")
+        self.assertNotIn("slab", (out or "").lower())
+
     def test_proactive_still_suggestion_without_drink_item(self):
         # M1 run #7 tick 1: drink 32 is above the attention warn
         # threshold (20), so no drink item fired and the model got

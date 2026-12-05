@@ -42,5 +42,12 @@
   ],
   "accepted_seed": 510277,
   "harness_commit": "9011e3cd64122e4c6c186bc87320f2d0093f70bc",
-  "screened_at": "2026-12-05T01:40:37.705930+00:00"
+  "screened_at": "2026-12-05T01:40:37.705930+00:00",
+  "rejected": [
+    {
+      "seed": 510271,
+      "matches": 0,
+      "reason": "REJECTED: 0 matches at true 250y (SMALL REGION 250Y, END_YEAR:250). Evidence: scratch/screen-510271b.log 'seed=510271 matches=0'; gen-copy gamelog.txt line 18077 'Generating world using parameter set SMALL REGION 250Y'; region10-world_gen_param.txt observed at the time with TITLE SMALL REGION 250Y / END_YEAR:250. The earlier MEDIUM ISLAND fallback attempt of 510271 (preset missing, DF used default) does not count as evidence either way; this rejection rests on the true-250y 0."
+    }
+  ]
 }

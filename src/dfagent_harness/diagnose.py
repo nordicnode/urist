@@ -5,7 +5,8 @@ not just the game's raw message. The agent never has to guess what
 to do next, and it never repeats a failed action with the same
 approach — the fix names a different action.
 
-``diagnose_failure`` matches the failure's action + reason against
+``diagnose_failure`` matches the failure's action + reason (and,
+for a ``queue_job`` failure, the job the decision queued) against
 known causes and returns a fix in plain words: the corrective
 catalog action (by name, with parameters), what it needs, and the
 current stock of what it needs (from the state the caller already
@@ -22,6 +23,8 @@ retry the same designation — it will not work.
 from __future__ import annotations
 
 from typing import Any, Optional
+
+from . import materials as _materials
 
 
 def _stocks(state: dict[str, Any]) -> dict[str, Any]:
@@ -43,12 +46,86 @@ def _field_brewable(state: dict[str, Any]) -> Optional[int]:
         else None
 
 
+def _stock_display(key: str) -> str:
+    """A stocks key as the model sees it: "fuel_units" -> "Fuel"."""
+    return key.removesuffix("_units").replace("_", " ").title()
+
+
+def _row_stocks(rows: list[dict[str, Any]],
+                stocks: dict[str, Any]) -> str:
+    """Live stock of each row's input, where the stocks section
+    carries it — "Fuel: 0; Wood: 211". Rows whose stock key has
+    no headline (ore_boulders, metal_bars: token-specific) carry
+    no number: unknown, never zero."""
+    parts = []
+    for row in rows:
+        have = _materials.stock_count(stocks, row["stock"])
+        if have is not None:
+            parts.append(f"{_stock_display(row['stock'])}: {have}")
+    return "; ".join(parts)
+
+
+def _job_material_fix(job: str, reason_l: str,
+                      state: dict[str, Any]) -> Optional[str]:
+    """Job-specific fix for a ``queue_job`` material shortage,
+    built from the job's own JOB_MATERIALS rows (one entry per
+    JOB_SPECS job — the gate-check test in test_diagnose.py keeps
+    the two tables in step, so a routed job is always a real job
+    with live-grounded material rows). The generic wood/stone tail
+    below misstates the need for most jobs — smelt_ore needs ore
+    + fuel, make_weapon a bar + fuel, weave_cloth thread, the
+    cloth garments cloth, engrave_slab a slab — so the fix names
+    the job's true inputs and how to get each one, with the live
+    stock of each known input. A job with no rows (pull_lever:
+    no materials), an unknown job, or a non-shortage reason
+    returns None, and the caller falls through to the generic
+    tail."""
+    if "material shortage" not in reason_l:
+        return None
+    rows = _materials.JOB_MATERIALS.get(job)
+    if not rows:
+        return None
+    stocks = _stocks(state)
+    buildings = state.get("buildings") if isinstance(state, dict) \
+        else None
+    # The same carpenter fill check_job applies, so a future row
+    # carrying the {carpenter} placeholder renders the same way
+    # here (today only the barrel row has it, and brew never
+    # reaches this routing).
+    fill = _materials._fill_carpenter
+    alternatives = _materials.JOB_MATERIAL_ALTERNATIVES.get(job)
+    if alternatives is not None:
+        needs = " or ".join(
+            " + ".join(row["label"] for row in alt)
+            for alt in alternatives)
+        fixes = "; or ".join(
+            "; ".join(fill(row["gather"], buildings) for row in alt)
+            for alt in alternatives)
+        have = _row_stocks([row for alt in alternatives for row in alt],
+                           stocks)
+    else:
+        needs = " + ".join(row["label"] for row in rows)
+        fixes = "; ".join(fill(row["gather"], buildings) for row in rows)
+        have = _row_stocks(rows, stocks)
+    have_txt = f" {have}." if have else ""
+    # The fixes open a new sentence after the needs clause, so
+    # they start capitalised (the gather strings themselves are
+    # lowercase fragments: "mine ore ...", "chop trees first ...").
+    fixes = fixes[:1].upper() + fixes[1:] if fixes else fixes
+    return f"Fix: {job} needs {needs}. {fixes}.{have_txt}"
+
+
 def diagnose_failure(action: str, reason: str,
                      error_kind: Optional[str],
-                     state: dict[str, Any]) -> Optional[str]:
+                     state: dict[str, Any],
+                     job: Optional[str] = None) -> Optional[str]:
     """The fix for a failed action, in plain words, or None when
     the cause is not recognised. ``state`` is the observe state the
-    caller already has (stocks for the numbers)."""
+    caller already has (stocks for the numbers). ``job`` is the
+    JOB_SPECS name the decision queued (``kwargs["job"]`` at the
+    act() call site) — the action name alone is always
+    ``queue_job``, so without it every queued job's failure gets
+    the same generic fix."""
     reason_l = (reason or "").lower()
     action_l = (action or "").lower()
     wood = _n(state, "wood_units")
@@ -91,6 +168,17 @@ def diagnose_failure(action: str, reason: str,
                  or "ingredient" in reason_l)):
         return ("Fix: gather plants or butcher an animal for "
                 f"ingredients. Food: {food}.")
+
+    # queue_job failures for any other job: the action name is
+    # always "queue_job", so route on the job the decision queued
+    # (``job``, threaded through by act() from kwargs["job"]).
+    # The brew/cook/barrel routing above already answered those
+    # jobs, so this never replaces it — it answers the rest, whose
+    # material needs the generic wood/stone tail below misstates.
+    if action_l == "queue_job" and isinstance(job, str):
+        fix = _job_material_fix(job, reason_l, state)
+        if fix is not None:
+            return fix
 
     # Brewing (the fort's most common failure: the drink chain).
     if "brew" in action_l:

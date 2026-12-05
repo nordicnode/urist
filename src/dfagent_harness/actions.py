@@ -5598,8 +5598,14 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     # fix — the result stands on its reason alone.
     if not result.ok and state is not None:
         from .diagnose import diagnose_failure
+        # The queued job's name (kwargs["job"]) rides along: the
+        # action name alone is always "queue_job", so without it
+        # diagnose cannot tell a smelt_ore shortage (ore + fuel)
+        # from a make_bed one (wood). Other actions carry no
+        # "job" kwarg, and diagnose only reads it for queue_job.
         result.fix = diagnose_failure(
-            name, result.reason, result.error_kind, state)
+            name, result.reason, result.error_kind, state,
+            job=kwargs.get("job"))
     # Substitution note: the result says what was asked for and
     # what actually happened, so the decision log shows the
     # redirect instead of a build the model did not order. "used"

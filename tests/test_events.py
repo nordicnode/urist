@@ -2195,6 +2195,42 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
                          {"queued": 1, "completed": 1,
                           "cancelled": 0, "vanished": 0})
 
+    def test_reused_id_same_type_counts_new_job_after_memory_ages(
+            self):
+        # 2026-12-05 finding 1 (events-cancels): job id 13529 was
+        # a PlantSeeds job, then a CustomReaction barrel — the
+        # watcher log holds a JOB_COMPLETED for the reused id.
+        # _event_counted_ids had no age bound, so a SAME-TYPE
+        # reuse was swallowed outright: the new job's appearance
+        # suppressed (no queued) and its vanishing consumed with
+        # no outcome. A completed job leaves the list within a
+        # poll or two of its completion (the drain runs before the
+        # collect in the same poll), so an entry older than
+        # _COMPLETED_MAX_AGE polls can only be a reused id.
+        self.det.detect(self._jobs_state([]))
+        self.det.note_watcher_completions(
+            [self._completion(42, "CustomReaction")])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+        # 21 quiet polls: the counted memory ages out (20-poll
+        # bound, same as the corroboration memory).
+        for _ in range(21):
+            self.det.detect(self._jobs_state([]))
+        # A LATER, different job reuses id 42 (same type — the
+        # cross-type case is already distinguished by the type
+        # key). It must count queued on appearance and record
+        # its vanishing.
+        self.det.detect(self._jobs_state(
+            [{"id": 42, "type": "CustomReaction"}]))
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(len(by_type(found, "job_vanished")), 1)
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["CustomReaction"],
+                         {"queued": 2, "completed": 1,
+                          "cancelled": 0, "vanished": 1})
+
     def test_malformed_watcher_completions_never_raise(self):
         self.det.detect(self._jobs_state([]))
         self.det.note_watcher_completions(None)
@@ -2806,6 +2842,39 @@ class TestEventBus(unittest.TestCase):
         self.assertIsNotNone(bus.publish(ev.make_event(
             "job_completed", "info", {"job_id": 7},
             dedup_key="job_completed:7")))
+
+    def test_reused_job_id_second_completion_publishes(self):
+        # 2026-12-05 finding 1 (events-cancels): the watcher log
+        # holds JOB_COMPLETED for id 13529 twice — PlantSeeds at
+        # tick 10354, then the CustomReaction barrel at tick 24995
+        # (same fort, id reused after a reload). The old id-only
+        # dedup key (job_completed:13529) dropped the barrel's
+        # completion from the feed: the daemon's journal holds the
+        # PlantSeeds event only, although the drain offset passed
+        # the barrel's row. The key must distinguish the two jobs.
+        bus = ev.EventBus()
+        first = ev.watcher_record_to_event(
+            {"kind": "JOB_COMPLETED", "tick": 10354, "year": 244,
+             "job_id": 13529, "job_type": "PlantSeeds",
+             "worker_id": 4931, "pos": [86, 83, 49]})
+        second = ev.watcher_record_to_event(
+            {"kind": "JOB_COMPLETED", "tick": 24995, "year": 244,
+             "job_id": 13529, "job_type": "CustomReaction",
+             "worker_id": 8171, "pos": [87, 86, 49]})
+        self.assertIsNotNone(bus.publish(first))
+        self.assertIsNotNone(bus.publish(second))
+
+    def test_same_completion_replay_still_deduped(self):
+        # The same record replayed (lost drain offset) still
+        # publishes once: same id, type, year and tick.
+        bus = ev.EventBus()
+        record = {"kind": "JOB_COMPLETED", "tick": 24995, "year": 244,
+                  "job_id": 13529, "job_type": "CustomReaction",
+                  "worker_id": 8171, "pos": [87, 86, 49]}
+        self.assertIsNotNone(
+            bus.publish(ev.watcher_record_to_event(record)))
+        self.assertIsNone(
+            bus.publish(ev.watcher_record_to_event(record)))
 
     def test_replay(self):
         bus = ev.EventBus()

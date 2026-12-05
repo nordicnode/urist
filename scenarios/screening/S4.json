@@ -1,0 +1,55 @@
+{
+  "scenario": "S4",
+  "region": 9,
+  "preset": "SMALL REGION 250Y",
+  "bar": 5,
+  "tried": [
+    {
+      "seed": 410027,
+      "matches": null,
+      "crashed": true,
+      "note": "true-250y world generated, nav failed: stale gen2-region fort saves in gen copy put Continue Playing first; Return opened DFHack load screen (bare viewscreen, SCREEN_LOAD check missed it). Environmental, fixed by cleaning the save dir."
+    },
+    {
+      "seed": 410028,
+      "matches": null,
+      "crashed": true,
+      "note": "same nav failure as 410027 above (stale fort saves); world was true-250y."
+    },
+    {
+      "seed": 410028,
+      "matches": 1,
+      "reused": true
+    },
+    {
+      "seed": 410027,
+      "matches": 0,
+      "reused": false
+    },
+    {
+      "seed": 410029,
+      "matches": 0,
+      "reused": false
+    },
+    {
+      "seed": 410030,
+      "matches": 0,
+      "reused": false
+    },
+    {
+      "seed": 410031,
+      "matches": null,
+      "crashed": true,
+      "note": "true-250y world generated, nav timed out in viewscreen_dwarfmodest: RPC port 5003 was held by survival-escalation-proof DF pid 695140 (in a fort). Environmental; screens moved to port 5006."
+    },
+    {
+      "seed": 410031,
+      "matches": 30,
+      "reused": true
+    }
+  ],
+  "accepted_seed": 410031,
+  "harness_commit": "173644ae17d8438be247ad07d283b5330217d9c8",
+  "screened_at": "2026-12-05T03:54:43.898280+00:00",
+  "notes": "DISCARD: registry seed 410027 was first screened on the MISSING preset (DF fell back to MEDIUM ISLAND, 1050y): two -gen attempts timed out at 1800s/3600s with no world and no count ever recorded; that invalid work is discarded, orphan DF 517985 killed. The preset was then appended to this gen copy's world_gen.txt (exact copy of SMALL REGION with END_YEAR 250, same fix as S5; gamelog confirms 'Generating world using parameter set SMALL REGION 250Y' for all post-fix gens; no world_gen_param.txt is written by DF 0.47.05, corroborated by region_snapshot-250.dat as last snapshot). True-250y counts: 410027: 0, 410028: 1, 410029: 0, 410030: 0, 410031: 30 (accepted; in the S2/S3 28-70 acceptance range). Registry seed changes 410027 -> 410031 (S1 precedent)."
+}

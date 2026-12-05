@@ -1,0 +1,23 @@
+{
+  "scenario": "S4",
+  "generation": 1,
+  "region": 9,
+  "world_seed": 410031,
+  "preset": "SMALL REGION",
+  "matches": 30,
+  "scanned": 19,
+  "target_x": 14,
+  "target_y": 23,
+  "citizens": 7,
+  "drink_units": 60,
+  "food_units": 0,
+  "wood": 3,
+  "year": 1050,
+  "season": 0,
+  "year_tick": 16801,
+  "paused": true,
+  "warnings_confirmed": [],
+  "save": "scenario-saves/S4/gen1-region9-01050-01-15",
+  "harness_commit": "173644ae17d8438be247ad07d283b5330217d9c8",
+  "generated_at": "2026-12-05T05:42:20.162108+00:00"
+}

@@ -316,10 +316,12 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                     "The slab is made at a mason's workshop from "
                     "stone, engraved with the ghost's name, and "
                     "placed as a memorial."),
-        "options": ("Build a mason's workshop if there is none, "
-                    "make a slab, engrave it for the ghost, and "
-                    "place the memorial. The ghost must be named "
-                    "— a blank slab does not lay them to rest."),
+        "options": ("Build a mason's workshop if there is none "
+                    "— the build needs 1 stone, so dig stone first "
+                    "if there is none in stock — make a slab, "
+                    "engrave it for the ghost, and place the "
+                    "memorial. The ghost must be named — a blank "
+                    "slab does not lay them to rest."),
         "cost": ("Ignoring a ghost keeps frightening dwarves and "
                  "adds stress to a fort that may already be on "
                  "the edge."),

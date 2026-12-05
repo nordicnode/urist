@@ -1422,6 +1422,53 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     return out
 
 
+def _ghost_text(name: str, summary: Any) -> str:
+    """The ghost attention text, naming the prerequisite chain
+    instead of assuming the mason's workshop exists (audit #11).
+
+    The facts come from the ``summary`` the caller already has
+    (planner state_summary shape — the same ``buildings`` /
+    ``stone`` slab.next_slab_step reads, so no new probe): a
+    Masons workshop present keeps the engrave-and-place form;
+    none present names the build, and stone 0 names the dig
+    first. Unknown workshop presence (no buildings list, or the
+    buildings section missing — ``has_buildings`` False) or an
+    unknown stone level falls back to the old text / a build
+    naming its 1-stone need, never a guessed stock. Kept short:
+    the item competes for the 8-item attention cap.
+    """
+    _base = (f"GHOST: {name} is haunting the fort. Engrave and "
+             f"place a memorial slab for them at the mason's "
+             f"workshop to lay them to rest.")
+    if not isinstance(summary, dict):
+        return _base
+    buildings = summary.get("buildings")
+    if not isinstance(buildings, list):
+        return _base
+    if summary.get("has_buildings", True) is not True:
+        return _base
+    for b in buildings:
+        if isinstance(b, dict) and b.get("type") == "Workshop" \
+                and b.get("subtype") == "Masons":
+            return _base
+    stone = summary.get("stone")
+    if isinstance(stone, int) and not isinstance(stone, bool):
+        if stone < 1:
+            return (f"GHOST: {name} is haunting the fort. No "
+                    f"mason's workshop and no stone — dig stone "
+                    f"first, then build a mason's workshop so a "
+                    f"memorial slab can be made to lay them to "
+                    f"rest.")
+        return (f"GHOST: {name} is haunting the fort. No mason's "
+                f"workshop — build one first (stone in stock), "
+                f"then make and engrave a memorial slab to lay "
+                f"them to rest.")
+    return (f"GHOST: {name} is haunting the fort. No mason's "
+            f"workshop — build one first (it needs 1 stone), "
+            f"then make and engrave a memorial slab to lay them "
+            f"to rest.")
+
+
 def survival_attention_items(summary: Any, trends: Any,
                              distressed: Any,
                              ghosts: Any) -> list[dict[str, Any]]:
@@ -1438,7 +1485,9 @@ def survival_attention_items(summary: Any, trends: Any,
     distress item (names capped at 3, "+ N more"), one ghost item.
     Nothing fires on unknown trends: no data, no item. ``summary``
     is accepted for call-site symmetry; the levels in the text
-    come from ``trends`` (the Store's current values), not from it.
+    come from ``trends`` (the Store's current values), not from it
+    — except the ghost item, which reads ``summary``'s buildings
+    and stone for the slab prerequisite chain (audit #11).
     """
     trends = parse_trends(trends)
     items: list[dict[str, Any]] = []
@@ -1559,10 +1608,7 @@ def survival_attention_items(summary: Any, trends: Any,
             pos = g.get("pos")
             items.append({
                 "priority": 1, "kind": "ghost",
-                "text": (f"GHOST: {name} is haunting the fort. "
-                         f"Engrave and place a memorial slab for "
-                         f"them at the mason's workshop to lay them "
-                         f"to rest."),
+                "text": _ghost_text(name, summary),
                 "unit_id": g.get("id"), "pos": pos,
                 "at_baseline": False, "tick": None,
                 "briefing_kind": None})

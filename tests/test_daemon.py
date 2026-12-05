@@ -9740,6 +9740,44 @@ class TestFortEnded(unittest.TestCase):
                 and "tick-watch thread did not exit within" in d
                 for k, d in rows))
 
+    def test_write_diary_entry_times_out_without_wedging_tick(self):
+        # GLM Tier 2: a streaming runaway used to freeze the game
+        # clock for hours on the tick thread. The write runs in a
+        # thread the tick joins for at most _DIARY_WRITE_TIMEOUT_S;
+        # on timeout it raises (the caller's per-day except path
+        # journals + marks the gap) and the tick moves on.
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            daemon._DIARY_WRITE_TIMEOUT_S = 0.1
+            started = time.monotonic()
+            with mock.patch(
+                    "dfagent_harness.freeinference.FreeInferenceClient"), \
+                    mock.patch(
+                        "dfagent_harness.diary.write_ai_entry",
+                        side_effect=lambda *a, **k: time.sleep(5)):
+                with self.assertRaises(TimeoutError):
+                    daemon._write_diary_entry(
+                        {"summary": {"date": "125-04-01"}})
+            self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_write_diary_entry_returns_on_fast_write(self):
+        # The happy path: a prompt write returns, no timeout, the
+        # client is constructed with the diary model.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            with mock.patch(
+                    "dfagent_harness.freeinference.FreeInferenceClient"
+                    ) as client_cls, \
+                    mock.patch(
+                        "dfagent_harness.diary.write_ai_entry",
+                        return_value=Path(tmp) / "diary.md") as w:
+                daemon._write_diary_entry(
+                    {"summary": {"date": "125-04-01"}})
+            client_cls.assert_called_once_with("deepseek-v4-flash")
+            w.assert_called_once()
+
     def test_stop_pause_failure_does_not_abort_shutdown(self):
         # Best-effort: a dead game must never wedge the stop.
         # The pause failure is journaled and daemon_stopped

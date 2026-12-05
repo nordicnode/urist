@@ -3502,11 +3502,12 @@ class PlannerLoopInterventionTests(unittest.TestCase):
             bed = self._bed(pos=(95, 100, 175))
             gather = self._gather()
             plant_reason = (
-                "site not free: plant at 95,100. Fix: gather the "
-                "blocking plant(s) first (designate_gather on a "
-                "small box covering), wait for the gather to "
-                "finish (advance the clock), then retry the build "
-                "— or pick a different free 3x3 site.")
+                "site not free: tile 95,100 is SHRUB; shrub at "
+                "95,100. Fix: gather the blocking shrub(s) first "
+                "(designate_gather on a small box covering "
+                "(95,100)), wait for the gather to finish (advance "
+                "the clock), then retry the build — or pick a "
+                "different free 3x3 site.")
             streams = [[bed]] * 3 + [[gather]] + [[bed]] * 3
             with mock.patch("dfagent_harness.planner.decide",
                             side_effect=streams), \
@@ -3537,6 +3538,36 @@ class PlannerLoopInterventionTests(unittest.TestCase):
                     ["blocked"])
                 self.assertEqual(mock_act.call_count, 0)
             self.assertEqual(self._unblocked_events(journal), [])
+            journal.close()
+
+    def test_tree_and_sapling_block_reasons_hold(self):
+        # probe_site names the kind since 2026-12-04: a tree- or
+        # sapling-blocked site must fail closed exactly like the
+        # legacy "plant at" reason — the state carries no plant
+        # positions, so the check cannot verify the plant is gone.
+        # (The shrub spelling is covered end-to-end by
+        # test_plant_block_holds_without_building.)
+        state = load_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0, max_actions_per_tick=1)
+            for reason in (
+                    "site not free: tile 95,100 is TREE; tree at "
+                    "95,100. Fix: chop the blocking tree(s) first "
+                    "(designate_chop on a small box covering "
+                    "(95,100)), wait for the chop to finish "
+                    "(advance the clock), then retry the build — or "
+                    "pick a different free 3x3 site.",
+                    "site not free: tile 95,100 is SAPLING; sapling "
+                    "at 95,100. Fix: the blocking plant(s) (95,100) "
+                    "include a sapling — saplings cannot be gathered "
+                    "or chopped, so this site cannot be cleared. "
+                    "Pick a different free 3x3 site on open ground."):
+                record = {"reason": reason,
+                          "site": (95, 100, 175)}
+                self.assertTrue(
+                    planner._cause_still_holds(record, state, None))
             journal.close()
 
     def test_wall_block_holds_without_building(self):

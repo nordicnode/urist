@@ -180,7 +180,8 @@ the reason logged).
 | #6 | resume_job/suspend_job invite a dwarf NAME (smallest) | **DONE** — merged as `91bcad1` (see Implemented) |
 | #13 | Stocks "food N" gloss (smallest) | **RUNNING** — `audit-stocks-gloss` (agent c22e5606), brief `audit-stocks-gloss-brief.md` |
 | Cold-cache tick-1 Gather gap (from audit #8 finding 1) | Unbriefed candidate. After any daemon restart, tick 1's snapshot has no Gather line (previous-tick convention, same as dig_site). Decision 11 shows what the model does without it: it proposed gather at [70, 70, 49, 125, 125, 49] — wrong z, picked-out — and failed. A first-tick derivation would close the gap |
-| #12 | needs:craft vanishing MakeCrafts job | Unbriefed |
+| #12 | needs:craft vanishing MakeCrafts job | **RUNNING** — `audit-vanishing-craft` (agent 792ecdd6), brief `audit-vanishing-craft-brief.md` |
+| Planner-map gap for name-suspend/resume (from audit #6 finding 1) | Unbriefed candidate. A model-issued suspend/resume by NAME now succeeds but is NOT recorded in `_eat_suspended` / `_construction_suspended` — `planner.py:6653` requires an int `unit` in `d.kwargs`. Bounded and self-healing (after a name-resume, the survival rule re-fires an idempotent int resume that clears the stale entry). Candidate follow-ups: rewrite decision kwargs `unit` from `result.detail["unit"]` in the daemon/planner recording path, or resolve names at decision-validation time |
 | #11 | Ghost item assumes mason's workshop exists | Unbriefed |
 | #5 | Persistent loops never escalate | Unbriefed |
 

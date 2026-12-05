@@ -36,31 +36,32 @@ numbers); this file is the internal record and may carry them.
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (trends tick 135953361, ~16:15 UTC —
-  the snapshot endpoint failed 3x in a row at this deploy
-  check, see below): drink **774** (was 782), food **69** —
-  DOWN from 87, and the previous trend step was 112 → 69.
-  Decision 1848 (llm ok=1): "Food is critically low (12
-  edible units, 67.7 days left but falling). Cooking via
-  manager ..." — **food is in real trouble again**. Wood 211,
-  stone 0. Population trend flat at 31. Latest decisions
-  1847–1851 on the new code (1850 llm ok=1: "Brewing is stuck
-  because all brewable plants are rotten; gathering fresh
-  shrubs provides u..."; 1848 as above). Daemon pid 1571200
-  (diary-wound deploy). daemon_error 46 total, all pre-move,
-  none since. diary_error 349 (+2). Deaths total 4096 (was
-  4089) — +7 rows, units 14994–14998, 15001, 15002, all
-  "unknown — no history recorded" at fort ticks
-  135939170–135946440; population flat, so these are
-  world-history noise, same shape as 14742/14884/14885 —
-  NOT new citizen deaths. Exactly 1 "last report" row
-  remains (Cog 14183, not rewritten — coordinator
-  re-diagnosis decision still owed). Snapshot endpoint:
-  `curl -m 60 /v1/snapshot` returned http 000 three times
-  in a row at this deploy check (retry also failed) — the
-  intermittent failure is live-corroborated and stronger
-  than the proof track's 2-of-4; the snapshot-endpoint
-  track is on it.
+- **Live numbers** (trends tick 135964215, ~16:43 UTC —
+  the snapshot endpoint failed again at this deploy check,
+  4th consecutive failure, so numbers come from the trends
+  table): drink **790** (up from 774), food **92** (up from
+  69 — recovering slightly, but decision 1856 says "Food is
+  critical (68u, 5.8 days left) and the Kitchen is idle; a
+  manager-order PrepareMeal..."). Wood 208, stone 0.
+  Population trend flat at 31. Latest decisions 1854–1858
+  on the new code (1857 llm ok=1: "Gather fresh brewable
+  plants to replenish brew stock and provide raw food,
+  supporting both..."; 1854 llm ok=None: "Dig stone to enable
+  building a mason's workshop for memorial slabs to lay the
+  ghosts to re..." — the dig-stone chain is being pursued,
+  audit #11 live proof progressing). Daemon pid 1595664
+  (events-cancels deploy; pre-deploy check showed exactly
+  one live daemon, MainPID 1571200, NRestarts=0 — the
+  1577491 pid the events track saw does not exist, transient
+  child or stale pid). daemon_error 46 total, all pre-move,
+  none since. diary_error 354 (+5 since 349 — the diary
+  wound fix has had ~30 min; watch the rate over the next
+  days, do not judge it on one interval). Deaths total 4097
+  (+1); newest fort death tick 135957938 — one more
+  "unknown — no history recorded" noise row, population
+  flat, NOT a new citizen death. Exactly 1 "last report"
+  row remains (Cog 14183, not rewritten — coordinator
+  re-diagnosis decision still owed).
   Population **15 citizens**, 0 hostiles. diary_error 346
   (was 339 — cumulative; the diary-brew-feed fix's effect
   shows over future days, not in the total). No new deaths
@@ -236,7 +237,7 @@ refresh — finished tracks live in Implemented, not here.
 |---|---|---|
 | snapshot-endpoint-intermittent-failure (a353e1f7) | `track/snapshot-endpoint-intermittent-failure` / `/home/mikey/urist-worktrees/snapshot-endpoint-intermittent-failure` | GET `/v1/snapshot` fails client-side intermittently with no server error (proof track: 2 of 4 attempts at a 30s timeout; coordinator deploy check ~15:53 UTC hit http 000, retry ok). Leading hypothesis: the handler waits behind a long collect/tick (planner ticks 46–91s). Fix from measurement: cached answer labelled stale, 202 + poll, or a documented client timeout — and fix every in-repo caller to the same behaviour |
 | horizontal-surface-dig-vanishing (87cd30fe) | `track/horizontal-surface-dig-vanishing` / `/home/mikey/urist-worktrees/horizontal-surface-dig-vanishing` | Horizontal surface dig vanishing (GLM proof finding): a horizontal dig on the surface stone outcrop (3,95,50) vanishes within ~15s of unpausing — no job, no cancel, tile unchanged, 5 reproductions, identical on base; down-stairs execute fine. Game-side, cause open. Reproduce, pin the trigger, decide the harness response (refuse at the gate with a named reason, or route to down-stairs); do NOT guess the mechanism |
-| daemon-startup-zombie-stale-pid (spawn next) | `track/daemon-startup-zombie-stale-pid` / `/home/mikey/urist-worktrees/daemon-startup-zombie-stale-pid` | Daemon startup zombie + stale `daemon.pid` (GLM proof finding 7): a daemon that fails to start leaves a zombie process plus a stale `daemon.pid`, and `dfh start` then refuses. Pin the exact failure mode first, then fix the startup path so a failed start cannot leave a stale pid behind and `dfh start` verifies the pid is a live daemon before refusing |
+| daemon-startup-zombie-stale-pid (45ff06ff) | `track/daemon-startup-zombie-stale-pid` / `/home/mikey/urist-worktrees/daemon-startup-zombie-stale-pid` | Daemon startup zombie + stale `daemon.pid` (GLM proof finding 7): a daemon that fails to start leaves a zombie process plus a stale `daemon.pid`, and `dfh start` then refuses. Pin the exact failure mode first, then fix the startup path so a failed start cannot leave a stale pid behind and `dfh start` verifies the pid is a live daemon before refusing |
 | glm-tier1-tier2-rebase-reconcile (8a354464) | `track/glm-tier1-tier2-rebase-reconcile` / `/home/mikey/urist-worktrees/glm-tier1-tier2-rebase-reconcile` (base `36587d2`, target `ffd1aab`) | Rebase the GLM Tier 1/2 branch onto current main and reconcile the overlaps (GLM cancel attribution vs the brew-cancel merge `17cce5a` — keep the brew-cancel behavior; GLM dig gate vs the shape-based verify `d569d81`; GLM diary bound vs diary-brew-feed `bc6351a`); re-run the suite; re-verify on scratch the items that touch conflicted code (dig gate, stop() join, cancel attribution with a FORCED live cancel, diary write bound). Does NOT merge the GLM branch — the coordinator gates on this track's verdict |
 | brews-held-double-count (ebdca946) | `track/brews-held-double-count` / `/home/mikey/urist-worktrees/brews-held-double-count` | `brews_held` transiently double-counts claimed-but-not-started brews (queued=7, in-flight=1, held=8 with 7 real brews; persists ~1200 ticks, the walk to the still; guard can transiently over-refuse during the walk phase — safe direction, deliberately not fixed by the guard track) |
 

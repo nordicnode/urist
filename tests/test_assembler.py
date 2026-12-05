@@ -1300,6 +1300,56 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         self.assertIn("brewable plants 5", head)
         self.assertNotIn("brewable plants 5 (", head)
 
+    def test_stocks_head_line_names_rotten_brewable_stacks(self):
+        # 2026-12-05: a scratch fort's 6 brewable stacks were all
+        # rotten plump helmets and every brew cancelled. The
+        # corrected collect reads 0 brewable stacks — but the
+        # model still needs to see the rotten stock, or 0 reads
+        # as "nothing to brew from, ever" instead of "rotten
+        # stock — gather fresh plants".
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 0
+        st["stocks"]["brewable_rotten_stacks"] = 6
+        st["stocks"]["by_material"] = []
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("brewable plants 0 stacks "
+                      "(0 plants; 1 stack = 1 brew)", head)
+        self.assertIn("unusable brewable stacks: 6 rotten "
+                      "— gather fresh plants", head)
+        self.assertIn("0 more brews possible (fort-wide)", head)
+
+    def test_stocks_head_line_names_forbidden_brewable_stacks(self):
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 1
+        st["stocks"]["brewable_forbidden_stacks"] = 2
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 3}]
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertIn("brewable plants 1 stacks "
+                      "(3 plants; 1 stack = 1 brew)", head)
+        self.assertIn("unusable brewable stacks: 2 forbidden "
+                      "— gather fresh plants", head)
+
+    def test_stocks_head_line_old_collect_without_rotten_keys(self):
+        # No rotten/forbidden keys: no unusable clause, exactly
+        # as before — an old collect must not invent one.
+        st = _state()
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["brewable_stacks"] = 2
+        st["stocks"]["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 5}]
+        text, _short = _stocks(st, None, 0)
+        head = text.split("\n")[0]
+        self.assertNotIn("unusable brewable stacks", head)
+
     def test_stocks_head_line_names_queued_brews_and_remaining(self):
         # Scratch decision 15 (tick 14966): 11 plants in 9 stacks
         # with 6 brews already queued — the model asked for 6 more

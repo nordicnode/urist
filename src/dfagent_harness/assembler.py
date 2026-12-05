@@ -685,6 +685,24 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
         units = _brewable_plants(stocks)
         head.append(f"brewable plants {stacks} stacks "
                     f"({units} plants; 1 stack = 1 brew)")
+        # Rotten/forbidden brewable stacks are NOT brewable (the
+        # game cancels their brew with "Needs unrotten ...") and
+        # no longer count in the stacks above (2026-12-05) — but
+        # the model still needs to see them, or 0 brewable reads
+        # as "nothing to brew from, ever" instead of "rotten
+        # stock — gather fresh plants". Only present on collects
+        # new enough to carry the keys.
+        unusable = []
+        for key, label in (("brewable_rotten_stacks", "rotten"),
+                           ("brewable_forbidden_stacks", "forbidden")):
+            val = stocks.get(key)
+            if (isinstance(val, int) and not isinstance(val, bool)
+                    and val > 0):
+                unusable.append(f"{val} {label}")
+        if unusable:
+            head.append("unusable brewable stacks: "
+                        + ", ".join(unusable)
+                        + " — gather fresh plants")
         from . import materials as _materials
         # Queued OR in progress (brews_held): a claimed brew
         # leaves the world job list, so the queued count alone

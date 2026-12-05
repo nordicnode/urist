@@ -53,6 +53,28 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
             " then",
             block, "PLANT + brewable guard missing from the count")
         self.assertIn("brewable_stacks = brewable_stacks + 1", block)
+        # Rotten/forbidden plants are NOT brewable (the game
+        # cancels their brew with "Needs unrotten ..."): they
+        # branch to their own counters and only the else arm
+        # reaches brewable_stacks. Classification matches the
+        # probe: rotten first, then forbidden.
+        self.assertIn("if it.flags.rotten then", block)
+        self.assertIn(
+            "brewable_rotten_stacks = brewable_rotten_stacks + 1",
+            block)
+        self.assertIn("elseif it.flags.forbid then", block)
+        self.assertIn(
+            "brewable_forbidden_stacks = "
+            "brewable_forbidden_stacks + 1",
+            block)
+        rotten_idx = LUA.index("if it.flags.rotten then")
+        forbid_idx = LUA.index("elseif it.flags.forbid then")
+        count_idx = LUA.index(
+            "brewable_stacks = brewable_stacks + 1")
+        self.assertLess(loop_idx, rotten_idx)
+        self.assertLess(rotten_idx, forbid_idx)
+        self.assertLess(forbid_idx, count_idx)
+        self.assertLess(count_idx, cont_idx)
         # The trader-held early-out sits inside the loop, before
         # the count (a merchant's plants never count as the
         # fort's), and the count sits before the loop's continue.
@@ -65,6 +87,30 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
 
     def test_stacks_key_emitted_in_result(self):
         self.assertIn("brewable_stacks = brewable_stacks,", LUA)
+
+    def test_rotten_and_forbidden_keys_emitted_in_result(self):
+        # The unusable stacks are reported separately so the
+        # model can tell a rotten stock from an empty one.
+        self.assertIn(
+            "brewable_rotten_stacks = brewable_rotten_stacks,", LUA)
+        self.assertIn(
+            "brewable_forbidden_stacks = "
+            "brewable_forbidden_stacks,", LUA)
+
+    def test_add_mat_skips_rotten_forbidden_plants(self):
+        # The by_material brewable units are the same population
+        # as the stacks: a rotten/forbidden PLANT never reaches
+        # the breakdown, so the units can never contradict the
+        # stacks (0 stacks with N units). Other types keep
+        # their legacy totals — the skip is PLANT-only.
+        fn_idx = LUA.index("local function add_mat(itype, it)")
+        decode_idx = LUA.index(
+            "dfhack.matinfo.decode(it:getMaterial()",
+            fn_idx)
+        guard = LUA[fn_idx:decode_idx]
+        self.assertIn("itype == df.item_type.PLANT", guard)
+        self.assertIn("it.flags.rotten", guard)
+        self.assertIn("it.flags.forbid", guard)
 
 
 class TestBrewableStacksStockCount(unittest.TestCase):
@@ -174,3 +220,40 @@ class TestBrewAffordableStacks(unittest.TestCase):
         self.assertEqual(state_summary(state)["brewable_stacks"], 3)
         state["stocks"] = {}
         self.assertIsNone(state_summary(state)["brewable_stacks"])
+
+
+class TestCheckJobBrewRottenOnly(unittest.TestCase):
+    def test_rotten_only_stock_shorts_on_stacks(self):
+        # The corrected picture: 6 rotten stacks read as 0
+        # brewable stacks and 0 brewable units (stocks.lua
+        # excludes them from both), 8 empty barrels. A brew
+        # must fail fast on the stack — never queue and cancel
+        # with "Needs unrotten" in the game.
+        stocks = {
+            "empty_barrels": 8,
+            "brewable_stacks": 0,
+            "brewable_rotten_stacks": 6,
+            "by_material": []}
+        short = materials.check_job("brew", stocks, count=1)
+        # Both rows short, and agreeing: 0 stacks AND 0 units —
+        # the two numbers can never contradict on the corrected
+        # picture (the old picture read N stacks with N units of
+        # rotten stock and passed the check).
+        self.assertEqual(len(short), 2)
+        self.assertEqual(short[0]["label"], "1 brewable plant stack")
+        self.assertEqual(short[0]["need"], 1)
+        self.assertEqual(short[0]["have"], 0)
+        self.assertIn("designate_gather", short[0]["fix"])
+        self.assertEqual(short[1]["label"], "1 brewable plant")
+        self.assertEqual(short[1]["have"], 0)
+
+    def test_rotten_only_stock_shorts_brew_fruit_too(self):
+        stocks = {
+            "empty_barrels": 8,
+            "brewable_stacks": 0,
+            "brewable_rotten_stacks": 6,
+            "by_material": []}
+        short = materials.check_job("brew_fruit", stocks, count=1)
+        self.assertEqual(len(short), 2)
+        self.assertEqual(short[0]["label"], "1 brewable plant stack")
+        self.assertEqual(short[1]["label"], "1 brewable plant")

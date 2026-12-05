@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~08:47 UTC)
+## Current state (2026-12-05 ~10:00 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -31,17 +31,17 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid 1046454, NRestarts=0. Decider
+- **Daemon:** healthy, pid 1109013, NRestarts=0. Decider
   deepseek-v4-flash (GLM tried and reverted 2026-12-03 — too slow:
   median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
   writer. Thinking ON on decision calls; max_tokens cap 8192,
   budget 90/75/15.
-- **Live numbers** (tick 250061, 336-08-13, ~09:17 UTC): drink **257**
-  (was 205), food **178** (was 73 — surging), wood 277, stone 0,
-  brewable plants 34 stacks (90 plants), 9 brews already queued or in
-  progress — 0 more possible, 979 ungathered shrubs in the gather box,
-  empty barrels 9, food stacks 79. Latest decision 1629, llm ok=1
-  (drink the survival priority, 8 brews queued/in progress). daemon_error
+- **Live numbers** (tick 269486, ~10:00 UTC): drink **324**
+  (was 257), food **238** (was 178 — still surging), wood 270, stone 0,
+  brewable plants 44 stacks (117 plants), 5 brews already queued or in
+  progress — 0 more possible, 956 ungathered shrubs in the gather box,
+  empty barrels 5, food stacks 104. Latest decision 1655, llm ok=1
+  (brew one more drink from an available barrel and plant). daemon_error
   46 total, all pre-move, none since the move to his machine.
   diary_error 281 (validation rejections of AI diary entries;
   validator doing its job, diary still writes).
@@ -89,6 +89,7 @@ Dec 3–5 in detail.
 
 | Commit | What it does | Live-proof status |
 |--------|--------------|-------------------|
+| `9d96e97` (track `3f0f8f1`) | Audit #11: ghost attention item names the slab prerequisite chain when no mason's workshop exists — no workshop + stone 0 → "dig stone first, then build a mason's workshop"; no workshop + stone in stock → "build one first (stone in stock)"; ghost briefing carries the 1-stone caveat; unknown workshop/stone falls back to the old text, never a guessed stock | Scratch-proved on a real S1 collected state (11 ghost items, stone 0, no workshop: before, all "engrave and place at the mason's workshop"; after, all name the dig-first chain; zero mason-workshop build retries). Deployed; live proof owed: next live ghost item on S2 naming the dig-first chain (and the model actually digging) |
 | `c86b6b5` | Brewable-stock-truth: stacks-led Stocks head, live field count, gather-first brew tail, in-flight brews held | Deployed ~06:25 UTC; fresh decisions 1528/1529 ok=1 on new code — 1528 cites "only 2 more brews are possible" (the new fort-wide language landing). Full S2 proof (model gathering before brewing on the corrected picture) still owed opportunistically |
 | `ab9ecb5` | Block-rung-visibility: SURVIVAL block mirrors the eat-suspend rung's full trigger | **Live-proved on S2** — decisions 1520/1521 (tick 160248), model suspended two stuck dwarves' jobs the same tick the block named them |
 | `396e4fb` | Thirst-death-diagnosis: suggestion routes to the slab step, gather when cooking is impossible | Deployed; live proof decision 1495 (llm queue_job, ok=1). Mechanism scratch-proved: thirst deaths = insanity, sane dwarves vermin-subsist |
@@ -142,7 +143,7 @@ observation-layer-audit (inventory-only, 14 ranked findings — see
 Queued), clothing-chain (garment leg proved end to end on scratch;
 weave link broken — see Queued).
 
-## In progress — running tracks (2026-12-05 ~06:30 UTC)
+## In progress — running tracks (2026-12-05 ~10:00 UTC)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -156,7 +157,7 @@ coordinator merges; scratch verification only, never the live fort.
 | farm-plant-guard (df5829e0) | — | **DONE, merged with this change.** Farm task fails honestly (plant OBJECT verified) + F2 stuck-job suspend recovery. Scratch-proved (guard + stall runs); live proof owed at the next live farm task. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-gather-box-line (a86d5a1e) | — | **DONE, merged with this change.** Gather section names the daemon's cached derived gather box every tick. **Live-proved:** live snapshot carries the Gather line with box + count. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-diagnose-by-job (39d1d186) | `track/audit-diagnose-by-job` / `/home/mikey/urist-worktrees/audit-diagnose-by-job` | Audit #2-general: route queue_job failures by kwargs["job"]. Scope re-checked: brew/cook/barrel instances are DONE (brewable-stock-truth reason-text routing); remaining is threading the job identity into diagnose_failure (call site actions.py:5562) and routing on it for the other jobs, gate-checked against JOB_SPECS. **DONE, merged with this change.** Deterministic diagnose tests on real fail-fast shapes; live proof owed at the next live non-brew/cook queue_job failure. Kept in this table until the next merge refreshes it; see Implemented |
-| audit-ghost-mason-prereq (fd1b8c4c) | `track/audit-ghost-mason-prereq` / `/home/mikey/urist-worktrees/audit-ghost-mason-prereq` | Audit #11: ghost attention item assumes the mason's workshop exists; when no workshop exists the item must name the build + stone prerequisite (dig stone first at stone 0); ghost briefing gets the same stone caveat. Spawned as the audit #9 backfill |
+| audit-ghost-mason-prereq (fd1b8c4c) | `track/audit-ghost-mason-prereq` / `/home/mikey/urist-worktrees/audit-ghost-mason-prereq` | Audit #11: ghost attention item assumes the mason's workshop exists; when no workshop exists the item must name the build + stone prerequisite (dig stone first at stone 0); ghost briefing gets the same stone caveat. **DONE, merged with this change.** Scratch-proved on a real S1 collected state (11 ghost items now name the dig-first chain, zero mason retries); live proof owed at the next live ghost item on S2. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-loop-key (b36798fa) | — | **DONE, merged with this change.** Loop detector keys failures on the failure cause, not the rationale. Live proof owed: next real repeated identical failure firing loop_detected on S2. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-resume-name (a6dc34b3) | — | **DONE, merged with this change.** `_set_job_suspended` resolves a dwarf NAME to its int id; unknown name fails closed naming the `unit_<id>` form. Scratch-proved on a real fort (suspend/resume by name on job 13483); live proof owed at the next live suspend/resume by name on S2. Kept in this table until the next merge refreshes it; see Implemented |
 | audit-probe-site-kind (0959da85) | `track/audit-probe-site-kind` / `/home/mikey/urist-worktrees/audit-probe-site-kind` | Audit #7: probe_site reports every plant as "plant at x,y" without naming shrub/tree/sapling (decision 777 followed the gather hint → "no shrubs in area"). Fix: probe_site names the kind; hint says gather for shrubs, chop for trees, "pick a different site" for saplings. **DONE, merged with this change.** Scratch-proved on an S2 backup (shrub → GatherPlants 12078, tree → FellTree 12083, sapling → move); live proof owed at the next live blocked-site failure. Kept in this table until the next merge refreshes it; see Implemented |
@@ -196,7 +197,7 @@ the reason logged).
 | Death re-diagnosis (from scoring finding 1) | Unbriefed candidate — scope decision needed. 4 of the 6 recorded death causes predate the insanity-aware diagnose_death (Goden Raving, Mistêm Melancholy, Avuz Raving, Stukos Melancholy in their last samples, yet their recorded strings say "no drink available"); re-diagnosing the stored deaths from unit_history (death_backfill re-records via diagnose_death, upsert on (unit_id, tick)) would rewrite those four to "while insane" and they'd then score mood. Rewrites stored history — needs its own track with an explicit scope call |
 | #12 | needs:craft vanishing MakeCrafts job | **RUNNING** — `audit-vanishing-craft` (agent 792ecdd6), brief `audit-vanishing-craft-brief.md` |
 | Planner-map gap for name-suspend/resume (from audit #6 finding 1) | Unbriefed candidate. A model-issued suspend/resume by NAME now succeeds but is NOT recorded in `_eat_suspended` / `_construction_suspended` — `planner.py:6653` requires an int `unit` in `d.kwargs`. Bounded and self-healing (after a name-resume, the survival rule re-fires an idempotent int resume that clears the stale entry). Candidate follow-ups: rewrite decision kwargs `unit` from `result.detail["unit"]` in the daemon/planner recording path, or resolve names at decision-validation time |
-| #11 | Ghost item assumes mason's workshop exists | **RUNNING** — `audit-ghost-mason-prereq` (agent fd1b8c4c), brief `audit-ghost-mason-prereq-brief.md` |
+| #11 | Ghost item assumes mason's workshop exists | **DONE** — merged as `9d96e97` (see Implemented) |
 
 ### Model-effectiveness and follow-ups
 
@@ -215,6 +216,7 @@ the reason logged).
 | HELD-brews count (from brew-shortage handoff) | **RUNNING** — `held-brews-count` (agent d096fac3), brief `held-brews-count-brief.md`. After brewable-stock-truth merged, `_brew_affordable` / `_brew_short_on_plants` should count HELD (queued + in-flight) brews — their fail-fast now counts in-flight, the planner does not yet |
 | Stuck-craft job_13392 silencing rule 1f | Candidate, unbriefed |
 | Deaths-fort-attribution | `deaths-fort-attribution-brief.md`. ~30 unit_death rows for units 10763–10781 with no history; those units do not exist in the game's unit list (verified via Lua) — world-history death noise surfaced as fort deaths |
+| Ghost slab chain, workshop-present + stone 0 (from audit #11 finding 1) | Unbriefed candidate. Workshop present + stone 0 keeps the old engrave-and-place form — the make-slab step is also blocked at stone 0, so the same hole exists one step further down the chain |
 
 ### Gated / blocked / verifying
 
@@ -309,6 +311,9 @@ live machine; out of scope). Both declined by Mikey.
   match `"is TREE"` for trunk tiles; trunk footprints span tiles
   and centred 3x3 rects fail reachability (trunk tile unwalkable),
   so site search must try off-centre placements.
+  `scripts/reload_fort.py::wait_rpc` hardcodes port 5000 — a scratch
+  reload must not use it as-is; a `--df-port` parameter would remove
+  the trap (audit #11 finding 2).
 - **Gap register open items** (register lags the log — re-check
   each against the log before acting): R3-P1-1 (no building
   history in Store), R3-P1-2 (live wiki shells out to an external

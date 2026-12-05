@@ -1134,6 +1134,21 @@ def _is_mood_insane(citizen: Any) -> bool:
     return citizen.get("mood_name") in _INSANE_MOOD_NAMES
 
 
+def _insane_mood_label(citizen: Any) -> str:
+    """'Melancholy' / 'Raving' / 'Berserk' for an insane citizen,
+    'insane' when the mood cannot be named."""
+    if not isinstance(citizen, dict):
+        return "insane"
+    name = citizen.get("mood_name")
+    if isinstance(name, str) and name in _INSANE_MOOD_NAMES:
+        return name
+    mood = citizen.get("mood")
+    if isinstance(mood, int) and not isinstance(mood, bool):
+        return {5: "Melancholy", 6: "Raving",
+                7: "Berserk"}.get(mood, "insane")
+    return "insane"
+
+
 def _able_workers(citizens: Any) -> list[dict[str, Any]]:
     """Citizens who can work (LP-21): dict records, not
     mood-insane, stress category in 2..6.
@@ -3383,19 +3398,53 @@ def decide(state: dict[str, Any],
 
     # -- 3. Nobles (manager gates all manager orders) -------------------
     if manager is False:
-        # Appoint the expedition leader (first adult citizen) — the
-        # daemon resolves the unit id; the decision names the rule.
-        leader = next((c for c in s["citizen_list"]
-                       if isinstance(c, dict)
-                       and c.get("profession")
-                       not in _NONWORKING_PROFESSIONS), None)
+        # Appoint the first sane adult citizen — the daemon
+        # resolves the unit id; the decision names the rule. An
+        # insane dwarf never appears in the appoint chooser
+        # (act_labor.lua is sane-only the same way), so naming one
+        # fails after 21 advances and leaves the Appoint screen
+        # open, blocking the planner loop (live 2026-12-05, Udib
+        # Melancholy, first in observe order). The first working
+        # citizen is the default pick; when he is insane the pick
+        # falls to the next sane one and the reason names the skip.
+        _working = [c for c in s["citizen_list"]
+                    if isinstance(c, dict)
+                    and c.get("profession")
+                    not in _NONWORKING_PROFESSIONS]
+        _first = _working[0] if _working else None
+        leader = next((c for c in _working
+                       if not _is_mood_insane(c)), None)
         if leader is not None:
+            _detail = ("no manager appointed — manager orders are "
+                       "never worked without one (verified live)")
+            if _first is not None and _first is not leader:
+                _detail += (f". {_first.get('name')} "
+                            f"({_insane_mood_label(_first)}) skipped "
+                            "— insane dwarves never appear in the "
+                            "appoint chooser; appointing "
+                            f"{leader.get('name')} instead")
             decisions.append(Decision(
                 2, "nobles", "appoint a manager",
-                "no manager appointed — manager orders are never "
-                "worked without one (verified live)",
+                _detail,
                 "ui:appoint_noble",
                 {"position": "manager", "unit_id": leader["id"]},
+                goal_key="nobles:manager"))
+        elif _first is not None:
+            # Every working citizen is insane: no sane candidate
+            # exists, so the appointment must NOT open the chooser
+            # at all — fail fast with a named reason instead of
+            # advancing 21 times and leaving the Appoint screen
+            # open.
+            _names = ", ".join(
+                f"{c.get('name')} ({_insane_mood_label(c)})"
+                for c in _working)
+            _detail = ("no manager appointed — no sane candidate: "
+                       f"{_names} — insane dwarves never appear in "
+                       "the appoint chooser, so no appointment is "
+                       "attempted")
+            decisions.append(Decision(
+                2, "nobles", "appoint a manager",
+                _detail, "log", {"message": _detail},
                 goal_key="nobles:manager"))
 
     # -- 4. Production: workshops ---------------------------------------

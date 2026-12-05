@@ -548,7 +548,11 @@ class TestAppointNoble(unittest.TestCase):
     target, never trusting a count; (4) after the chooser
     Return, probe before the trailing Escape and skip it when
     already on the map view. The replace read-back verifies the
-    new holder is in the seat and the old holder is out of it.
+    new holder is in the seat and the old holder is out of it;
+    (5) an insane target fails fast before 'n' (he never appears
+    in the chooser), and every failure exit after the chooser is
+    open dismisses it — a stuck Appoint screen blocked the whole
+    planner loop live on 2026-12-05.
 
     The fakes are the existing ui-module seams (the same ones
     TestDialogKeys / TestDfWindowId patch): df_window_id,
@@ -850,25 +854,75 @@ class TestAppointNoble(unittest.TestCase):
 
     def test_selection_read_failure_refuses(self):
         # A dead selection read is a refusal, never a guess: the
-        # caller retries next tick instead of keying blind.
+        # caller retries next tick instead of keying blind — and
+        # the open chooser is dismissed on the way out, so the
+        # failure cannot leave the Appoint screen open to block
+        # the planner loop (live 2026-12-05).
         out, flat, probes, sel_reads, nobles_mock = self._run(
             ["dwarfmode/Default", "layer_noblelist/List",
-             "layer_noblelist/Appoint"],
+             "layer_noblelist/Appoint", "layer_noblelist/Appoint",
+             "layer_noblelist/List", "dwarfmode/Default"],
             selections=[(None,
                          "chooser selection read failed: RPC down")])
         self.assertFalse(out["ok"])
         self.assertIn("chooser selection read failed", out["reason"])
+        self.assertIn("chooser dismissed", out["reason"])
         self.assertEqual(
-            flat, ["n", "Down", "Down", "Down", "Down", "Return"])
-        self.assertEqual(probes, 3)
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Escape", "Escape"])
+        self.assertEqual(probes, 6)
         self.assertEqual(sel_reads, 1)
+        nobles_mock.assert_not_called()
+
+    def test_insane_target_fails_fast_without_opening_chooser(self):
+        # Live 2026-12-05: Udib Kinrigoth (Melancholy) never
+        # appears in the appoint chooser, so opening it for him
+        # can only end in the never-selected failure. The call
+        # now refuses before 'n' goes out: no keys, no screen,
+        # nothing left open.
+        citizens = [{"id": 7, "name": "Minkot Seshrakust",
+                     "profession": "Miner", "mood": 5,
+                     "mood_name": "Melancholy"}]
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default"], selections=[], citizens=citizens)
+        self.assertFalse(out["ok"])
+        self.assertIn("Melancholy", out["reason"])
+        self.assertIn("never appear in the appoint chooser",
+                      out["reason"])
+        self.assertIn("refusing to open it", out["reason"])
+        self.assertEqual(flat, [])
+        self.assertEqual(probes, 1)
+        self.assertEqual(sel_reads, 0)
+        nobles_mock.assert_not_called()
+
+    def test_chooser_stall_dismisses(self):
+        # Three Downs that do not move the selection mean the
+        # chooser is stuck: the call refuses rather than keying
+        # blind — and dismisses the open chooser on the way out.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint", "layer_noblelist/Appoint",
+             "layer_noblelist/List", "dwarfmode/Default"],
+            selections=[(None, None), (None, None), (None, None),
+                        (None, None)])
+        self.assertFalse(out["ok"])
+        self.assertIn("did not advance", out["reason"])
+        self.assertIn("chooser dismissed", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Return",
+                   "Down", "Down", "Down", "Escape", "Escape"])
+        self.assertEqual(probes, 6)
+        self.assertEqual(sel_reads, 4)
         nobles_mock.assert_not_called()
 
     def test_target_never_selected_refuses(self):
         # The target is not in the chooser at all: the loop walks
         # the whole list (Down past the last dwarf wraps to Leave
         # Vacant) and refuses instead of appointing whoever the
-        # blind count would have landed on.
+        # blind count would have landed on — and dismisses the
+        # open chooser on the way out, so the failure cannot leave
+        # the Appoint screen open to block the planner loop (live
+        # 2026-12-05: an insane target, 21 advances, stuck screen).
         citizens = [{"id": 7, "name": "Minkot Seshrakust",
                      "profession": "Miner"},
                     {"id": 8, "name": "Second Dwarf",
@@ -877,16 +931,19 @@ class TestAppointNoble(unittest.TestCase):
                      "profession": "Miner"}]
         out, flat, probes, sel_reads, nobles_mock = self._run(
             ["dwarfmode/Default", "layer_noblelist/List",
-             "layer_noblelist/Appoint"],
+             "layer_noblelist/Appoint", "layer_noblelist/Appoint",
+             "layer_noblelist/List", "dwarfmode/Default"],
             selections=[(None, None), (8, None), (9, None),
                         (None, None), (8, None)],
             citizens=citizens)
         self.assertFalse(out["ok"])
         self.assertIn("never selected", out["reason"])
+        self.assertIn("chooser dismissed", out["reason"])
         self.assertEqual(
             flat, ["n", "Down", "Down", "Down", "Down", "Return",
-                   "Down", "Down", "Down", "Down"])
-        self.assertEqual(probes, 3)
+                   "Down", "Down", "Down", "Down",
+                   "Escape", "Escape"])
+        self.assertEqual(probes, 6)
         self.assertEqual(sel_reads, 5)
         nobles_mock.assert_not_called()
 

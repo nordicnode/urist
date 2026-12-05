@@ -468,6 +468,65 @@ def _adult_citizens(client: DFHackClient,
             if c.get("profession") != "Dwarven Child"]
 
 
+#: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
+#: 7 Berserk — the same pair planner._INSANE_MOOD_IDS /
+#: _INSANE_MOOD_NAMES, idle._is_insane and stress._is_insane
+#: carry, restated so this module keeps zero harness imports
+#: beyond observe/actions. The collect labels the citizen record
+#: with both the int and the name, so the caller can tell an
+#: insane citizen from a sane one.
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
+_INSANE_MOOD_LABELS = {5: "Melancholy", 6: "Raving", 7: "Berserk"}
+
+
+def _is_insane(citizen: Any) -> bool:
+    """True when a citizen record carries an insane mood, by id
+    or name. A missing or malformed mood reads as sane — the
+    same fail-open as planner._is_mood_insane: an unreadable
+    record must never silently drop a dwarf from the chooser,
+    and the chooser itself is the backstop (an insane dwarf
+    simply never appears in it)."""
+    if not isinstance(citizen, dict):
+        return False
+    mood = citizen.get("mood")
+    if (isinstance(mood, int) and not isinstance(mood, bool)
+            and mood in _INSANE_MOOD_IDS):
+        return True
+    name = citizen.get("mood_name")
+    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
+
+
+def _insane_label(citizen: dict[str, Any]) -> str:
+    """'Melancholy' / 'Raving' / 'Berserk' for an insane citizen,
+    'insane' when the mood cannot be named."""
+    name = citizen.get("mood_name")
+    if isinstance(name, str) and name in _INSANE_MOOD_NAMES:
+        return name
+    mood = citizen.get("mood")
+    if isinstance(mood, int) and not isinstance(mood, bool):
+        return _INSANE_MOOD_LABELS.get(mood, "insane")
+    return "insane"
+
+
+def _chooser_dismissed_note(client: DFHackClient, wid: str,
+                            display: str,
+                            timeout: float = 30.0) -> str:
+    """Dismiss an open chooser back to the map view and name the
+    outcome. Every failure exit after the chooser is confirmed
+    open goes through here: a chooser left open blocks the
+    planner loop (live 2026-12-05 — an insane target never
+    appears in the chooser, the navigation gave up after 21
+    advances, and the open Appoint screen stalled everything
+    after it until a manual ensure_map_view)."""
+    on_map, focus = ensure_map_view(client, wid, display,
+                                    timeout=timeout)
+    if on_map:
+        return "; chooser dismissed, game back on the map view"
+    return (f"; chooser dismissal failed (focus {focus!r}) — "
+            "game may still be on the Appoint screen")
+
+
 #: Lua for :func:`_chooser_selected_unit`: the unit id currently
 #: selected in a choose-unit screen (``dfhack.gui.getSelectedUnit``),
 #: or no ``selected`` key when nothing is selected ("Leave Vacant").
@@ -590,6 +649,20 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
         return {"ok": False,
                 "reason": f"no adult citizen with id {unit_id}",
                 "appointed": None}
+    if _is_insane(target):
+        # Fail fast BEFORE opening the nobles screen: an insane
+        # dwarf never appears in the appoint chooser, so opening
+        # it can only end in the never-selected failure below —
+        # and that failure used to leave the Appoint screen open
+        # and block the planner loop (live 2026-12-05, Udib
+        # Melancholy). The planner skips insane candidates too;
+        # this is the backstop for a model-proposed appointment.
+        return {"ok": False,
+                "reason": f"{target.get('name')} is "
+                          f"{_insane_label(target)} — insane dwarves "
+                          "never appear in the appoint chooser; "
+                          "refusing to open it",
+                "appointed": None}
     pos_index = NOBLES_SCREEN_ORDER.index(position)
     try:
         _keys(wid, display, "n")
@@ -689,7 +762,10 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
         selected, sel_err = _chooser_selected_unit(client,
                                                    timeout=timeout)
         if sel_err is not None:
-            return {"ok": False, "reason": sel_err,
+            return {"ok": False,
+                    "reason": sel_err
+                    + _chooser_dismissed_note(client, wid, display,
+                                              timeout),
                     "appointed": None}
         if selected != unit_id:
             # The list wraps (Up from Leave Vacant reaches the
@@ -706,7 +782,10 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                 selected, sel_err = _chooser_selected_unit(
                     client, timeout=timeout)
                 if sel_err is not None:
-                    return {"ok": False, "reason": sel_err,
+                    return {"ok": False,
+                            "reason": sel_err
+                            + _chooser_dismissed_note(
+                                client, wid, display, timeout),
                             "appointed": None}
                 if selected == unit_id:
                     break
@@ -716,7 +795,10 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                         return {"ok": False,
                                 "reason": "chooser selection did not "
                                           "advance after 3 Downs — "
-                                          "refusing to key blind",
+                                          "refusing to key blind"
+                                          + _chooser_dismissed_note(
+                                              client, wid, display,
+                                              timeout),
                                 "appointed": None}
                     continue
                 stalls = 0
@@ -725,7 +807,9 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                 return {"ok": False,
                         "reason": f"{target.get('name')} never "
                                   f"selected in the chooser "
-                                  f"({len(adults) + 1} advances)",
+                                  f"({len(adults) + 1} advances)"
+                                  + _chooser_dismissed_note(
+                                      client, wid, display, timeout),
                         "appointed": None}
         _keys(wid, display, "Return")
         time.sleep(0.8)

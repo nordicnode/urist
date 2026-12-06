@@ -87,9 +87,15 @@ def _copy_df_tree() -> None:
 
 
 def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--save-src", default=str(PRISTINE),
+                    help="save folder to restore (default: pristine clean base)")
+    args = ap.parse_args()
+    SAVE_SRC = Path(args.save_src)
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    if not PRISTINE.is_dir():
-        print(f"pristine save missing: {PRISTINE}", file=sys.stderr)
+    if not SAVE_SRC.is_dir():
+        print(f"save source missing: {SAVE_SRC}", file=sys.stderr)
         return 1
     if not (SCRATCH_DF / "dfhack").exists():
         _copy_df_tree()
@@ -106,10 +112,10 @@ def main() -> int:
     print(f"scratch: killed DF pids {killed} in {SCRATCH_DF}",
           flush=True)
     time.sleep(2)
-    print("restoring pristine save ...", flush=True)
+    print(f"restoring save from {SAVE_SRC} ...", flush=True)
     if save_dir.exists():
         shutil.rmtree(save_dir)
-    shutil.copytree(PRISTINE, save_dir)
+    shutil.copytree(SAVE_SRC, save_dir)
     if not _xvfb_running():
         print(f"starting Xvfb {DISPLAY} ...", flush=True)
         _start_xvfb()

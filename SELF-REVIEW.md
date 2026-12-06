@@ -1,198 +1,105 @@
-# Pre-push self-review — track/live-df-crash-cluster
+# SELF-REVIEW — edem-suspend-never-resume (pre-push gate)
 
-Reviewer: the authoring agent, re-reading the full diff as a critic
-(2026-12-06). Branch `track/live-df-crash-cluster`, base 2bedeaa.
-Files: `scripts/supervisor/run_df.py`, `tests/test_supervisor.py`,
-`src/dfagent_harness/lua/jobs.lua`, `src/dfagent_harness/daemon.py`,
-`src/dfagent_harness/cancel_names.py`, `tests/test_tasks.py`
-(comment only), `proof/live-df-crash-cluster/PROOF.md`.
+Re-read the full diff as a critic (2026-12-06 ~23:20 UTC).
+Branch `track/edem-suspend-never-resume`, 6 files, +496/−9.
 
-## What the change does
+## Files
 
-1. **Fix** (`jobs.lua`): `dfhack.job.getName` is no longer called
-   anywhere in the harness. The jobs list's `name` field is derived
-   in Lua from the job struct (reaction code / job type / first
-   job_item's mat_type), mirroring Python's
-   `cancel_names._display_name_from_code`. A Make* garment/craft
-   job with a material-less item (mat -1) renders "make unknown
-   material <noun>".
-2. **Durable counting** (`run_df.py` + `test_supervisor.py`):
-   `parse_coredump_info`, path-normalized `crash_stack_hash`,
-   `record_df_crash` appending one JSON line per DF death to
-   `logs/df-crashes.jsonl`, hooked into the watch loop's
-   died/replaced branches. Never raises; never blocks a restart.
-3. **Docstrings** (`daemon.py`, `cancel_names.py`): the `name`
-   field's provenance changed from "live getName" to "derived in
-   jobs.lua". No logic change in either file.
-4. **Proof** (`PROOF.md`): per-crash stack table (21 live + 7
-   scratch, all hash `9cafe43d50bed392`), trigger analysis,
-   fix + scratch proof.
+- `src/dfagent_harness/survival.py` — Fix 1 (skip already-suspended
+  in the suspend branch), Fix 2 (re-adoption in the resume path),
+  `rebuild_eat_suspended()` (new pure function), docstring update.
+- `src/dfagent_harness/planner.py` — `Journal.eat_suspend_history()`
+  (new read method), `Planner.__init__` journal rebuild (Fix 3).
+- `tests/test_lp13_survival.py` — 7 new tests (TestEatBoundary).
+- `tests/test_planner.py` — 8 new tests (PlannerEatSuspensionTests
+  + JournalDecisionLogTests).
+- `proof/edem-suspend-never-resume/start_scratch.py` —
+  `--save-src` option (default: pristine clean base, unchanged
+  behaviour) so a checkpoint save can be restored instead.
+- `STATE.md` — progress + resume point.
+- New (untracked, to be added): `proof/.../PROOF.md`,
+  `proof/.../scratch_client.py`, `proof/.../watch.py`.
+  (`watch.jsonl` is a 5 KB poll log — NOT committed; its numbers
+  are cited in PROOF.md.)
 
-## Critic's checks
+## Critic checks
 
-- **Untrusted input.** `parse_coredump_info` consumes
-  `coredumpctl` output (system output, treated as untrusted):
-  it returns `(None, [])` on garbage and never raises — covered
-  by the garbage-never-raises and no-stack-block tests.
-  `record_df_crash` catches all exceptions from the coredumpctl
-  call, the parse, and the file append (append failure returns
-  None — tested). The Lua derivation operates on DF-provided
-  strings (`job_type` enum, `reaction_name`) via `tostring()`
-  and is wrapped in `dfh_try`, so a malformed job record yields
-  `name = nil`, never a failed section. No new untrusted-input
-  surface, no new endpoint.
-- **Error paths end the right thing.** A failed derivation
-  degrades the name to nil; the cancel matchers (`_job_cancel_names`,
-  `_task_job_names`) fall back to the spec-derived names, so a
-  failed name read can never crash a tick or misattribute a cancel
-  to a guess — it counts as vanished, the pre-existing behavior for
-  a missing name. A failed crash-record write never blocks the
-  supervisor restart (returns None). A clean `systemctl stop`
-  returns 0 before the died/replaced branches, so stops are never
-  logged as crashes — verified by reading the `main()` flow.
-- **Duplicated blocks.** None introduced. The Lua
-  `display_from_code` deliberately mirrors Python's
-  `_display_name_from_code` (two languages, one rule); the two
-  are kept in step by the live derivation check (§4m: the fixed
-  jobs.lua produced 'make unknown material shoes' / 'make unknown
-  material crafts' on the real game). The Make* allowlist exists
-  once (jobs.lua).
-- **Stale comments/docs — one real catch, fixed in review.**
-  The jobs.lua header originally claimed the unknown-material form
-  was "verified live for MakeCrafts ... and MakeShoes". That is
-  false for shoes: its live name is unobservable (calling getName
-  on it crashes the DF, §4k), so it is inferred from the craft
-  pattern. Fixed to say so explicitly before commit. The
-  `test_tasks.py` docstring ("live dfhack.job.getName") was also
-  stale — updated to "derived in jobs.lua". `cancel_names.py:60`
-  still cites getName, but as a true historical statement (how the
-  derivation was verified live 2026-12-05), not a current call —
-  intentionally kept.
-- **Malformed-input tests.** The crash-record tests cover garbage
-  input, a missing stack block, a missing coredumpctl binary, and
-  an append failure. The Lua derivation needs no new parser test:
-  it is string transforms on enum values, and its output is
-  verified live (§4m), which is the stronger bar for this code.
-- **The fix's own residual risks (stated, not hidden).**
-  (a) The shoes live name is inferred, not observed (§4m); if
-  wrong, a shoes cancel reads as "vanished" — graceful, never a
-  crash. (b) Shirt/trousers/gloves/helm share the rule by the
-  same pattern and are rarely queued; same graceful degradation
-  if the pattern ever failed for one. (c) MakeCharcoal/MakeAsh/
-  MakeWeapon are deliberately excluded (unverified / specific
-  materials) — their cancels fall back to the type-derived name.
-  (d) The clean-run duration and the functional cancel check are
-  still accumulating when this review was written; PROOF.md §5
-  marks them [TO BE FILLED] and the commit must not claim them
-  until filled.
+- Untrusted input (model replies, HTTP bodies, Lua JSON):
+  `eat_boundary_actions` already validates every field it reads
+  (int hunger, dict job, int job id, bool exclusion) and the new
+  code follows the same pattern — the re-adoption block checks
+  `isinstance(_cur_job, dict)`, int (non-bool) `_rid`, membership
+  in `EAT_SUSPENDABLE_JOBS`, and a dict `_listed` before reading
+  the flag. `rebuild_eat_suspended` validates every row field
+  (ok==1, str goal_key, dict kwargs, int unit/job_id) and skips
+  malformed rows, never raises. `eat_suspend_history` validates
+  `limit` (non-int/bool/<1 raises ValueError; huge clamps to the
+  read cap) and the SQL uses only literal patterns plus a bound
+  parameter — no injection surface. The `__init__` rebuild wraps
+  the whole call in `except Exception` -> {} so a broken journal
+  never kills startup (pinned by
+  `test_rebuild_survives_broken_journal`).
+- Flag check strictness: the new code uses `is True` for the
+  `suspend`/`suspended` flag, matching `actions.py:2205/3319/4387`
+  and the `jobs.lua` bool. Both keys are checked because the
+  fixture and the live records use `suspend` while the design
+  named `suspended` as well; the real key is `suspend`.
+- Error paths end the right thing: Fix 1's skip `continue`s to
+  the next citizen (no decision for a hungry dwarf on an
+  already-suspended job — correct, he goes idle and eats).
+  The re-adoption `continue`s after appending the resume (it
+  never falls through to the suspend branch). The `other`
+  (VG-34) skip precedes the re-adoption, so a construction
+  suspension is never resumed by the eat rule (pinned by
+  `test_no_readopt_when_other_rule_owns_the_suspension`).
+  A job absent from the jobs list does NOT skip the suspend
+  (the action fails its precondition loudly) — pinned by
+  `test_malformed_jobs_list_blocks_resume_not_suspend`.
+- Duplicated blocks: the re-adoption resume dict repeats the
+  existing resume dict's shape (same fields, same goal_key
+  form) — intentional, it IS the same decision, with a reason
+  that names the re-adoption. No logic duplicated.
+- Stale comments/docs: the `eat_boundary_actions` docstring
+  was updated (flag check + re-adoption paragraphs). The
+  `Planner.__init__` comment above `_eat_suspended` still says
+  "a restart loses it, and a job suspended by us then stays
+  suspended until the R2-3 diagnosis" — now STALE: the rebuild
+  below it changes exactly that. Flagged (see below); the
+  comment should be updated to name the rebuild.
+- New public endpoint: none. `eat_suspend_history` is a
+  Journal read method (offline-tested), not an HTTP route.
+- The deferred import in `__init__` (`from .survival import
+  rebuild_eat_suspended`) cannot go circular: survival.py has
+  no harness imports at top level ("Pure functions only").
+- `rebuild_eat_suspended` sort: rows without a valid int id
+  sort to 0 (processed first). Their id is only used for
+  ordering, never for the map — harmless.
+- `start_scratch.py --save-src`: default is PRISTINE, so
+  existing invocations are unchanged. The arg is a plain
+  path; no new failure mode (missing dir -> exit 1, as
+  before).
+- Tests are grounded in live-observed values (Edëm hunger
+  45840, job 15471, post-meal hunger 1019, VG-18 V25) and
+  were red on baseline first (survival 4 failed/3 passed,
+  planner 8 failed/5 passed) before the fix turned them
+  green.
 
-## Verification (all 2026-12-06, worktree)
+## Findings (one to fix before push)
 
-- Full offline suite, exact AGENTS.md invocation: **7114 passed,
-  2 skipped, 13 deselected, 1532 subtests** (231.77 s, with the
-  fix). Re-run of the three touched test files after the
-  comment-only edits: 263 passed, 3 skipped.
-- `ruff check` on the touched Python files: clean. (A ruff
-  invocation that mistakenly included jobs.lua reported 545
-  parse errors — my invocation error, Lua is not Python; the
-  file is not ruff-checked.)
-- Live on scratch (S2 copy, DF 0.47.05): derivation end-to-end
-  with zero getName calls (§4m); craft live form re-confirmed
-  by the discriminator (§4l); six scratch reproductions of the
-  original crash, all hash `9cafe43d50bed392` (§2b); clean loop
-  run with the fixed code in flight since 20:46:16 UTC (§5).
+1. STALE COMMENT (planner.py, above `self._eat_suspended`):
+   "It is per daemon run: a restart loses it, and a job
+   suspended by us then stays suspended until the R2-3
+   diagnosis ... — see INTEGRATION-VG23.md." The rebuild
+   immediately below it now recovers the map from the
+   journal on restart, so "a restart loses it" is no longer
+   the whole story. Update the comment to name the rebuild
+   (the map is re-derived from the journal at construction;
+   only a journal failure leaves it empty).
 
-## Verdict (part 1)
+## Verdict
 
-No blocking issues. The diff is minimal (one Lua file's name
-computation, two docstrings, counting + tests, proof), the
-dangerous call is gone rather than guarded, the cancel-matching
-behavior is preserved by a verified derivation, and the residual
-risks are named in the proof. Ship it once §5's two [TO BE
-FILLED] items are completed with the clean-run outcome.
-
-## Addendum — part 2 (2026-12-06, after the clean-run #1 crash)
-
-The part-1 verdict's ship condition was NOT met as written:
-clean run #1 did not run clean — it ended at 13:53:45 PT on a
-second SIGABRT (viewscreen stack, hash `acdd3608191d23be`,
-§4n), with the getName class absent throughout. That crash was
-investigated, not papered over: test A reproduced it on demand
-(unpause with mat -1 shoes jobs, dead in 15 s), test B proved
-the cure (a specific material, 5 min, job completed). Part 2
-therefore resolves a specific cloth material at queue time for
-the five garment jobs. Review of the part-2 diff, as a critic:
-
-- **Failure mode (the load-bearing choice).** A resolution
-  failure is a `_Fail("precondition")` and the queue refuses —
-  there is NO fallback to mat -1 anywhere in the path. This is
-  correct: falling back would re-create the crashing job. The
-  cost is a failed queue (the planner retries next tick), which
-  is the same shape as any other precondition failure.
-- **Spec-list copy.** `_resolve_job_items` returns the spec's
-  fixed list object, and part 2 sets mat_type/mat_index on a
-  COPY (`[dict(item) for item in job_items]`). The test
-  `test_spec_fixed_list_is_not_mutated` asserts the module-level
-  spec still carries -1 after a queue — without the copy, a
-  second queue would silently carry the first queue's material
-  (and a stocks change could never pick another cloth). The
-  copy is shallow per-dict, which is sufficient: the dicts are
-  flat (item_type, quantity, mat_type, mat_index).
-- **Picker.** `max(units)` over by_material entries with
-  `type == resolve_type`, `units > 0`, and a token present.
-  Ties resolve to the first entry in stocks order — arbitrary
-  but deterministic for a given collect, and any cloth is safe;
-  the choice is about stock efficiency, not correctness.
-  `by_material` comes from the same stocks read the fail-fast
-  already validated, so the picker cannot see a staler world
-  than the rest of the action.
-- **Lua helper error paths.** `resolve_material.lua` returns
-  `{ok=false}` when `dfhack.matinfo.find` returns nil, and the
-  caller treats any non-true ok (including a malformed return)
-  as a precondition failure. It never calls getName and never
-  writes state. One gap, accepted: the helper does not verify
-  the token's material is actually CLOTH (matinfo would resolve
-  any token) — but the caller only passes tokens from a CLOTH
-  by_material entry, so the check would be defense-in-depth
-  only; the stocks section is the harness's own collect.
-- **Test-fake fidelity.** The fake's `material_tokens` maps
-  token → (mat_type, mat_index) with its own indices, and the
-  tests assert the SHAPE (top material picked, no -1, no
-  act_job call on failure, spec unmutated) — never the live
-  world's indices (live pig-tail 422/173 appears only in the
-  live verification, not in any fixture). This respects the
-  gate rule (fixtures grounded in live-observed values): the
-  fixture values are the fake's own, and the live values were
-  observed live.
-- **Known degradation, restated.** A resolved-material garment
-  job's derived name is now type-derived ("make shoes") while
-  its live name carries the material — a garment cancel reads
-  as "vanished" until the material-qualified live form is
-  observed from a natural cancel. This is worse cancel
-  attribution than part 1 alone for garments, but part 1 alone
-  left the game crashing ~1/hour; a crash rewinds days, a
-  misattributed cancel re-queues. The tradeoff is the right
-  one, and the proof states it.
-
-## Verification (updated, all 2026-12-06, worktree)
-
-- Full offline suite, exact AGENTS.md invocation, with BOTH
-  fixes: **7120 passed, 2 skipped, 13 deselected, 1532
-  subtests** (234.90 s). `ruff check` on the touched Python
-  files: clean.
-- Live on scratch (S2 copy, DF 0.47.05): part-2 resolution
-  through the real `queue_job` path (shoes 422/173, 5 min
-  unpaused, job completed, re-paused cleanly); clean run #2
-  (both fixes) in flight since 22:33:37 UTC, tick 1 done
-  22:40:41 UTC, DF alive — duration and cancel-attribution
-  outcome are NOT claimed here; they are recorded when the
-  run ends (follow-up commit to PROOF.md).
-
-## Verdict (part 2)
-
-Ship it. The second crash was found by the clean run doing
-its job, the fix addresses the poison itself (not the call
-site), the failure mode refuses rather than re-creating the
-crash, and the suite is green with the new tests. The one open
-item — clean run #2's duration and cancel-attribution check —
-is explicitly in flight, not claimed.
+Finding 1 fixed (the `_eat_suspended` comment now names the
+journal rebuild). No logic issue found. Suite: 7260 passed,
+2 skipped, 13 deselected, 1605 subtests passed (full offline
+run) + teardown file 29 passed with the daemon down. Ruff
+check clean. Ready to push.

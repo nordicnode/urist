@@ -709,7 +709,12 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
     fires at the next boundary (~39.7k hunger). One decision per
     citizen per tick; a citizen already in ``eat_suspended`` gets
     no second suspension (one unit, one record — the chain's next
-    link waits until the first job resumes).
+    link waits until the first job resumes). A current job whose
+    suspend flag is already set is never re-suspended either
+    (run-review item 6: re-setting the flag verifies ok=1 but
+    changes nothing — a no-op journalled as a fresh suspend);
+    a job absent from the jobs list does not skip, so the
+    action fails its precondition loudly instead.
 
     Resume (priority 2): a citizen in ``eat_suspended`` whose
     hunger is back below HUNGER_EAT_RESUME (he ate) and whose
@@ -718,6 +723,14 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
     No decision while he is still hungry, when the job is gone
     (the Planner prunes the record instead), or when the citizen
     is gone or insane (an insane dwarf will not eat — VG-14).
+    Re-adoption (same priority): a citizen NOT in the map whose
+    current job is a suspendable type, suspended, and who is fed
+    (hunger below the resume line) resumes that job too — the
+    map is per daemon run, so a restart loses it, but the game
+    state still names the job (the game releases the worker
+    when IT suspends a job, so an attached suspended job is
+    the harness's own). Units suspended by another rule
+    (VG-34) are skipped here as everywhere else.
 
     Never fires: an idle citizen (the Eat check fires on its own),
     a citizen on a need job (Eat/Drink/Drink2/Sleep — suspending
@@ -811,6 +824,51 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
             continue  # suspended by another rule (VG-34): that
             # rule owns the resume, so this rule neither
             # re-suspends the job nor touches it
+        if hunger < HUNGER_EAT_RESUME:
+            # Re-adoption (run-review item 6): the resume map is
+            # per daemon run, so a restart between the suspend
+            # and the meal loses it — and the resume branch
+            # above keyed only on the map. But the game state
+            # still names the job: the dwarf's current job IS
+            # the suspended job. The game releases the worker
+            # when IT suspends a job, so an attached suspended
+            # job is the harness's own — a fed dwarf on it
+            # resumes it, map or no map. Only for suspendable
+            # types with the flag set, and only once fed: a
+            # suspended CustomReaction (the game's or the
+            # model's own suspension) is not this rule's to
+            # resume, and a still-hungry dwarf stays suspended.
+            _cur_job = citizen.get("job")
+            if isinstance(_cur_job, dict):
+                _rtype = _cur_job.get("type")
+                _rid = _cur_job.get("id")
+                if (isinstance(_rid, int)
+                        and not isinstance(_rid, bool)
+                        and _rtype in EAT_SUSPENDABLE_JOBS):
+                    _listed = job_by_id.get(_rid)
+                    if (isinstance(_listed, dict)
+                            and (_listed.get("suspend") is True
+                                 or _listed.get("suspended") is True)):
+                        _rtype = (_rtype if isinstance(_rtype, str)
+                                  else "job")
+                        out.append({
+                            "priority": 2, "domain": "needs",
+                            "decision": (f"resume {_rtype} for "
+                                       f"{name} (fed)"),
+                            "reason": (f"{name} ate (hunger "
+                                       f"{hunger}, below the "
+                                       f"{HUNGER_EAT_RESUME} "
+                                       f"resume line) — resume "
+                                       f"{_rtype} job {_rid} so "
+                                       f"he picks up where he left "
+                                       f"off (resume map lost to a "
+                                       f"restart; re-adopted from "
+                                       f"the attached suspended "
+                                       f"job)"),
+                            "action": "resume_job",
+                            "kwargs": {"job_id": _rid, "unit": uid},
+                            "goal_key": f"needs:eat-resume:{uid}"})
+                        continue
         if hunger < HUNGER_EAT_SUSPEND:
             continue
         if food <= 0:
@@ -831,6 +889,20 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
         job_id = current.get("id")
         if not isinstance(job_id, int) or isinstance(job_id, bool):
             continue
+        # Run-review item 6: never re-suspend a job that is
+        # already suspended. The flag is the game state;
+        # setting it again verifies ok=1 but changes nothing
+        # — a no-op journalled as a fresh suspend (live: Edëm
+        # #15471 suspended 8x while the game sat paused).
+        # A job absent from the jobs list (or a malformed
+        # list) does NOT skip: the action itself fails its
+        # precondition loudly then, and the suspend path must
+        # not be blocked by a list it does not read.
+        _listed = job_by_id.get(job_id)
+        if (isinstance(_listed, dict)
+                and (_listed.get("suspend") is True
+                     or _listed.get("suspended") is True)):
+            continue
         out.append({
             "priority": 1, "domain": "needs",
             "decision": (f"suspend {job_type} so {name} can eat"),
@@ -845,6 +917,60 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
             "action": "suspend_job",
             "kwargs": {"job_id": job_id, "unit": uid},
             "goal_key": f"needs:eat-suspend:{uid}"})
+    return out
+
+
+def rebuild_eat_suspended(decisions: Any) -> dict[int, int]:
+    """Rebuild the eat-suspended resume map from journal rows.
+
+    Run-review item 6: the Planner's ``_eat_suspended`` map is
+    per daemon run, so a restart loses it and the resume can
+    never fire after one. The durable journal already records
+    every landed eat suspend/resume, so the map is re-derived
+    here at Planner construction by replaying those rows
+    oldest -> newest (by id): a landed (ok==1) suspend with
+    goal_key ``needs:eat-suspend:<uid>`` and int kwargs
+    unit+job_id sets map[unit] = job; a landed resume with
+    goal_key ``needs:eat-resume:<uid>`` pops the unit (the
+    same bookkeeping tick() does). Rows of any other action
+    or goal key, failed rows, and malformed rows (a missing
+    or non-dict kwargs, a non-int unit/job_id, a goal key
+    without the eat-suspend/eat-resume prefix) are skipped,
+    never raised over — one
+    corrupt row must not lose the good records, and a journal
+    failure rebuilds to an empty map (the Planner wraps this
+    call so construction never dies on it). Read-only
+    derivation: no new schema, no writes.
+    """
+    out: dict[int, int] = {}
+    if not isinstance(decisions, list):
+        return out
+    rows = [r for r in decisions if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("id")
+              if isinstance(r.get("id"), int)
+              and not isinstance(r.get("id"), bool) else 0)
+    for row in rows:
+        if row.get("ok") != 1:
+            continue
+        action = row.get("action")
+        goal_key = row.get("goal_key")
+        if not isinstance(goal_key, str):
+            continue
+        kwargs = row.get("kwargs")
+        if not isinstance(kwargs, dict):
+            continue
+        unit = kwargs.get("unit")
+        job_id = kwargs.get("job_id")
+        if (not isinstance(unit, int) or isinstance(unit, bool)
+                or not isinstance(job_id, int)
+                or isinstance(job_id, bool)):
+            continue
+        if (action == "suspend_job"
+                and goal_key.startswith("needs:eat-suspend:")):
+            out[unit] = job_id
+        elif (action == "resume_job"
+                and goal_key.startswith("needs:eat-resume:")):
+            out.pop(unit, None)
     return out
 
 

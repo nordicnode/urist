@@ -831,6 +831,89 @@ class TestEatBoundary(unittest.TestCase):
                     [_eat_citizen(hunger=1019, job=None)],
                     jobs, 329, eat_suspended={1: 5754}), [])
 
+    def test_no_second_suspend_when_job_already_suspended(self):
+        # Run-review item 6 (live S2, 2026-12-06): Edëm
+        # Ulzesttulon on PickupEquipment #15471 was suspended
+        # EIGHT times (decisions 2644-2809, all ok=1) while the
+        # game sat paused at tick 11780 — the rule never checked
+        # the flag, so each tick re-suspended a job that was
+        # already suspended. A suspended job never runs until
+        # resumed; re-suspending it is a no-op that journals as
+        # a fresh suspend.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=45840, job=_pickup(15471))],
+            [_pickup_job(15471, suspend=True)],
+            eat_now=329), [])
+
+    def test_no_second_suspend_when_gather_already_suspended(self):
+        # Same shape for the VG-29 widening: a suspended
+        # GatherPlants job is not re-suspended either.
+        gather = {"type": "GatherPlants", "id": 5816,
+                  "pos": [1, 2, 3]}
+        gather_job = {"id": 5816, "type": "GatherPlants",
+                      "pos": [1, 2, 3], "suspend": True}
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=gather)],
+            [gather_job], eat_now=329), [])
+
+    def test_resume_readopted_when_map_lost_but_job_attached(self):
+        # Run-review item 6: the resume map is per daemon run, so
+        # a restart between the suspend and the meal loses it —
+        # and the resume branch keyed only on the map. But the
+        # game state still names the job: the dwarf's current job
+        # IS the suspended job. The game releases the worker when
+        # IT suspends a job, so an attached suspended job is the
+        # harness's own — a fed dwarf on it resumes it, map or
+        # no map. Live numbers: Edëm hunger 45840 at suspend,
+        # post-meal hunger ~1019 (VG-18 V25).
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=_pickup(15471))],
+            [_pickup_job(15471, suspend=True)], eat_now=329)
+        self.assertEqual(len(got), 1)
+        d = got[0]
+        self.assertEqual(d["action"], "resume_job")
+        self.assertEqual(d["kwargs"], {"job_id": 15471, "unit": 1})
+        self.assertEqual(d["priority"], 2)
+        self.assertEqual(d["domain"], "needs")
+        self.assertEqual(d["goal_key"], "needs:eat-resume:1")
+
+    def test_no_readopt_while_still_hungry(self):
+        # Still hungry on the attached suspended job: stay
+        # suspended, no decision — the meal has not happened yet.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=45840, job=_pickup(15471))],
+            [_pickup_job(15471, suspend=True)], eat_now=329), [])
+
+    def test_no_readopt_for_non_suspendable_suspended_job(self):
+        # The eat rule resumes only jobs it would suspend. A
+        # suspended CustomReaction job (suspended by the game or
+        # the model for its own reasons) is not the eat rule's
+        # to resume — resuming it would fight whoever suspended
+        # it.
+        job = {"type": "CustomReaction", "id": 94,
+               "pos": [1, 2, 3]}
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=job)],
+            [{"id": 94, "type": "CustomReaction",
+              "pos": [1, 2, 3], "suspend": True,
+              "reaction": "BREW_DRINK_FROM_PLANT"}],
+            eat_now=329), [])
+
+    def test_no_readopt_when_job_not_suspended(self):
+        # A fed dwarf on an UNSUSPENDED job: nothing to resume.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=_pickup())],
+            [_pickup_job()], eat_now=329), [])
+
+    def test_no_readopt_when_other_rule_owns_the_suspension(self):
+        # VG-34: a unit suspended by the construction rule is
+        # owned by that rule's resume trigger — the eat rule
+        # neither re-suspends nor resumes it, even fed.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=_pickup(15471))],
+            [_pickup_job(15471, suspend=True)], eat_now=329,
+            other_suspended={1: {15471}}), [])
+
 
 def _construction_citizen(uid=5073, name="Logem Uzolònul",
                           labors=("CARPENTER", "WOOD_CRAFT"),

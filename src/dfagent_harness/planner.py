@@ -4968,6 +4968,35 @@ class Journal:
         return self._decisions_from_rows(rows)
 
     @_locked
+    def eat_suspend_history(self, limit: int = 200
+                            ) -> list[dict[str, Any]]:
+        """The eat rule's own suspend/resume rows, newest first.
+
+        Run-review item 6: the Planner rebuilds its
+        ``_eat_suspended`` resume map from these at construction,
+        so a restart does not lose the pending resumes. Only
+        suspend_job/resume_job rows whose goal_key is the eat
+        rule's own (needs:eat-suspend: / needs:eat-resume:) —
+        a model suspend, a construction suspend, or any other
+        rule's record stays out. ``limit`` is validated like
+        any public read parameter: a non-int (bools included)
+        or below-1 limit raises ValueError; a huge limit is
+        clamped to the read cap (DECISIONS_MAX_LIMIT).
+        """
+        if (not isinstance(limit, int) or isinstance(limit, bool)
+                or limit < 1):
+            raise ValueError(
+                f"limit must be a positive int, got {limit!r}")
+        limit = min(limit, self.DECISIONS_MAX_LIMIT)
+        rows = self._db.execute(
+            "SELECT " + self._DECISION_COLUMNS + " FROM decisions "
+            "WHERE action IN ('suspend_job', 'resume_job') "
+            "AND (goal_key LIKE 'needs:eat-suspend:%' "
+            "OR goal_key LIKE 'needs:eat-resume:%') "
+            "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return self._decisions_from_rows(rows)
+
+    @_locked
     def decisions_in_range(self, tick_start: int,
                            tick_end: int) -> list[dict[str, Any]]:
         """Decisions whose tick falls in [tick_start, tick_end],
@@ -5630,12 +5659,29 @@ class Planner:
         # cannot tell our suspension from the game's from state
         # alone, so the map lives here, is threaded into decide()
         # each tick, and is updated from the suspend/resume
-        # outcomes in tick() below. It is per daemon run: a
-        # restart loses it, and a job suspended by us then stays
-        # suspended until the R2-3 diagnosis (which names the
-        # resume_job action) lets the model resume it — see
-        # INTEGRATION-VG23.md.
+        # outcomes in tick() below. It is re-derived from the
+        # durable journal at construction (run-review item 6,
+        # rebuild just below): a restart no longer loses it, so
+        # a job suspended by us is resumed after the meal even
+        # across a restart — see INTEGRATION-VG23.md. Only a
+        # journal failure leaves the map empty, and the rule
+        # then re-derives it from the next suspend.
         self._eat_suspended: dict[int, int] = {}
+        # Run-review item 6: rebuild the eat-suspended map from
+        # the durable journal at construction — a restart wipes
+        # the in-memory map, and without it the resume could
+        # never fire after one. A journal failure rebuilds to
+        # an empty map, never kills startup (the rule
+        # re-derives the map from the next suspend). The import
+        # is deferred (survival is pure — no harness imports —
+        # so this cannot go circular, but the module already
+        # defers its survival imports the same way).
+        try:
+            from .survival import rebuild_eat_suspended
+            self._eat_suspended = rebuild_eat_suspended(
+                self.journal.eat_suspend_history())
+        except Exception:  # noqa: BLE001 - never kill startup
+            self._eat_suspended = {}
         # VG-34 construction boundary: the same shape for jobs
         # rule 1e2 suspended and not yet resumed — VG-35, unit ->
         # SET of job ids (one entry per re-suspension), because

@@ -58,11 +58,12 @@ from .events import (
     EventBus,
     EventPoller,
     WatcherDrainer,
+    drain_replay_expected,
+    drain_start_offset,
     install_watcher,
     known_arrival_ids_from_journal,
     known_completed_jobs_from_journal,
     make_event,
-    read_saved_drain_offset,
     same_fort_save,
     watcher_status,
 )
@@ -2323,9 +2324,21 @@ class Daemon:
             maxlen=1000,
             journal_path=self.state_dir / "events.jsonl")
         self.bus.subscribe(self._remember_event)
+        # Events-journal parked-poller fix: a fresh state dir starts
+        # the drain at the watch log's current end (see
+        # drain_start_offset) instead of replaying a copied DF
+        # install's whole watcher history into the journal; a
+        # reused state dir keeps the M7 offset-lost replay. The
+        # offset file binds to the log file it was saved against,
+        # so a df_dir change (or a fresh DF copy) never resumes
+        # into another file's history.
         drainer = WatcherDrainer(
             self.watch_log,
-            offset_path=self.state_dir / "drain-offset.json")
+            offset_path=self.state_dir / "drain-offset.json",
+            initial_offset=drain_start_offset(
+                self.watch_log,
+                self.state_dir / "drain-offset.json",
+                self.state_dir / "events.jsonl"))
         # R2-4: one watcher-continuity tracker per daemon run,
         # persisted to a JSON state file so a restart resumes
         # without replays or skips. Log what it restored on start.
@@ -5340,30 +5353,38 @@ class Daemon:
             _write_fort_identity(identity_path, current)
             return current, None, None
         fort = current if current is not None else recorded
-        if read_saved_drain_offset(
-                self.state_dir / "drain-offset.json") is None:
-            # No saved drain offset: the first drain replays the
-            # whole watcher log (fresh state dir, or a lost/corrupt
-            # offset file). The seeds below would be empty — or
-            # cover only the pairs the journal remembers — and
-            # either way a replayed completion the journal never
-            # saw is unattributable: this fort's downtime work or
-            # another fort's history, and no persisted state can
-            # tell them apart. Unseeded, not empty: the detector
-            # corroborates every pre-baseline completion until its
-            # first baseline, instead of counting a full-log replay
-            # as the new fort's. The new fort's own jobs still
-            # count from the baseline on. A same-fort restart with
-            # an intact state dir has a saved offset (0 counts —
-            # a previous drain saw an empty log), so this never
-            # fires there.
+        if drain_replay_expected(
+                self.state_dir / "drain-offset.json",
+                self.watch_log,
+                self.state_dir / "events.jsonl"):
+            # No saved drain offset for this log file, and the state
+            # dir already holds journal history: the first drain
+            # replays the whole watcher log (a lost/corrupt offset
+            # file, or an offset bound to another file). The seeds
+            # below would be empty — or cover only the pairs the
+            # journal remembers — and either way a replayed
+            # completion the journal never saw is unattributable:
+            # this fort's downtime work or another fort's history,
+            # and no persisted state can tell them apart. Unseeded,
+            # not empty: the detector corroborates every
+            # pre-baseline completion until its first baseline,
+            # instead of counting a full-log replay as the new
+            # fort's. The new fort's own jobs still count from the
+            # baseline on. A same-fort restart with an intact state
+            # dir has a saved offset (0 counts — a previous drain
+            # saw an empty log), so this never fires there. A fresh
+            # state dir does NOT replay (drain_start_offset starts
+            # it at the log's end), so it seeds below with the empty
+            # seeds — correct, since the first drain is a post-start
+            # delta and a completion in neither seed is genuinely
+            # new.
             if current is not None and recorded is None:
                 _write_fort_identity(identity_path, current)
             self.journal.log_event(
                 "accounting_unseeded",
-                "no saved drain offset; first drain replays the "
-                "whole watcher log, pre-baseline completions "
-                "corroborate only")
+                "no saved drain offset for this log file; first "
+                "drain replays the whole watcher log, "
+                "pre-baseline completions corroborate only")
             return fort, None, None
         try:
             known_live = self.store.known_live_job_ids()

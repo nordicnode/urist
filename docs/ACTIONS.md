@@ -324,7 +324,7 @@ Remove a manager order by id (erase from `world.manager_orders` +
 * **Postcondition:** it is gone on re-read.
 * **Live evidence:** order #1 removed, `manager_order_count` 1→0.
 
-### `build_workshop(kind, pos, build_timeout=120.0)`
+### `build_workshop(kind, pos, build_timeout=600.0, build_tick_budget=15000.0)`
 
 Place a workshop (`carpenter`, `mason`, `still`, `kitchen`,
 `craftsdwarf`, `loom`, `glassfurnace`, `butcher`, `tanner`,
@@ -373,7 +373,17 @@ unclaimed job) — do not claim it does.
   workshop's OWN construction labor DOES gate the build
   (forge-anvil track, live 2026-12-04): the forge needs a forge
   labor (FORGE_WEAPON etc.); with MASON only its
-  ConstructBuilding job sat unclaimed 15+ min. What can still
+  ConstructBuilding job sat unclaimed 15+ min. The clothier's
+  shop is the same shape (build-workshop-timeout track, live
+  2026-12-06): only a CLOTHESMAKER holder can claim it, and the
+  sole holder took ~9.5k game ticks to claim it while idle, then
+  ~4k ticks to walk over and build — with no holder the action
+  fails fast naming CLOTHESMAKER. The construction wait is
+  bounded by game ticks (15,000; the 600 s wall is only a
+  dead-game backstop): a 120 s wall wait advances the game only
+  ~10k ticks on a mature fort while the clothier's claim+build
+  costs ~13.7k ticks, so the wall bound timed out on a build
+  proceeding normally. What can still
   strand a build is no dwarf ever going idle (VG-34/35), which
   rule 1e2 addresses by suspending.
 * **Pending construction (VG-34):** when a workshop of the

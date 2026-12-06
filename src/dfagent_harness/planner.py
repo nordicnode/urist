@@ -45,7 +45,8 @@ from typing import Any, Callable, Optional
 
 from dfhack_rpc import DFHackClient
 
-from .actions import ActionResult, act
+from .actions import (ActionResult, WORKSHOP_CONSTRUCTION_LABORS,
+                      act)
 from .clock import absolute_tick_from_state
 from .death_backfill import parse_refuted_death_detail
 from .events import same_fort_save
@@ -127,15 +128,16 @@ HERBALIST_WANT_BACKLOG = 4
 #: must use this tuple, not a bare "Dwarven Child" check.
 _NONWORKING_PROFESSIONS = ("Dwarven Child", "Dwarven Baby")
 
-#: The forge construction labors (METALWORKING.md §6.2, wiki
-#: Metalsmith's forge infobox): a forge's ConstructBuilding job
-#: is claimed only by a dwarf holding one of these — MASON does
-#: not claim it (live 2026-12-04: sat unclaimed 15+ min with
-#: MASON only, claimed 20 s after FORGE_WEAPON was enabled).
-#: FORGE_WEAPON is the labor the planner enables first: it is
-#: the one proven live to unstick the job.
-_FORGE_LABORS = ("FORGE_WEAPON", "FORGE_ARMOR", "FORGE_FURNITURE",
-                 "METAL_CRAFT")
+#: The forge construction labors — the forge entry of
+#: actions.WORKSHOP_CONSTRUCTION_LABORS (the single source of
+#: truth; METALWORKING.md §6.2, wiki Metalsmith's forge infobox):
+#: a forge's ConstructBuilding job is claimed only by a dwarf
+#: holding one of these — MASON does not claim it (live
+#: 2026-12-04: sat unclaimed 15+ min with MASON only, claimed
+#: 20 s after FORGE_WEAPON was enabled). FORGE_WEAPON is the
+#: labor the planner enables first: it is the one proven live to
+#: unstick the job.
+_FORGE_LABORS = WORKSHOP_CONSTRUCTION_LABORS["forge"]
 _FORGE_ENABLE_LABOR = "FORGE_WEAPON"
 
 #: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
@@ -2115,12 +2117,16 @@ def decide(state: dict[str, Any],
     # at 4, so the workshop gets built before the craft is
     # queued) while a workshop construction is pending and no
     # sane citizen is idle, and resumes it (priority 2) once no
-    # workshop construction is pending. VG-55: "able" is any sane
-    # citizen, not a construction-labor holder — no labor gates
-    # ConstructBuilding uptake (a labor-less dwarf built
-    # workshops #21-#24 live on Udibendok), so the rule suspends
-    # whoever is on the long job and abstains whenever any dwarf
-    # is idle. VG-35: the resume map is unit ->
+    # workshop construction is pending. VG-55 scoped: no MATERIAL
+    # labor gates ConstructBuilding uptake (a labor-less dwarf
+    # built workshops #21-#24 live on Udibendok), so the rule
+    # suspends whoever is on the long job and abstains whenever
+    # any dwarf is idle — but a workshop's OWN labor does gate
+    # its build (clothier needs CLOTHESMAKER, forge needs a forge
+    # labor), so for those kinds "able" is the own-labor holder
+    # and the rule reaches his job within a few ticks (one
+    # suspend per citizen per tick). VG-35: the resume map is
+    # unit ->
     # SET of job ids, because the dwarf can take a NEW long job
     # at the boundary the first suspend creates (live 2026-11-30:
     # PickupEquipment #5830 suspended, #5846 taken instead of the
@@ -4520,10 +4526,12 @@ def decide(state: dict[str, Any],
     # dwarf does it while the builder builds), and queue_job
     # brew/cook are NOT gated (bounded supply: one decision per
     # idle Still/Kitchen with an empty queue, unlike the
-    # re-designating gather box). VG-55: the "sole able" is the
-    # sole sane citizen, not a labor-holder — any idle dwarf
-    # takes a ConstructBuilding job, so a sole citizen without
-    # the labor is the builder too and the gate protects him.
+    # re-designating gather box). VG-55 scoped: the "sole able"
+    # is the sole sane citizen for the unmapped kinds — any idle
+    # dwarf takes a craftsdwarf's build — but for a mapped kind
+    # (clothier, forge) the sole able is the own-labor holder,
+    # and a sole citizen without that labor cannot build it (the
+    # build fails fast instead). The gate protects him.
     # The construction window is one job; drink/food do not
     # meaningfully worsen across it, and the eat rule still
     # fires. The gate reads the same pending list as rule 1e2

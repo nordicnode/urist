@@ -9628,10 +9628,11 @@ class Daemon:
         For each game-suspended workshop construction this
         tick's state reports (``survival.
         suspended_workshop_constructions``), run probe_site
-        with from_* = the first sane citizen's position (VG-55:
-        any sane citizen can work a ConstructBuilding job, so
-        the probe origin is any sane citizen, not a
-        construction-labor holder) and the rect = the
+        with from_* = the first sane citizen's position (the
+        probe origin is any sane citizen — it is a reachability
+        check, not the worker; VG-55 scoped: any sane citizen
+        can take a craftsdwarf's build, but a mapped kind's
+        builder is its own-labor holder) and the rect = the
         workshop's footprint (x1/y1/x2/y2/z from the buildings
         section). A job counts only when the probe reads
         ``reachable`` True (canWalkBetween from the dwarf to the

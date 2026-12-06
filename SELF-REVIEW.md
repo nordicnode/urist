@@ -1,71 +1,122 @@
-# SELF-REVIEW.md — year-tier-scoping (pre-push gate)
+# SELF-REVIEW.md — build-workshop-timeout (pre-push gate)
 
-Branch: `track/year-tier-scoping`, base `8231629`.
-Reviewer: the authoring agent, re-reading the full diff as a critic.
-Date: 2026-12-06.
+Re-read the full diff as a critic (2026-12-06). Branch
+`track/build-workshop-timeout`, base `origin/main` @ `313b0d2`.
+Files: `src/dfagent_harness/actions.py`, `planner.py`,
+`catalog.py`, `survival.py`, `daemon.py`, `idle.py`,
+`scripts/dfh-act.py`, `docs/ACTIONS.md`, `docs/PLANNER.md`,
+`docs/STRESS.md`, `tests/test_actions.py`,
+`tests/test_decision_llm.py`.
 
-## Diff under review
+## Findings (all fixed before commit)
 
-- `STATE.md` — rewritten to this track's state (per-track convention:
-  root STATE.md belongs to the worktree's track).
-- `proof/year-tier-scoping/` (new): `bringup.py`, `restart_daemon.py`,
-  `probe_quicksave.py`, `analyze_pilot.py`, `inspect_logs.py`,
-  `inspect_cont.py`, `events_summary.py`, `SCOPE.md`, `PROOF.md`.
-  (`*.log`, `stack.json` in that dir are not committed: logs are
-  gitignored; stack.json holds stale PIDs.)
-- No production code changed (`src/`, `scripts/`, `tests/`,
-  `docs/`, `scenarios/` untouched).
+1. **`WORKSHOP_CONSTRUCTION_LABORS` missing from `actions.__all__`.**
+   The sibling map `CONSTRUCTION_LABOR_BY_ITEM_TYPE` is listed;
+   the new map (imported by `planner.py`, referenced by
+   `idle.py`'s comment) was not. Added. The two new
+   `DEFAULT_*` constants follow `DEFAULT_BUILD_TIMEOUT`'s
+   precedent (not in `__all__`) and stay out.
+2. **Catalog cap breach.** The first catalog-constraint draft
+   pushed the full compact catalog to 43,741 pre-loop (> 43,600
+   cap, `unlock_door` omitted) and the live catalog to 37,786
+   (> 37,600 pin), failing 4 completeness tests. Fixed by
+   tightening the constraint prose twice (final: full 43,570,
+   live 37,615, omitted `[]`) and moving the live pin one +100
+   step, 37600 -> 37700, per the established precedent in the
+   test comments.
+3. **Still/Kitchen merge broke a materials pin.**
+   `test_build_workshop_names_per_kind_material` pins the
+   literal "Still: 1 stone or 1 wood"; merging the line to
+   "Still/Kitchen:" broke it. Restored the separate listing and
+   recovered the chars with "an idle dwarf to build it".
+4. **Verify-script snapshot-shape bug.** The first
+   `verify_fix.py` assumed `/v1/snapshot` returns raw sections;
+   it returns rendered text sections (top-level `tick` is the
+   live year_tick). Fixed to read tick/paused/sites from
+   `/v1/snapshot` (tick), `/v1/pause`, `/v1/status`, `/v1/sites`.
+5. **Fail-fast site selection.** `/v1/sites` candidates are not
+   guaranteed free (shrub at 98,93 sat inside both (97,92,65)
+   and (97,91,65); the action's named alternatives ping-pong
+   between them). Fixed by filtering candidates (shrub tile +
+   built footprints) and trying them in score order until one
+   passes the site check.
+6. **`ruff format --check` is NOT the repo's gate.** HEAD itself
+   is not format-clean (a format check would rewrite thousands
+   of lines the track never touched). The gate is `ruff check`,
+   which passes on every changed file.
 
-## Checks
+## Untrusted-input validation
 
-- **Untrusted input:** no new function takes untrusted input. The
-  proof scripts parse only the track's own run logs / journal.db /
-  daemon HTTP responses on the scratch stack. `analyze_pilot.py`
-  json-parses run-log lines (malformed lines would raise — the
-  script is a throwaway analysis tool, not a service path; no
-  silent misread: it crashed loudly on nothing, and its numbers
-  were cross-checked by hand against the raw log records).
-- **Error paths:** `bringup.py` fails fast when ports/display are
-  busy; `probe_quicksave.py` polls a bounded 120 s; the daemon
-  restart script bounds its health wait. No path can mistake a
-  refused run for a completed one — the pilot's run_end records
-  were read from the logs, not inferred.
-- **No duplicated blocks:** the bring-up/teardown helpers are
-  written once in `bringup.py`; `restart_daemon.py` duplicates
-  only the daemon-pid matcher (5 lines) because it must run
-  without touching DF — acceptable, noted.
-- **No stale comments/docs:** SCOPE.md numbers were re-verified
-  against the analyzer output after the analyzer fix (152.7 s/day,
-  14.3 h, 16 calls, 58.2 s mean, 288,018/50,578 tokens, 8.61
-  continuation days). The draft "~56 h / ~10 min/day" claims were
-  removed and replaced with measured figures.
-- **No new public endpoint, no catalog change, no v1 redefinition,
-  nothing pushed into the snapshot, no invented score.**
-- **Live S2 untouched:** every port/display/path in the scripts is
-  the scratch stack (:105/5005/8790, `/tmp/year-tier-state`,
-  `~/urist/scratch/year-tier-scoping/df`). No bare pkill anywhere;
-  DF is killed by cwd match only, Xvfb by display match only,
-  daemon by `--port 8790` cmdline match only.
-- **Secrets:** none embedded. The probe scripts read the daemon
-  token from the state dir at runtime; no FreeInference key use
-  anywhere (pilot ran `--provider freepi` only).
-- **Ruff:** `ruff check proof/year-tier-scoping/` clean (one fix
-  during review: unused `sys` import in `restart_daemon.py`).
-  `ruff format` is not a gate in this repo (ruff.toml: style rules
-  never adopted; CI runs `ruff check src scripts tests` only) —
-  the 7 "would reformat" files are left as written.
-- **Suite:** exact AGENTS.md offline invocation, worktree, main
-  venv: **6919 passed, 2 skipped, 13 deselected, 1510 subtests
-  passed in 210.70 s.**
-- **Known limitation recorded, not hidden:** the analyzer's first
-  version reported None for game-days (snapshot records carry no
-  tick field); fixed to derive days from run-boundary ticks and
-  re-verified. The SCOPE.md numbers never depended on the broken
-  fields.
+- `build_workshop` params: `kind` is stripped/lowered and
+  looked up in `WORKSHOP_CATALOG` (unknown -> precondition);
+  `pos` must be 3 ints; `build_tick_budget` is a float bound —
+  a negative/zero budget expires immediately as a truthful
+  timeout, never a crash; `build_timeout` is the wall backstop.
+- `_construction_labor_holders`: citizens validated
+  `isinstance dict`; `labors` read defensively (`.get` + `or
+  []`); `mood` validated int-not-bool, missing reads as sane
+  (fail open); the units read catches `_Fail`/`TransportError`
+  and fails open (unknown pool), never refusing a build on a
+  read that never happened.
+- `_year_tick`: validates int-not-bool; catches `_Fail` /
+  `TransportError` -> `None` (wall-only wait).
+- The route passes `kind`/`pos` through `_req_seq` (3 ints)
+  as before; no new route, no new HTTP body field.
+- Malformed-input coverage (new tests): no-holder clothier /
+  forge fail fast; insane sole holder fails fast; tick-budget
+  expiry and wall-backstop expiry both name their bound.
 
-## Verdict
+## Duplication / scope
 
-**Pass — no issues blocking push.** The one fix found in review
-(the unused import) is fixed; the analyzer bug found in review
-is fixed and re-verified. Nothing in this diff changes harness
-behavior; the deliverable is the scope + pilot evidence.
+- No duplicated blocks: the fresh path's `_construction_done`
+  closure (identical to `_wait_construction`'s predicate) is
+  deleted — both paths now share `_wait_construction_ticks`.
+  `_FORGE_LABORS` is now an alias into
+  `WORKSHOP_CONSTRUCTION_LABORS` (single source of truth);
+  `planner.py` uses unchanged.
+- `build_depot` / `build_furniture` / other builders are
+  untouched and keep the 120 s wall `DEFAULT_BUILD_TIMEOUT`.
+  `DEFAULT_BUILD_TIMEOUT` itself is unchanged.
+- The stale-plan guard (`STALE_ACTION_S`) is untouched.
+- No new public endpoint; the `build` route forwards no new
+  kwargs (defaults apply).
+
+## Error paths
+
+- Timeout -> `error_kind="timeout"` with the bound that fired
+  named ("within 15000 game ticks (game advanced …)" or
+  "within the 600s wall backstop (…)") plus `tick_budget` /
+  `ticks_elapsed` in the detail. Tick ends, not run.
+- Never-claimable -> `_Fail("precondition")` naming the labor
+  and the fix (`labor_toggle` first). Nothing placed.
+- Transport failure -> `_Fail("transport")` via `_read_section`
+  (outcome unknown), except the tick read, which degrades to
+  the wall backstop by design.
+- Cancellation -> `error_kind="verification"` with the newest
+  matching announcement, as before.
+
+## Stale comments / docs
+
+- VG-55 blanket corrected everywhere it taught the refuted
+  claim: `actions.py` (docstring, VG-55 block,
+  `CONSTRUCTION_LABOR_BY_ITEM_TYPE` comment), `catalog.py`
+  (constraint), `survival.py` (rule 1e2), `planner.py` (the
+  two "able" comments), `daemon.py` (probe-origin comment),
+  `idle.py` (`JOB_LABORS` comment), `docs/ACTIONS.md`
+  (heading signature + own-labor sentence + tick-bound wait),
+  `docs/PLANNER.md` + `docs/STRESS.md` (rule-1e2 mirrors).
+- Material-labor claims (no MASON/CARPENTER gate) stand and
+  were left alone wherever they were correctly scoped
+  (`planner.py` relief toggles, `slab.py`, `STRESS.md` material
+  toggles, `ADVANCED_MECHANICS.md` forge note).
+
+## Gate results
+
+- Offline suite (exact AGENTS.md invocation): final full run
+  on the committed tree — see PROOF.md for the numbers.
+- `ruff check` on all changed files: clean.
+- `TestBuild`: 23 passed.
+- Live proof (scratch, same pristine state): see PROOF.md —
+  clothier completes (13,767 ticks), craftsdwarf control fast,
+  fail-fast names CLOTHESMAKER in 11.2 s with nothing placed.
+- Pre-push review done, no open findings.

@@ -1206,10 +1206,15 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     resumable), while a workshop ConstructBuilding job is
     pending — unsuspended, with no worker assigned, its pos a
     Workshop building's center — and no sane citizen is idle
-    (VG-55: ANY idle dwarf takes a ConstructBuilding job — no
-    construction labor gates uptake, so "able" is any sane
-    citizen, not a CARPENTER/MASON holder; an idle dwarf takes
-    the job at the next boundary, so nothing is suspended). One
+    (VG-55 scoped: no MATERIAL labor gates uptake — any sane
+    citizen can take a craftsdwarf's build — but a workshop's
+    OWN labor does gate its build (clothier needs CLOTHESMAKER,
+    forge needs a forge labor). "Able" is any sane citizen for
+    the unmapped kinds and the own-labor holder for the mapped
+    ones; the rule suspends one citizen's long job per tick, so
+    it reaches the holder's job within a few ticks when he is
+    the busy one. An idle dwarf takes the job at the next
+    boundary, so nothing is suspended). One
     suspend decision per citizen per tick; a citizen already in
     ``construction_suspended`` whose current job is a NEW
     suspendable job (not one already in his set) gets that job

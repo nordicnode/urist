@@ -1,0 +1,28 @@
+{
+  "clothier_ok": true,
+  "clothier_wall_s": 178.8,
+  "clothier_ticks": 13767,
+  "clothier_reason": "clothier workshop #43 built at [101, 97, 65] (construction_stage 3)",
+  "clothier_detail": {
+    "kind": "clothier",
+    "pos": [
+      100,
+      96,
+      65
+    ],
+    "building_id": 43,
+    "stage_at_placement": 0,
+    "tick_budget": 15000.0,
+    "ticks_elapsed": null,
+    "stage_final": 3
+  },
+  "craftsdwarf_ok": true,
+  "craftsdwarf_wall_s": 15.9,
+  "fail_fast_ok": false,
+  "fail_fast_error_kind": "precondition",
+  "fail_fast_reason": "site not free: tile 98,93 is SHRUB; shrub at 98,93. Fix: gather the blocking shrub(s) first (designate_gather on a small box covering (98,93)), wait for the gather to finish (advance the clock), then retry the build \u2014 or pick a different free 3x3 site. Verified alternative site: (97,91,65) \u2014 far from any hostile, but on the fort's main level.",
+  "fail_fast_wall_s": 1.5,
+  "fail_fast_nothing_placed": true,
+  "final_tick": 124659,
+  "final_paused": true
+}

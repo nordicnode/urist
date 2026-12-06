@@ -1,108 +1,119 @@
-# STATE — build-workshop-tick-budget
+# STATE.md — hal-decider-bridge
 
-## Branch / base
-- Branch: `track/build-workshop-tick-budget`, worktree
-  `/home/mikey/urist-worktrees/build-workshop-tick-budget`
-- Base: `origin/main` 42f3889 (rule-1e2-holder-first merged).
-- No merge by this track; coordinator gates and merges. No
-  deploy, no live daemon touch.
+Branch `track/hal-decider-bridge`, worktree
+`/home/mikey/urist-worktrees/hal-decider-bridge`, base
+`origin/main` @ `4394e60`. Scratch only; the live daemon (8766)
+and live fort S2 were never touched.
 
-## Task (brief: hidden_files/build-workshop-tick-budget-brief.md)
-`build_workshop`'s tick budget is 15,000 game ticks (600 s wall
-backstop), set from one clothier measurement (~13,767 ticks).
-The rule-1e2 track showed it can be too tight. Measure claim /
-walk / build live on scratch across holder starting positions
-for the clothier and at least one other mapped kind, then
-decide: raise the flat 15,000, make it distance-aware, or keep
-it and document the residual failure mode. If the 600 s wall
-backstop moves, `ACTION_POST_TIMEOUT_S = 660` moves with it.
-Verify the VG-34 guard still holds under holder-first.
+## What this is
 
-## Rig
-- Own scratch DF tree `/home/mikey/urist/scratch/
-  build-workshop-tick-budget`, display :107, RPC 5007, logs
-  /tmp/bwtb-*.log. Pristine save
-  gen2-region7-00332-0-00337-04-08 reloaded fresh per run.
-- Probe: `proof/build-workshop-tick-budget/measure.py` — one
-  run per tag, gather-pins the own-labor holder (HERBALIST +
-  gather box), executes the live `construction_boundary_actions`
-  holder-first suspends each poll, places via the real
-  `build_workshop` in a thread (default budgets), polls to
-  completion or a 40,000-tick cap (60,000 for C-FAR-NE2),
-  splits claim / walk / build from the holder's polled position
-  and job. Poll cadence ~one collect per ~15-35 s wall,
-  ~300-550 ticks — phase times carry that resolution.
-- Rig wall pace is SLOW (~17 ticks/s wall: the probe's own
-  collects hold the game paused most of the wall time), so a
-  build thread can hit the 600 s wall backstop at ~10k ticks.
-  That is a rig artifact, NOT a live-loop property (live daemon
-  route: ~77 ticks/s, 13,767 ticks in 178.8 s). Tick counts are
-  unaffected; the wall-backstop firings in the summaries are
-  annotated as such in PROOF.md.
+Shape B only (async inbox, decider never waits). Mikey
+2026-12-06 ~08:34 PT: HAL drives the live loop himself instead
+of FreeInference / Free Pi. TEMPORARY trial — 2026-12-06 ~08:45
+PT, "just for a while", not a permanent switch. The bridge is
+PURELY ADDITIVE: `freeinference.py`, `freepi.py`, and the
+provider chain in `decision_llm.py` stay in the tree, tested,
+and working; the trial ends by flipping config `decider` back
+to `"llm"` with no code restoration. No changes to the `llm`
+path except the config-value addition and the `_model_decider`
+branch.
 
-## Measurements so far (clothier, site (100,96,65), holder Bembul 13525)
-| run | claim | walk | build | total |
-|---|---|---|---|---|
-| C-NEAR (pin near; holder actually NW at claim, cheb 83) | 4,245 | 1,427 | 5,016 (1 drop) | 10,688 |
-| C-FAR-NW (claim cheb 87) | 5,280 | 1,330 | 11,252 (3 drops) | 17,862 |
-| C-MID (claim cheb 79) | 8,705 | 1,179 | 13,536 (2 drops) | 23,420 |
-| C-FAR-NE (claim cheb 98) | 8,210 | 1,497 | NOT FINISHED, >30k at the 40k cap | >40,000 (censored) |
-| verify_fix (timeout track, idle holder, clean route) | ~9,500 | ~4,000 walk+build | — | 13,767 |
-| rule-1e2 live case | ~6,000 | — | — | >15,180 unfinished |
+## Status (2026-12-06 ~09:45 PT) — DONE, awaiting coordinator merge
 
-## Findings
-- VG-34 guard HOLDS under holder-first (G-VG34): second call
-  while a clothier was pending returned ok=False timeout with
-  `already_under_construction: true`, buildings 34 -> 34, one
-  clothier building, no second placed. (That run's own build
-  then completed within 15k ticks, ok=True.)
-- Walk is CHEAP and distance-insensitive: 1,179-1,497 ticks
-  from claim distances cheb 79-98 (manh 147-180). Distance-aware
-  bound is NOT supported by the data.
-- Claim varies 4,245-9,743 ticks (suspended-busy 4.2-8.7k,
-  idle ~9.5k) — assignment sweep, not distance.
-- Build phase varies 5,016-13,536+ ticks, driven by NEED
-  interruptions: the holder drops the SAME construction job
-  (job id persists, stage stays 0) to Drink/Eat, wanders idle
-  (usually to the NW corner), and re-claims it later. Each drop
-  costs ~2-8k ticks (re-walk ~1.3k + wander/reclaim lag).
-  C-MID's transitions show Drink2 then Eat drops explicitly;
-  C-FAR-NE had 3+ drops and was still stage 0 at the 40k cap.
-  This is genuine tick-domain game behavior (needs), not the
-  probe: no probe action makes a dwarf drink or eat, and the
-  CBA suspends fired only pre-claim (6 in C-FAR-NW, 10 in
-  C-FAR-NE, all on gather jobs).
-- Forge NOT measurable on the pristine fort: zero forge-labor
-  holders (FORGE_WEAPON enabled on Bembul as the forge-anvil
-  track did) AND zero accessible boulders (probe_material:
-  BOULDER accessible 0 / total 1 — the one boulder sits inside
-  the wagon). `build_workshop` raises `_Fail('no accessible
-  material for a forge workshop ...')` deterministically
-  (diagnose_forge.py). F-NEAR was killed mid-run once that was
-  established (no building ever placed, 19k ticks polled);
-  F-FAR-NW not run — same blocker at any site. A forge
-  measurement would first need a dig for stone, out of scope.
-- Controls running: C-SLOWPOLL (same setup as C-NEAR, 90 s
-  poll sleep — tests whether dense polling inflates totals)
-  then C-FAR-NE2 (same setup as C-FAR-NE, 60k tick cap — pins
-  the tail's actual finish).
+- Code written in the worktree; new tests pass (30 passed,
+  11 subtests); ruff clean on all changed files.
+- Full offline suite, exact AGENTS.md invocation, after the
+  `loop_tick` fixes: **7072 passed, 2 skipped, 13 deselected,
+  1532 subtests passed**; ruff all checks passed.
+- Scratch live verification DONE — proof in
+  `proof/hal-decider-bridge/PROOF.md`. Own scratch DF tree
+  (:109 / RPC 5009 / HTTP 8795), pristine 337-04-08 fort,
+  8 ticks: 2 HAL ticks (25% share, 5 hal rows), empty /
+  stale / invalid / restart-drop fallbacks all proven live
+  with the distinct reasons in the journal; zero provider
+  traffic (HOME scrubbed, 0 provider markers in the daemon
+  log, no auth-failure events); prompt parity byte-identical
+  on the real fort. Scratch rig stopped and cleaned up.
+- NOT committed yet — commit + push are the last step.
+  NOT merged, NOT deployed. No live config flip, no cron
+  created.
 
-## Decision (confirmed by the controls)
-- Flat raise 15,000 → 38,000 ticks (worst finished 34,405 +
-  ~10% margin), not distance-aware (walk 1,179–1,497 ticks
-  from any distance). Wall backstop 600 s and driver 660 s
-  unchanged (38,000 ticks ≈ 490 s wall at the live ~77
-  ticks/s pace). The censored >40k run is the documented
-  residual tail (need interruptions; VG-34 guard mitigates).
-  Forge not measurable on the pristine fort (no holder, no
-  accessible boulder). Full evidence in
-  `proof/build-workshop-tick-budget/PROOF.md`.
+## Files changed
 
-## Status
-- 2026-12-06 ~07:30 PT: measurements complete (5 clothier
-  runs + guard + slow-poll control + 60k tail repeat + daemon
-  AFTER run). Code changed (38,000), grounding tests added,
-  docs updated. Full offline suite green (6,999 passed),
-  ruff clean, catalog pins held. SELF-REVIEW.md written, no
-  open findings. Ready for the coordinator's merge gate:
-  commit + push next.
+- `src/dfagent_harness/decision_llm.py` — `ExternalDecisionInbox`
+  + module singleton `EXTERNAL_DECIDER_INBOX`,
+  `validate_decision_body`, `ExternalDecider` (subclasses
+  `ModelDecider`, reuses `_validate`/`_prompt`/`_catalog`,
+  never calls the transport), `HAL_MAX_STALE_LOOP_TICKS = 2`,
+  distinct fallback reasons `no_hal_decision` /
+  `hal_decision_stale` / `hal_decision_invalid`. `__all__` +
+  `threading` import. `ModelAttempt` docstring mentions `hal`.
+- `src/dfagent_harness/daemon.py` — config accepts
+  `"external"`; `_model_decider()` constructs `ExternalDecider`
+  for it; `_record_snapshot` stashes `loop_tick`
+  (planner loop tick) in `_last_http_snapshot`.
+- `src/dfagent_harness/server/routes_decider.py` (new) —
+  `POST /v1/decider/decision` (Bearer, one slot, newer
+  overwrites, malformed → 400) and `GET /v1/decider/prompt`
+  (exact model prompt, pure assembly, no API call; 503
+  `NO_DAEMON` / `NO_SNAPSHOT` / `CATALOG_INCOMPLETE`).
+- `src/dfagent_harness/server/handler.py` — both routes
+  registered.
+- `src/dfagent_harness/server/routes_observe.py` — `loop_tick`
+  added to the cached and fresh `GET /v1/snapshot` responses.
+- `src/dfagent_harness/planner.py` — `Journal.log_decision`
+  accepts `"hal"` (fallback_reason must be None, like `llm:`);
+  module helper `_is_model_decider` (`hal` or `llm:*`) used at
+  the four survival-ladder / landed-counting sites that
+  previously tested `startswith("llm:")`, so a HAL tick cannot
+  silently reset model-built escalation. Planner logic
+  otherwise untouched.
+- `scripts/hal_decider.py` (new) — worker CLI: `fetch`
+  (snapshot + prompt + recent journal decisions as JSON) and
+  `post` (local validation, then POST). Stdlib only, never
+  calls FreeInference / Free Pi, never prints the token.
+- `docs/HAL_DECIDER_WORKER.md` (new) — runner brief: 5-min
+  cadence to start, per-visit steps, must-nevers, HAL-share
+  reporting, rollback = flip config back to `"llm"`.
+- `tests/test_hal_decider.py` (new) — 30 tests: inbox
+  (consume-once / overwrite / loop counter), body-validation
+  malformed table, decider (empty / fresh / idle / stale /
+  invalid / malformed-entry-never-raises / no-loop-tick),
+  `_is_model_decider`, config + `_model_decider`, journal
+  `hal` rows, HTTP routes (auth, overwrite, 400s, prompt
+  parity vs `ModelDecider._prompt`, waiting flag), worker CLI
+  (post invalid exits 2 without a daemon; fetch against a
+  test server, token never printed).
+
+## Two documented deviations from the brief's first draft
+
+1. `ExternalDecider.decide()` RETURNS a fallback attempt
+   instead of raising. The planner collapses a raising decider
+   to the single reason `"decider_error"`, which would destroy
+   the distinct `no_hal_decision` / `hal_decision_stale` /
+   `hal_decision_invalid` reasons. Returning the attempt is the
+   `ModelDecider` contract ("never raises for a model-side
+   failure") and preserves the distinct reasons in the journal.
+2. Staleness is measured in loop ticks via `base_loop_tick`,
+   not inbox-arrival time. A pop-on-read inbox can never be
+   >1 tick old by arrival time; the real risk is a worker that
+   read a snapshot, decided slowly, and posted after the loop
+   ticked on. `base_loop_tick` is optional in the body (absent
+   = staleness skipped, documented); the worker always sends
+   it. Planner `log_decision` + survival-ladder seams were the
+   minimal required planner changes despite the brief's "no
+   planner changes" line — without them HAL ticks crash at
+   journal write and silently reset escalation.
+
+## Remaining
+
+1. Commit as nordicnode, push `track/hal-decider-bridge`.
+   Do NOT merge, deploy, flip live config, or create a cron.
+   (Coordinator gates the merge; note Mikey's 2026-12-06
+   ~09:38 PT "pause merges until CI is green" — that pauses
+   MERGES, not this branch push.)
+2. Live-loop observation for the coordinator (not this
+   track's doing, no action taken): the live DF crashed
+   ~09:36 PT (RPC 5000 refused), the live daemon stopped
+   gracefully and restarted ~09:41:40 PT (pid 2869324, still
+   booting at end of run). See PROOF.md §8.

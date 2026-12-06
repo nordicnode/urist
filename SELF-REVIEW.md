@@ -1,104 +1,130 @@
-# SELF-REVIEW — build-workshop-tick-budget
+# SELF-REVIEW.md — hal-decider-bridge (pre-push)
 
-## What I changed
-- `src/dfagent_harness/actions.py`: `DEFAULT_BUILD_TICK_BUDGET`
-  15,000 → 38,000 (+ comment re-grounding the number on the
-  measured distribution, + one docstring line in
-  `build_workshop`). The 600 s wall backstop and the M1 driver
-  timeout (660 s) are untouched.
-- `docs/ACTIONS.md`: `build_workshop` signature default
-  15000.0 → 38000.0 and the bound prose re-grounded (claim
-  4.2–9.7k, walk ~1.2–1.5k, build phase 5.0–25.5k, worst
-  finished 34,405, one run unfinished past 40k).
-- `tests/test_actions.py`: new `TestBuildTickBudgetGrounding`
-  (2 tests) — the bound covers the worst finished build
-  (34,405) and stays inside the wall backstop at the measured
-  live pace (38,000/77 < 600).
-- `proof/build-workshop-tick-budget/`: measure/start/census/
-  diagnose/after scripts + per-run `.jsonl` / `-summary.json`
-  + `PROOF.md` (this track's evidence).
-- `STATE.md`: rewritten for this track.
+Branch `track/hal-decider-bridge`, base `origin/main` @ `4394e60`.
+Reviewer: the track agent, before push. Live daemon / live fort
+S2 untouched throughout; all verification offline or on scratch.
 
-## What I checked
-- Full offline suite (exact AGENTS.md invocation): 6,999
-  passed, 2 skipped, 13 deselected, 1,521 subtests passed
-  (220.60 s). `ruff check` clean on changed files.
-- Live scratch proof (never live S2): 5 clothier measurement
-  runs + guard run + slow-poll control + 60k-cap tail repeat +
-  daemon-route AFTER run, all on fresh pristine 337-04-08
-  reloads. Totals: 10,688 / 14,945 / 17,862 / 23,420 / 34,405
-  finished, one censored >40,000. VG-34 guard verified live
-  (second call refused, buildings 34 → 34). AFTER run:
-  daemon POST ok=True, stage 3, 199.6 s wall, detail
-  `tick_budget: 38000.0`. See PROOF.md for the phase table,
-  the mechanism, and the honest limits.
-- Catalog pins: full compact cap 43,600 and live pin 37,700
-  both held in the suite run — no cap moves.
-- No other track's scratch tree, ports, or display touched
-  (own tree, :107 / RPC 5007 / daemon 8793). Live daemon
-  (8766) and live fort S2 untouched. No merges, no deploys.
-  Commits as nordicnode only, fetch first, never force-push.
-- Diff reviewed (`git diff`): only the constant + its comment,
-  one docstring line, the docs signature/prose, and the new
-  test class. No fail-fast gate, labor map, rule 1e2, or
-  affordance gate touched.
+## What changed
 
-## Things I got wrong / corrected during the track
-- First assumed the rule-1e2 case (claim ~6k, unfinished at
-  15k) meant the WALK from the far corner was the driver. The
-  measurements refute it: walk is 1,179–1,497 ticks from any
-  distance; the driver is claim variance + need interruptions
-  in the build phase. The distance-aware option was dropped on
-  the numbers, not on a hunch.
-- First read the build-phase length as continuous construction
-  work. The poll transitions show it is not: the holder drops
-  the same job (id persists, stage stuck at 0) to Drink/Eat,
-  wanders, and re-claims. PROOF.md names the mechanism with
-  the transition evidence instead of the first reading.
-- The thread-rig wall pace (~17 ticks/s) made every build
-  thread hit the 600 s wall backstop at ~10k ticks. I first
-  treated one such timeout as a tick-budget outcome; it is a
-  rig artifact (the probe's own collects hold the game paused).
-  Tick totals come from the poll ticks, and the AFTER run went
-  through the daemon route specifically so the tick budget
-  binds there instead.
-- The after-run's `/v1/snapshot` tick read the same value
-  before and after the build (118,291) — the daemon's snapshot
-  tick lags the live game by thousands of ticks (planner ticks
-  take 160–290 s). I bounded the after-run total from the
-  sidecar's direct-collect polls instead and said so in
-  PROOF.md, rather than reporting the snapshot-derived 0.
-- `measure.py` had no early exit for a failed placement: the
-  F-NEAR run polled ~19k ticks with no building placed before
-  I killed it. The placement failure was then reproduced
-  deterministically by `diagnose_forge.py` (no accessible
-  boulder). The wasted run is recorded in PROOF.md, not hidden.
+Purely additive bridge, Shape B only (see STATE.md for the file
+list). The `llm` path is untouched except the config-value
+addition (`"external"`) and the `_model_decider` branch; the
+FreeInference / Free Pi provider chain stays in the tree,
+tested, and working — the trial is temporary and ends by
+flipping config back to `"llm"`. No diary-writer change. No
+Shape A. No cron created, no live deploy, no live config flip.
 
-## Known gaps (not hidden)
-- The forge was not measured: the pristine fort has no
-  forge-labor holder and no accessible boulder (0/1), so a
-  forge cannot be placed there at all. A forge measurement
-  would first need a dig for stone. The decision rests on the
-  clothier distribution (the slowest, single-holder kind); a
-  forge would sample the same holder and the same
-  need-interruption mechanics.
-- One clothier run in seven (C-FAR-NE) never finished inside
-  40,000 ticks. The 38,000 bound covers the worst FINISHED
-  build, not the tail. The residual mode is documented in
-  PROOF.md §6 with its mechanism and the VG-34 mitigation.
-- The after-run's total (~8.8–10.7k ticks) is below the old
-  15,000 bound, so it confirms the new code end to end but
-  does not by itself discriminate the bound. The
-  discrimination is the measurement table (three finished
-  totals above 15,000).
-- `clean_control.py` was written but not run: the timeout
-  track's verify_fix already supplies the clean idle-holder
-  data point (13,767 ticks), and C-SLOWPOLL is the stronger
-  control for this track's question.
+## What was checked
 
-## What I did not do
-- No distance-aware bound (refuted by the walk numbers).
-- No wall-backstop or M1 driver timeout change (38,000 ticks
-  is ~490 s wall at the measured live pace, inside 600 s).
-- No change to the fail-fast gate, the labor map, rule 1e2, or
-  the affordance gate. No merge, no deploy, no live touch.
+- New tests: `tests/test_hal_decider.py` — 30 passed,
+  11 subtests passed (inbox consume-once/overwrite/loop
+  counter; body-validation malformed table; decider empty /
+  fresh / idle / stale (age 3) / fresh-boundary (age 2) /
+  invalid / malformed-entry-never-raises / no-loop-tick;
+  `_is_model_decider`; config + `_model_decider` for all
+  three values; journal `hal` rows + `hal`-with-reason raises;
+  HTTP routes auth / overwrite / 400s / prompt parity
+  (byte-identical to `ModelDecider._prompt` on the same
+  snapshot) / waiting flag; worker CLI post-invalid exits 2
+  without a daemon, fetch against a test server with the
+  token never printed).
+- Zero-provider-calls is tested, not asserted: the decider
+  tests inject a transport that raises `AssertionError` if
+  ever called, and every decide() path runs against it.
+- Ruff: clean on all changed files (`ruff check src
+  tests scripts docs` to be confirmed by the full-suite run).
+- Full offline suite: running with the exact AGENTS.md
+  invocation (see `/tmp/hal-bridge-suite.log`); result to be
+  recorded in STATE.md before push. [DONE: 7072 passed,
+  2 skipped, 13 deselected, 1532 subtests; ruff clean —
+  after the `loop_tick` getattr fix below.]
+- Scratch live verification: pending (see STATE.md §Remaining).
+  [DONE — see PROOF.md.]
+
+## Verification findings (added after the scratch run)
+
+5. **`loop_tick` off-by-one, found live.** `_record_snapshot`
+   runs before `planner.tick()` increments `planner.ticks`,
+   so the cached snapshot for tick N was stamped `N-1`
+   while the decider's counter reads `N` at that tick's
+   decide(). Fixed by stamping `ticks + 1`; scratch then
+   showed loop_tick 1 for tick 1 and 2 for tick 2, matching
+   the decider counter. Without the fix every HAL decision
+   would have aged one tick faster than designed.
+6. **Mid-tick journal reads undercount.** A read taken while
+   a tick is still in its postcondition phase shows only
+   the deferred rows — executed rows land at `_finish_action`
+   after the batch collect. The first HAL tick briefly looked
+   like "only the dig landed"; the full row set was there
+   once the tick finished. All PROOF numbers come from
+   finished ticks only.
+7. **The cook trap, caught before it cost a tick.** The
+   catalog says `queue_job cook` produces nothing (live
+   2026-12-04) — cook only via a `PrepareMeal` manager
+   order. The HAL decisions used the manager order, and a
+   `PrepareMeal` job was active afterwards. Food still fell
+   57 → 37: one cook job cannot outpace 32 dwarves eating.
+   That is a fort-economy finding, not a bridge defect, and
+   it is recorded as such in PROOF.md rather than smoothed
+   over.
+
+## Things I got wrong / corrected
+
+1. argparse: `--daemon-url` / `--state-dir` were top-level
+   only, so `hal_decider.py fetch --daemon-url ...` failed
+   with "unrecognized arguments". Fixed with a shared parent
+   parser so the flags work before and after the subcommand.
+   (Caught by my own tests, not by review.)
+2. `test_fetch_against_test_server`: `GET /v1/snapshot`
+   503s with "no DFHack client" when the test server has no
+   client attached. Fixed by attaching a dummy client object
+   — the cached path never calls it. (Caught by my own test.)
+3. The route test's staleness proof was fragile: the shared
+   module inbox's loop counter grows across tests in one
+   process, so a hardcoded `base_loop_tick=0` could age out.
+   Fixed by basing the posted decisions on the inbox's
+   current loop tick.
+4. Full-suite first run: 7 failures in
+   `TestSnapshotLoopWarnings` — my fresh-path `loop_tick`
+   edit read `_planner.ticks` directly, and the tests' fake
+   planner stub has no `ticks`. Fixed with
+   `getattr(_planner, "ticks", None)`; the 15 warning tests
+   plus the 30 hal-decider tests then passed (45 passed).
+   The full suite was re-run after the fix.
+
+## Known gaps / honest notes
+
+- The brief's first draft said the decider should "raise" on
+  empty/stale/invalid; I return a fallback attempt instead,
+  because raising collapses all three cases to the planner's
+  single `"decider_error"` reason. This is deliberate and
+  documented in the code, STATE.md, and the design — it is a
+  deviation from the draft wording, not from its requirement
+  (distinct reasons preserved).
+- Staleness uses the added `base_loop_tick`, not arrival
+  time (arrival-time staleness is unreachable for a
+  pop-on-read inbox). A decision without `base_loop_tick`
+  skips the check; the worker always sends it.
+- Planner changes were required despite the brief's "no
+  planner changes" line: `log_decision` would have raised
+  `ValueError` on `"hal"` at journal write, and the
+  survival ladder would have treated HAL ticks as rule
+  ticks. Both are minimal, mechanical, and covered by tests.
+- `ExternalDecider` inherits `ModelDecider`'s transport
+  plumbing but never calls it; the inheritance is for
+  `_validate` / `_prompt` / `_catalog` reuse only. A future
+  reader could mistake it for a provider decider — the class
+  and module docstrings say otherwise.
+- Scratch live proof (HAL share, fallback cases, restart
+  drop, zero provider traffic, prompt parity on the real
+  fort) is still to run; this review covers the offline
+  gates only. Do not push before the suite is green AND the
+  scratch proof is written.
+
+## What was NOT done
+
+- No merge, no deploy, no live config flip, no cron.
+- No change to the diary writer, the provider modules, or
+  any `llm`-path behavior.
+- No credential rotated, re-issued, or exposed; the scratch
+  token is its own state dir's token, never the live one.

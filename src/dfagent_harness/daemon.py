@@ -532,15 +532,21 @@ class DaemonConfig:
     # falling back to the rule engine per tick on any model
     # failure (design §2.5). The flip to "llm" is human-gated
     # (design §4 step 3) — this flag only makes it possible.
+    # "external" means the daemon constructs an ExternalDecider
+    # (hal-decider-bridge, Shape B): HAL posts decisions into
+    # a one-slot inbox and the decider pops one per tick,
+    # never calling a provider — the "llm" path stays intact
+    # for the flip back when the HAL trial ends. Set in
+    # config.json as {"decider": "external"}.
     # Set in config.json as {"decider": "llm"}; no CLI change
     # required (from_dict passes known fields through).
     decider: str = "rule"
 
     def __post_init__(self) -> None:
-        if self.decider not in ("rule", "llm"):
+        if self.decider not in ("rule", "llm", "external"):
             raise ValueError(
                 f"bad decider: {self.decider!r} "
-                f"(want 'rule' or 'llm')")
+                f"(want 'rule', 'llm' or 'external')")
     backoff_s: float = 180.0
     quicksave_interval: float = 1800.0
     #: Poll budget for one quicksave, from the unpause. A
@@ -2774,12 +2780,18 @@ class Daemon:
     # -- planner loop ----------------------------------------------------
     def _model_decider(self) -> Any:
         """The live-loop model decider (LLM live play, step 2), or
-        None for rule-only ticks. Constructed only when the config
+        None for rule-only ticks. "external" constructs an
+        ExternalDecider instead: the HAL inbox decider, which
+        makes no provider calls at all. Constructed only when
+        the config
         flag says llm; construction reads no credential file (the
         transport reads the key / JWT fresh on every attempt, so a
         rotation picks up without a daemon restart), so a missing
         key file can never fail daemon start — the first tick
         journals the auth failure instead."""
+        if self.config.decider == "external":
+            from .decision_llm import ExternalDecider
+            return ExternalDecider(self.journal)
         if self.config.decider != "llm":
             return None
         from .decision_llm import ModelDecider
@@ -5922,9 +5934,22 @@ class Daemon:
                                  refuted_deaths=_refuted,
                                  accounting_consume=False,
                                  record_baselines=False)
+            # loop_tick: the planner loop tick this snapshot
+            # was assembled for — the HAL decider's staleness
+            # clock (a decision's base_loop_tick is measured
+            # against the decider's own per-decide() count,
+            # in lockstep with this). _record_snapshot runs
+            # BEFORE planner.tick() increments planner.ticks,
+            # so the stamp is ticks + 1: the tick about to
+            # run, whose decide() reads the same count. A
+            # decision from this snapshot is age 1 when the
+            # next tick consumes it, stale at age 3. None
+            # before the planner exists.
             self._last_http_snapshot = {
                 "snap": snap_http,
                 "tick": snap_http.get("tick"),
+                "loop_tick": (self.planner.ticks + 1
+                             if self.planner is not None else None),
                 "assembled_at": time.monotonic(),
             }
         except Exception as exc:  # noqa: BLE001 - stale cache stands

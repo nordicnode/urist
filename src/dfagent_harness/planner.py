@@ -1244,6 +1244,18 @@ def _bed_sites(raw: Any) -> list[tuple[int, int, int]]:
 # (action-throughput-design.md §3 Option B).
 # ----------------------------------------------------------------------
 
+def _is_model_decider(decider: Any) -> bool:
+    """True for a model-class decider label: ``llm:<model>``
+    or ``hal``. The survival ladder, its landed counting, and
+    the exact-target credit treat HAL ticks like model ticks
+    — HAL is an external decider that can ignore a survival
+    need exactly the way the model can, so a HAL tick must
+    not silently reset the ladder a model tick built. Rule
+    ticks return False."""
+    return decider == "hal" or (
+        isinstance(decider, str) and decider.startswith("llm:"))
+
+
 #: Explicit domain order for the decide() tiebreak. The old sort key
 #: (priority, domain) compared domains alphabetically, which ranked
 #: expansion above threat at equal priority — a P1 dig outranked a
@@ -4648,8 +4660,9 @@ class Journal:
         kwargs TEXT,
         status TEXT,
         -- LLM live play (step 2): who decided this tick.
-        -- decider is "rule" or "llm:<model id>"; fallback_reason
-        -- is NULL exactly when the LLM decided, and the
+        -- decider is "rule", "hal", or "llm:<model id>";
+        -- fallback_reason is NULL exactly when the LLM or HAL
+        -- decided, and the
         -- model-failure error class when the rule engine decided
         -- because the model failed ("decider_rule" when the rule
         -- engine is the configured decider and the model was
@@ -4822,25 +4835,26 @@ class Journal:
         the full job list the summarized reason no longer
         carries), stored as JSON when non-empty and NULL
         otherwise — same never-fail-the-tick rule as kwargs.
-        ``decider`` is "rule" or "llm:<model id>" (LLM live play,
-        step 2); ``fallback_reason`` is NULL exactly when the LLM
-        decided, and the model-failure error class — or
+        ``decider`` is "rule", "hal", or "llm:<model id>" (LLM
+        live play, step 2); ``fallback_reason`` is NULL exactly
+        when the LLM or HAL decided, and the model-failure
+        error class — or
         "decider_rule" when the rule engine is the configured
         decider, or "safety_net" when a rule guardrail fired
         alongside a successful model tick — when the rule engine
         decided. A rule row with a NULL fallback_reason is a data
-        bug, and an LLM row with one is too: both raise
+        bug, and an LLM or HAL row with one is too: both raise
         ValueError here, at the write, instead of landing
         silently wrong in the journal.
         """
         if status is None and ok is not None:
             status = "executed" if ok else "failed"
         if (not isinstance(decider, str) or not decider
-                or (decider != "rule"
+                or (decider not in ("rule", "hal")
                     and not decider.startswith("llm:"))):
             raise ValueError(
-                f"bad decider: {decider!r} (want 'rule' or "
-                f"'llm:<model id>')")
+                f"bad decider: {decider!r} (want 'rule', 'hal' "
+                f"or 'llm:<model id>')")
         if decider == "rule" and fallback_reason is None:
             raise ValueError(
                 "rule decision without fallback_reason: a rule row "
@@ -6018,7 +6032,7 @@ class Planner:
         # would be misread as a confirmed model failure.
         model_families = model_survival_families(
             [d for d in decisions
-             if self._row_credit(d)[0].startswith("llm:")])
+             if _is_model_decider(self._row_credit(d)[0])])
         # Landed counting (2026-12-05): resolve last tick's
         # proposals against what actually landed. A pending
         # family is judged only against the landing record of
@@ -6111,7 +6125,7 @@ class Planner:
                        _need.kwargs.get("unit"))
             if _target[0] is not None and _target[1] is not None:
                 for _d in decisions:
-                    if (self._row_credit(_d)[0].startswith("llm:")
+                    if (_is_model_decider(self._row_credit(_d)[0])
                             and _d.action == _need.action
                             and (_d.kwargs.get("job_id"),
                                  _d.kwargs.get("unit")) == _target):
@@ -6414,7 +6428,7 @@ class Planner:
         # harness already decided, so the ignored-need count
         # resets instead of counting the rule engine's own
         # decisions as ignored.
-        if self._tick_decider.startswith("llm:"):
+        if _is_model_decider(self._tick_decider):
             self._survival_escalate(
                 state, decisions, events=events,
                 manager=manager, blocked=blocked,
@@ -6802,8 +6816,7 @@ class Planner:
         # their rule decider, so neither can reset a count the
         # model itself never addressed.
         if (verdict is not None and verdict.outcome == "pass"
-                and isinstance(_dec, str)
-                and _dec.startswith("llm:")):
+                and _is_model_decider(_dec)):
             from .survival import model_survival_families
             landed = model_survival_families([d])
             if (not landed

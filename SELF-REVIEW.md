@@ -1,151 +1,140 @@
-# SELF-REVIEW — dig-site-loop-paused
+# SELF-REVIEW — poisoned-empty-areas-cache
 
-Pre-push self-review gate (AGENTS.md, Mikey 2026-11-27). Re-read the
-full diff as a critic, not as the author. Diff: +87 lines in
-`src/dfagent_harness/server/routes_observe.py::snapshot` (one new
-block, fresh-collect path, after the gather block, before
-`assembler.assemble(...)`) plus new
-`tests/test_snapshot_dig_site_cold_cache.py` (9 tests). No other
-files changed.
+Track: `track/poisoned-empty-areas-cache`
+Base: origin/main `bab0413`
+Reviewer: track agent (self-review, 2026-12-06)
 
-## Gate checklist
+## What changed and why
 
-- **Untrusted input:** the new block takes none. It reads daemon
-  attributes (`_loop_paused`, `_warm_areas`, `_derive_dig_site`),
-  the just-collected state dict's `status.focus`, and the spatial
-  cache's area list. No HTTP body, query, model reply, or Lua JSON
-  is parsed. The derivation's output is consumed by the same guards
-  that already existed: `assembler._dig` still requires a dict site
-  and degrades a malformed one to its reason string, never a raise.
-  A `None` site renders the fail-closed line. No new parser, no
-  new validation surface.
-- **Error paths end the right thing:** warm failure, refresh
-  failure, and derivation failure are all caught by the one bare
-  `except Exception: pass` and the cache stays cold — the snapshot
-  still returns 200 with the fail-closed Dig line, exactly the
-  pre-fix behaviour. The comment on the except ("cold cache
-  stands") says so. No error is swallowed into a wrong success:
-  a failed warm/refresh/derivation never yields a guessed site,
-  and the route never 503s for a dig-probe failure (the collect
-  itself already 503s on its own failures above). One deliberate
-  consequence: a refresh failure skips the derivation behind the
-  same except (deriving without areas would return None anyway) —
-  pinned by `test_refresh_failure_keeps_cold_cache`.
-- **No duplicated blocks:** one guarded block. The 61f55a2 tick-path
-  warm-up is a separate call site with a different owner and
-  cadence (once per planner tick vs once per fetch while paused) —
-  not a copy to dedupe, and merging them would couple the route to
-  the tick loop. The `_warm_areas` call reuses the daemon's own
-  method rather than re-implementing the warm; the refresh reuses
-  `ctx.get_areas`, the same method the `/v1/areas` route uses.
-- **No stale comments or docs:** the block comment states the why
-  for all three layers (tick warm-up, areas warm, poisoned-cache
-  refresh), the ordering reason (warm sits after the gather block),
-  the recorded side effect (Areas section populates), and the
-  guard semantics. STATE.md written fresh for this track; no doc
-  claims a behaviour the code does not have.
-- **New public endpoint:** none. The route already existed; the 9
-  offline tests hit it through `_CaptureHandler`, including two
-  real-`assemble` rendering tests (Dig section present when paused,
-  fail-closed line when running). The live BEFORE/AFTER is the
-  verification; the unit tests are not presented as verification
-  on their own.
-- **Malformed-input rule:** no new parser of untrusted input (see
-  above). The test file's `_failing_derive` / `_failing_warm` /
-  refresh-`_boom` cover the failure paths offline. The
-  `_focus == "dwarfmode/Default"` literal is a read of observed
-  game state (the value `verify_pristine.py` waits for and the
-  fixture carries), not a parse: an unexpected focus value skips
-  the refresh and the snapshot stays fail-closed — the safe
-  direction.
-- **Fixtures grounded:** the site fixture is live-observed
-  (61f55a2 cold-cache proof-before, tick 393642: down-stair
-  (7,87,50), 7x7 room one level below). This track's own live site
-  is a deep site (down-stair at (92,93)) whose full dict is not
-  observable from the snapshot text, so the fixture keeps the
-  shallow shape and the test docstring quotes the live deep line
-  verbatim instead of inventing a deep dict. No assumed live values.
+The start-time areas warm could poison the cache: a daemon
+started before its fort loads derived 0 areas (`surface_z: -1`)
+and cached that empty dict, and every truthiness check in the
+code read an empty dict as warm, so the poison was served
+forever and the tick never derived a dig site. The fix moves
+the warm/cold decision to one shared predicate,
+`spatial.areas_cache_usable`, and stamps every fresh
+derivation with `fort_loaded` from the status focus collected
+during the derivation, so "empty because no fort" and "empty
+with a fort" are distinguishable. `get_areas` re-derives a
+poisoned cache exactly once when a fort is loaded now and
+never scans when no fort is loaded; `_warm_areas` skips the
+warm entirely when no fort is loaded (the write path for the
+poison); the three tick-path on-demand warms test usability
+instead of truthiness.
 
-## Critic's findings (and what was done)
+Deliberately not changed: the areas derivation, the dig-site
+route block, the gather block, any timeout, any guard. The
+route's conditional refresh is now redundant but harmless and
+was left exactly as proven.
 
-1. **The first version of the fix failed live, and the offline
-   tests could not see it.** V1 (derive-only, no areas warm)
-   passed 6/6 offline and still rendered the fail-closed line on
-   the rig: the derivation early-returns None on a cold areas
-   cache, and the tests stub the derivation so the missing input
-   never showed. The rig caught it, not the suite. I did not
-   weaken the fix or the tests to get past it: I diagnosed the
-   cold areas (Areas (0) in the snapshot), added the warm, and
-   then diagnosed the poisoned empty cache (`/v1/areas` 0 areas
-   in 1.4 s vs 29 in 19 s on refresh) and added the conditional
-   refresh. Tests grew 6 → 9 (warm/refresh counts, no-refresh
-   without a fort, refresh failure). The lesson is recorded in
-   STATE.md: a stubbed derivation cannot prove its own inputs.
-2. **Ordering dependency, flagged.** The warm sits AFTER the
-   gather block so the gather derivation keeps the exact inputs
-   its proof ran under. If someone later reorders the blocks, the
-   gather derivation would get warm areas and could pick a
-   different box. The comment states the reason; the gather
-   track's AFTER box/count are re-verified live in this track
-   (identical in BEFORE and AFTER: [181,159,65,191,169,65], 501).
-3. **Scope question for the coordinator, not hidden.** The Areas
-   section populating (Areas (0) → (29)) is a visible side effect
-   beyond the Dig line. It is the derivation's prerequisite input
-   warmed through the daemon's own method, and the same data the
-   live decider sees after tick 1 — but it does change what the
-   driver-mode snapshot shows outside the Dig section. The
-   alternative (making the derivation work without areas) would
-   have changed the tick path, which the brief forbids. If the
-   coordinator wants the Areas side effect suppressed, that is a
-   different change; this track ships the warm.
-4. **The poison also affects the tick path — deliberately not
-   fixed here.** The tick's on-demand warms check `if not areas:`
-   on the same truthy empty dict, so a daemon started before its
-   fort loads has the same blind spot in the tick path. The brief
-   forbids changing the tick path; the follow-up is flagged in
-   STATE.md for its own track.
-5. **First-fetch cost.** The AFTER fetch took 125 s vs 99 s BEFORE
-   (~+26 s: the ~19 s refresh scan plus the derivation's column
-   reads on a cold area cache). Acceptable: fetches in driver mode
-   are already 50–125 s, the scan runs once per restart and then
-   the cache rides, and no timeout was lengthened to hide it.
-6. **`ruff format --check` is not the gate.** It fails repo-wide on
-   pre-existing style (ruff.toml: F rules only, CI runs
-   `ruff check src scripts tests`). I ran `ruff check` only, on
-   `src/` + `tests/` repo-wide: clean. I did not reformat anything.
-7. **Scope held otherwise.** No change to which site the
-   derivation picks; the tick path untouched (verified: `git diff`
-   touches one function in one file); the gather derivation
-   untouched (live gather line byte-identical BEFORE/AFTER);
-   `task:dig` behaviour untouched; no timeout lengthened; no guard
-   weakened.
-8. **Live S2 untouched.** Every port/display/path is the scratch
-   stack (:105/5005/8777, `~/urist/scratch/dig-site-loop-paused`,
-   `~/.config/df-agent-harness-scratch-dslp`). DF killed by cwd
-   match only; daemons by exact PID after a cmdline check; Xvfb by
-   display match. The gather rig (:104/5004/8776), the
-   m1-driver rig (:102/5002/8787), and live 8766 were left alone.
-   One genuine footgun, recorded: the first AFTER attempt's
-   `load-save` failed because DF was still in-game
-   (`Can't find title or load game screen`) — the arm was redone
-   as a full rig_down/rig_up instead of forcing the load.
-9. **Secrets:** none embedded, none touched. No LLM legs at all in
-   this track (no model calls); the live FreeInference key was
-   never used.
-10. **Suite:** exact AGENTS.md offline invocation, worktree venv:
-    **6956 passed, 2 skipped, 13 deselected, 1519 subtests passed
-    in 236.27 s** (base `dc0aec9` + this track's 9 new tests; the
-    gather track's 6937 was measured on its older base).
-    `ruff check src/ tests/` clean.
-11. **Known limitation recorded, not hidden.** The freshness
-    stage-advance needed two unpause attempts: the first 10 min
-    was only ~1471 ticks at the game's ~2.5 ticks/s on this box
-    with all 3 miners asleep/eating (job queued, stair undug);
-    the 30-min wait completed the dig (floor → passage) and the
-    re-fetch advanced down-stair → up-stair. Both attempts are in
-    `proof/dig-site-loop-paused/README.md`.
-12. **`.venv` is a symlink, not to be committed.** `git status`
-    shows `?? .venv` (symlink to `/home/mikey/urist/.venv`, the
-    worktree convention). Commit stages only the three intended
-    paths (src file, test file, proof dir, STATE.md,
-    SELF-REVIEW.md) by name.
+## Verification done
+
+- **Diagnosis grounded live, not just by reading.** Each
+  claimed hole was traced to its line (see STATE.md) and the
+  live boot-order verdict was checked against the live
+  daemon's journal (~150 starts, Dec 3–6, zero `0 areas`
+  rows) and against `fort_watch.py` / `run_df.py` (no
+  `--wait` on the VG-10b crash path).
+- **Offline suite, exact AGENTS.md invocation**: 6983
+  passed, 2 skipped, 13 deselected, 1519 subtests passed in
+  221.85 s. `ruff check src/ tests/` clean (ruff 0.17.6).
+  Run once on the final code; no source file has changed
+  since (only proof evidence and docs were added after).
+- **New tests** (`tests/test_poisoned_empty_areas_cache.py`,
+  16 tests) cover the `areas_cache_usable` truth table and
+  every branch of the poison gate: re-derive exactly once
+  when loaded, return cached with zero scans when not loaded
+  / no daemon / probe failed / probe unknown, legit-empty
+  never rescans, non-empty needs no probe, fresh derives
+  stamp `fort_loaded`, refresh bypasses; `_warm_areas`
+  re-warms when loaded and skips without a scan when not;
+  the three tick-path warms fire on a poisoned cache;
+  `_derive_dig_site` returns None early on poisoned.
+  One pre-existing test encoded the buggy contract and was
+  updated (`test_warm_areas_already_warm_is_noop` now uses
+  the legit-empty shape); the poisoned shape is covered by
+  the new file.
+- **Live verification, three arms on one scratch fort**
+  (pristine save `gen2-region7-00332-0-00337-04-08`,
+  337-04-08, 32 citizens; display :107, RPC 5007, daemon
+  HTTP 8779; never the live daemon or S2). Full numbers in
+  STATE.md and `proof/poisoned-empty-areas-cache/README.md`:
+  BEFORE (base `bab0413`, daemon before fort): 0 areas,
+  `surface_z: -1`, tick snapshot Areas (0) + Dig fail-closed
+  across a 120 s run, journal `0 areas cached at start`,
+  healed only by a `?fresh=1` fetch (51.0 s → 29 areas,
+  Dig present). AFTER (fixed code, same poisoning shape):
+  first `/v1/areas` heals to 29 areas, `surface_z: 65`,
+  `fort_loaded: true` in 13.0 s; tick snapshot after a 240 s
+  run shows Areas (29) + Dig (deep) at (92,93); journal has
+  zero `areas_warmed` rows; second fetch 0.0 s. Control
+  (fixed code, fort already loaded): 29 areas in 0.0 s,
+  journal exactly one `29 areas cached at start`, no
+  regression.
+
+## Honest limits and things I did not prove
+
+- **The sites list does not discriminate.** `/v1/sites`
+  returns the same 5 workshop sites (centre [106, 97, 65])
+  in all three arms, because `placement_anchor` falls back
+  to buildings/citizens before areas. The fix still makes
+  those paths warm, but the before/after proof rests on
+  `/v1/areas` and the tick's Dig section, not on sites.
+- **One tick on BEFORE, two on AFTER.** The BEFORE arm ran
+  a single 123 s tick (7 decisions); the AFTER arm ran two
+  ticks in 240 s (tick 1: 12 decisions, 124 s). The poison
+  persistence claim rests on the tick-1 recorded snapshot,
+  the still-0 `areas_before2`, and the journal — not on many
+  ticks. I do not claim the fix changes decision counts:
+  7 vs 12 is one tick each on different game states.
+- **The heal in the AFTER arm happened at the first
+  `/v1/areas` fetch, before the loop resumed** — tick 1 did
+  not pay the warm. Had the loop resumed with no prior fetch,
+  tick 1's `_derive_sites` would have paid the ~13 s warm
+  inside the tick. Tick 1 took 124053 ms on fixed code vs
+  123526 ms on base, so the fix adds no tick latency beyond
+  that one-time warm.
+- **The `fort_loaded` stamp trusts the status focus.**
+  `status.lua` reports the live GUI focus; a DFHack-menu
+  focus stamps False, which costs at most one later
+  re-derive, never a permanently trusted empty. A focus that
+  lies the other way (loaded world, non-dwarfmode focus that
+  still maps True) is the VG-50 case the probe already
+  handles; the stamp is one more signal, not the only one.
+- **No cold-path gate in `get_areas`.** A direct `/v1/areas`
+  on a cold cache with no fort still derives once and caches
+  the stamped poison (same cost as today); the next
+  fort-loaded access heals it. Deliberate, documented in
+  STATE.md — preventing the write there would mean
+  fabricating a derivation or changing the route contract.
+- **A leftover dfhack wrapper predates this track.**
+  PID 2459576 (`/bin/sh ./dfhack`, started 01:47, PPID 704)
+  was already running before this track's first rig and was
+  left alone. My own two wrappers were killed at teardown;
+  ports 5007/8779 are free and no scratch daemon, DF, or
+  Xvfb :107 remains.
+
+## Risks to the merge
+
+- The `areas_cache_usable` predicate is now load-bearing in
+  five places. A future derivation that legitimately returns
+  an empty list with no stamp would read as poisoned and
+  re-derive once per access — bounded (one re-derive per
+  poisoning, then the stamp sticks), but worth knowing.
+- `ServerContext._fort_loaded_now` reuses the daemon's probe
+  (`_fort_loaded_now` focus probe + VG-50 world fallback).
+  If that probe ever starts failing open, the poison gate
+  degrades to re-deriving on title-screen fetches — the same
+  ~13 s cost as today, not a correctness failure.
+- No behaviour change for the already-loaded case: the
+  control arm shows identical areas/sites/snapshot content
+  to the dig-site proof's refresh, and the journal shows the
+  same single `29 areas cached at start` row.
+
+## Conclusion
+
+The diagnosis is live-verified, the fix is minimal and
+shared (not another route-local workaround), the suite and
+ruff are clean, and the three live arms show the exact
+before/after the brief asked for. Ready for the coordinator
+gate.

@@ -1,193 +1,117 @@
-# STATE.md — dig-site-loop-paused
+# STATE — m1-driver-action-timeout (track/m1-driver-action-timeout)
 
-Track: `track/dig-site-loop-paused`
-Worktree: `/home/mikey/urist-worktrees/dig-site-loop-paused`
-Base: origin/main `dc0aec9` (farm-fix-biome `ca19236` + gather-family-cold-cache `dc0aec9`)
-Status: **done, awaiting coordinator gate** — branch pushed, proof complete.
-Note: origin/main has since moved to `376f445` (affordance-own-labor-gate
-merged after this track started). This branch stays on `dc0aec9` as
-briefed; the coordinator decides on rebase at merge. No code conflicts
-are expected (this track touches one function in `routes_observe.py`
-plus one new test file).
+Base: origin/main `d67d48c` (build-workshop-timeout merge).
+Worktree: `/home/mikey/urist-worktrees/m1-driver-action-timeout`.
+Scratch only; live S2 daemon/fort untouched (live DF + daemon 8766
+verified running and left alone). Scratch: display `:102`, RPC
+`5002`, daemon HTTP `8787`, state dirs `/tmp/m1dat-state-*`.
 
-## Symptom
+## Diagnosis (pinned, live)
 
-The gather track's SELF-REVIEW named it: its AFTER snapshot also
-showed `BLOCKED dig: no derived dig site` — the dig-site tick-1 fix
-(`61f55a2`) has the same loop-paused limitation the gather family
-had. The gather family is derived in the snapshot route when the
-loop is paused; the dig site was not, so in driver mode (m1_driver,
-loop paused) the snapshot reported dig BLOCKED for lack of a derived
-site even when a site exists.
+The 120 s fires on the driver's ACTION POST path, exactly as the
+brief suspected:
 
-## Diagnosis (three layers, each found live)
+- `scripts/m1_driver.py`, `DaemonClient._req(..., timeout: int =
+  120)`; `post()` called `_req` with the default — `do_action`
+  and `run_task` inherit the 120 s timeout. `snapshot()` already
+  uses 180 s; every other GET passes an explicit timeout.
+- The daemon side is fixed (merged `d67d48c`): a clothier build
+  completes in ~180 s wall (13,767 ticks, `verify_fix.py`
+  178.8 s) with a 600 s wall backstop. The driver gives up at
+  120 s while the daemon is still building.
+- What the run log records today (BEFORE, live — see PROOF.md):
+  an `action_error` record (`name: build_workshop, error: "timed
+  out"`, 120.1 s), NO `action` record for the build, the build
+  NOT counted in `actions_taken`, NO diary decision for it — and
+  the tick-2 snapshot then shows `Clothiers bldg_43 (built)`.
+  The evaluation reads `action` records, so it scores a failed
+  action for a build that succeeded. That is the truthfulness
+  gap: the run log says the build failed; the game says it
+  succeeded.
 
-1. **The tick-path warm-up never runs while paused.** `_dig_site`
-   is warmed only inside `_planner_tick` (`61f55a2`: derive once
-   before `_record_snapshot` while the cache is cold). With the loop
-   paused, `_planner_tick` returns at once, so `_derive_dig_site`
-   never runs and the snapshot renders the fail-closed line.
-   `_derive_dig_site` itself is route-safe: it reads only tile
-   classes (`digging.column_classes_at` probes, plus
-   `derive_room_box` / `_deep_advance`, which are also read-only)
-   and sets `self._dig_site`; it designates nothing and journals
-   nothing.
-2. **The derivation needs the areas cache, which is cold too.**
-   `_derive_dig_site` early-returns `None` while
-   `daemon.server.spatial_cache` holds no areas, and that cache is
-   itself warmed only in the tick path (`_warm_areas` at daemon
-   start runs before any fort is loaded, so it finds nothing; the
-   tick-time warm never runs while paused). First live AFTER run
-   proved it: Areas (0), derivation a no-op — even with the route
-   derivation in place. (Contrast the gather derivation, which
-   degrades gracefully without areas via a min-citizen-z fallback.)
-   Fix: warm the areas first through the daemon's own best-effort
-   `_warm_areas` (no-op when warm; the ~10–15 s scan runs once per
-   restart). The warm sits AFTER the gather block on purpose, so
-   the gather derivation keeps the exact inputs its proof ran under.
-3. **The start-time warm can POISON the cache.** Run before any
-   fort is loaded, `get_areas` caches the empty derivation
-   (0 areas, surface_z −1) as a truthy dict, and `_warm_areas`
-   treats any truthy dict as warm, so it no-ops forever while the
-   derivation still finds no Surface. Live: `GET /v1/areas`
-   returned the cached 0 areas in 1.4 s;
-   `GET /v1/areas?refresh=true` re-scanned in 19 s and found
-   29 areas, surface_z 65, fort_centre [106, 97, 65]. Fix: when
-   the cached area list is empty AND a fort is loaded (status
-   focus `dwarfmode/Default`), refresh once through
-   `ctx.get_areas(refresh=True)`. No fort loaded means no refresh
-   (a title-screen fetch must not pay a futile scan per fetch).
-   The tick path is untouched — the poison also affects the tick's
-   on-demand warms (`if not areas:` on the truthy empty dict),
-   but that is the tick path's existing behaviour and out of this
-   track's scope; flagging it here for a follow-up, not fixing it.
+## Fix (route (a) — raise the action-post timeout)
 
-## Fix
+`scripts/m1_driver.py` only (38 lines changed):
 
-`src/dfagent_harness/server/routes_observe.py::snapshot`, fresh-collect
-path, immediately after the gather block, before
-`assembler.assemble(...)` (+87 lines: comment + one guarded block):
+- New constant `ACTION_POST_TIMEOUT_S = 660`: the daemon's
+  longest legitimate action response is the 600 s build wall
+  backstop (`actions.DEFAULT_BUILD_WALL_BACKSTOP_S` — every
+  other builder/task wait is <= 120 s), plus 60 s (10%) margin
+  for the response to come back. Grounded, not a round number.
+- `post()` takes a `timeout` parameter (default still 120);
+  `do_action` and `run_task` pass 660.
+- `set_paused` keeps 120 s explicitly: it is a control action
+  the daemon answers fast, and the run's exit path must not hang
+  660 s on a wedged daemon. Control POSTs (daemon pause/resume,
+  quicksave) keep the 120 s default.
+- Nothing else changed: no daemon code, no action, no tick
+  budget, no preflight guard, no decision logic. A timeout that
+  still fires (daemon wedged past 660 s) ends the tick like any
+  other action error, never the run — the tick loop's except
+  branch + the stale-plan guard (proven by the control below).
 
-- Loop-paused only (`ctx.daemon._loop_paused`), under `ctx.rpc_lock`
-  + `paused_read`, exactly the gather precedent.
-- Per fetch: `_warm_areas()` → conditional `get_areas(refresh=True)`
-  (empty cached list + fort loaded) → `_derive_dig_site(state)`,
-  result assigned to `ctx.daemon._dig_site`.
-- Any failure (warm, refresh, derivation) leaves the cache cold:
-  the fail-closed line, never a guessed site. No timeout lengthened,
-  no guard weakened, no change to which site the derivation picks,
-  no change to the tick path, no change to the gather derivation,
-  no change to `task:dig` behaviour.
-- Recorded side effect: the snapshot's Areas section populates too
-  (Areas (0) → Areas (29)) — the same data the live decider sees
-  after tick 1.
+## Live proof (all on the pristine 337-04-08 fort, real driver, real game)
 
-## Live proof (same scratch fort, true restarts, tick 109713)
+- BEFORE (`proof/m1-driver-action-timeout/before-run-4.jsonl`,
+  original code): tick 1, clothier at site (100,96,65) — the
+  brief's site — `action_error: timed out` at 120.1 s; the
+  daemon kept building (clock 109713 -> 123296, +13,583 ticks);
+  tick-2 snapshot: `Clothiers bldg_43 (built) at (101,97,65)`;
+  `run_end` day complete, `actions_taken` 1 (the dig only).
+- AFTER (`before-run-2.jsonl`, fixed code): tick 2, clothier at
+  pos [97,92,65] (the model picked the third verified site, not
+  (100,96,65) — the model chooses the site; same fort, same
+  kind, same driver path), `action` ok=true, #43 built, stage 3,
+  150.8 s wall, clock 109867 -> 121710; `run_end` day complete,
+  `actions_taken` 2. The driver observes and records the
+  completion.
+- STUCK CONTROL (`control-run.jsonl`, stub daemon that never
+  answers action/task POSTs): `task:brew` posted 09:59:52 UTC,
+  `action_error: timed out` at 10:10:52 (660.1 s), clock
+  advance 3 slices, `run_end` max_ticks, exit 0, game verified
+  PAUSED. A genuinely stuck action still ends the tick, never
+  the run.
 
-Rig: display :105, DFHack RPC 5005, daemon HTTP 8777, state dir
-`~/.config/df-agent-harness-scratch-dslp`, DF copy
-`/home/mikey/urist/scratch/dig-site-loop-paused/df`, pristine save
-`gen2-region7-00332-0-00337-04-08` (337-04-08, 32 citizens,
-drink 828, food 59, wood 199, paused, loop paused). Full
-`proof/dig-site-loop-paused/README.md` has the run log.
+## Gates
 
-- **BEFORE** (`proof/dig-site-loop-paused/snap_before.json`,
-  origin/main `dc0aec9` code, true restart):
-  `Dig: no derived dig site — the harness has not derived one (or the
-  site is exhausted). Do not propose a dig.` Areas (0). Loop paused,
-  0 decisions. Gather line present and identical to AFTER
-  (`[181, 159, 65, 191, 169, 65]`, 501 unmarked brewable).
-- **AFTER, warm-only fix** (`snap_after2.json`): still fail-closed,
-  Areas (0) — the poisoned-cache layer. This is the evidence for
-  layer 3, kept, not hidden.
-- **AFTER, final fix** (`snap_after.json`, true restart, final code,
-  fetch 125 s vs BEFORE 99 s — the ~19 s refresh scan, no timeout
-  lengthened):
-  `Dig (deep): down-stair at (92,93) into the stone below the dug
-  room — the shallow room is dug out, so the fort digs deeper for
-  stone. To dig, propose designate_dig with no box or mode — the
-  harness digs this site.` Areas (29). Same tick 109713, same
-  gather line. The pristine fort's shallow room is already dug out,
-  so the derivation goes deep — a deep site, not the shallow
-  (7,87,50) fixture in the offline tests (see below).
-- **Freshness** (proven): `designate_dig` with no box designated
-  the derived stair (CarveDownwardStaircase job id 13284 at
-  (92,93,64)). The still-paused re-fetch
-  (`snap_fresh_designated.json`, tick 111184) re-derived the same
-  site — `Dig (deep): down-stair at (92,93)...` unchanged,
-  designation alone correctly does not move the stage. Game
-  unpaused: the stair class went `floor` → `passage` (dug), and
-  the re-fetch (`snap_fresh.json`, tick 111844) advanced the
-  stage: `Dig (deep): up-stair at (92,93) one level below the
-  deep room — ...`. The per-fetch re-derivation reads live tile
-  classes. (First attempt: 10 min unpaused was only ~1471 ticks
-  at the game's ~2.5 ticks/s on this box, with all 3 miners
-  asleep/eating — inconclusive, job still queued; the 30-min
-  wait completed the dig. Both attempts are in
-  `proof/dig-site-loop-paused/README.md`.)
-- **Live S2 untouched.** Every port/display/path is the scratch
-  stack (:105/5005/8777, `~/urist/scratch/dig-site-loop-paused`,
-  `~/.config/df-agent-harness-scratch-dslp`). DF was killed by cwd
-  match only; the daemons by exact PID after a cmdline check; Xvfb
-  by display match. No other track's rig was touched (:104/5004/8776
-  gather rig, :102/5002/8787 m1-driver rig, live 8766 all left alone).
-  One footgun, recorded: `pkill`-style matching was avoided after
-  the farm track's note; all kills in `rig_down.py` match on
-  cwd/cmdline exactly.
+- Offline suite (exact AGENTS.md invocation): **6943 passed,
+  2 skipped, 13 deselected, 1519 subtests passed** (230.6 s).
+- `ruff check` on all changed files (driver, tests, proof
+  scripts): clean. (`ruff format --check` flags 2 files — not
+  the repo's gate; HEAD itself is not format-clean.)
+- 6 new pin tests in `tests/test_m1_driver_target.py`
+  (`TestActionPostTimeout`): the 660 value, the backstop
+  grounding, do_action/run_task at 660, control posts and
+  set_paused at 120.
+- SELF-REVIEW.md on the branch; proof under
+  `proof/m1-driver-action-timeout/`.
 
-## Tests
+## Notes / follow-ups (for the coordinator, not this track)
 
-- New `tests/test_snapshot_dig_site_cold_cache.py` — 9 tests pinning
-  the fix AT THE ROUTE (stubbed ServerContext + stubbed daemon with
-  `_warm_areas` / `_derive_dig_site` spies + recording fake for
-  `ServerContext.get_areas`; wiring tests spy on
-  `assembler.assemble`'s `dig_site` kwarg; rendering tests run
-  assemble for real): paused-cold derives (warm 1, refresh 1,
-  derive 1); running never warms/refreshes/derives; warm cache
-  re-derives with no refresh; derivation failure / warm failure /
-  refresh failure all keep the cold cache with 200; no refresh
-  without a fort loaded; rendered Dig section names the stair when
-  paused, fail-closed line when running.
-- Site fixture is live-observed: the 61f55a2 cold-cache
-  proof-before tick 393642 down-stair at (7,87,50) with a 7x7 room
-  one level below. This track's own live site is a deep site
-  (down-stair at (92,93)); its full dict is not observable from
-  the snapshot text, so the fixture keeps the shallow shape and
-  the module docstring records the live deep line verbatim.
-- Full offline suite (exact AGENTS.md invocation):
-  **6956 passed, 2 skipped, 13 deselected, 1519 subtests passed
-  in 236.27 s** (base `dc0aec9` + this track's 9 new tests; the
-  gather track's 6937 was measured on its older base).
-  Ruff: `ruff check src/ tests/` clean.
-- No LLM legs in this track (no model calls); the live
-  FreeInference key was never touched. No spending, nothing
-  sent/posted as Mikey, nothing deleted.
-
-## Files changed
-
-- `src/dfagent_harness/server/routes_observe.py` — +87 lines, one
-  guarded block in `snapshot` (fresh-collect path, after the gather
-  block, before `assembler.assemble`).
-- `tests/test_snapshot_dig_site_cold_cache.py` — new, 9 tests.
-- `proof/dig-site-loop-paused/` — rig scripts (`rig_up.py`,
-  `rig_down.py`, `load_pristine.py`, `verify_pristine.py`,
-  `snap_check.py`, `state_check.py`, `designate_check.py`,
-  `wait_dig.py`), `README.md`, `snap_before.json`,
-  `snap_after.json`, `snap_after2.json`, `snap_fresh*.json`
-  (as produced by the freshness wait).
-- `STATE.md`, `SELF-REVIEW.md` — this track's state/review
-  (per-track convention: root STATE.md belongs to the worktree's
-  track).
-
-## Open items for the coordinator
-
-- Rebase onto current origin/main (`376f445`) at merge time, or
-  merge as-is — the only src change is the one route block.
-- Follow-up (not this track): the poisoned empty-areas cache also
-  affects the tick path's on-demand warms (`if not areas:` on a
-  truthy empty dict) on any daemon started before its fort loads.
-  Worth a track of its own; this track deliberately did not touch
-  the tick path.
-- `snap_check.py`'s "Dig line in text" regex (`^\s*Dig\s*:`) does
-  not match the deep rendering (`Dig (deep):`) — cosmetic, the
-  section text is the evidence; left as-is.
+- The model picks the build site; the brief's "same site"
+  before/after did not hold (BEFORE (100,96,65), AFTER
+  [97,92,65]). Both are verified free sites from the same
+  Placement list on the same pristine fort; the comparison is
+  timeout-while-completing vs observed completion for a
+  clothier build, which is what the defect is about.
+- Two invalidated attempts, recorded in PROOF.md §5: run 1
+  (killed at tick 3, model never built in ticks 1–3) and run 3
+  (killed mid-tick-2 by a runtime restart breaking the
+  driver's stdout — BrokenPipeError inside `_log`; the
+  `action_error` for designate_dig in `before-run-3.jsonl` is
+  that artifact, not a game event). Lesson shipped:
+  `run_driver_detached.py` launches the driver detached so a
+  dead SSH session can never kill a run again.
+- Free Pi side finding (3 of 4 runs): tick-1 model calls were
+  intermittently served as `deepseek/deepseek-v4-flash-0731`
+  (not the requested `deepseek-v4.1-flash-1017`), burning the
+  full 8192 completion tokens and returning no text content
+  (`model_failure`, tick ends, run continues). Worth flagging
+  to whoever owns the Free Pi route — it is not this track's
+  defect.
+- origin/main has moved 8 commits past d67d48c since this
+  branch was cut (seen at `git stash pop`). This branch stays
+  on the brief's base; the coordinator merges/rebases.
+- Scratch teardown done: stub daemon, scratch daemon 8787,
+  and scratch DF killed; live DF/daemon untouched. Xvfb :102
+  left running (shared).

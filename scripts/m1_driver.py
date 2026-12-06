@@ -264,6 +264,23 @@ def resolve_world_db_path(args) -> Path:
     return default_world_db_path()
 
 
+#: Action/task POSTs wait out the daemon's own bounded waits: a
+#: build_workshop completes a clothier in ~180 s wall live
+#: (13,767 ticks, measured 2026-12-06 on the pristine 337-04-08
+#: fort) and the daemon's wall backstop for a build is 600 s
+#: (actions.DEFAULT_BUILD_WALL_BACKSTOP_S) — the longest response
+#: the daemon can legitimately produce for an action post (every
+#: other builder/task wait is <= 120 s). The client timeout must
+#: outlast that, with margin for the response to come back:
+#: 600 s + 60 s (10%). The 120 s default still applies to every
+#: other POST (daemon pause/resume, quicksave): a wedged daemon
+#: must fail those fast, and the run's exit path must not hang
+#: on them. A timeout that still fires — the daemon wedged past
+#: this — ends the tick like any other action error, never the
+#: run (the tick loop's except branch + the stale-plan guard).
+ACTION_POST_TIMEOUT_S = 660
+
+
 class DaemonClient:
     """HTTP client for the harness daemon (bearer token)."""
 
@@ -289,8 +306,10 @@ class DaemonClient:
     def get(self, path: str, timeout: int = 120) -> dict:
         return self._req("GET", path, timeout=timeout)
 
-    def post(self, path: str, body: dict | None = None) -> dict:
-        return self._req("POST", path, body=body or {})
+    def post(self, path: str, body: dict | None = None,
+             timeout: int = 120) -> dict:
+        return self._req("POST", path, body=body or {},
+                         timeout=timeout)
 
     def snapshot(self, fresh: bool = False) -> dict:
         path = "/v1/snapshot?fresh=1" if fresh else "/v1/snapshot"
@@ -326,11 +345,14 @@ class DaemonClient:
     def status(self) -> dict:
         return self.get("/v1/status", timeout=15)
 
-    def do_action(self, name: str, kwargs: dict) -> dict:
-        return self.post(f"/v1/actions/{name}", kwargs)
+    def do_action(self, name: str, kwargs: dict,
+                  timeout: int = ACTION_POST_TIMEOUT_S) -> dict:
+        return self.post(f"/v1/actions/{name}", kwargs,
+                         timeout=timeout)
 
     def run_task(self, name: str) -> dict:
-        return self.post(f"/v1/tasks/{name}", {})
+        return self.post(f"/v1/tasks/{name}", {},
+                         timeout=ACTION_POST_TIMEOUT_S)
 
     def memory_summary(self) -> dict:
         """Run-start re-grounding data (R3-P0-3): deaths, trends,
@@ -352,7 +374,11 @@ class DaemonClient:
         return self.get("/v1/control/daemon", timeout=15)
 
     def set_paused(self, paused: bool) -> dict:
-        return self.do_action("pause", {"paused": paused})
+        # A control action, not a game action: the daemon answers
+        # it fast, so it keeps the 120 s default — the run's exit
+        # path must not hang 660 s on a wedged daemon.
+        return self.do_action("pause", {"paused": paused},
+                              timeout=120)
 
     def query(self, route: str) -> dict:
         if not route.startswith("/v1/"):

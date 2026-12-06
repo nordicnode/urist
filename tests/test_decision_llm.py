@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.daemon import Daemon, DaemonConfig  # noqa: E402
 from dfagent_harness.decision_llm import (  # noqa: E402
+    FREEPI_PROVIDER,
     SYSTEM_PROMPT,
     SYSTEM_PROMPT_KNOWLEDGE,
     ModelAttempt,
@@ -1211,7 +1212,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
                            utcnow=utcnow)
         attempt = decider.decide(SNAPSHOT, tick=1)
         self.assertEqual(attempt.decider,
-                         "llm:deepseek-v4.1-flash-1017")
+                         "llm:deepseek-v4.1-flash")
         self.assertEqual(attempt.provider, "freepi")
         self.assertEqual(transport.provider_names(),
                          ["freeinference", "freepi"])
@@ -1220,7 +1221,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         transport.calls.clear()
         attempt = decider.decide(SNAPSHOT, tick=2)
         self.assertEqual(attempt.decider,
-                         "llm:deepseek-v4.1-flash-1017")
+                         "llm:deepseek-v4.1-flash")
         self.assertEqual(transport.provider_names(), ["freepi"])
 
     def test_freeinference_429_reprobed_at_0005_utc(self):
@@ -1362,6 +1363,43 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         self.assertEqual(decider._transport_failures, 0)
 
 
+class TestFreepiFallbackAlias(unittest.TestCase):
+    """The Free Pi fallback leg asks for the alias, not the
+    dated id (freepi-fallback-alias, 2026-12-06: the dated
+    id serves the wrong model provider-side, 0/26 in the
+    11:21–12:00 UTC window, while the alias resolved 7/7)."""
+
+    def test_freepi_provider_requests_alias(self):
+        self.assertEqual(FREEPI_PROVIDER.name, "freepi")
+        self.assertEqual(FREEPI_PROVIDER.model,
+                         "deepseek-v4.1-flash")
+        self.assertEqual(FREEPI_PROVIDER.decider,
+                         "llm:deepseek-v4.1-flash")
+
+    def test_fallback_leg_transport_gets_alias_provider(self):
+        journal = FakeJournal()
+        utcnow = FakeUtcnow(datetime(2026, 12, 2, 12, 0,
+                                     tzinfo=timezone.utc))
+        seen = []
+
+        def behaviour(provider, messages, timeout):
+            seen.append(provider)
+            if provider.name == "freeinference":
+                raise ModelCallError(
+                    "http_429", "rate_limited",
+                    "allowance exhausted")
+            return _reply()
+
+        decider = _decider(journal, FakeTransport(behaviour),
+                           FakeClock(), utcnow=utcnow)
+        attempt = decider.decide(SNAPSHOT, tick=1)
+        self.assertEqual(attempt.provider, "freepi")
+        self.assertEqual(attempt.decider,
+                         "llm:deepseek-v4.1-flash")
+        self.assertEqual(seen[1].model,
+                         "deepseek-v4.1-flash")
+
+
 class TestModelCallTiming(unittest.TestCase):
     """Per-call timing: every model-call attempt records a
     ``model_call_timing`` journal event (JSON detail) and a
@@ -1478,7 +1516,7 @@ class TestModelCallTiming(unittest.TestCase):
                            utcnow=utcnow)
         attempt = decider.decide(SNAPSHOT, tick=11)
         self.assertEqual(attempt.decider,
-                         "llm:deepseek-v4.1-flash-1017")
+                         "llm:deepseek-v4.1-flash")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 2)
         self.assertEqual(

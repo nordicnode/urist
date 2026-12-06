@@ -1,116 +1,96 @@
-# SELF-REVIEW — freepi-model-id-flake (pre-push)
+# SELF-REVIEW — freepi-fallback-alias (pre-push)
 
-Branch `track/freepi-model-id-flake`, base origin/main `6fd35b0`.
+Branch `track/freepi-fallback-alias`, base origin/main `dfc468d`.
 Reviewer: the track agent, before push. No merge, no deploy.
 
 ## What this change does
 
-Free Pi intermittently serves `deepseek-v4-flash-0731` when asked
-for `deepseek-v4.1-flash-1017`. Before this change the driver only
-learned that from the response body after the call had already
-burned up to 8192 completion tokens over ~100–157 s and returned
-no text. This change:
+The freepi-model-id-flake track proved Free Pi serves the wrong
+model provider-side for the dated id `deepseek-v4.1-flash-1017`
+(0/26 correct in the 11:21–12:00 UTC window) while the alias
+`deepseek-v4.1-flash` resolved correctly 7/7, and added a
+mismatch check that fails fast as a distinct `model_mismatch`.
+On the coordinator's decision, this track flips the Free Pi
+routes to the alias:
 
-1. Checks served-vs-requested on every Free Pi call, at the
-   earliest point the served model is known (first SSE chunk
-   when streaming, response body when not).
-2. Fails fast on mismatch as a distinct `model_mismatch` error
-   (connection closed at once, no retries), logged as its own
-   record, classified by scoring, and surfaced through the
-   existing 5-in-a-row model-failure cap.
-3. Streams the driver's Free Pi calls so the check can happen
-   before any tokens are spent.
+1. The live decider's Free Pi fallback leg
+   (`FREEPI_PROVIDER` in `decision_llm.py`) now requests the
+   alias, with decider label `llm:deepseek-v4.1-flash`.
+2. The M1 driver default needed no code change: it was already
+   the alias at dfc468d. This is pinned by a new test instead
+   of silently assumed.
+
+If the alias ever resolves to an unexpected backend, the
+mismatch check fails fast as `model_mismatch` instead of
+serving a wrong-model decision — the flip is safe by
+construction, not by hope.
 
 ## Files changed
 
 | file | change |
 |------|--------|
-| `src/dfagent_harness/freepi.py` | `ModelMismatchError`, `FREEPI_RESOLVED_IDS`, `normalize_served_model`, `served_model_acceptable`, `check_served_model`, `chat_full(..., stream=)`, `_stream_once`, `_chat_full_streaming`, `finish_reason` in the returned dict |
-| `scripts/m1_driver.py` | `_model_call` streams on the Free Pi route; `requested_model` on every `model_call` record; `model_mismatch` record + re-raise |
-| `src/dfagent_harness/scoring.py` | `model_mismatch` classification rule |
-| `src/dfagent_harness/decision_llm.py` | Free Pi leg served check in `_chat_once`; `ModelCallError` docstring |
-| `tests/test_freepi_model_mismatch.py` | new (acceptance table, streaming, non-streaming, `_chat_once`) |
-| `tests/test_freepi.py` | two fixtures' requested model corrected to the alias |
-| `tests/test_m1_driver_emission.py` | fake accepts `**kwargs`; `TestModelMismatchRecord` |
-| `tests/test_scoring.py` | `TestClassifyModelFailure` |
-| `tests/test_m1_decision_log.py`, `tests/test_m1_driver_helpers.py`, `tests/test_m1_driver_throughput_d.py` | `chat_full` fakes accept `**kwargs` (driver now passes `stream=`) |
-| `proof/freepi-model-id-flake/*` | `probe_rate.py`, `probe-1.jsonl`, `run-1/2/3-alias.jsonl` + stdout logs, `start_scratch.py`, `start_daemon.py`, `run_driver_detached.py`, `PROOF.md` |
-| `STATE.md` | track state (repo convention: root STATE.md is overwritten per track) |
+| `src/dfagent_harness/decision_llm.py` | `FREEPI_PROVIDER` model + decider label to the alias; comment records the flip (date, decision, flake rates, why the check makes it safe, where the dated id remains documented) |
+| `tests/test_decision_llm.py` | three fallback-leg decider assertions now expect `llm:deepseek-v4.1-flash`; new `TestFreepiFallbackAlias` pins `FREEPI_PROVIDER` and that the fallback leg's transport receives the alias provider |
+| `tests/test_m1_driver_emission.py` | new `TestDriverDefaultModel` pins `DEFAULT_MODEL` as the alias and that a driver built with the default requests the alias (`requested_model` on the `model_call` record) |
+| `proof/freepi-fallback-alias/` | `probe_leg.py`, `leg-probe.jsonl`, `start_scratch.py`, `start_daemon.py`, `run_driver_detached.py`, `run-1.jsonl`, `run-1.stdout.log`, `PROOF.md` |
+| `STATE.md`, `SELF-REVIEW.md` | track state and this review (root files, replaced per track as usual) |
 
-## Checks I ran
+## Deliberately NOT changed
 
-- Targeted tests after the first suite run exposed the fake
-  failures: 245 passed across the 7 affected files.
-- Full offline suite, exact AGENTS.md invocation:
-  **7016 passed, 2 skipped, 13 deselected, 1519 subtests
-  passed in 236.23 s** (log `/tmp/fmif-suite2.log` on Mikey's
-  machine).
-- `ruff check` on all 11 touched source/test files: all
-  checks passed.
-- Live verification (PROOF.md §4): runs 1–2, 9 mismatches
-  failing fast at 2.3–10.0 s with 0 tokens; run 3 (alias),
-  2 correct streamed calls with real reasoning and actions.
-- `git diff --stat` reviewed; no unrelated files touched.
+- `scripts/m1_driver.py` — default already the alias; no code
+  change to make. Verified by grep at dfc468d and by the
+  driver's own run-start record (`"model":
+  "deepseek-v4.1-flash"`, no `--model` passed).
+- FreeInference primary leg, decider choice, any credential,
+  `FREEPI_RESOLVED_IDS` (no new backend id appeared — every
+  serve was the known resolved form, so no extension was
+  needed), no provider switch, no retry changes.
+- `decisions.py` docstring — old journal rows still carry the
+  dated label, so the enumeration is not wrong.
+- `freepi.py` module docstring ("The model id is
+  deepseek-v4.1-flash-1017") — describes the resolved backend
+  id; the client's `DEFAULT_MODEL` is the alias. Out of the
+  brief's two-place scope; changing prose there adds nothing.
+- Test fixtures that set an explicit `--model` / served model
+  to the dated id (`test_m1_driver_emission.py`
+  `TestModelMismatchRecord`, `test_runaway_guard.py`) — they
+  test behaviour for an explicitly requested dated id, which
+  remains a valid request; they do not pin a default.
 
-## Things I checked and deliberately did NOT do
+## Correctness checks done before push
 
-- Did NOT change the requested model id or switch providers
-  (brief). The alias resolves correctly 7/7 vs 0/26 for the
-  dated id in this window — reported in PROOF.md §5 as a
-  coordinator decision, not flipped here.
-- Did NOT retry mismatches. A mismatch is never retried:
-  the check sits after the retry loop (non-streaming) and
-  aborts the stream on the first chunk (streaming), so a
-  provider-side routing fault cannot be hammered into a
-  correct serve.
-- Did NOT touch the live FreeInference key. Scratch LLM work
-  used Free Pi only. The scratch daemon's diary writer uses
-  FreeInference, but `_write_diary` is only reached on
-  day-complete; runs 1–2 ended on the 5-failure cap and run 3
-  was stopped by hand — no diary call was made in any run.
-- Did NOT widen the transport contract in `decision_llm.py`
-  (still returns `(text, response_id)`); on the ok path the
-  check passing means served == requested, so the timing
-  detail's requested model IS the served model.
-- Did NOT refactor `_post_json` to share connection setup
-  with `_stream_once` (deliberate duplication, mirroring the
-  `decision_llm` precedent).
-- Did NOT touch the live daemon (8766), live fort S2, or any
-  other track's rig (8787/5002/:102 untouched). Scratch rig
-  used its own ports (8788/5003/:103).
+- Grep over `src/` + `scripts/`: the only remaining
+  `deepseek-v4.1-flash-1017` occurrences are comments,
+  docstrings, and the `FREEPI_RESOLVED_IDS` map. No requested
+  id on any Free Pi path still names the dated id.
+  `decision_llm.py` has exactly two mentions left, both
+  comments (the new flip note and the flake's historical note).
+- The new `TestFreepiFallbackAlias` test constructs the real
+  decider path (FreeInference 429 → Free Pi fallback) with a
+  fake transport and asserts the provider object handed to the
+  transport is the alias — not just the constant.
+- The new driver test drives the real `_model_decide` /
+  `_model_call` path with a fake model and asserts the emitted
+  `model_call` record's `requested_model` is the alias.
+- Live proof (PROOF.md): leg probe 5/5 via the real
+  `_chat_once` (alias → 1017, text returned); driver run 3/3
+  on real ~26k prompts with the driver's own default, 0
+  `model_mismatch`, game verified PAUSED at exit, scratch
+  daemon healthy afterwards. Live daemon (:8766) and live
+  fort S2 untouched throughout — the live daemon process was
+  still running at the end, and this track's rig used only
+  its own ports (:108 / RPC 5004 / daemon 8789) and state
+  dirs.
+- One launch failure on the way, fixed in the rig (not the
+  product): the first driver launch exited 2 because
+  `--state-dir` derives the token path and the run's state dir
+  is not the daemon's. Fixed with an explicit `--token-path`;
+  `run_driver_detached.py` documents it. No product code was
+  changed to work around it.
 
-## Risks / honest gaps
+## Gates
 
-- The dated id was never served correctly in this window
-  (0/26), so the streamed **correct** path for the dated id
-  itself is proven only via the alias (2 live driver calls)
-  plus unit tests with live-grounded fixtures. If the
-  coordinator wants a dated-id correct-serve proof, it needs
-  a window where the provider serves it.
-- `cached_tokens` is 0 on the streamed correct calls (vs
-  12800 on one non-streaming correct call). Streaming usage
-  reporting from the provider; not a harness defect, but
-  worth knowing for cost accounting.
-- A missing `model` field in a response is treated as
-  unverifiable (pass-through), never a mismatch. If the
-  provider ever stops sending the field, detection silently
-  stops — the driver would fall back to the old no-text
-  failure mode. Accepted: failing closed there would break
-  every provider that omits the field.
-- The tick-3 HTTP 429 in run 1 is the provider's
-  one-request-at-a-time limit (retries exhausted). Unrelated
-  to the mismatch fix; pre-existing behaviour, unchanged.
-- `_chat_once` in `decision_llm.py` checks only the Free Pi
-  leg. The FreeInference leg is intentionally unchecked (its
-  served-id shape is unverified and scratch must not use the
-  live key).
-
-## What remains for the coordinator
-
-- Decide on the alias (`deepseek-v4.1-flash`, 7/7 correct
-  this window) vs the dated id (`deepseek-v4.1-flash-1017`,
-  0/26 this window, 4/8 correct in the morning window) for
-  the live decider's Free Pi fallback leg. The harness now
-  detects either way; the choice is a routing-reliability
-  call, not a code change.
-- Merge / deploy: NOT done by this track, per the brief.
+- Offline suite (exact AGENTS.md invocation): 7029 passed,
+  2 skipped, 13 deselected, 1521 subtests passed in 229.22 s.
+- Ruff on all 8 touched/new Python files: all checks passed.
+- Live verification: leg probe + driver run (PROOF.md §2–§3).

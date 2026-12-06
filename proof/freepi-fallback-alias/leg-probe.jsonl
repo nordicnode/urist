@@ -1,0 +1,5 @@
+{"probe": "leg", "i": 1, "requested": "deepseek-v4.1-flash", "served": "deepseek-v4.1-flash-1017", "acceptable": true, "content": "OK", "has_text": true, "id": "chatcmpl-366bf2d9-927b-90a5-9e47-9e2085d909c6", "latency_s": 2.565}
+{"probe": "leg", "i": 2, "requested": "deepseek-v4.1-flash", "served": "deepseek-v4.1-flash-1017", "acceptable": true, "content": "OK", "has_text": true, "id": "chatcmpl_bf954e0972820a6a7ecebc6a2b9ffc4c", "latency_s": 4.295}
+{"probe": "leg", "i": 3, "requested": "deepseek-v4.1-flash", "served": "deepseek-v4.1-flash-1017", "acceptable": true, "content": "OK", "has_text": true, "id": "chatcmpl_67d28b30c9cf3b1c0c344de09d3729b8", "latency_s": 1.744}
+{"probe": "leg", "i": 4, "requested": "deepseek-v4.1-flash", "served": "deepseek-v4.1-flash-1017", "acceptable": true, "content": "OK", "has_text": true, "id": "chatcmpl_5ced485e3460031f66d187f640430d14", "latency_s": 2.177}
+{"probe": "leg", "i": 5, "requested": "deepseek-v4.1-flash", "served": "deepseek-v4.1-flash-1017", "acceptable": true, "content": "OK", "has_text": true, "id": "chatcmpl_f99839e6fe7f8fdd4a94dcb59fc79ac1", "latency_s": 1.975}

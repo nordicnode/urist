@@ -441,6 +441,33 @@ class TestRunStartAndNoop(unittest.TestCase):
             self.assertTrue(starts[0]["mock"])
 
 
+class TestDriverDefaultModel(unittest.TestCase):
+    """The driver's --model default is the Free Pi alias
+    (freepi-fallback-alias, 2026-12-06: the dated id serves
+    the wrong model provider-side, 0/26 in the 11:21–12:00
+    UTC window, while the alias resolved 7/7). The default
+    was already the alias at dfc468d — this pins it, so a
+    later change to the dated id fails loudly."""
+
+    def test_default_model_is_alias(self):
+        self.assertEqual(m1_driver.DEFAULT_MODEL,
+                         "deepseek-v4.1-flash")
+
+    def test_default_model_requested_on_freepi_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = _driver(tmp,
+                           model=m1_driver.DEFAULT_MODEL)
+            driver.args.mock = False
+            driver.model = _FakeModel([_valid_reply()])
+            driver.tick_no = 1
+            driver._model_decide(_snap())
+            recs = [r for r in _log_records(tmp)
+                    if r.get("kind") == "model_call"]
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["requested_model"],
+                             "deepseek-v4.1-flash")
+
+
 class TestModelMismatchRecord(unittest.TestCase):
     """A wrong-model serve is a distinct ``model_mismatch``
     record, not a generic ``model_failure`` (freepi-model-id-flake,

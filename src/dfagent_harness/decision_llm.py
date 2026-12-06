@@ -749,15 +749,23 @@ class _Provider:
 #: — 9 first-call samples 22.8–64.3 s (median ~42 s) over ~35
 #: min, plus a 64 s parse_failure and a 15 s parse_retry timeout
 #: at 23:06–23:07 UTC; DeepSeek over the same period ran
-#: 1.3–2.9 s per call. The Free Pi leg stays
-#: deepseek-v4.1-flash-1017 as the fallback.
+#: 1.3–2.9 s per call. The Free Pi leg was
+#: deepseek-v4.1-flash-1017 as the fallback until 2026-12-06,
+#: when the coordinator flipped it to the alias
+#: deepseek-v4.1-flash (freepi-model-id-flake proved the dated
+#: id serves the wrong model provider-side, 0/26 in the
+#: 11:21–12:00 UTC window, while the alias resolved correctly
+#: 7/7; the mismatch check makes the flip safe — a wrong serve
+#: fails fast as model_mismatch instead of deciding silently).
+#: The dated id stays the documented resolved form in
+#: freepi.FREEPI_RESOLVED_IDS.
 FREEINFERENCE_PROVIDER = _Provider(
     "freeinference", "deepseek-v4-flash", FREEINFERENCE_BASE,
     API_KEY_PATH,
     USER_AGENT, "llm:deepseek-v4-flash")
 FREEPI_PROVIDER = _Provider(
-    "freepi", "deepseek-v4.1-flash-1017", FREEPI_BASE, JWT_PATH,
-    None, "llm:deepseek-v4.1-flash-1017")
+    "freepi", "deepseek-v4.1-flash", FREEPI_BASE, JWT_PATH,
+    None, "llm:deepseek-v4.1-flash")
 
 #: The sampling temperature sent on every decision call, same as
 #: both clients (0.2) so live decisions stay comparable with M1.

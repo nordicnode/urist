@@ -1,0 +1,26 @@
+m1: cleared 0 snapshot baselines
+[m1 tick 0 run_start] {"days": 1.0, "window": 150, "model": "deepseek-v4.1-flash-1017", "mock": false, "noop": false, "scripted": false, "guidance_off": null, "harness_commit": "b51d0ae6a3e3ea5524833568e2619fb5822f3550", "protocol_version": 1, "quicksave_every_days": 0.25}
+m1: cleared 0 snapshot baselines (post-snap0)
+[m1 tick 0 preflight_fresh] {"drink": 33, "citizens": 7}
+m1: pre-flight OK — game paused, drink >= 10, citizens > 0, daemon loop paused
+[m1 tick 0 regrounding] {"text": "--- WHERE THE LAST RUN LEFT OFF (re-grounding) ---\nWhat the journal and the store say about the fort before this run started. Treat this as prior context, not as today's news: do not re-report it as something that just happened, and check the observation before acting on a problem \u2014 
+[m1 tick 0 wealth] {"when": "start", "fortress_value": 5411, "created_value": 8, "item_count": 183}
+[m1 tick 0 start_tick] {"start_tick": 106739, "end_tick": 107939, "date": "125-04-05"}
+[m1 tick 1 snapshot] {"text": "Erushtathtat, 125-04-05 (tick 106739) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P3] 2 im
+[m1 tick 1 model_call] {"model": "deepseek-v4.1-flash-1017", "requested_model": "deepseek-v4.1-flash-1017", "temperature": 0.2, "response_id": "44f1b0dd-edb5-9d3f-9ef6-d43ca70e210f", "prompt_tokens": 17684, "completion_tokens": 1217, "cached_tokens": 0, "latency_s": 11.811}
+[m1 tick 1 model_turn] {"reasoning": "Drink is finite (33) while 12 brewable plants and 3 empty barrels sit unused, so brewing is the top survival move; the gather box of 181 shrubs and extra barrels keep the next brews supplied. With sur", "actions": ["task:brew", "designate_gather", "queue_job", "designate_dig"]}
+[m1 tick 1 action] {"name": "task:brew", "ok": true, "reason": "brew x1 completed on building #8", "model_reason": "Still bldg_8 is built with no brew queued; 3 brewable plant stacks plus 3 empty barrels allow 3 brews to raise drink stocks.", "params": {}, "phrase": "run the brew task"}
+[m1 tick 1 stale_tick] {"decision_tick": 106739, "moved_tick": 112277, "after": "task:brew", "elapsed_s": 66.2, "skipped": ["designate_gather", "queue_job", "designate_dig"]}
+[m1 tick 1 action_skipped] {"name": "designate_gather", "reason": "clock moved 106739 -> 112277 while task:brew ran \u2014 the action was planned against the old state"}
+[m1 tick 1 action_skipped] {"name": "queue_job", "reason": "clock moved 106739 -> 112277 while task:brew ran \u2014 the action was planned against the old state"}
+[m1 tick 1 action_skipped] {"name": "designate_dig", "reason": "clock moved 106739 -> 112277 while task:brew ran \u2014 the action was planned against the old state"}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.26, "tick_before": 112277, "tick_after": 112305, "advanced": 28, "rate": 107.7}
+[m1 tick 1 clock_advance] {"sleep_s": 0.25, "unpaused_s": 0.26, "tick_before": 112277, "tick_after": 112305, "advanced": 28, "rate": 107.7, "slices": 1, "stuck": false}
+[m1 tick 2 snapshot] {"text": "Erushtathtat, 125-04-10 (tick 112305) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P2] MASS
+[m1 tick 2 run_end] {"reason": "day complete", "tick": 112305, "end_tick": 107939, "actions_taken": 1, "idle_ticks": 0}
+[m1 tick 2 wealth] {"when": "end", "fortress_value": 5447, "created_value": 60, "item_count": 184}
+[m1 tick 2 diary_citizens] {"when": "end", "count": 7}
+[m1 tick 2 diary] {"error": "timed out"}
+m1: exit — game verified PAUSED
+[m1 tick 2 quicksave] {"reason": "exit", "tick": null, "verdict": "ok", "new_backup": "region2-00125-04-01-00125-04-10", "world_sav_advanced": true, "detail": "dated backup region2-00125-04-01-00125-04-10 landed and world.sav advanced", "took_s": 5.0}
+m1: quicksave [exit] verdict=ok backup=region2-00125-04-01-00125-04-10 took=5.0s dated backup region2-00125-04-01-00125-04-10 landed and world.sav advanced

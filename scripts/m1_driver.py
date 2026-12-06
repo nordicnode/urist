@@ -52,6 +52,7 @@ Usage:
     .venv/bin/python scripts/m1_driver.py [--days 1] [--window 150]
         [--max-ticks N] [--mock] [--model ID] [--out logs/m1-<ts>.jsonl]
         [--resume LOG] [--noop] [--scripted] [--guidance-off {a,b,c,d}]
+        [--quicksave-every-days N]
         [--provider {freepi,freeinference}]
         [--daemon-url URL] [--token-path PATH] [--state-dir DIR]
 
@@ -78,6 +79,7 @@ are preserved by the no-relog rule.
 """
 import argparse
 import json
+import math
 import sys
 import time
 import urllib.error
@@ -110,6 +112,34 @@ DEFAULT_MODEL = "deepseek-v4.1-flash"
 FREEINFERENCE_DEFAULT_MODEL = "qwen3.6-35b"
 
 TICKS_PER_DAY = 1200
+#: Periodic quicksave interval for driver runs
+#: (year-run-save-strategy, SCOPE.md §5 item 2): game days
+#: between mid-run quicksaves. 7 days: at the pilot-measured
+#: ~153 s/day a save is due every ~18 min wall; a quicksave
+#: costs 9.7 s on a young scratch fort to ~100 s on mature S2,
+#: so 1–9% overhead, and a crash loses at most 7 game days.
+#: A 1-day interval would cost up to ~40% overhead on a mature
+#: fort; 30 days risks ~76 min wall + ~66 model calls. The
+#: daemon's own periodic quicksave (1800 s wall) never fires
+#: during a driver run — planner ticks do not run while the
+#: loop is paused — so the driver schedules it. 0 disables
+#: mid-run quicksaves (the exit quicksave still fires).
+DEFAULT_QUICKSAVE_EVERY_DAYS = 7.0
+
+
+def quicksave_interval_ticks(days: float) -> int:
+    """Game ticks between periodic quicksaves for an interval in
+    days. 0 (or negative, or non-finite) disables: the caller
+    treats 0 as "no mid-run quicksave". Non-numeric input is a
+    programming error, never a guessed interval."""
+    if not isinstance(days, (int, float)) or isinstance(days, bool):
+        raise TypeError(f"quicksave interval must be a number, "
+                        f"got {days!r}")
+    if not math.isfinite(days) or days <= 0:
+        return 0
+    return int(days * TICKS_PER_DAY)
+
+
 DEFAULT_WINDOW = 150  # game ticks advanced per driver tick
 # Throughput D (2026-12-01): the driver cap is 6, not 2. The
 # driver path has no postcondition full collect (~1 s per action
@@ -443,6 +473,13 @@ def resolve_world_db_path(args) -> Path:
 #: this — ends the tick like any other action error, never the
 #: run (the tick loop's except branch + the stale-plan guard).
 ACTION_POST_TIMEOUT_S = 660
+
+
+class _QuicksaveUnverified(Exception):
+    """Control flow inside _quicksave_and_verify: the quicksave
+    could not be verified (unresolvable paths, failed POST).
+    The verdict dict already carries the reason; the run logs it
+    and continues."""
 
 
 class DaemonClient:
@@ -1067,6 +1104,13 @@ class M1Driver:
         # sleep is 0.25 s (was 0.5 s) — at 550/s a 0.5 s floor alone
         # is a ~275-tick window.
         self._tick_rate = 400.0
+        # Periodic quicksave (year-run-save-strategy): the game
+        # tick the next mid-run quicksave is due at, set in run()
+        # once the start tick is known (start + interval). None
+        # disables mid-run quicksaves (interval 0). Verdicts of
+        # every quicksave this run attempted, for the run log.
+        self._next_quicksave_tick: int | None = None
+        self.quicksaves: list[dict] = []
 
     def _log(self, kind: str, **fields) -> None:
         rec = {"ts": datetime.now(timezone.utc).isoformat(),
@@ -1745,6 +1789,115 @@ class M1Driver:
                   slices=slices, stuck=stuck)
         return reached
 
+    # -- periodic quicksave (year-run-save-strategy) --------------
+    def _quicksave_and_verify(self, reason: str,
+                              tick: int | None = None) -> dict:
+        """Request a quicksave and verify it on disk + journal.db.
+
+        The daemon performs the save (POST /v1/control/quicksave,
+        as the exit path already does); the verification is the
+        driver's own, from ``quicksave_verify``: world.sav mtime
+        + the dated backup set on disk, plus the journal.db rows
+        since the request. The quicksave status field is never
+        the verdict — it is recorded only as ``status_field``
+        (informational): the pilot proved it reports ``done``
+        while the journal holds the failure. Never raises and
+        never ends the run: a failed or unverified save is logged
+        loudly and the run continues (ending the run on a save
+        failure would itself orphan progress). Returns the
+        verdict dict."""
+        from dfagent_harness import quicksave_verify as qv
+
+        started = time.monotonic()
+        posted_state: Any = None
+        verdict: dict[str, Any] = {"verdict": "unverified",
+                                    "reason": "",
+                                    "new_backup": None,
+                                    "world_sav_advanced": False,
+                                    "took_s": 0.0}
+        try:
+            state_dir = getattr(self.args, "state_dir", None)
+            if not state_dir:
+                verdict["reason"] = (
+                    "no --state-dir: df_dir and journal.db cannot "
+                    "be resolved, so the quicksave cannot be "
+                    "verified")
+                raise _QuicksaveUnverified
+            state_path = Path(state_dir)
+            df_dir_s = qv.read_df_dir_from_state_dir(state_path)
+            if not df_dir_s:
+                verdict["reason"] = (
+                    "df_dir missing or empty in state-dir "
+                    "config.json — the pilot's \"\" default "
+                    "pointed at a nonexistent worktree path, so "
+                    "an empty df_dir reads as unknown, never "
+                    "defaulted")
+                raise _QuicksaveUnverified
+            save_root = Path(df_dir_s) / "data" / "save"
+            save_dir = None
+            try:
+                control = self.daemon.daemon_control()
+                if isinstance(control, dict):
+                    candidate = control.get("save_dir")
+                    if isinstance(candidate, str) and candidate:
+                        save_dir = candidate
+            except Exception:  # noqa: BLE001 - fallback below
+                save_dir = None
+            if save_dir is None:
+                save_dir = qv.read_save_dir_from_state_dir(
+                    state_path)
+            if not save_dir:
+                verdict["reason"] = (
+                    "save dir unknown: daemon status and "
+                    "fort-identity.json both silent — refusing "
+                    "to verify against a guessed dir (VG-36e)")
+                raise _QuicksaveUnverified
+            journal_db = state_path / "journal.db"
+            before = qv.snapshot_save_state(save_root, save_dir)
+            since_wall = time.time()
+            try:
+                posted = self.daemon.post(
+                    "/v1/control/quicksave", {})
+            except Exception as exc:  # noqa: BLE001 - verdict below
+                verdict["reason"] = (
+                    f"quicksave POST failed: {exc}")
+                raise _QuicksaveUnverified from exc
+            if isinstance(posted, dict):
+                posted_state = posted.get("state")
+            after, _seen = qv.wait_for_save_signal(
+                save_root, save_dir, before,
+                journal_db=journal_db, since_wall=since_wall)
+            verdict = qv.verify_quicksave(
+                save_root, save_dir, journal_db, before, after,
+                since_wall)
+            # The status field, recorded only as informational:
+            # it is never the verdict (it once reported "done"
+            # for a save that never landed).
+            verdict["status_field"] = posted_state
+            verdict["took_s"] = round(time.monotonic() - started, 1)
+        except _QuicksaveUnverified:
+            verdict["took_s"] = round(time.monotonic() - started, 1)
+        except Exception as exc:  # noqa: BLE001 - never kill the run
+            verdict = {"verdict": "unverified",
+                       "reason": f"verification crashed: {exc}",
+                       "new_backup": None,
+                       "world_sav_advanced": False,
+                       "took_s": round(time.monotonic() - started, 1)}
+        self.quicksaves.append(verdict)
+        self._log("quicksave", reason=reason, tick=tick,
+                  verdict=verdict.get("verdict"),
+                  new_backup=verdict.get("new_backup"),
+                  world_sav_advanced=verdict.get(
+                      "world_sav_advanced"),
+                  detail=str(verdict.get("reason", ""))[:300],
+                  took_s=verdict.get("took_s"))
+        print(f"m1: quicksave [{reason}] verdict="
+              f"{verdict.get('verdict')} "
+              f"backup={verdict.get('new_backup')} "
+              f"took={verdict.get('took_s')}s "
+              f"{verdict.get('reason', '')}"[:500], flush=True)
+        return verdict
+
     def run(self) -> int:
         # The daemon loop is paused so the rule-based planner does
         # not also act; the model is the sole decision-maker.
@@ -1825,7 +1978,10 @@ class M1Driver:
                       scripted=getattr(self.args, "scripted", False),
                       guidance_off=self._guidance_off(),
                       harness_commit=current_harness_commit(),
-                      protocol_version=PROTOCOL_VERSION)
+                      protocol_version=PROTOCOL_VERSION,
+                      quicksave_every_days=getattr(
+                          self.args, "quicksave_every_days",
+                          DEFAULT_QUICKSAVE_EVERY_DAYS))
         try:
             snap0 = self.daemon.snapshot()
         except Exception as exc:
@@ -1877,6 +2033,20 @@ class M1Driver:
             self.end_tick = (self.start_tick
                              + int(self.args.days * TICKS_PER_DAY))
             self._first_tick_no = 1
+        # Periodic quicksave (year-run-save-strategy): the first
+        # one is due one interval after the start tick; each
+        # fired save schedules the next from the tick it fired
+        # at. 0 disables mid-run quicksaves (the exit quicksave
+        # still fires). On a resume the ORIGINAL start tick
+        # stands, so the due tick is usually already past and
+        # the first post-resume tick saves at once — right for
+        # a run that just lost its process to a crash.
+        _interval_ticks = quicksave_interval_ticks(
+            getattr(self.args, "quicksave_every_days",
+                    DEFAULT_QUICKSAVE_EVERY_DAYS))
+        self._next_quicksave_tick = (
+            self.start_tick + _interval_ticks if _interval_ticks
+            else None)
         # snap0 itself stores a fresh baseline, so the tick-1
         # snapshot would diff against it and come back mostly
         # "unchanged" one-liners (the model stalled on exactly that,
@@ -1998,6 +2168,21 @@ class M1Driver:
                     self._fetch_wealth("end")
                 self._write_diary(snap)
                 return 0
+            # Periodic quicksave (year-run-save-strategy): fire
+            # mid-run at the stated game-day interval, verified
+            # on disk + journal.db. The daemon's periodic path
+            # only fires on planner ticks, which never run while
+            # the loop is paused for a driver run. A failed or
+            # unverified save is logged, never fatal — the loop
+            # continues and the next interval retries.
+            if self._next_quicksave_tick is not None and \
+                    tick >= self._next_quicksave_tick:
+                self._quicksave_and_verify("periodic", tick=tick)
+                _interval_ticks = quicksave_interval_ticks(
+                    getattr(self.args, "quicksave_every_days",
+                            DEFAULT_QUICKSAVE_EVERY_DAYS))
+                self._next_quicksave_tick = (
+                    tick + _interval_ticks if _interval_ticks else None)
             # Fort dead check: parse the citizen count out of the
             # status section. (A plain substring check for
             # "0 citizens" false-positives on "10 citizens".)
@@ -2262,6 +2447,14 @@ class M1Driver:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=None)
+    # Periodic quicksave (year-run-save-strategy, SCOPE.md §5
+    # item 2): game days between mid-run quicksaves, verified on
+    # disk + journal.db. Default 7 (pilot-measured: ~18 min wall
+    # between saves, 1–9% overhead, at most 7 days lost to a
+    # crash). 0 disables mid-run quicksaves; the exit quicksave
+    # still fires.
+    ap.add_argument("--quicksave-every-days", type=float,
+                    default=DEFAULT_QUICKSAVE_EVERY_DAYS)
     ap.add_argument("--window", type=int, default=DEFAULT_WINDOW)
     ap.add_argument("--max-ticks", type=int, default=0)
     ap.add_argument("--mock", action="store_true")
@@ -2406,10 +2599,14 @@ def main() -> int:
         # good save with a bad state. Best-effort — a failed save
         # never changes the exit code.
         if rc == 0 and paused_ok:
+            # The exit quicksave, verified on disk + journal.db
+            # like the mid-run ones (year-run-save-strategy) —
+            # the old bare POST reported success while the pilot
+            # proved the save had silently done nothing.
+            # Best-effort — a failed save never changes the exit
+            # code.
             try:
-                driver.daemon.post("/v1/control/quicksave", {})
-                print("m1: exit — quicksave requested (progress "
-                      "persisted)", flush=True)
+                driver._quicksave_and_verify("exit")
             except Exception as exc:  # noqa: BLE001 - best-effort
                 print(f"m1: exit — WARNING: quicksave failed: {exc}",
                       flush=True)

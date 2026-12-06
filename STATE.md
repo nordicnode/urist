@@ -179,8 +179,35 @@ negative control.
   daemon-start poll alone journaled 43,975 stale rows from the
   copied install's watcher history. (Side observation, not this
   track: the end diary POST timed out.)
-- (to be filled) Post-fix verification: --days 7 (+ extension
-  for a migrant wave if none fires).
+- **Post-fix verification (fix 9e52637, --days 7, 2026-12-06
+  ~16:35–16:54Z):** driver log
+  `proof/events-journal-parked-poller/verify-driver.log`;
+  `run_start` tick 101323, `run_end` tick 115250 ("day
+  complete", end_tick 109723), 22 actions, 0 idle ticks,
+  citizens 7 at end; game verified PAUSED on exit. Bringup
+  with the fix, fresh state dir, same pristine save: journal
+  at daemon start = **31 rows** (no replay); drain offset
+  `{"offset": 4899324, "log_dev": 57, "log_ino": 29629346}`
+  (current EOF, identity-bound). Journal grew **31 -> 185**
+  over 8 advance slices. Continuation `--days 17` (log
+  `verify-cont-driver.log`): tick 115250 -> 116450, then
+  ended by itself — Free Pi hourly ceiling (HTTP 429), 5
+  model failures in a row, game verified PAUSED; journal
+  **185 -> 194**. Total: ticks 101323 -> 116450 (15,127
+  ticks, 12.6 game days), journal 31 -> 194, all year 125.
+  End-to-end: `new_arrival` tick 102723 (MAGMA_CRAB,
+  SPIDER_CAVE_GIANT), `job_completed` tick 101347 (job 81
+  Drink2), `unit_death` tick 101529 (unit 5488),
+  `dwarf_distress` tick 102723 (Lòr Mebzuthkin, Zulban
+  Rithgemesh, wounded), `report` tick 103829 / 107154,
+  `job_cancelled` tick 103941, `save` 1. Negative control:
+  zero non-125 rows, zero duplicate dedup keys (162 in-run
+  rows / 162 distinct keys), no `citizen_new` / `invasion` /
+  `threat` / `hostile_spawn` / `season_change` / `year` —
+  none fired naturally in 12.6 days; they share the proven
+  code paths but are NOT proven. (Side observations: end
+  diary POST timed out in both runs; Free Pi ceiling ended
+  the continuation.)
 
 ## Gates (uniform bar)
 - Offline suite, exact AGENTS.md invocation; ruff clean;

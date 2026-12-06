@@ -1,154 +1,238 @@
-# STATE.md — year-tier-scoping
+# STATE — build_workshop timeout (track/build-workshop-timeout)
 
-Track: `track/year-tier-scoping`, worktree
-`/home/mikey/urist-worktrees/year-tier-scoping`, base `8231629`
-(just merged: farm-plan-fallow-why-biome).
-Status: **DONE — scope final, pilot measured, branch ready for gate.**
+Base: origin/main `313b0d2` (M1 clock-advance slicing merged).
+Worktree: `/home/mikey/urist-worktrees/build-workshop-timeout`.
+Scratch only; live S2 daemon/fort untouched. Live DF PID 2132383
+(RPC 5000) + live daemon 8766 verified running and left alone;
+scratch uses display `:102`, RPC `5002`, HTTP `8787`,
+state dir `/tmp/bw-timeout-state`.
 
-## What this track owes
+## Step 1 — diagnosis (in progress)
 
-The year tier is pure logic only (`src/dfagent_harness/year_tier.py`,
-merged `2446534`): config, run matrix, wall-clock estimate, validity,
-milestones, scoring, manifest, report. Owed: proving it live — a real
-336-in-game-day run, driven end to end and scored by the year-tier
-scorer. This track scopes that run (STATE.md + scoping note) and runs
-a short pilot to measure the real pace; it does NOT launch the full
-336-day run (that is a follow-up track with its own scheduling
-decision). It does NOT prove the season tier.
+### What the 120 s is (code path, pinned)
 
-## Recommendation (final)
+The 120 s is the action's own bounded wait, not the daemon's and
+not the driver's:
 
-- **"Year-tier proven" = ONE full 336-day run on the anchor S0**,
-  M1 driver, Free Pi deepseek-v4.1-flash-1017, scored by
-  `score_year_run`, valid per `year_validity`. Full 6-scenario
-  matrix OUT of the first proof (S1–S5 have no registered start
-  save; 6 runs serial ≈ 4 days).
-- **Measured pilot pace: 152.7 s per covered game day** (1158.6 s
-  for 7.59 days) → **one 336-day run ≈ 14–16 h** at pilot pace
-  (floor, not promise — pace decays as the fort grows).
-  The 97 s/day estimate is stale (~60% slow).
-- **Driving route: M1 driver**, not the daemon loop.
-- Full scope: `proof/year-tier-scoping/SCOPE.md`. Live proof:
-  `proof/year-tier-scoping/PROOF.md`.
+- `actions.DEFAULT_BUILD_TIMEOUT = 120.0`
+  (`src/dfagent_harness/actions.py:730`).
+- `build_workshop` places via `act_build.lua`, then waits in
+  `_wait_construction` → `_wait_for_paused` (1 s unpause bursts,
+  re-pause, read while paused) until no `ConstructBuilding` job
+  remains at the building's center, the building vanishes
+  (cancelled), or the 120 s wall deadline expires → `ok=False`,
+  `error_kind="timeout"`.
+- The driver ALSO has a 120 s HTTP timeout (the M1 log records the
+  same event as `action_error: timed out`), but the daemon-side
+  wait is the 120 s that burns: the action itself ran the full
+  120 s.
 
-## Facts verified (2026-12-06, from the repo at base + live pilot)
+### What the game was doing (log evidence, all three events)
 
-- A year is 336 in-game days (12 x 28). `YEAR_DAYS = 336`,
-  `YEAR_TICKS = 403200`, `YEAR_DECISION_TICKS = 2688`
-  (8 decision ticks/day, 150 ticks per decision tick).
-- Day tier DONE per the module docstring: live6, 9/10 valid, mean v1 89.9.
-  (Day-tier precedent: 10 repeats on the anchor scenario.) Note:
-  the 9 scored S0 day runs in `docs/LEADERBOARD.md` average 87.4,
-  exactly 89.9 − 2.5 (the 2026-11-29 re-score correction) — the
-  docstring mean is pre-correction; the precedent's shape is what
-  this scope mirrors.
-- Scenario registry (`scenarios/scenarios.json`, all verified=true now):
-  S0 has a registered start save (`region2-00125-04-01-clean`); S1–S5
-  are verified (gen 1 + gen 2 agree) but the registry records NO `save`
-  field for any of them — so `year_run_matrix` reports S1–S5
-  `blocked-no-start-save`. The gen saves exist on disk under
-  `~/urist/scenario-saves/S<N>/gen1-region…` / `gen2-…` (per the
-  verification notes), but they are not registered as start saves.
-  The year_tier.py docstring is stale on S3–S5 (says unverified;
-  they were verified 2026-11-29 / 2026-12-05).
-- No `season_tier.py` exists in the repo at this base — the season
-  tier's "pure logic" lives in a parallel track worktree, not merged.
-  year_tier.py mirrors its mood detector line for line.
-- The driver has NO `--resume` flag (the usage line mentions it;
-  argparse does not define it). A restarted driver writes a fresh
-  `run_start` record; `parse_run_log` takes the LAST `run_start`'s
-  `days_planned` / `start_tick`. A year run split across driver
-  restarts therefore cannot be scored as one 336-day run from a
-  single log as-is — this is the main resume gap, confirmed live
-  by the pilot's continuation run (fort continues, log splits).
-- The driver does NO periodic quicksave: only an exit quicksave on
-  rc 0 (`m1_driver.py` main finally-block). A DF crash mid-run loses
-  in-memory progress back to the last save. DF crash count is >= 9
-  historically.
-- Wall-clock honesty: the 97 s/day figure in `year_tier.py` /
-  `docs/EVALUATION.md` comes from ONE measured 1-day run
-  (log m1-20261127-071025.jsonl, 07:10:26–07:12:03). **Pilot
-  measured 152.7 s per covered game day** — schedule on that,
-  re-measured mid-run; treat 14–16 h per year run as a floor.
-- Driver route: `scripts/m1_driver.py`, defaults `--days 1`,
-  `--window 150`, `--provider freepi`, `--model deepseek-v4.1-flash`
-  (freepi.py maps that id to `deepseek-v4.1-flash-1017`).
-  M1 precedent model: deepseek-v4.1-flash-1017 via Free Pi.
-  Free Pi JWT present on the machine; FreeInference key present
-  but NOT used for scratch LLM ticks (single-consumer rule:
-  the live fort decides on it).
-- Live S2 daemon/fort (8766/5000) never touched. Scratch stack for
-  this track: Xvfb :105, DF RPC 5005, daemon 8790, state dir
-  `/tmp/year-tier-state`, DF copy
-  `~/urist/scratch/year-tier-scoping/df`. (:102/5002/8787 is
-  build-workshop-timeout's live scratch stack; :103 has a stale
-  X socket.) Bring-up: `proof/year-tier-scoping/bringup.py`.
+Three `build_workshop` timeouts on the same pristine state
+(`gen2-region7-00332-0-00337-04-08`, 337-04-08, 32 citizens):
 
-## Pilot (DONE — measured 2026-12-06)
+1. M1 day run, tick 2 (`logs/m1-20261206-021921.jsonl` line 24,
+   `action_error` at 02:27:52): **Clothiers bldg_43**, fresh
+   placement at site `(100,96,65)` (center `(101,97,65)` — the
+   first site the tick-2 snapshot's Placement section listed).
+   Tick-2 snapshot (tick 109773) lists NO clothier; tick-3
+   snapshot (tick 119964) lists `Clothiers bldg_43 (under
+   construction) at (101,97,65)`. The wait ran the fort from
+   tick 109773 to **119746** — ~9,973 game ticks in 120 s wall —
+   and the workshop still had not finished. Stone was 0, so the
+   catalog order (BOULDER then WOOD) means it built from WOOD.
+2. Affordance A/B arm A2d, tick 2 (`/tmp/sa_armA2d.jsonl` line 24):
+   same shape, 2nd action after a `designate_dig`, model
+   reasoning "start cloth production".
+3. Affordance A/B arm B2, tick 1 (`/tmp/sa_armB2.jsonl` line 10):
+   same shape, 2nd action after a `designate_dig`.
 
-- 7 in-game days on the anchor (S0 clean base), same driver/model/
-  provider as the planned full run: `--days 7 --window 150 --model
-  deepseek-v4.1-flash-1017 --provider freepi`, daemon 8790,
-  state dir /tmp/year-tier-state, log
-  `logs/m1-year-pilot.jsonl` (gitignored, as all M1 logs).
-- **1158.6 s wall, 101323 → 110427 (7.59 game days), 152.7 s/day,
-  17 decision ticks, 16 model calls (mean 58.2 s, max 134.9 s;
-  288,018 prompt / 50,578 completion tokens), 1 model failure
-  (recovered), 44 actions, 0 idle ticks. End: 7 citizens, drink
-  102 (38 → 102), food 23. Run log 331 KB → ~16 MB/year.**
-- Continuation run (`logs/m1-year-pilot-cont.jsonl`, `--days 1`):
-  started at tick 110427 = pilot's run_end tick exactly (fort
-  continues, log splits); one farm-task wait moved the clock
-  110427 → 120734 (8.6 days); ended 125-04-17, drink 102, food 25.
-- **Quicksave found broken, fixed in setup:** exit quicksaves
-  silently did nothing (journal.db `QUICKSAVE FAILED: save dir
-  unknown` x3; status still reported `done`). Root cause: daemon
-  config `df_dir: ""` defaulted to the worktree's nonexistent
-  `third_party/df_47_05`. Fixed by pointing df_dir at the scratch
-  DF copy + daemon-only restart; verified: 9.7 s quicksave,
-  world.sav mtime advanced, dated backup
-  `region2-00125-04-01-00125-04-17` in the scratch save dir.
-  `bringup.py` now sets df_dir correctly from the start.
-- Year guards on real logs: `year_validity` → unclassified
-  ("not a year run: days_planned is 7.0, want 336");
-  `score_year_run` raises ValueError — as designed.
-- Events journal recorded NOTHING during the run (31 rows, all
-  baseline tick 101323) with the poller parked — siege milestone
-  undetectable from the journal; migrant wave falls back to
-  citizen counts. Open for the full-run track.
+So the wait is NOT broken (the game ticked ~10k ticks during
+it) and the game did NOT cancel the job (the building still
+stood under construction afterwards). The `ConstructBuilding`
+job persisted unworked for ~10k ticks.
 
-## Open gaps (for the follow-up full-run track)
+### Candidates
 
-1. Driver has no resume: split logs can't be scored as one year run.
-2. No periodic quicksave in the driver; exit quicksave's status
-   field reports `done` while the journal holds the failure —
-   verify saves on disk / in journal.db, never from status alone.
-3. Events journal starved by the parked poller: siege milestone
-   undetectable, migrant wave on citizen counts only.
-4. S1–S5 no registered start save: full matrix not runnable.
-5. 97 s/day estimate stale; schedule on the measured ~153 s/day,
-   re-measured mid-run.
-6. Long action waits advance the fort by days with no model
-   decisions in between (continuation run: 8.6 days in one wait).
-7. `run_end` reason hardcoded "day complete" for every tier (known,
-   recorded in year_tier.py; tier proven by days_planned + end tick).
-8. year_tier.py docstring stale on S3–S5 verification status and
-   on the day-tier mean (89.9 pre-correction; 87.4 post-correction).
+- **H1 — workshop's own construction labor gates uptake
+  (leading).** The harness currently believes VG-55: "no
+  construction labor gates ConstructBuilding uptake — any idle
+  dwarf builds it" (catalog `build_workshop` constraints;
+  `survival.py` rule 1e2). But the forge-anvil track proved the
+  opposite for the forge live 2026-12-04: its
+  `ConstructBuilding` job sat unclaimed 15+ min with MASON
+  only, claimed 20 s after FORGE_WEAPON was enabled. By the
+  same rule a Clothier's shop would gate on CLOTHESMAKING.
+  The fort's profession list (tick-3 snapshot) has NO Clothier
+  (Dwarven Baby 5, Animal Caretaker 5, Woodcutter 4, Herbalist 3,
+  Bone Carver 3, Miner 2, Dwarven Child 2, Carpenter 1) — but
+  profession != labor, so this needs a live labor census, not
+  the snapshot.
+- **H2 — idle boundary (VG-34/35).** No dwarf ever went idle
+  during the wait (all 32 chained on long jobs). VG-34 proved
+  this shape on a 1-citizen fort (16k ticks, labor held, dwarf
+  never idle); on a 32-citizen fort for 10k ticks it is
+  implausible but untested — the probe counts idle dwarves
+  per sample.
+- **H3 — claimed but stalled.** A dwarf took the job but never
+  finished (cannot reach the site / fetch the material item).
+  Distinguished live by the job's `worker` field: H1/H2 read
+  `worker: null` the whole wait; H3 reads a worker id with a
+  stuck stage.
+- **H4 — wait broken / game paused (REFUTED).** The clock
+  advanced 109773 → 119746 during the wait, so bursts did
+  unpause the game.
 
-## Log
+### Experiment (scratch, pristine 337-04-08 state)
 
-- 2026-12-06 ~00:00 PT: track started; worktree created at 8231629;
-  registry + driver + year_tier.py read; scratch stack bring-up
-  written (`proof/year-tier-scoping/bringup.py`).
-- 2026-12-06 ~00:30 PT: scratch stack up (:105/5005/8790); pilot
-  launched (7 d, Free Pi deepseek-v4.1-flash-1017); offline suite
-  started in parallel.
-- 2026-12-06 ~00:45 PT: offline suite green — 6919 passed,
-  2 skipped, 13 deselected, 1510 subtests passed in 210.70 s.
-- 2026-12-06 ~00:55 PT: pilot finished (19.3 min, 7.59 days,
-  drink 102); continuation run proved fort-resume + log-split.
-- 2026-12-06 ~01:10 PT: quicksave found silently broken
-  (df_dir "" → nonexistent worktree path); fixed in setup and
-  verified live (9.7 s, world.sav + dated backup landed).
-- 2026-12-06 ~01:20 PT: SCOPE.md + PROOF.md final; branch ready
-  for gate. Scratch stack torn down after verification.
+`proof/build-workshop-timeout/probe_build.py`:
+
+- Phase 0 (paused baseline): labor census — who holds
+  CLOTHESMAKING / CARPENTER / MASON; idle citizens; stocks
+  (wood/boulder); pending ConstructBuilding jobs.
+- Phase 1 (reproduce): `build_workshop("clothier",
+  (100,96,65), build_timeout=30)` — same code path, short
+  bound; expect `ok=False`, `error_kind="timeout"`.
+- Phase 2 (observe ~150 s): burst loop (2 s unpause, re-pause,
+  read) sampling building stage, the ConstructBuilding job's
+  `worker`/`suspend`, idle citizens + their labors, tick.
+- Phase 3 (causal test, only if the job sits unclaimed with
+  idle dwarves present): enable CLOTHESMAKING on one idle sane
+  citizen, watch for a claim; if none, CARPENTER, then MASON,
+  then a suspend-one-long-job idle-boundary test. A claim
+  following a labor enable within seconds pins H1 and names
+  the labor.
+
+### Fix (only after the probe pins the mechanism)
+
+Not yet written. Expected shape if H1 pins: fail fast with a
+named reason when no citizen holds the workshop's own
+construction labor (same family as the forge gate), and/or
+surface the blocker in the snapshot before the model proposes
+it. Do NOT lengthen the timeout; do NOT weaken the stale-plan
+guard (`STALE_ACTION_S = 45.0`).
+
+## Verification (pending)
+
+- Scratch live proof on the same pristine state (before/after).
+- Offline suite with the exact AGENTS.md invocation + ruff.
+- Proof under `proof/build-workshop-timeout/`.
+
+## Scratch inventory
+
+- Shared scratch DF tree:
+  `/home/mikey/urist/scratch/snapshot-affordance-layer/df`
+  (never `third_party/df_47_05`, never the live fort).
+- Pristine save copy:
+  `/home/mikey/urist/scratch/snapshot-affordance-layer/pristine-save/gen2-region7-00332-0-00337-04-08`
+  (also present as a dated backup in the main save dir;
+  the pristine copy is the one restored, never played in place).
+- Scratch display `:102`, RPC `5002`, daemon HTTP `8787`,
+  state dir `/tmp/bw-timeout-state`, poller parked
+  (intervals 86400) while probing.
+
+## Probe 3 — claim latency is the game's assignment pace, not Bembul's availability (2026-12-06 00:29 PT, exit 0)
+
+`proof/build-workshop-timeout/probe3.py` (fresh pristine reload, clothier at
+(100,96,65), 15 s place bound, then 2 s burst-observations until claim,
+600 s wall cap). `probe3.jsonl` 28 rows, `probe3-summary.json`.
+
+- Place at tick ~109713 (same pristine state). **Claim at tick 119245,
+  t_wall_since_place 373.2 s — claim latency 9,532 ticks.** Third
+  consistent measurement (probe2 phase B: 9,375–9,743; probe1: ~9.5k
+  wall-implied). Claimant again Bembul (13525), the sole CLOTHESMAKER.
+- Bembul took exactly ONE other job in the whole window: a Drink2 at
+  [111,95,65] in the first two samples (t=13–26 s). From t≈39 s to the
+  claim at t≈355 s he was `idle=True`, `other_jobs=[]`, parked at
+  [3–5,16–18,66] (surface, map edge / wagon-meeting area), n_idle 20–27.
+- The pending-job mix the whole time was tiny (~10–14 jobs total:
+  Sleep 3–8, Eat 2–7, Drink2 1–6, ConstructBuilding 1, CustomReaction 1,
+  occasionally SeekInfant/Clean). The fort is nearly jobless — Bembul is
+  genuinely idle with nothing to do, and the game still takes ~9.5k
+  ticks to assign him the one pending construction job.
+- Full record at claim-1 (tick 118897): no current job, no mood
+  (mood -1), goal "Create Great Artwork", stress category 6 level
+  -64001 (very low), counters hunger 18478 / sleepiness 14159 /
+  thirst 8127 (rising slowly — he is not eating/drinking/sleeping
+  either). Needs dominated by deeply-unmet CraftObject (focus -41120,
+  level 5) — a need, not a blocker. No break/party/social state is
+  visible in the record. Emotions show a GhostHaunt HORROR (strength
+  50) at ticks 118532/119136 — incidental, 10 ghosts in the fort.
+- **Verdict: the ~9.5k-tick claim latency is NOT about Bembul's
+  availability. He is idle and available the whole time.** It is the
+  game's own assignment pace for this job with a single eligible
+  dwarf. The craftsdwarf control (probe2 phase B, 20+ eligible
+  dwarves) claimed+built in <15 s, so the sweep is not slow for
+  construction jobs in general — the latency scales with the
+  eligible pool. (Whether the internal period is per-dwarf or
+  per-job is not directly observed, and does not change the fix.)
+
+## Pinned mechanism (final)
+
+1. A Clothier's shop's `ConstructBuilding` job is claimable only by a
+   dwarf holding CLOTHESMAKER — the workshop's OWN construction labor.
+   Bembul, the sole holder, claimed it 3/3 reproductions. This
+   refutes the blanket VG-55 claim ("no construction labor gates
+   ConstructBuilding uptake — any idle dwarf builds it", in
+   `catalog.py` build_workshop constraints and `survival.py` rule
+   1e2): VG-55 holds for the craftsdwarf's workshop (proven by the
+   <15 s control) but NOT for the clothier's shop — same family as
+   the forge finding (forge-anvil track, live 2026-12-04: forge job
+   sat unclaimed 15+ min with MASON only, claimed 20 s after
+   FORGE_WEAPON enabled).
+2. With a single eligible dwarf the claim takes ~9.5k game ticks
+   (9,375–9,743 probe2B; 9,532 probe3), plus ~4k ticks to walk over
+   and build (3,972 probe2A; 4,005 probe2B) — **~13.7k ticks total
+   placement→completion** — while the 120 s wall wait advances the
+   game only ~10k ticks at best on this fort (M1: 9,973). The race
+   is lost on the claim leg alone; the build leg adds ~4k more.
+3. The wait is NOT broken (the game ticked ~10k ticks during it)
+   and the game did NOT cancel the job (the building stood under
+   construction afterwards, stage 0).
+
+## Fix (to implement)
+
+Two faces of the same gate, both named by the diagnosis:
+
+1. **Fail fast when the workshop's own construction labor is held by
+   nobody** (the job can never be claimed). Live-grounded map only:
+   clothier→CLOTHESMAKER (this track, 3 reproductions),
+   forge→FORGE_WEAPON/FORGE_ARMOR/FORGE_FURNITURE/METAL_CRAFT
+   (forge-anvil track). Unmapped kinds fail open (old behaviour).
+   Count only sane holders (insane dwarves don't construct, VG-14);
+   fail open when the mood field is missing.
+2. **Re-base the construction wait from wall seconds to game ticks**
+   for `build_workshop`: bound 15,000 game ticks (measured
+   13.5–13.75k + ~9% margin), with the wall timeout retained only
+   as a dead-game backstop (600 s). This is the brief's "wait is
+   bounded to the game's actual build pace" — NOT a longer wall
+   number: the bound is the measured claim+build pace in ticks.
+   `DEFAULT_BUILD_TIMEOUT` stays 120.0 for every other builder.
+   The M1 driver's 120 s HTTP timeout is a separate, already-known
+   limitation (same class as task:brew) — it will still report a
+   client timeout while the daemon completes the action; hand to
+   the coordinator as a follow-up, do not change the driver here.
+3. Correct the stale VG-55 blanket claims in the comments that
+   teach it: `actions.py` (docstring + VG-55 block +
+   CONSTRUCTION_LABOR_BY_ITEM_TYPE comment), `catalog.py`
+   build_workshop constraints, `survival.py` rule 1e2,
+   `planner.py` (the two "able is any sane citizen" comments),
+   `daemon.py` probe-origin comment, `idle.py` JOB_LABORS comment.
+   Material-labor claims (no MASON/CARPENTER gate) stand and are
+   left alone.
+
+## Verification plan (uniform bar)
+
+- Offline suite (exact AGENTS.md invocation) + ruff + pre-push
+  self-review in SELF-REVIEW.md.
+- Scratch live proof on the same pristine state, via the real
+  daemon route with a long client timeout (the M1 driver's 120 s
+  client timeout would fire first — use a direct route call):
+  BEFORE (old code, probes 1–3): clothier → 120 s timeout.
+  AFTER (fixed code): (a) clothier with Bembul holding
+  CLOTHESMAKER → ok=True, ~13.7k ticks, ~3 min wall; (b) clothier
+  with CLOTHESMAKER disabled on Bembul (sole holder) → fast
+  precondition naming CLOTHESMAKER, nothing placed; (c)
+  craftsdwarf control still fast.
+- Proof under `proof/build-workshop-timeout/` (PROOF.md).

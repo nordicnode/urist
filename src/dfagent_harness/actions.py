@@ -79,6 +79,7 @@ __all__ = [
     "DIG_MODES",
     "WORKSHOP_CATALOG",
     "CONSTRUCTION_LABOR_BY_ITEM_TYPE",
+    "WORKSHOP_CONSTRUCTION_LABORS",
     "JOB_SPECS",
     "FURNITURE_ITEMS",
     "NOBLE_POSITIONS",
@@ -372,9 +373,46 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
 #: FORGE_WEAPON was enabled, so a workshop's OWN construction
 #: labor (the forge's forge labor) DOES gate the build. The material-labor part of VG-55 stands;
 #: the blanket "no labor gate" does not.
+#: Correction (build-workshop-timeout track, live 2026-12-06,
+#: fresh scratch fort, pristine 337-04-08 state, 3 reproductions):
+#: the clothier's shop is the same shape — its ConstructBuilding
+#: job is claimable only by a CLOTHESMAKER holder; the sole holder
+#: claimed it 3/3, after ~9.5k game ticks idle, then ~4k ticks to
+#: walk over and build (~13.7k ticks total), while the
+#: craftsdwarf's workshop on the same fort built in <15 s with
+#: 20+ eligible dwarves. The grounded own-labor map is
+#: WORKSHOP_CONSTRUCTION_LABORS below; VG-55 holds for the
+#: craftsdwarf's workshop, not for the clothier's shop or the forge.
 CONSTRUCTION_LABOR_BY_ITEM_TYPE: dict[str, str] = {
     "BOULDER": "MASON",
     "WOOD": "CARPENTER",
+}
+
+#: Workshop kind -> the df.unit_labor(s) a dwarf needs to claim that
+#: workshop's ConstructBuilding job (the workshop's OWN construction
+#: labor — NOT the material labor, which VG-55 proved does not gate:
+#: a labor-less dwarf built craftsdwarf's workshops #21-#24 on
+#: Udibendok). Live-grounded only; an unmapped kind reads as no
+#: gate (fail open, old behaviour) until a live run grounds it —
+#: never assume a mapping from the wiki or the workshop's name.
+#:
+#: * clothier -> CLOTHESMAKER (build-workshop-timeout track, live
+#:   2026-12-06, fresh scratch fort, pristine 337-04-08 state,
+#:   3 reproductions): the sole CLOTHESMAKER holder claimed the
+#:   job 3/3 after ~9.5k game ticks idle, then ~4k ticks to walk
+#:   over and build (~13.7k ticks total); the craftsdwarf control
+#:   on the same fort built in <15 s with 20+ eligible dwarves.
+#: * forge -> FORGE_WEAPON / FORGE_ARMOR / FORGE_FURNITURE /
+#:   METAL_CRAFT (forge-anvil track, live 2026-12-04, fresh
+#:   scratch fort): the forge's job sat unclaimed 15+ min with
+#:   MASON only, claimed 20 s after FORGE_WEAPON was enabled
+#:   (METALWORKING.md §6.2, wiki Metalsmith's forge infobox).
+#:   FORGE_WEAPON is the labor the planner enables first: it is
+#:   the one proven live to unstick the job.
+WORKSHOP_CONSTRUCTION_LABORS: dict[str, tuple[str, ...]] = {
+    "clothier": ("CLOTHESMAKER",),
+    "forge": ("FORGE_WEAPON", "FORGE_ARMOR", "FORGE_FURNITURE",
+              "METAL_CRAFT"),
 }
 
 #: Queueable workshop jobs (phase 4). Workshop item jobs are REACTIONS
@@ -728,6 +766,24 @@ _PLANT_JOBS = {"tree": "FellTree", "shrub": "GatherPlants"}
 
 #: Default bounded waits (seconds) for async effects.
 DEFAULT_BUILD_TIMEOUT = 120.0
+#: Game ticks a workshop construction wait is allowed to span
+#: (build_workshop only — the bound is the game's actual build
+#: pace, not wall clock). Live 2026-12-06, build-workshop-timeout
+#: track, pristine 337-04-08 state: a clothier's shop takes
+#: ~9.5k ticks for its sole CLOTHESMAKER holder to claim the job
+#: plus ~4k ticks to walk over and build (~13.7k ticks total),
+#: while a 120 s wall wait advances the game only ~10k ticks at
+#: best on this fort (M1: 9,973) — so the wall bound timed out
+#: on a build that was proceeding normally. 15,000 ticks covers
+#: the measured pace with ~9% margin. The wall backstop below is
+#: only a dead-game guard; the tick budget is the bound.
+DEFAULT_BUILD_TICK_BUDGET = 15000.0
+#: Wall-clock backstop (seconds) for a workshop construction
+#: wait: the wait ends at whichever comes first, the tick budget
+#: or this wall time. 600 s is a dead-game guard, not a timeout
+#: extension — on a healthy fort the tick budget fires first
+#: (~3 min wall at the measured burst pace).
+DEFAULT_BUILD_WALL_BACKSTOP_S = 600.0
 #: Mark tier-2 (job spawn) and gather-unmark (job removal): the game's
 #: designation sweep is slow and variable (a FellTree job took ~2s once,
 #: ~6s once, >30s once), so the bound is generous — the wait ends as
@@ -3033,10 +3089,11 @@ def _pending_workshop_construction(buildings_section: Any,
 
 def build_workshop(client: DFHackClient, kind: str,
                    pos: tuple[int, int, int],
-                   build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+                   build_timeout: float = DEFAULT_BUILD_WALL_BACKSTOP_S,
                    timeout: float = 30.0,
                    placement: Optional[dict[str, Any]] = None,
-                   from_pos: Optional[tuple[int, int, int]] = None
+                   from_pos: Optional[tuple[int, int, int]] = None,
+                   build_tick_budget: float = DEFAULT_BUILD_TICK_BUDGET
                    ) -> ActionResult:
     """Place a workshop and wait for its construction to complete.
 
@@ -3055,12 +3112,24 @@ def build_workshop(client: DFHackClient, kind: str,
     job sat unclaimed 15+ min with MASON only, and was claimed
     20 s after FORGE_WEAPON was enabled — the forge needs a forge
     labor (FORGE_WEAPON / FORGE_ARMOR / FORGE_FURNITURE /
-    METAL_CRAFT). VG-55 checked only the material labors, not the
-    workshop's own labor. What can still strand a
-    build is no dwarf ever going idle (VG-34/35: a dwarf chained
-    on long jobs never hits the boundary at which the game assigns
-    the job); rule 1e2 addresses that by suspending, and the wait
-    below reports the timeout if it never clears. The building
+    METAL_CRAFT). The clothier's shop is the same shape
+    (build-workshop-timeout track, live 2026-12-06, fresh scratch
+    fort, 3 reproductions): only a CLOTHESMAKER holder can claim
+    it, and the sole holder took ~9.5k game ticks to claim it
+    while idle, then ~4k ticks to walk over and build. VG-55
+    checked only the material labors, not the workshop's own
+    labor; the grounded own-labor map is
+    WORKSHOP_CONSTRUCTION_LABORS, and the action fails fast
+    below when no sane citizen holds the kind's own labor (the
+    job could never be claimed). What can still strand a build
+    is no dwarf ever going idle (VG-34/35: a dwarf chained on
+    long jobs never hits the boundary at which the game assigns
+    the job); rule 1e2 addresses that by suspending. The wait
+    below is bounded by GAME TICKS (DEFAULT_BUILD_TICK_BUDGET),
+    not wall clock: a 120 s wall wait advances the game only
+    ~10k ticks at best on a mature fort (M1: 9,973) while the
+    clothier's claim+build costs ~13.7k ticks, so the wall bound
+    timed out on a build proceeding normally. The building
     appears in the buildings list immediately with a ConstructBuilding
     job; the game is then unpaused (if it was paused) and the action
     waits, bounded, for that job to finish. Completion is judged by
@@ -3113,16 +3182,21 @@ def build_workshop(client: DFHackClient, kind: str,
     if pending_building is not None:
         building_id = pending_building.get("id")
         stage_at_guard = pending_building.get("construction_stage")
-        done = _wait_construction(client, building_id, build_timeout,
-                                  timeout=timeout)
+        _fail_fast_no_construction_labor(client, kind,
+                                         timeout=timeout)
+        done = _wait_construction_ticks(
+            client, building_id, build_tick_budget, build_timeout,
+            timeout=timeout)
         took_ms = round((time.monotonic() - started) * 1000)
         after_guard = _read_section(client, "buildings",
                                     timeout=timeout)
         base = {"kind": kind, "pos": list(pos),
                 "building_id": building_id,
                 "already_under_construction": True,
-                "stage_at_guard": stage_at_guard}
-        if done is None:
+                "stage_at_guard": stage_at_guard,
+                "tick_budget": build_tick_budget,
+                "ticks_elapsed": done.get("ticks_elapsed")}
+        if done.get("expired"):
             return ActionResult(
                 ok=False, action="build_workshop",
                 before={"building_count": before.get("count")},
@@ -3131,8 +3205,8 @@ def build_workshop(client: DFHackClient, kind: str,
                 reason=(f"{kind} workshop #{building_id} already "
                         f"under construction (construction_stage "
                         f"{stage_at_guard}) but did not finish "
-                        f"within {build_timeout}s — no second "
-                        f"workshop placed"),
+                        f"{_expired_text(done, build_tick_budget, build_timeout)} "
+                        f"— no second workshop placed"),
                 error_kind="timeout", took_ms=took_ms, detail=base)
         if done.get("cancelled"):
             return ActionResult(
@@ -3206,14 +3280,19 @@ def build_workshop(client: DFHackClient, kind: str,
             "precondition",
             f"no accessible material for a {kind} workshop "
             f"(needs {labels}) — {fixes}")
-    # VG-55: NO construction-labor fail-fast here any more. The
-    # VG-33 check (refuse the build when no citizen holds the
+    # VG-55, scoped: NO fail-fast on the MATERIAL labor any more.
+    # The VG-33 check (refuse the build when no citizen holds the
     # labor for the material) was removed 2026-12-02: live on
-    # Udibendok a labor-less dwarf built workshops #21-#24, so
-    # the labor never gates ConstructBuilding uptake and the
-    # check refused builds the game would complete. What can
-    # still strand a build is no idle dwarf (VG-34/35), which
-    # rule 1e2 addresses — not a labor.
+    # Udibendok a labor-less dwarf built workshops #21-#24, so a
+    # missing material labor never gates ConstructBuilding uptake
+    # and the check refused builds the game would complete. The
+    # workshop's OWN construction labor is a different gate and
+    # DOES apply (clothier->CLOTHESMAKER, forge->a forge labor:
+    # WORKSHOP_CONSTRUCTION_LABORS) — with no sane holder the
+    # job can never be claimed, so refuse fast below instead of
+    # burning the whole wait. What can still strand a build is
+    # no idle dwarf (VG-34/35), which rule 1e2 addresses.
+    _fail_fast_no_construction_labor(client, kind, timeout=timeout)
     before = _read_section(client, "buildings", timeout=timeout)
     out = _helper_or_fail(client, "act_build.lua",
                           {"type": spec["type"], "subtype": spec["subtype"],
@@ -3269,32 +3348,23 @@ def build_workshop(client: DFHackClient, kind: str,
             detail={"kind": kind, "pos": list(pos),
                     "building_id": building_id})
 
-    def _construction_done() -> Any:
-        cur = _read_section(client, "buildings", timeout=timeout)
-        b = next((x for x in cur.get("list") or []
-                  if x.get("id") == building_id), None)
-        if b is None:
-            return {"cancelled": True}
-        jobs = _read_section(client, "jobs", timeout=timeout)
-        mine = [j for j in jobs.get("list") or []
-                if j.get("type") == "ConstructBuilding"
-                and j.get("pos") == b.get("center")]
-        if not mine:
-            return {"building": b}
-        return None
-
-    done = _wait_for_paused(client, _construction_done, build_timeout)
+    done = _wait_construction_ticks(
+        client, building_id, build_tick_budget, build_timeout,
+        timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)
     base = {"kind": kind, "pos": list(pos), "building_id": building_id,
-            "stage_at_placement": out.get("construction_stage")}
-    if done is None:
+            "stage_at_placement": out.get("construction_stage"),
+            "tick_budget": build_tick_budget,
+            "ticks_elapsed": done.get("ticks_elapsed")}
+    if done.get("expired"):
         return ActionResult(
             ok=False, action="build_workshop",
             before={"building_count": before.get("count")},
             after={"building_count": after_place.get("count"),
                    "building": placed},
             reason=(f"workshop #{building_id} placed but construction did "
-                    f"not finish within {build_timeout}s"),
+                    f"not finish "
+                    f"{_expired_text(done, build_tick_budget, build_timeout)}"),
             error_kind="timeout", took_ms=took_ms, detail=base)
     if done.get("cancelled"):
         reason = (f"workshop #{building_id} placed but the game "
@@ -3553,6 +3623,156 @@ def _find_citizen(units_section: dict[str, Any],
         if isinstance(unit, str) and c.get("name") == unit:
             return c
     return None
+
+
+def _year_tick(client: DFHackClient, timeout: float = 30.0
+               ) -> int | None:
+    """Current game tick (status.year_tick), or None when the tick
+    cannot be read. A failed tick read is NOT a transport failure
+    for the caller: the tick is only the wait bound's clock, so a
+    missing tick degrades the wait to its wall backstop instead of
+    killing it."""
+    try:
+        status = _read_section(client, "status", timeout=timeout)
+    except (_Fail, TransportError):
+        return None
+    tick = status.get("year_tick")
+    if isinstance(tick, int) and not isinstance(tick, bool):
+        return tick
+    return None
+
+
+#: df.mood_type values for the insane moods (planner LP-21):
+#: 5 Melancholy, 6 Raving, 7 Berserk. An insane dwarf will not
+#: construct (VG-14), so a sole labor holder in one of these
+#: moods is no holder at all for the fail-fast below.
+_INSANE_MOODS = (5, 6, 7)
+
+
+def _construction_labor_holders(
+        client: DFHackClient, kind: str, timeout: float = 30.0
+        ) -> tuple[tuple[str, ...] | None, list[str] | None]:
+    """(own labors, sane holder names) for a workshop kind.
+
+    The first element is None when the kind has no live-grounded
+    own-construction-labor mapping (WORKSHOP_CONSTRUCTION_LABORS):
+    fail open, old behaviour. The second element is None when the
+    pool is unknown (the units read failed) — fail open too, never
+    refuse a build on a read that never happened. Otherwise it is
+    the sane citizens holding one of those labors: the only dwarves
+    who can ever claim the workshop's ConstructBuilding job. A
+    holder whose mood field is missing reads as sane (fail open);
+    a holder in an insane mood (VG-14) does not count.
+    """
+    labors = WORKSHOP_CONSTRUCTION_LABORS.get(kind)
+    if not labors:
+        return None, None
+    try:
+        units = _read_section(client, "units", timeout=timeout)
+    except (_Fail, TransportError):
+        return labors, None
+    holders: list[str] = []
+    for c in units.get("citizens") or []:
+        if not isinstance(c, dict):
+            continue
+        if not any(lab in (c.get("labors") or [])
+                   for lab in labors):
+            continue
+        mood = c.get("mood")
+        if (isinstance(mood, int) and not isinstance(mood, bool)
+                and mood in _INSANE_MOODS):
+            continue
+        holders.append(c.get("name") or f"#{c.get('id')}")
+    return labors, holders
+
+
+def _fail_fast_no_construction_labor(
+        client: DFHackClient, kind: str, timeout: float = 30.0
+        ) -> None:
+    """Refuse a build whose construction job can never be claimed.
+
+    Raises _Fail("precondition") when the kind has a live-grounded
+    own-construction-labor mapping and no sane citizen holds any of
+    those labors. Unmapped kinds and unknown pools fail open (the
+    build proceeds as before).
+    """
+    labors, holders = _construction_labor_holders(client, kind,
+                                                  timeout=timeout)
+    if labors is None or holders is None or holders:
+        return
+    names = " / ".join(labors)
+    raise _Fail(
+        "precondition",
+        f"no citizen holds {names} — a {kind} workshop's "
+        f"construction job can only be claimed by a dwarf with "
+        f"one of those labors; enable {labors[0]} on a dwarf "
+        f"first (labor_toggle) and retry")
+
+
+def _expired_text(done: dict[str, Any], tick_budget: float,
+                  wall_backstop: float) -> str:
+    """Truthful bound text for a timed-out construction wait."""
+    elapsed = done.get("ticks_elapsed")
+    ticks = (f" (game advanced {elapsed} ticks)"
+             if isinstance(elapsed, int)
+             and not isinstance(elapsed, bool)
+             else " (game tick unreadable)")
+    if done.get("expired") == "ticks":
+        return f"within {tick_budget:.0f} game ticks{ticks}"
+    return f"within the {wall_backstop:.0f}s wall backstop{ticks}"
+
+
+def _wait_construction_ticks(
+        client: DFHackClient, building_id: int,
+        tick_budget: float, wall_backstop: float,
+        timeout: float = 30.0) -> dict[str, Any]:
+    """Wait for a building's ConstructBuilding job to clear, bounded
+    by GAME TICKS.
+
+    The bound is the game's actual build pace: the wait ends when
+    the clock has advanced ``tick_budget`` ticks from entry, or
+    when ``wall_backstop`` wall seconds have passed (a dead-game
+    guard), whichever comes first — or as soon as the job clears.
+    Returns the same shapes as :func:`_wait_construction`
+    (``{"building": ...}`` / ``{"cancelled": True}``), or
+    ``{"expired": "ticks" | "wall", "ticks_elapsed": int | None}``
+    when a bound fired. When the tick cannot be read at all the
+    wait degrades to the wall backstop (see :func:`_year_tick`).
+
+    The tick is checked inside the predicate (once per burst, while
+    paused), so the wait notices the budget the moment the game
+    crosses it instead of running a whole extra wall slice past it.
+    """
+    start_tick = _year_tick(client, timeout)
+
+    def _done() -> Any:
+        cur = _read_section(client, "buildings", timeout=timeout)
+        b = next((x for x in cur.get("list") or []
+                  if x.get("id") == building_id), None)
+        if b is None:
+            return {"cancelled": True}
+        jobs = _read_section(client, "jobs", timeout=timeout)
+        mine = [j for j in jobs.get("list") or []
+                if j.get("type") == "ConstructBuilding"
+                and j.get("pos") == b.get("center")]
+        if not mine:
+            return {"building": b}
+        if start_tick is not None:
+            now = _year_tick(client, timeout)
+            if now is not None and now - start_tick >= tick_budget:
+                return {"expired": "ticks",
+                        "ticks_elapsed": now - start_tick}
+        return None
+
+    done = _wait_for_paused(client, _done, wall_backstop)
+    if done is not None:
+        return done
+    elapsed = None
+    if start_tick is not None:
+        now = _year_tick(client, timeout)
+        if now is not None:
+            elapsed = now - start_tick
+    return {"expired": "wall", "ticks_elapsed": elapsed}
 
 
 def _wait_construction(client: DFHackClient, building_id: int,

@@ -109,8 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pos", type=_pos, required=True,
                    help="corner tile x,y,z")
     p.add_argument("--build-timeout", type=float,
-                   default=actions.DEFAULT_BUILD_TIMEOUT,
-                   help="seconds to wait for construction (default 120)")
+                   default=actions.DEFAULT_BUILD_WALL_BACKSTOP_S,
+                   help="wall-clock backstop in seconds for construction "
+                        "(the bound is game ticks; default 600)")
 
     p = sub.add_parser("labor", help="enable/disable a labor on a citizen")
     p.add_argument("--unit", type=_unit, required=True,

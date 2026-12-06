@@ -1,0 +1,1621 @@
+{
+  "building_id": 43,
+  "center": [
+    101,
+    97,
+    65
+  ],
+  "claimed": {
+    "worker": 13525,
+    "tick": 119245,
+    "t_wall_since_place": 373.2
+  },
+  "last": {
+    "phase": "watch",
+    "tick": 119245,
+    "n_idle": 22,
+    "bembul": {
+      "job": {
+        "reaction": "",
+        "job_type": 68,
+        "type": "ConstructBuilding",
+        "pos": [
+          101,
+          97,
+          65
+        ],
+        "id": 13284
+      },
+      "profession_id": 38,
+      "relations": [
+        {
+          "name": "Menung Ramkalkunod",
+          "type": "spouse",
+          "histfig_id": 684,
+          "in_fort": false
+        },
+        {
+          "name": "Nekol",
+          "strength": 12,
+          "type": "deity",
+          "histfig_id": 163,
+          "in_fort": false
+        },
+        {
+          "name": "Kadol Ralzokun",
+          "unit_id": 13940,
+          "strength": 100,
+          "type": "child",
+          "histfig_id": 43744,
+          "in_fort": true
+        },
+        {
+          "name": "Kib Logemabras",
+          "unit_id": 14162,
+          "strength": 100,
+          "type": "child",
+          "histfig_id": 43852,
+          "in_fort": true
+        },
+        {
+          "name": "Goden Zonurvad",
+          "unit_id": 13522,
+          "strength": 100,
+          "type": "deceased_spouse",
+          "histfig_id": 43622,
+          "in_fort": true
+        },
+        {
+          "name": "Deg\u00ebl Idenlush\u00f4n",
+          "unit_id": 684,
+          "strength": 100,
+          "type": "spouse",
+          "histfig_id": 28619,
+          "in_fort": true
+        },
+        {
+          "name": "Urdim Tad\u00efngiz",
+          "unit_id": 14911,
+          "strength": 100,
+          "type": "child",
+          "histfig_id": 44030,
+          "in_fort": true
+        }
+      ],
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "BUTCHER",
+        "CLEAN",
+        "CLEAN_FISH",
+        "CLOTHESMAKER",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "LEATHER",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "TANNER",
+        "WEAVER"
+      ],
+      "profession": "expedition leader",
+      "race": "DWARF",
+      "name": "B\u00ebmbul Ustuthv\u00fash",
+      "clothing": [
+        {
+          "type": "ARMOR",
+          "subtype": 10,
+          "wear": 2
+        },
+        {
+          "type": "ARMOR",
+          "subtype": 11,
+          "wear": 3
+        },
+        {
+          "type": "SHOES",
+          "subtype": 5,
+          "wear": 2
+        },
+        {
+          "type": "GLOVES",
+          "subtype": 1,
+          "wear": 2
+        },
+        {
+          "type": "GLOVES",
+          "subtype": 1,
+          "wear": 2
+        },
+        {
+          "type": "SHOES",
+          "subtype": 5,
+          "wear": 2
+        },
+        {
+          "type": "SHOES",
+          "subtype": 0,
+          "wear": 2
+        },
+        {
+          "type": "PANTS",
+          "subtype": 0,
+          "wear": 2
+        },
+        {
+          "type": "SHOES",
+          "subtype": 0,
+          "wear": 2
+        },
+        {
+          "type": "HELM",
+          "subtype": 1,
+          "wear": 2
+        }
+      ],
+      "id": 13525,
+      "goal": {
+        "name": "Create Great Artwork",
+        "type": 4
+      },
+      "skills": [
+        {
+          "rating": "Novice",
+          "skill": "PROCESSFISH",
+          "rating_num": 1,
+          "experience": 0
+        },
+        {
+          "rating": "Novice",
+          "skill": "BUTCHER",
+          "rating_num": 1,
+          "experience": 0
+        },
+        {
+          "rating": "Novice",
+          "skill": "TANNER",
+          "rating_num": 1,
+          "experience": 0
+        },
+        {
+          "rating": "Novice",
+          "skill": "WEAVING",
+          "rating_num": 1,
+          "experience": 252
+        },
+        {
+          "rating": "Novice",
+          "skill": "CLOTHESMAKING",
+          "rating_num": 1,
+          "experience": 0
+        },
+        {
+          "rating": "Novice",
+          "skill": "LEATHERWORK",
+          "rating_num": 1,
+          "experience": 0
+        },
+        {
+          "rating": "Talented",
+          "skill": "PERSUASION",
+          "rating_num": 6,
+          "experience": 996
+        },
+        {
+          "rating": "Talented",
+          "skill": "NEGOTIATION",
+          "rating_num": 6,
+          "experience": 996
+        },
+        {
+          "rating": "Skilled",
+          "skill": "JUDGING_INTENT",
+          "rating_num": 4,
+          "experience": 810
+        },
+        {
+          "rating": "Adequate",
+          "skill": "INTIMIDATION",
+          "rating_num": 2,
+          "experience": 73
+        },
+        {
+          "rating": "Proficient",
+          "skill": "CONVERSATION",
+          "rating_num": 5,
+          "experience": 953
+        },
+        {
+          "rating": "Talented",
+          "skill": "COMEDY",
+          "rating_num": 6,
+          "experience": 996
+        },
+        {
+          "rating": "Talented",
+          "skill": "PACIFY",
+          "rating_num": 6,
+          "experience": 626
+        },
+        {
+          "rating": "Novice",
+          "skill": "POETRY",
+          "rating_num": 1,
+          "experience": 500
+        },
+        {
+          "rating": "Competent",
+          "skill": "SPEAKING",
+          "rating_num": 3,
+          "experience": 200
+        },
+        {
+          "rating": "Adequate",
+          "skill": "DANCE",
+          "rating_num": 2,
+          "experience": 400
+        },
+        {
+          "rating": "Adequate",
+          "skill": "MAKE_MUSIC",
+          "rating_num": 2,
+          "experience": 400
+        },
+        {
+          "rating": "Novice",
+          "skill": "SING_MUSIC",
+          "rating_num": 1,
+          "experience": 500
+        },
+        {
+          "rating": "Adequate",
+          "skill": "PLAY_KEYBOARD_INSTRUMENT",
+          "rating_num": 2,
+          "experience": 400
+        },
+        {
+          "rating": "Novice",
+          "skill": "PLAY_STRINGED_INSTRUMENT",
+          "rating_num": 1,
+          "experience": 500
+        },
+        {
+          "rating": "Adequate",
+          "skill": "PLAY_WIND_INSTRUMENT",
+          "rating_num": 2,
+          "experience": 400
+        },
+        {
+          "rating": "Adequate",
+          "skill": "PLAY_PERCUSSION_INSTRUMENT",
+          "rating_num": 2,
+          "experience": 400
+        }
+      ],
+      "wounds": [
+        {
+          "parts": 1,
+          "id": 71
+        },
+        {
+          "parts": 1,
+          "id": 72
+        },
+        {
+          "parts": 1,
+          "id": 73
+        }
+      ],
+      "emotions": [
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "EMPATHY",
+          "thought": "DiscussOthersProblems",
+          "year_tick": 89880
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "WitnessDeath",
+          "year_tick": 79538
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "IRRITATION",
+          "thought": "Miscarriage",
+          "year_tick": 57375
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "AFFECTION",
+          "thought": "MadeFriend",
+          "year_tick": 51775
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANNOYANCE",
+          "thought": "DrinkWithoutCup",
+          "year_tick": 111509
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "BLISS",
+          "thought": "BecomeParent",
+          "year_tick": 112575
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 99517
+        },
+        {
+          "year": 337,
+          "severity": 1,
+          "strength": 0,
+          "type": "ADORATION",
+          "thought": "GaveBirth",
+          "year_tick": 60075
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "EMBARRASSMENT",
+          "thought": "LackBedroom",
+          "year_tick": 102233
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 62354
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "PLEASURE",
+          "thought": "IntellectualDiscussion",
+          "year_tick": 79793
+        },
+        {
+          "year": 337,
+          "severity": -1,
+          "strength": 0,
+          "type": "FRUSTRATION",
+          "thought": "NeedsUnfulfilled",
+          "year_tick": 117600
+        },
+        {
+          "year": -1,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": -1
+        },
+        {
+          "year": 337,
+          "severity": 30,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 14075
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "EMPATHY",
+          "thought": "ReceivedComplaint",
+          "year_tick": 75538
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "PLEASURE",
+          "thought": "IntellectualDiscussion",
+          "year_tick": 66809
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 42400
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "DISILLUSIONMENT",
+          "thought": "Decay",
+          "year_tick": 100875
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 3,
+          "type": "EMPATHY",
+          "thought": "ReceivedComplaint",
+          "year_tick": 119101
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "FONDNESS",
+          "thought": "SpouseGaveBirth",
+          "year_tick": 93175
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "INSULT",
+          "thought": "Argument",
+          "year_tick": 88174
+        },
+        {
+          "year": 337,
+          "severity": 59,
+          "strength": 0,
+          "type": "EUPHORIA",
+          "thought": "Syndrome",
+          "year_tick": 92957
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 105126
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 92345
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 42400
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SATISFACTION",
+          "thought": "ReceivedWater",
+          "year_tick": 101275
+        },
+        {
+          "year": 337,
+          "severity": 3,
+          "strength": 0,
+          "type": "IRRITATION",
+          "thought": "SleepNoise",
+          "year_tick": 105011
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 110985
+        },
+        {
+          "year": 337,
+          "severity": 59,
+          "strength": 0,
+          "type": "EUPHORIA",
+          "thought": "Syndrome",
+          "year_tick": 112949
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "INSULT",
+          "thought": "Argument",
+          "year_tick": 34352
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 101417
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 105126
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "UNEASINESS",
+          "thought": "UnexpectedDeath",
+          "year_tick": 110985
+        },
+        {
+          "year": 337,
+          "severity": -1,
+          "strength": 0,
+          "type": "FRUSTRATION",
+          "thought": "NeedsUnfulfilled",
+          "year_tick": 117600
+        },
+        {
+          "year": 337,
+          "severity": -1,
+          "strength": 0,
+          "type": "FRUSTRATION",
+          "thought": "NeedsUnfulfilled",
+          "year_tick": 117600
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 101449
+        },
+        {
+          "year": 337,
+          "severity": -1,
+          "strength": 0,
+          "type": "FRUSTRATION",
+          "thought": "NeedsUnfulfilled",
+          "year_tick": 117600
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 101449
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 101501
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 101501
+        },
+        {
+          "year": 337,
+          "severity": -1,
+          "strength": 0,
+          "type": "FRUSTRATION",
+          "thought": "NeedsUnfulfilled",
+          "year_tick": 117600
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 102152
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 110858
+        },
+        {
+          "year": -1,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": -1
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 364654
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 70976
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 371488
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 111778
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 375054
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 110985
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "AFFECTION",
+          "thought": "Talked",
+          "year_tick": 52175
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 372059
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 111700
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 11940
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "DISILLUSIONMENT",
+          "thought": "Decay",
+          "year_tick": 18700
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 387858
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 395548
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 395610
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 110985
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 110985
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 110985
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 110985
+        },
+        {
+          "year": 336,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 395719
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 50,
+          "type": "HORROR",
+          "thought": "GhostHaunt",
+          "year_tick": 119136
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 105245
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 105245
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 105245
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANNOYANCE",
+          "thought": "LackTables",
+          "year_tick": 102099
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "SawDeadBody",
+          "year_tick": 105245
+        },
+        {
+          "year": 337,
+          "severity": 0,
+          "strength": 0,
+          "type": "SADNESS",
+          "thought": "Death",
+          "year_tick": 105245
+        },
+        {
+          "year": 335,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 156675
+        },
+        {
+          "year": 335,
+          "severity": 59,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 180605
+        },
+        {
+          "year": 335,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 170960
+        },
+        {
+          "year": 335,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 159238
+        },
+        {
+          "year": 335,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 160647
+        },
+        {
+          "year": 335,
+          "severity": 0,
+          "strength": 0,
+          "type": "ANYTHING",
+          "thought": "None",
+          "year_tick": 264275
+        }
+      ],
+      "traits": [
+        {
+          "value": 94,
+          "facet": "LOVE_PROPENSITY"
+        },
+        {
+          "value": 57,
+          "facet": "HATE_PROPENSITY"
+        },
+        {
+          "value": 47,
+          "facet": "ENVY_PROPENSITY"
+        },
+        {
+          "value": 96,
+          "facet": "CHEER_PROPENSITY"
+        },
+        {
+          "value": 40,
+          "facet": "DEPRESSION_PROPENSITY"
+        },
+        {
+          "value": 70,
+          "facet": "ANGER_PROPENSITY"
+        },
+        {
+          "value": 23,
+          "facet": "ANXIETY_PROPENSITY"
+        },
+        {
+          "value": 54,
+          "facet": "LUST_PROPENSITY"
+        },
+        {
+          "value": 53,
+          "facet": "STRESS_VULNERABILITY"
+        },
+        {
+          "value": 49,
+          "facet": "GREED"
+        },
+        {
+          "value": 29,
+          "facet": "IMMODERATION"
+        },
+        {
+          "value": 59,
+          "facet": "VIOLENT"
+        },
+        {
+          "value": 84,
+          "facet": "PERSEVERENCE"
+        },
+        {
+          "value": 81,
+          "facet": "WASTEFULNESS"
+        },
+        {
+          "value": 54,
+          "facet": "DISCORD"
+        },
+        {
+          "value": 57,
+          "facet": "FRIENDLINESS"
+        },
+        {
+          "value": 59,
+          "facet": "POLITENESS"
+        },
+        {
+          "value": 60,
+          "facet": "DISDAIN_ADVICE"
+        },
+        {
+          "value": 51,
+          "facet": "BRAVERY"
+        },
+        {
+          "value": 48,
+          "facet": "CONFIDENCE"
+        },
+        {
+          "value": 34,
+          "facet": "VANITY"
+        },
+        {
+          "value": 53,
+          "facet": "AMBITION"
+        },
+        {
+          "value": 41,
+          "facet": "GRATITUDE"
+        },
+        {
+          "value": 49,
+          "facet": "IMMODESTY"
+        },
+        {
+          "value": 60,
+          "facet": "HUMOR"
+        },
+        {
+          "value": 52,
+          "facet": "VENGEFUL"
+        },
+        {
+          "value": 66,
+          "facet": "PRIDE"
+        },
+        {
+          "value": 13,
+          "facet": "CRUELTY"
+        },
+        {
+          "value": 37,
+          "facet": "SINGLEMINDED"
+        },
+        {
+          "value": 56,
+          "facet": "HOPEFUL"
+        },
+        {
+          "value": 42,
+          "facet": "CURIOUS"
+        },
+        {
+          "value": 46,
+          "facet": "BASHFUL"
+        },
+        {
+          "value": 58,
+          "facet": "PRIVACY"
+        },
+        {
+          "value": 42,
+          "facet": "PERFECTIONIST"
+        },
+        {
+          "value": 54,
+          "facet": "CLOSEMINDED"
+        },
+        {
+          "value": 59,
+          "facet": "TOLERANT"
+        },
+        {
+          "value": 71,
+          "facet": "EMOTIONALLY_OBSESSIVE"
+        },
+        {
+          "value": 21,
+          "facet": "SWAYED_BY_EMOTIONS"
+        },
+        {
+          "value": 45,
+          "facet": "ALTRUISM"
+        },
+        {
+          "value": 47,
+          "facet": "DUTIFULNESS"
+        },
+        {
+          "value": 34,
+          "facet": "THOUGHTLESSNESS"
+        },
+        {
+          "value": 58,
+          "facet": "ORDERLINESS"
+        },
+        {
+          "value": 59,
+          "facet": "TRUST"
+        },
+        {
+          "value": 55,
+          "facet": "GREGARIOUSNESS"
+        },
+        {
+          "value": 53,
+          "facet": "ASSERTIVENESS"
+        },
+        {
+          "value": 55,
+          "facet": "ACTIVITY_LEVEL"
+        },
+        {
+          "value": 44,
+          "facet": "EXCITEMENT_SEEKING"
+        },
+        {
+          "value": 51,
+          "facet": "IMAGINATION"
+        },
+        {
+          "value": 74,
+          "facet": "ABSTRACT_INCLINED"
+        },
+        {
+          "value": 60,
+          "facet": "ART_INCLINED"
+        }
+      ],
+      "pos": [
+        14,
+        22,
+        66
+      ],
+      "idle": false,
+      "social": [
+        {
+          "first_year": 332,
+          "last_meet_year": 333,
+          "trust": 0,
+          "meet_count": 27839,
+          "in_fort": true,
+          "familiarity": 31,
+          "loyalty": 0,
+          "name": "Id Ilromkad\u00f4l",
+          "unit_id": 4066,
+          "fear": 0,
+          "histfig_id": 20499,
+          "respect": 0,
+          "love": 85
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 337,
+          "trust": 0,
+          "meet_count": 27786,
+          "in_fort": true,
+          "familiarity": 132,
+          "loyalty": 0,
+          "name": "Catten Titthalnil",
+          "unit_id": 8709,
+          "fear": 0,
+          "histfig_id": 22384,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 334,
+          "trust": 0,
+          "meet_count": 27844,
+          "in_fort": true,
+          "familiarity": 61,
+          "loyalty": 0,
+          "name": "Fikod Mist\u00eamseng",
+          "unit_id": 4070,
+          "fear": 0,
+          "histfig_id": 23551,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 333,
+          "trust": 0,
+          "meet_count": 27841,
+          "in_fort": true,
+          "familiarity": 38,
+          "loyalty": 0,
+          "name": "Kivish Al\u00e5thudiz",
+          "unit_id": 3898,
+          "fear": 0,
+          "histfig_id": 24928,
+          "respect": 0,
+          "love": 85
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27844,
+          "in_fort": true,
+          "familiarity": 127,
+          "loyalty": 0,
+          "name": "Athel Telingtobul",
+          "unit_id": 11419,
+          "fear": 0,
+          "histfig_id": 25140,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27839,
+          "in_fort": false,
+          "familiarity": 77,
+          "loyalty": 0,
+          "name": "Ral Mond\u00fblfikod",
+          "first_year": 332,
+          "fear": 0,
+          "histfig_id": 25254,
+          "respect": 0,
+          "love": 74
+        },
+        {
+          "first_year": 337,
+          "last_meet_year": 337,
+          "trust": 0,
+          "meet_count": 27871,
+          "in_fort": true,
+          "familiarity": 1,
+          "loyalty": 0,
+          "name": "Datan Zimkellolor",
+          "unit_id": 1554,
+          "fear": 0,
+          "histfig_id": 25351,
+          "respect": 0,
+          "love": 10
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 335,
+          "trust": 0,
+          "meet_count": 27840,
+          "in_fort": true,
+          "familiarity": 87,
+          "loyalty": 0,
+          "name": "Deg\u00ebl Idenlush\u00f4n",
+          "unit_id": 684,
+          "fear": 0,
+          "histfig_id": 28619,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27843,
+          "in_fort": true,
+          "familiarity": 166,
+          "loyalty": 0,
+          "name": "Obok Sholididen",
+          "unit_id": 4077,
+          "fear": 0,
+          "histfig_id": 28970,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27840,
+          "in_fort": true,
+          "familiarity": 164,
+          "loyalty": 0,
+          "name": "B\u00ebmbul Libashuzol",
+          "unit_id": 10358,
+          "fear": 0,
+          "histfig_id": 31260,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 337,
+          "trust": 0,
+          "meet_count": 27796,
+          "in_fort": true,
+          "familiarity": 122,
+          "loyalty": 0,
+          "name": "Zunt\u00eer Avuzsebs\u00far",
+          "unit_id": 544,
+          "fear": 0,
+          "histfig_id": 31267,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27844,
+          "in_fort": true,
+          "familiarity": 132,
+          "loyalty": 0,
+          "name": "Ed\u00ebm Ulzesttulon",
+          "unit_id": 947,
+          "fear": 0,
+          "histfig_id": 32958,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27842,
+          "in_fort": true,
+          "familiarity": 182,
+          "loyalty": 0,
+          "name": "Tekkud Udil\u00f9st",
+          "unit_id": 12518,
+          "fear": 0,
+          "histfig_id": 34794,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27839,
+          "in_fort": true,
+          "familiarity": 117,
+          "loyalty": 0,
+          "name": "Aban Godensat",
+          "unit_id": 12520,
+          "fear": 0,
+          "histfig_id": 35475,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27844,
+          "in_fort": true,
+          "familiarity": 126,
+          "loyalty": 0,
+          "name": "Limul Momuzrabed",
+          "unit_id": 6043,
+          "fear": 0,
+          "histfig_id": 36251,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 336,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27843,
+          "in_fort": true,
+          "familiarity": 28,
+          "loyalty": 0,
+          "name": "Tirist Rig\u00f2thn\u00f3ton",
+          "unit_id": 12177,
+          "fear": 0,
+          "histfig_id": 42140,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27842,
+          "in_fort": true,
+          "familiarity": 141,
+          "loyalty": 0,
+          "name": "Udib Kinrig\u00f2th",
+          "unit_id": 13521,
+          "fear": 0,
+          "histfig_id": 43621,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 332,
+          "trust": 0,
+          "meet_count": 27841,
+          "in_fort": true,
+          "familiarity": 55,
+          "loyalty": 0,
+          "name": "Goden Zonurvad",
+          "unit_id": 13522,
+          "fear": 0,
+          "histfig_id": 43622,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27840,
+          "in_fort": true,
+          "familiarity": 161,
+          "loyalty": 0,
+          "name": "Cog Melbilat\u00f6l",
+          "unit_id": 13523,
+          "fear": 0,
+          "histfig_id": 43623,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 337,
+          "trust": 0,
+          "meet_count": 27823,
+          "in_fort": true,
+          "familiarity": 196,
+          "loyalty": 0,
+          "name": "Kib Rakustzim",
+          "unit_id": 13524,
+          "fear": 0,
+          "histfig_id": 43624,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 336,
+          "trust": 0,
+          "meet_count": 27843,
+          "in_fort": true,
+          "familiarity": 133,
+          "loyalty": 0,
+          "name": "Iden Lisatkikrost",
+          "unit_id": 13526,
+          "fear": 0,
+          "histfig_id": 43626,
+          "respect": 0,
+          "love": 100
+        },
+        {
+          "first_year": 332,
+          "last_meet_year": 334,
+          "trust": 0,
+          "meet_count": 27839,
+          "in_fort": true,
+          "familiarity": 55,
+          "loyalty": 0,
+          "name": "Mist\u00eam Soloz\u00eeton",
+          "unit_id": 13527,
+          "fear": 0,
+          "histfig_id": 43627,
+          "respect": 0,
+          "love": 100
+        }
+      ],
+      "needs": [
+        {
+          "level": 1,
+          "need": "Socialize",
+          "focus": -19
+        },
+        {
+          "level": 2,
+          "need": "StayOccupied",
+          "focus": -14416
+        },
+        {
+          "level": 1,
+          "need": "BeCreative",
+          "focus": -8229
+        },
+        {
+          "level": 1,
+          "need": "Excitement",
+          "focus": -1877
+        },
+        {
+          "level": 1,
+          "need": "AcquireObject",
+          "focus": -30263
+        },
+        {
+          "level": 1,
+          "need": "Fight",
+          "focus": -1877
+        },
+        {
+          "level": 1,
+          "need": "CauseTrouble",
+          "focus": -44
+        },
+        {
+          "level": 1,
+          "need": "Argue",
+          "focus": 398
+        },
+        {
+          "level": 1,
+          "need": "BeExtravagant",
+          "focus": -30263
+        },
+        {
+          "level": 1,
+          "need": "LearnSomething",
+          "focus": -2575
+        },
+        {
+          "level": 1,
+          "need": "HelpSomebody",
+          "focus": 398
+        },
+        {
+          "level": 2,
+          "need": "ThinkAbstractly",
+          "focus": -328
+        },
+        {
+          "level": 1,
+          "need": "MakeMerry",
+          "focus": -5771
+        },
+        {
+          "level": 2,
+          "need": "AdmireArt",
+          "focus": -3670
+        },
+        {
+          "level": 5,
+          "need": "CraftObject",
+          "focus": -41145
+        },
+        {
+          "level": 2,
+          "need": "BeWithFamily",
+          "focus": -3772
+        },
+        {
+          "level": 2,
+          "need": "BeWithFriends",
+          "focus": -38
+        },
+        {
+          "level": 1,
+          "need": "MartialTraining",
+          "focus": -30263
+        },
+        {
+          "level": 2,
+          "need": "PracticeSkill",
+          "focus": -5150
+        },
+        {
+          "level": 1,
+          "need": "TakeItEasy",
+          "focus": -5771
+        },
+        {
+          "level": 10,
+          "need": "DrinkAlcohol",
+          "focus": 289
+        }
+      ],
+      "counters": {
+        "hunger": 18861,
+        "sleepiness": 14507,
+        "thirst": 8510
+      },
+      "wound_count": 3,
+      "sex": 0,
+      "stress": {
+        "category": 6,
+        "level": -63852
+      },
+      "age": 73.4496,
+      "mood_name": "none",
+      "mood": -1
+    },
+    "bembul_other_jobs": [],
+    "job_counts": [
+      {
+        "count": 6,
+        "type": "Sleep"
+      },
+      {
+        "count": 2,
+        "type": "Eat"
+      },
+      {
+        "count": 1,
+        "type": "Drink2"
+      },
+      {
+        "count": 1,
+        "type": "ConstructBuilding"
+      },
+      {
+        "count": 1,
+        "type": "CustomReaction"
+      }
+    ],
+    "clothier_job": {
+      "id": 13284,
+      "worker": 13525,
+      "suspend": false
+    },
+    "stage": 0,
+    "t_wall": 1796542685.3
+  }
+}

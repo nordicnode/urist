@@ -1,0 +1,74 @@
+{
+  "feed-337-03-09": {
+    "feed": {
+      "count": 7,
+      "total": 26,
+      "wound_total": 22,
+      "new_today": 0,
+      "new_dwarves": 0
+    },
+    "counts_line": "Wounded: 7 of 26 (22 wounds in total) — Aban Godensat, Athel Telingtobul, Bëmbul Ustuthvúsh, Edëm Ulzesttulon, Kib Rakustzim, Tekkud Udilùst, Zuntîr Avuzsebsúr. Not wounded: Catten Titthalnil, Datan Zimkellolor, Degël Idenlushôn, Dodók Edëmathel, Doren Cattenuzol, Edëm Lolumasmel, Eshtân Olonkizbiz, Etur Koloddom, Etur Likotsezuk, Fath Kadolstâkud, Id Litastavuz, Monom Adfeb, Nil Athelbardum, Obok Sholididen, Sazir Akrulnëlas, Tirist Rigòthnóton, Udib Odfath, Urdim Tadïngiz, èrith Sigunbab"
+  },
+  "feed-337-03-21": {
+    "feed": {
+      "count": 10,
+      "total": 26,
+      "wound_total": 30,
+      "new_today": 0,
+      "new_dwarves": 0
+    },
+    "counts_line": "Wounded: 10 of 26 (30 wounds in total) — Aban Godensat, Athel Telingtobul, Bëmbul Ustuthvúsh, Dodók Edëmathel, Etur Koloddom, Etur Likotsezuk, Obok Sholididen, Tekkud Udilùst, Zuntîr Avuzsebsúr, èrith Sigunbab. Not wounded: Catten Titthalnil, Datan Zimkellolor, Degël Idenlushôn, Doren Cattenuzol, Edëm Lolumasmel, Edëm Ulzesttulon, Eshtân Olonkizbiz, Fath Kadolstâkud, Id Litastavuz, Kib Rakustzim, Monom Adfeb, Nil Athelbardum, Sazir Akrulnëlas, Tirist Rigòthnóton, Udib Odfath, Urdim Tadïngiz"
+  },
+  "feed-337-03-20": {
+    "feed": {
+      "count": 10,
+      "total": 26,
+      "wound_total": 30,
+      "new_today": 4,
+      "new_dwarves": 4
+    },
+    "counts_line": "Wounded: 10 of 26 (30 wounds in total; 4 new wounds today) — Athel Telingtobul, Bëmbul Ustuthvúsh, Dodók Edëmathel, Etur Koloddom, Aban Godensat, Etur Likotsezuk, Obok Sholididen, Tekkud Udilùst, Zuntîr Avuzsebsúr, èrith Sigunbab. Not wounded: Catten Titthalnil, Datan Zimkellolor, Degël Idenlushôn, Edëm Lolumasmel, Edëm Ulzesttulon, Eshtân Olonkizbiz, Fath Kadolstâkud, Id Litastavuz, Kib Rakustzim, Nil Athelbardum, Tirist Rigòthnóton, Udib Odfath, Doren Cattenuzol, Monom Adfeb, Sazir Akrulnëlas, Urdim Tadïngiz"
+  },
+  "feed-337-03-10": {
+    "feed": {
+      "count": 8,
+      "total": 26,
+      "wound_total": 32,
+      "new_today": 12,
+      "new_dwarves": 3
+    },
+    "counts_line": "Wounded: 8 of 26 (32 wounds in total; 12 new wounds today) — Edëm Ulzesttulon, Obok Sholididen, Tekkud Udilùst, Aban Godensat, Athel Telingtobul, Bëmbul Ustuthvúsh, Kib Rakustzim, Zuntîr Avuzsebsúr. Not wounded: Catten Titthalnil, Datan Zimkellolor, Degël Idenlushôn, Dodók Edëmathel, Edëm Lolumasmel, Eshtân Olonkizbiz, Etur Koloddom, Etur Likotsezuk, Fath Kadolstâkud, Id Litastavuz, Nil Athelbardum, Tirist Rigòthnóton, Udib Odfath, èrith Sigunbab, Doren Cattenuzol, Monom Adfeb, Sazir Akrulnëlas, Urdim Tadïngiz"
+  },
+  "mar09-day": {
+    "result": "rejected",
+    "error_first_line": "diary AI entry claims 1 wounded but the feed says 7 of 26 are"
+  },
+  "mar09-singular-hole": {
+    "result": "wrote",
+    "diary": "# Diary of the fort\n\nOne entry per in-game day, written by the fort's overseer. Every claim traces to a recorded event, decision, or observation in the harness journal and state store.\n\n\n## 337-03-09 — 9th of Felsite, 337\n\nOne dwarf was wounded today. Aban Godensat sat by the still through the long evening, watching the fort hold together in silence, and said nothing at all.\n\nDrink: 773 -> 776 Food: 69 -> 68 Wood: 210 Stone: 0 Citizens: 31.\n"
+  },
+  "mar09-none": {
+    "result": "rejected",
+    "error_first_line": "diary AI entry claims no dwarf is wounded but 7 of 26 are"
+  },
+  "mar21-day": {
+    "result": "rejected",
+    "error_first_line": "diary AI entry claims 2 wounded but the feed says 10 of 26 are"
+  },
+  "mar21-none": {
+    "result": "rejected",
+    "error_first_line": "diary AI entry claims no dwarf is wounded but 10 of 26 are"
+  },
+  "mar20-day-true": {
+    "result": "rejected",
+    "error_first_line": "diary AI entry claims 4 wounded but the feed says 10 of 26 are"
+  },
+  "mar10-three": {
+    "result": "rejected",
+    "error_first_line": "diary AI entry claims 3 wounded but the feed says 8 of 26 are"
+  },
+  "mar10-twelve": {
+    "result": "rejected",
+    "error_first_line": "diary AI entry claims 12 wounded but the feed says 8 of 26 are"
+  }
+}

@@ -2919,6 +2919,30 @@ def _coverage_lines(feed: dict[str, Any],
     return lines
 
 
+def _newly_wounded_dwarf_count(feed: dict[str, Any]) -> int | None:
+    """Distinct dwarves newly wounded today, or None when the feed
+    carries no day-scoped wound truth. The wound total
+    (wounds_new_today) counts new wound IDS; this counts the
+    DWARVES carrying one — the two differ whenever one dwarf
+    takes two new wounds (337-03-10: 12 new wounds across 3
+    dwarves), so a dwarf-form day claim ("three dwarves were
+    wounded today") cannot be checked against the wound total:
+    the total would reject the true claim and accept the false
+    "twelve dwarves". Same source as wounds_new_today (the
+    wound_new changes already in the feed's dwarf records), a
+    different aggregation — no new feed key. None on a lite day
+    (feed_fresh False): the lite records carry no wound ids, so
+    a 0 would be a guess, not a fact — the same convention as a
+    missing wounds_new_today."""
+    if feed.get("feed_fresh") is not True:
+        return None
+    return sum(
+        1 for r in _as_list(feed.get("dwarves"))
+        if isinstance(r, dict)
+        and any(isinstance(c, dict) and c.get("kind") == "wound_new"
+                for c in _as_list(r.get("changes"))))
+
+
 def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
     """(system, user) messages for the AI diary writer, from the
     feed. The user message renders the day's facts as plain text —
@@ -3306,10 +3330,34 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
             parenthetical = \
                 f" ({g['wound_total']} wounds in total"
             new_today = feed.get("wounds_new_today")
-            if isinstance(new_today, int) and new_today > 0:
-                parenthetical += (
-                    f"; {new_today} new wound"
-                    f"{'s' if new_today != 1 else ''} today")
+            if isinstance(new_today, int):
+                # The day's new wounds, always rendered on a
+                # fresh day — including zero (diary-wound-date-
+                # attribution, 337-03-09/03-21): a zero day used
+                # to render no day number at all, so the model
+                # inferred the day's dwarf count from the
+                # freshest first-recorded wound thread — which
+                # is yesterday's set (Edëm on 03-09, Etur +
+                # Dodók on 03-21) — and wrote it as "1/2
+                # wounded". Zero new wounds implies zero newly
+                # wounded dwarves, so the one phrase covers
+                # both. Above zero the dwarf count rides along
+                # ("across 4 dwarves"): the model writes dwarf
+                # counts as readily as wound totals, and the two
+                # differ whenever one dwarf takes two new wounds
+                # (337-03-10: 12 wounds across 3 dwarves).
+                if new_today == 0:
+                    parenthetical += "; no new wounds today"
+                else:
+                    parenthetical += (
+                        f"; {new_today} new wound"
+                        f"{'s' if new_today != 1 else ''} today")
+                    dwarves_new = _newly_wounded_dwarf_count(feed)
+                    if isinstance(dwarves_new, int):
+                        parenthetical += (
+                            f" across {dwarves_new} "
+                            f"{'dwarf' if dwarves_new == 1
+                              else 'dwarves'}")
             line += parenthetical + ")"
         line += f" — {', '.join(names)}"
         if isinstance(total, int) and count < total:
@@ -4028,7 +4076,34 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
         if count > 0:
             pat = (r"\b(none|no dwarf|not a single dwarf|"
                    rf"not one dwarf)\b{gap}\b(?:{keyword})\b")
-            if re.search(pat, lowered):
+            m0 = re.search(pat, body, re.IGNORECASE)
+            if m0:
+                # A day-scoped none claim ("no dwarf was wounded
+                # today") is checked against the day's truth, not
+                # the all-time count (diary-wound-date-
+                # attribution: on a zero day the true sentence
+                # "no dwarf was wounded today" was rejected
+                # against the all-time 7 — the day's true story
+                # had no passing phrasing). Unmarked claims keep
+                # the all-time check; a lite day has no day truth
+                # and stays unverified, never guessed.
+                if key == "wounded":
+                    day_marked = re.search(
+                        r"\b(?:today|this day)\b",
+                        _sentence_text(body, m0.start(), m0.end()),
+                        re.IGNORECASE) is not None
+                    if day_marked:
+                        day_dwarves = \
+                            _newly_wounded_dwarf_count(feed)
+                        if isinstance(day_dwarves, int):
+                            if day_dwarves == 0:
+                                continue
+                            raise ValueError(
+                                f"diary AI entry claims no dwarf "
+                                f"was wounded today but the feed "
+                                f"says {day_dwarves} newly "
+                                f"wounded today")
+                        continue
                 raise ValueError(
                     f"diary AI entry claims no dwarf is {key} "
                     f"but {count} of {total} are")
@@ -4066,16 +4141,18 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
             # A newness adjective between the number and the wound
             # noun ("eight new wounds") is a day-scoped claim —
             # the M1 end diary's "eight wounds" was the day's new
-            # total, checked against the all-time 31. The adjective
-            # is accepted only before a wound NOUN, never before a
-            # dwarf state ("two new wounded dwarves" stays
-            # unmatched, as before — the day-scoped dwarf count is
-            # not this fix's ground truth).
+            # total, checked against the all-time 31. The same
+            # adjective before a dwarf state ("two new wounded
+            # dwarves") is a day-scoped DWARF claim — it used to
+            # stay unmatched (the day-scoped dwarf count was not
+            # the M1 fix's ground truth), and is now checked
+            # against the day's newly-wounded dwarf count below.
             if key == "wounded":
                 keyword_pat = (
                     rf"(?:{keyword}|(?:new|fresh)\s+"
                     r"(?:wounds?|wounding|injur(?:y|ies|ing)|"
-                    r"marks?|cuts|bruis(?:e|es)))")
+                    r"marks?|cuts|bruis(?:e|es))|"
+                    rf"(?:new|fresh|newly)\s+(?:{keyword}))")
             else:
                 keyword_pat = rf"(?:{keyword})"
             m = re.match(
@@ -4088,7 +4165,13 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                 # in "Six of the seven are carrying wounds"
                 # sailed through unchecked.
                 rf"(?:(?:{_NUMBER_WORD_RE})\s+)?"
-                rf"(?:(?:dwarves?|souls?|citizens?)\s+)?"
+                # "dwarves?" does not match the singular "dwarf"
+                # ("dwarve" is not a word) — the old form left
+                # "one dwarf was wounded" entirely unchecked, the
+                # most natural phrasing for a count of one.
+                # "dwarfs?" covers dwarf/dwarfs; "dwarves" the
+                # model's usual plural.
+                rf"(?:(?:dwarfs?|dwarves|souls?|citizens?)\s+)?"
                 rf"(?:(?:{_GROUP_VERBS})\s+"
                 rf"(?:all\s+)?(?:carrying\s+|an?\s+)?)?"
                 rf"{keyword_pat}\b", cut)
@@ -4119,7 +4202,7 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                 # snapshot counts carry no wound total).
                 span = m.group(0)
                 has_dwarf = re.search(
-                    r"\b(?:dwarves?|souls?|citizens?)\b",
+                    r"\b(?:dwarfs?|dwarves|souls?|citizens?)\b",
                     span) is not None
                 has_verb = re.search(
                     rf"\b(?:{_GROUP_VERBS})\b", span) is not None
@@ -4210,6 +4293,48 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                             f"diary AI entry claims {value} "
                             f"wounds but the feed says {total}")
                     continue
+            if key == "wounded":
+                # A day-scoped DWARF claim ("one dwarf was
+                # wounded today", "two new wounded dwarves") is
+                # checked against the day's newly-wounded dwarf
+                # count, with the all-time count as the other
+                # true reading — the same shape as the wound-noun
+                # branch above (diary-wound-date-attribution,
+                # 337-03-09/03-21: the model counted the previous
+                # day's first-recorded threads — Edëm, then Etur
+                # + Dodók — as "1/2 wounded", and the validator
+                # could only check the all-time 7/10). Totality
+                # wins over the day reading. A day-marked number
+                # equal to neither is wrong under both readings
+                # and fails naming both. No day truth in the feed
+                # (a lite day) means no ground truth — skipped,
+                # the same convention as a missing wound_total
+                # above.
+                totality = re.search(
+                    rf"\b(?:{_WOUND_TOTAL_WORDS})\b",
+                    _sentence_text(body, start, end),
+                    re.IGNORECASE) is not None
+                day_marked = (
+                    not totality
+                    and (re.search(r"\b(?:new|fresh|newly)\b",
+                                   span) is not None
+                         or re.search(
+                             r"\b(?:today|this day)\b",
+                             cut[m.end():]) is not None))
+                day_dwarves = _newly_wounded_dwarf_count(feed)
+                if day_marked:
+                    if isinstance(day_dwarves, int):
+                        if value != day_dwarves and (
+                                value != g["count"]):
+                            raise ValueError(
+                                f"diary AI entry claims {value} "
+                                f"{'dwarf' if value == 1
+                                  else 'dwarves'} newly wounded "
+                                f"today but the feed says "
+                                f"{day_dwarves} newly wounded "
+                                f"today ({g['count']} wounded in "
+                                f"total)")
+                    continue
             if value != g["count"]:
                 raise ValueError(
                     f"diary AI entry claims {value} {key} but "
@@ -4221,8 +4346,48 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
         if g is None or not isinstance(g.get("count"), int) \
                 or g["count"] == 0:
             continue
-        if re.search(rf"\b(?:no|not a single)\s+(?:{keyword})\b",
-                     lowered):
+        m0 = re.search(
+            rf"\b(?:no|not a single)\s+({keyword})\b",
+            body, re.IGNORECASE)
+        if m0:
+            # A day-scoped zero ("no wounds today", "no wounded
+            # dwarf today") is checked against the day's truth,
+            # not the all-time count (diary-wound-date-
+            # attribution: the zero day's true sentence had no
+            # passing phrasing). The matched word tells which
+            # truth: a wound noun ("wounds") is the day's new
+            # wound total, a dwarf state ("wounded") is the
+            # day's newly-wounded dwarf count. "No NEW wounds"
+            # never reaches here — "new" breaks the pattern —
+            # and already passes via the day branch above.
+            if key == "wounded":
+                sent_start = _sentence_start(body, m0.start())
+                sentence = _sentence_text(
+                    body, m0.start(), m0.end())
+                after_match = sentence[m0.end() - sent_start:]
+                if re.search(r"\b(?:today|this day)\b",
+                             after_match, re.IGNORECASE):
+                    word = (m0.group(1) or "").lower()
+                    if word in _WOUND_NOUN_WORDS:
+                        day_n = feed.get("wounds_new_today")
+                        if isinstance(day_n, int):
+                            if day_n == 0:
+                                continue
+                            raise ValueError(
+                                f"diary AI entry claims no new "
+                                f"wounds today but the feed says "
+                                f"{day_n} new today")
+                        continue
+                    day_dwarves = \
+                        _newly_wounded_dwarf_count(feed)
+                    if isinstance(day_dwarves, int):
+                        if day_dwarves == 0:
+                            continue
+                        raise ValueError(
+                            f"diary AI entry claims no dwarf was "
+                            f"wounded today but the feed says "
+                            f"{day_dwarves} newly wounded today")
+                    continue
             raise ValueError(
                 f"diary AI entry claims no dwarf is {key} but "
                 f"{g['count']} of {g['total']} are")

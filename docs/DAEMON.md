@@ -116,6 +116,7 @@ planner-loop runs and do not need a driver.
 | `planner_other_actions` | 1 | non-survival actions executed per tick (all other domains; throughput step B) — effective cap is the sum, 3/tick |
 | `backoff_s` | 180.0 s | per-goal backoff after a failed action |
 | `quicksave_interval` | 1800.0 s | first quicksave 30 min after daemon start (not on tick 1) |
+| `min_free_disk_bytes` | 10 GiB | H9 disk-space guard: below this much free space on the save filesystem the daemon skips the quicksave (stops creating backups) and journals a `daemon_error` (`DISK SPACE LOW ...`) — the game keeps playing, never fails to save disk. See "Backup pruning (H9)" below. |
 | `drink_warn` / `drink_critical` | 20 / 5 | drink units |
 | `food_warn` / `food_critical` | 15 / 5 | food units |
 
@@ -189,6 +190,46 @@ pause flag cannot be read (dead RPC, contended lock) the event
 falls back to the last known value and says so in its detail
 ("pause flag unreadable; last known unpaused (read Ns ago)")
 instead of overclaiming a live read.
+
+## Backup pruning (H9)
+
+Dated autobackups accumulate at ~50 MB per quicksave (1800 s
+interval → ~2.4 GB/day of continuous play). Two pieces keep
+that bounded, both from 2026-12-03 (policy approved the same
+day: keep the newest 24, never delete anything younger than 7
+days, one keep per in-game week, 10 GiB disk threshold;
+deletions authorized under that policy only):
+
+- **The pruner** (`scripts/prune_backups.py`, dry-run by
+  default, `--delete` to actually delete). Guards are IN CODE,
+  not policy: never the pinned save folder
+  (`gen2-region7-00332-01-15`), never the newest dated backup,
+  never anything younger than `--min-age-days` (default 7, wall
+  clock age of `world.sav`), never `dead-*` / `crash*` /
+  `damaged` folders (crash evidence — deleted only on Mikey's
+  direct call). The delete path re-checks every guard at delete
+  time. Backup matching reuses `fort_watch._dated_backups`, so
+  the 20-char truncated-stem rule matches the restore path
+  exactly (S2 backs up as `gen2-region7-00332-0-<date>`).
+- **The disk-space guard** (in the daemon, see
+  `min_free_disk_bytes` above): below 10 GiB free the daemon
+  skips the quicksave and journals a `daemon_error` — the game
+  keeps playing.
+- **Enablement:** the pruner runs weekly as a USER systemd
+  timer, `urist-prune-backups.timer` →
+  `urist-prune-backups.service` (both in `systemd/`, installed
+  to `~/.config/systemd/user/` — no passwordless sudo on Mikey's machine;
+  Linger is on, so it fires logged-out too). The timer is
+  DRY-RUN ONLY: it reports what would be pruned to the journal
+  and deletes nothing. Arming deletion is coordinator-owned:
+  add `--delete` to the service's `ExecStart`, reload, and run
+  once — only after the dry-run report is reviewed. The first
+  live deletion run is the coordinator's, not this track's.
+  Live dry-run 2026-12-06 ~06:07 UTC: 88 S2 dated backups (the
+  population grows as the fort plays — 89 within the hour), all
+  younger than 7 days, 0 to delete, 116 GiB free; once the
+  population ages past 7 days the same policy deletes 12 / frees
+  ~558 MB (see `proof/h9-pruner-enablement/dry-run-report.md`).
 
 ## Pause guard (added 2026-11-26, after the drink-0 incident)
 

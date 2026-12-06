@@ -1,122 +1,98 @@
-# SELF-REVIEW.md — build-workshop-timeout (pre-push gate)
+# SELF-REVIEW — m1-driver-action-timeout
 
-Re-read the full diff as a critic (2026-12-06). Branch
-`track/build-workshop-timeout`, base `origin/main` @ `313b0d2`.
-Files: `src/dfagent_harness/actions.py`, `planner.py`,
-`catalog.py`, `survival.py`, `daemon.py`, `idle.py`,
-`scripts/dfh-act.py`, `docs/ACTIONS.md`, `docs/PLANNER.md`,
-`docs/STRESS.md`, `tests/test_actions.py`,
-`tests/test_decision_llm.py`.
+Branch `track/m1-driver-action-timeout`, base `origin/main` @
+`d67d48c`. Reviewer: the track agent (pre-push self-review).
+Date: 2026-12-06. Changed files: `scripts/m1_driver.py`,
+`tests/test_m1_driver_target.py`, plus proof scripts under
+`proof/m1-driver-action-timeout/` (new).
 
-## Findings (all fixed before commit)
+## The diff, line by line
 
-1. **`WORKSHOP_CONSTRUCTION_LABORS` missing from `actions.__all__`.**
-   The sibling map `CONSTRUCTION_LABOR_BY_ITEM_TYPE` is listed;
-   the new map (imported by `planner.py`, referenced by
-   `idle.py`'s comment) was not. Added. The two new
-   `DEFAULT_*` constants follow `DEFAULT_BUILD_TIMEOUT`'s
-   precedent (not in `__all__`) and stay out.
-2. **Catalog cap breach.** The first catalog-constraint draft
-   pushed the full compact catalog to 43,741 pre-loop (> 43,600
-   cap, `unlock_door` omitted) and the live catalog to 37,786
-   (> 37,600 pin), failing 4 completeness tests. Fixed by
-   tightening the constraint prose twice (final: full 43,570,
-   live 37,615, omitted `[]`) and moving the live pin one +100
-   step, 37600 -> 37700, per the established precedent in the
-   test comments.
-3. **Still/Kitchen merge broke a materials pin.**
-   `test_build_workshop_names_per_kind_material` pins the
-   literal "Still: 1 stone or 1 wood"; merging the line to
-   "Still/Kitchen:" broke it. Restored the separate listing and
-   recovered the chars with "an idle dwarf to build it".
-4. **Verify-script snapshot-shape bug.** The first
-   `verify_fix.py` assumed `/v1/snapshot` returns raw sections;
-   it returns rendered text sections (top-level `tick` is the
-   live year_tick). Fixed to read tick/paused/sites from
-   `/v1/snapshot` (tick), `/v1/pause`, `/v1/status`, `/v1/sites`.
-5. **Fail-fast site selection.** `/v1/sites` candidates are not
-   guaranteed free (shrub at 98,93 sat inside both (97,92,65)
-   and (97,91,65); the action's named alternatives ping-pong
-   between them). Fixed by filtering candidates (shrub tile +
-   built footprints) and trying them in score order until one
-   passes the site check.
-6. **`ruff format --check` is NOT the repo's gate.** HEAD itself
-   is not format-clean (a format check would rewrite thousands
-   of lines the track never touched). The gate is `ruff check`,
-   which passes on every changed file.
+`git diff` (107 insertions, 6 deletions across the two files):
 
-## Untrusted-input validation
+1. `scripts/m1_driver.py` — new `ACTION_POST_TIMEOUT_S = 660`
+   with a grounding comment (600 s daemon build backstop +
+   60 s / 10% margin; clothier measured ~180 s wall live).
+   - Correct: the value is derived from the daemon-side bound,
+     not guessed. 660 > 600, so every response the daemon can
+     legitimately produce arrives before the client gives up.
+     The next-longest daemon waits (other builders, task waits)
+     are <= 120 s, so 660 covers the whole action/task path.
+2. `post()` gains a `timeout: int = 120` parameter, passed to
+   `_req`. Default unchanged: every existing `post()` caller
+   that does not pass a timeout (daemon pause/resume,
+   quicksave) behaves exactly as before.
+3. `do_action(..., timeout: int = ACTION_POST_TIMEOUT_S)` and
+   `run_task` pass 660. These are the only two callers on the
+   game-action path (tick loop actions, stall-fallback tasks).
+4. `set_paused` passes `timeout=120` explicitly. It goes
+   through `do_action`, so without this it would silently
+   inherit 660 s — and the run's exit path (finally block,
+   two attempts) could then hang 22 minutes on a wedged
+   daemon before warning. The 120 s pin keeps exit fast.
+5. No other driver code touched: `_req`, `get`, `snapshot`,
+   `catalog`, the tick loop, the stale-plan guard, preflight,
+   the clock advance, and the model path are byte-identical
+   (verified in the diff — the only hunks are the constant,
+   `post`, `do_action`/`run_task`, `set_paused`).
 
-- `build_workshop` params: `kind` is stripped/lowered and
-  looked up in `WORKSHOP_CATALOG` (unknown -> precondition);
-  `pos` must be 3 ints; `build_tick_budget` is a float bound —
-  a negative/zero budget expires immediately as a truthful
-  timeout, never a crash; `build_timeout` is the wall backstop.
-- `_construction_labor_holders`: citizens validated
-  `isinstance dict`; `labors` read defensively (`.get` + `or
-  []`); `mood` validated int-not-bool, missing reads as sane
-  (fail open); the units read catches `_Fail`/`TransportError`
-  and fails open (unknown pool), never refusing a build on a
-  read that never happened.
-- `_year_tick`: validates int-not-bool; catches `_Fail` /
-  `TransportError` -> `None` (wall-only wait).
-- The route passes `kind`/`pos` through `_req_seq` (3 ints)
-  as before; no new route, no new HTTP body field.
-- Malformed-input coverage (new tests): no-holder clothier /
-  forge fail fast; insane sole holder fails fast; tick-budget
-  expiry and wall-backstop expiry both name their bound.
+## Scope check (against the brief)
 
-## Duplication / scope
+- Driver script only: yes. No daemon code, no action, no tick
+  budget, no catalog, no docs.
+- No preflight guard weakened: the preflight function is
+  untouched; its 120 s pause read stands.
+- No decision logic changed: the driver proposes, parses, and
+  scores exactly as before; only how long it waits for an
+  action outcome changed.
+- No timeout raised anywhere else on a guess: snapshot stays
+  180 s, status/catalog/control reads keep their timeouts.
+  `run_task` shares the constant because tasks go through the
+  same POST path and the same class (task:brew) — the daemon
+  task wait is 120 s, so 660 is coverage, not a behavior
+  change for any task that answers.
+- Fixtures: no game values invented. The one numeric fixture
+  in the tests is the daemon's own backstop constant, imported
+  from `dfagent_harness.actions` and pinned at 600.0 — if the
+  daemon's backstop ever grows past the timeout, the test
+  fails instead of silently reintroducing the bug.
 
-- No duplicated blocks: the fresh path's `_construction_done`
-  closure (identical to `_wait_construction`'s predicate) is
-  deleted — both paths now share `_wait_construction_ticks`.
-  `_FORGE_LABORS` is now an alias into
-  `WORKSHOP_CONSTRUCTION_LABORS` (single source of truth);
-  `planner.py` uses unchanged.
-- `build_depot` / `build_furniture` / other builders are
-  untouched and keep the 120 s wall `DEFAULT_BUILD_TIMEOUT`.
-  `DEFAULT_BUILD_TIMEOUT` itself is unchanged.
-- The stale-plan guard (`STALE_ACTION_S`) is untouched.
-- No new public endpoint; the `build` route forwards no new
-  kwargs (defaults apply).
+## Tests
 
-## Error paths
+- 6 new tests (`TestActionPostTimeout` in
+  `tests/test_m1_driver_target.py`): the 660 value, the
+  backstop grounding (`ACTION_POST_TIMEOUT_S >
+  DEFAULT_BUILD_WALL_BACKSTOP_S`, backstop == 600.0),
+  do_action posts with 660, run_task posts with 660, control
+  posts (pause/resume/quicksave) keep 120, set_paused keeps
+  120. They stub `_req` with a recorder — no network, no game.
+- Full offline suite (exact AGENTS.md invocation): 6943
+  passed, 2 skipped, 13 deselected, 1519 subtests passed.
+- `ruff check` clean on all changed files including the proof
+  scripts (one unused import caught and fixed during the run).
 
-- Timeout -> `error_kind="timeout"` with the bound that fired
-  named ("within 15000 game ticks (game advanced …)" or
-  "within the 600s wall backstop (…)") plus `tick_budget` /
-  `ticks_elapsed` in the detail. Tick ends, not run.
-- Never-claimable -> `_Fail("precondition")` naming the labor
-  and the fix (`labor_toggle` first). Nothing placed.
-- Transport failure -> `_Fail("transport")` via `_read_section`
-  (outcome unknown), except the tick read, which degrades to
-  the wall backstop by design.
-- Cancellation -> `error_kind="verification"` with the newest
-  matching announcement, as before.
+## Live proof check
 
-## Stale comments / docs
+- BEFORE/AFTER are the real driver binary + real model +
+  real game on the same pristine fort (see PROOF.md). The
+  BEFORE run reproduces the exact defect (120.1 s timeout,
+  build completed anyway, run log scores a failure); the
+  AFTER run observes the completion (150.8 s wall, ok=true,
+  actions_taken counts it). The site differs by model choice
+  (BEFORE (100,96,65), AFTER [97,92,65]) — recorded honestly
+  in PROOF.md, not hidden.
+- The stuck control uses the real driver binary against a
+  stub that never answers: timeout fires at 660.1 s, tick
+  ends, run ends normally (max_ticks), exit 0. The stub stands
+  in for a wedged daemon — the one case the real game cannot
+  produce deterministically — and the control is labeled as
+  such; it does not claim a real-game stuck build.
+- The invalidated run 3 (`before-run-3.jsonl`, Broken pipe
+  artifact from the runtime restart) is excluded from the
+  proof and explained, not presented as evidence.
 
-- VG-55 blanket corrected everywhere it taught the refuted
-  claim: `actions.py` (docstring, VG-55 block,
-  `CONSTRUCTION_LABOR_BY_ITEM_TYPE` comment), `catalog.py`
-  (constraint), `survival.py` (rule 1e2), `planner.py` (the
-  two "able" comments), `daemon.py` (probe-origin comment),
-  `idle.py` (`JOB_LABORS` comment), `docs/ACTIONS.md`
-  (heading signature + own-labor sentence + tick-bound wait),
-  `docs/PLANNER.md` + `docs/STRESS.md` (rule-1e2 mirrors).
-- Material-labor claims (no MASON/CARPENTER gate) stand and
-  were left alone wherever they were correctly scoped
-  (`planner.py` relief toggles, `slab.py`, `STRESS.md` material
-  toggles, `ADVANCED_MECHANICS.md` forge note).
+## Open findings
 
-## Gate results
-
-- Offline suite (exact AGENTS.md invocation): final full run
-  on the committed tree — see PROOF.md for the numbers.
-- `ruff check` on all changed files: clean.
-- `TestBuild`: 23 passed.
-- Live proof (scratch, same pristine state): see PROOF.md —
-  clothier completes (13,767 ticks), craftsdwarf control fast,
-  fail-fast names CLOTHESMAKER in 11.2 s with nothing placed.
-- Pre-push review done, no open findings.
+None. Two follow-ups belong to the coordinator (STATE.md):
+the Free Pi model-id flake and the 8-commit drift on
+origin/main. Neither blocks this merge.

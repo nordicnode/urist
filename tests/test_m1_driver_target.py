@@ -108,5 +108,80 @@ class TestDaemonClientTarget(unittest.TestCase):
                 Path(tmp) / "scratch-state" / "token")
 
 
+class TestActionPostTimeout(unittest.TestCase):
+    """Action/task POSTs outlast the daemon's longest bounded wait.
+
+    build_workshop completes a clothier in ~180 s wall live
+    (13,767 ticks, 2026-12-06) and the daemon's wall backstop
+    for a build is 600 s — but the driver posted actions with
+    the 120 s default, so it logged ``action_error: timed out``
+    at 120 s while the daemon completed the build at ~180 s,
+    and the run log recorded a failed action for a succeeded
+    build. do_action/run_task must use ACTION_POST_TIMEOUT_S
+    (660 s: the 600 s backstop + 60 s margin); control POSTs
+    (pause/resume, quicksave) and the exit path's pause keep
+    the 120 s default.
+    """
+
+    def _client(self, tmp):
+        token_path = Path(tmp) / "token"
+        token_path.write_text("scratch-token-value\n")
+        client = m1_driver.DaemonClient(
+            base="http://127.0.0.1:8780", token_path=token_path)
+        calls = []
+
+        def _rec(method, path, body=None, timeout=120):
+            calls.append((method, path, timeout))
+            return {"ok": True}
+
+        client._req = _rec
+        return client, calls
+
+    def test_timeout_outlasts_daemon_build_backstop(self):
+        # Pin the grounding, not just the number: if the
+        # daemon's backstop ever grows past this timeout, the
+        # driver would time out on a completing build again.
+        from dfagent_harness.actions import (
+            DEFAULT_BUILD_WALL_BACKSTOP_S)
+        self.assertEqual(m1_driver.ACTION_POST_TIMEOUT_S, 660)
+        self.assertGreater(m1_driver.ACTION_POST_TIMEOUT_S,
+                           DEFAULT_BUILD_WALL_BACKSTOP_S)
+        self.assertEqual(DEFAULT_BUILD_WALL_BACKSTOP_S, 600.0)
+
+    def test_do_action_uses_action_post_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client, calls = self._client(tmp)
+            client.do_action("build_workshop",
+                             {"kind": "clothier", "pos": [100, 96, 65]})
+            self.assertEqual(calls, [("POST", "/v1/actions/build_workshop",
+                                      660)])
+
+    def test_run_task_uses_action_post_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client, calls = self._client(tmp)
+            client.run_task("brew")
+            self.assertEqual(calls, [("POST", "/v1/tasks/brew", 660)])
+
+    def test_control_posts_keep_120s_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client, calls = self._client(tmp)
+            client.pause_daemon_loop()
+            client.resume_daemon_loop()
+            client.post("/v1/control/quicksave", {})
+            self.assertEqual(calls, [
+                ("POST", "/v1/control/daemon/pause", 120),
+                ("POST", "/v1/control/daemon/resume", 120),
+                ("POST", "/v1/control/quicksave", 120)])
+
+    def test_set_paused_keeps_120s_default(self):
+        # The exit path re-pauses the game and verifies it; a
+        # wedged daemon must fail that fast, not hang 660 s.
+        with tempfile.TemporaryDirectory() as tmp:
+            client, calls = self._client(tmp)
+            client.set_paused(True)
+            self.assertEqual(calls, [("POST", "/v1/actions/pause",
+                                      120)])
+
+
 if __name__ == "__main__":
     unittest.main()

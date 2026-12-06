@@ -1211,10 +1211,13 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     OWN labor does gate its build (clothier needs CLOTHESMAKER,
     forge needs a forge labor). "Able" is any sane citizen for
     the unmapped kinds and the own-labor holder for the mapped
-    ones; the rule suspends one citizen's long job per tick, so
-    it reaches the holder's job within a few ticks when he is
-    the busy one. An idle dwarf takes the job at the next
-    boundary, so nothing is suspended). One
+    ones; for a mapped kind the rule suspends the HOLDER's long
+    job only — suspending a non-holder cannot create a boundary
+    that builds anything, so no non-holder is suspended for it
+    (and an idle non-holder does not count as an idle boundary:
+    he cannot take the job, so the holder is still suspended).
+    An idle ABLE dwarf takes the job at the next boundary, so
+    nothing is suspended). One
     suspend decision per citizen per tick; a citizen already in
     ``construction_suspended`` whose current job is a NEW
     suspendable job (not one already in his set) gets that job
@@ -1238,8 +1241,14 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     record instead), and none when the citizen is gone or
     insane (an insane dwarf will not construct — VG-14).
 
-    Never fires: an idle sane citizen exists (no suspension
-    needed), the dwarf is on a need job (Eat/Drink/Drink2/
+    Never fires: an idle sane citizen ABLE to take a pending
+    construction exists (no suspension needed — for a mapped
+    kind only the own-labor holder is able, so an idle
+    non-holder does not count), the dwarf holds none of the
+    pending mapped kinds' own labors (only the holder can
+    claim a mapped construction — suspending his job cannot
+    create a boundary that builds anything), the dwarf is on
+    a need job (Eat/Drink/Drink2/
     Sleep) or a never-suspend hospital job (GiveWater/
     RecoverWounded), the dwarf is on any other job type
     (short jobs reach a boundary on their own, and unproven
@@ -1312,18 +1321,74 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     # resumed, so it is not a starvation this rule can fix.
     pending = pending_workshop_constructions(citizens, jobs,
                                              buildings)
-    # An idle sane citizen takes the job at the next boundary —
+    # Holder scoping (own-labor holders first): for a pending
+    # mapped-kind construction (clothier, forge) only the
+    # own-labor holder can ever claim the job, so only his long
+    # job is worth suspending — suspending twenty non-holders
+    # is pointless disruption (their jobs resume only when the
+    # construction clears). The kind comes from the pending
+    # job's pos -> Workshop building at that center -> subtype
+    # -> moods.WORKSHOP_SUBTYPE_TO_KIND, the same center match
+    # pending_workshop_constructions uses; the labors from
+    # actions.WORKSHOP_CONSTRUCTION_LABORS, the single source
+    # of truth. A pending job whose kind is unknown or unmapped
+    # keeps the old behaviour (any sane citizen is able), and
+    # one unmapped pending job makes every citizen able for
+    # the whole tick. The imports are lazy (the planner
+    # precedent above): this module must stay importable
+    # without actions. A missing/non-list labors reads as
+    # holding nothing — the units.lua record carries labors,
+    # and unknown state never invents a holder.
+    try:
+        from .actions import WORKSHOP_CONSTRUCTION_LABORS as _map
+        from .moods import WORKSHOP_SUBTYPE_TO_KIND as _subtype_map
+    except Exception:  # noqa: BLE001 - no map, no scoping
+        _map = {}
+        _subtype_map = {}
+    _mapped_labors: set[str] = set()
+    _any_unmapped = False
+    _holder_note_parts: list[str] = []
+    for _job in pending:
+        _building = _workshop_at_center(buildings, _job.get("pos"))
+        _subtype = (_building.get("subtype")
+                    if isinstance(_building, dict) else None)
+        _kind = (_subtype_map.get(_subtype)
+                 if isinstance(_subtype, str) else None)
+        _labors = _map.get(_kind) if _kind is not None else None
+        if not _labors:
+            _any_unmapped = True
+        else:
+            _mapped_labors.update(_labors)
+            _holder_note_parts.append(
+                f"{_kind} needs {' / '.join(_labors)}")
+    _holder_note = ""
+    if pending and not _any_unmapped:
+        _holder_note = (
+            " — holder-first: " + "; ".join(_holder_note_parts)
+            + "; only a holder can claim the job, so only a "
+            "holder's job is suspended")
+
+    def _is_able(citizen: dict) -> bool:
+        if _any_unmapped:
+            return True
+        labors = citizen.get("labors")
+        if not isinstance(labors, list):
+            return False
+        return any(lab in labors for lab in _mapped_labors)
+
+    # An idle ABLE citizen takes the job at the next boundary —
     # no suspension is needed (and none is made). VG-55: any
-    # idle dwarf takes a ConstructBuilding job — the labor does
-    # not gate uptake — so "able" is any sane citizen, not a
-    # labor-holder.
+    # idle dwarf takes a craftsdwarf's build — the labor does
+    # not gate uptake for the unmapped kinds — so "able" is any
+    # sane citizen there; for a mapped kind it is the
+    # own-labor holder, and an idle non-holder does not count.
     idle_able = False
     for citizen in citizens:
         if not isinstance(citizen, dict):
             continue
         if _is_mood_insane(citizen):
             continue
-        if citizen.get("job") is None:
+        if citizen.get("job") is None and _is_able(citizen):
             idle_able = True
             break
     out: list[dict[str, Any]] = []
@@ -1379,8 +1444,13 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             continue  # suspended for a meal (rule 1e): the eat
             # rule owns that suspension and its resume
         if idle_able:
-            continue  # an idle dwarf takes the job — the
+            continue  # an idle ABLE dwarf takes the job — the
             # boundary already exists, so suspending gains nothing
+        if not _is_able(citizen):
+            continue  # cannot take any pending construction:
+            # for a mapped kind only the own-labor holder can
+            # claim it, so suspending this dwarf's job cannot
+            # create a boundary that builds anything
         current = citizen.get("job")
         if not isinstance(current, dict):
             continue  # idle: the game assigns the construction
@@ -1412,7 +1482,8 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             "decision": (f"suspend {job_type} so {name} can build"),
             "reason": (f"a workshop construction job "
                        f"({pending_ids}) is pending unworked and "
-                       f"no sane citizen is idle — {name} "
+                       f"no sane citizen able to take it is idle — "
+                       f"{name} "
                        f"is mid-{job_type} "
                        f"job {job_id}, a long job the game never "
                        f"preempts (VG-34: workshop #22 sat "
@@ -1420,7 +1491,8 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
                        f"PickupEquipment job; VG-35: a new long "
                        f"job taken at the created boundary is "
                        f"suspended again) — suspend it so he "
-                       f"goes idle and takes the construction job"),
+                       f"goes idle and takes the construction job"
+                       f"{_holder_note}"),
             "action": "suspend_job",
             "kwargs": {"job_id": job_id, "unit": uid},
             "goal_key": f"needs:construction-suspend:{uid}"})

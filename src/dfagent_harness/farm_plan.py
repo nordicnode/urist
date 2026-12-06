@@ -379,6 +379,12 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
     Returns ``{plot_id: {"plant": raw | None, "why": str}}``. A
     plot with no plantable crop is fallow, with the why naming
     the reason — a silent zero is never acceptable (section 13).
+    Every fallow entry also carries ``"biome_biomes"``: the
+    plot's ``BIOME_*`` names (sorted tuple) when the biome gate
+    is the reason nothing is plantable, else an empty tuple —
+    the same tuple the why's biome sentence is built from, so
+    the caller reporting the failure can name the biome without
+    parsing the why.
 
     Assignment is greedy in plot order: the first dark plot takes
     the staple, later plots take the next-ranked crop, and a crop
@@ -411,7 +417,8 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
                 "plant": None,
                 "why": ("mixed Light and Dark tiles — the plot will "
                         "never be fully planted; rebuild it wholly "
-                        "one way or the other")}
+                        "one way or the other"),
+                "biome_biomes": ()}
             continue
         if light == "dark":
             underground = True
@@ -421,7 +428,8 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
             out[pid] = {
                 "plant": None,
                 "why": f"plot light is {light!r} — cannot tell "
-                       f"whether it is above or below ground"}
+                       f"whether it is above or below ground",
+                "biome_biomes": ()}
             continue
         tiles = plot.get("tiles")
         if (isinstance(tiles, bool) or not isinstance(tiles, int)
@@ -458,7 +466,8 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
                 why += (f". This plot's biome "
                         f"({', '.join(biome_biomes)}) grows none of "
                         f"the seeds on hand")
-            out[pid] = {"plant": None, "why": why}
+            out[pid] = {"plant": None, "why": why,
+                        "biome_biomes": biome_biomes}
             continue
         used.add(pick[0])
         remaining[pick[0]] -= min(remaining[pick[0]], tiles)

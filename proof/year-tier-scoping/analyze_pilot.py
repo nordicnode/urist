@@ -40,7 +40,6 @@ def analyze(path: Path) -> dict:
     run = parse_run_log(path)
     starts = [r for r in recs if r.get("kind") == "run_start"]
     ends = [r for r in recs if r.get("kind") == "run_end"]
-    snaps = [r for r in recs if r.get("kind") == "snapshot"]
     calls = [r for r in recs if r.get("kind") == "model_call"]
     # Snapshot records carry no "tick" field (the tick is only in
     # the snapshot text), so game days come from the run boundary

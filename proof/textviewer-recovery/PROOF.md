@@ -143,12 +143,17 @@ was being written, the live S2 DF (pid 25808) aborted:
   (journal row 7819); at 19:50:29 it logged `daemon_stopping`, failed
   the stop-time quicksave (row 7823), and `daemon_stopped: graceful`
   (row 7825).
-- No `urist-*.service` unit is installed on this machine, so nothing
-  restarted the stack. Live health read `df_reachable:true` at
-  19:48:01, one minute before the crash. I did not kill or restart any
-  live process; the scratch teardown named only scratch PIDs whose cwd
-  was confirmed.
-- **Mikey needs to restart the live stack.** After a restart from
-  `/home/mikey/urist`, the daemon will run the fixed `14fa81d` code.
-  The live-stack downtime is recorded in HANDOVER's Known gaps with
-  the same core and journal rows.
+- The **user** systemd supervisor (`systemctl --user`, `urist-*`
+  units; the system-level manager has none) restarted the stack: DF
+  `2132383` at 19:50:32 reloaded `gen2-region7-00332-01-15` (337-07-18,
+  paused, 46 citizens, drink 849, food 93); daemon `2133323` started
+  at 19:51:47, **after** the fix merge `e7e5d74` (19:49:34), so the
+  live daemon runs the fixed gate. Health `ok:true` /
+  `df_reachable:true` / `busy:false`; ports 5000/8766 listen. No live
+  textviewer has appeared since the restart, so the scratch proof
+  remains the fix's live evidence.
+- Live health read `df_reachable:true` at 19:48:01, one minute before
+  the crash. I did not kill or restart any live process; the scratch
+  teardown named only scratch PIDs whose cwd was confirmed. The
+  crash's cause (libruby) is separate from this fix and is queued in
+  HANDOVER for follow-up.

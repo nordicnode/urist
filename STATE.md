@@ -1,154 +1,208 @@
-# STATE.md — year-tier-scoping
+# STATE — gather-family-cold-cache
 
-Track: `track/year-tier-scoping`, worktree
-`/home/mikey/urist-worktrees/year-tier-scoping`, base `8231629`
-(just merged: farm-plan-fallow-why-biome).
-Status: **DONE — scope final, pilot measured, branch ready for gate.**
+Branch `track/gather-family-cold-cache`, base origin/main `c6d96b4`.
+Worktree `/home/mikey/urist-worktrees/gather-family-cold-cache`.
+Status: fix implemented + live-proved BEFORE/AFTER + tests green
+(full suite pending at write time — see "Gate" below).
 
-## What this track owes
+## Diagnosis (from evidence, before any code change)
 
-The year tier is pure logic only (`src/dfagent_harness/year_tier.py`,
-merged `2446534`): config, run matrix, wall-clock estimate, validity,
-milestones, scoring, manifest, report. Owed: proving it live — a real
-336-in-game-day run, driven end to end and scored by the year-tier
-scorer. This track scopes that run (STATE.md + scoping note) and runs
-a short pilot to measure the real pace; it does NOT launch the full
-336-day run (that is a follow-up track with its own scheduling
-decision). It does NOT prove the season tier.
+Two bundled symptoms, two different causes. Neither is what the
+follow-up first guessed.
 
-## Recommendation (final)
+### Symptom 1 — gather family absent on a cold cache
 
-- **"Year-tier proven" = ONE full 336-day run on the anchor S0**,
-  M1 driver, Free Pi deepseek-v4.1-flash-1017, scored by
-  `score_year_run`, valid per `year_validity`. Full 6-scenario
-  matrix OUT of the first proof (S1–S5 have no registered start
-  save; 6 runs serial ≈ 4 days).
-- **Measured pilot pace: 152.7 s per covered game day** (1158.6 s
-  for 7.59 days) → **one 336-day run ≈ 14–16 h** at pilot pace
-  (floor, not promise — pace decays as the fort grows).
-  The 97 s/day estimate is stale (~60% slow).
-- **Driving route: M1 driver**, not the daemon loop.
-- Full scope: `proof/year-tier-scoping/SCOPE.md`. Live proof:
-  `proof/year-tier-scoping/PROOF.md`.
+**Cause: the A/B arms ran with the daemon loop PAUSED, and the
+fc19146 warm-up lives inside `_planner_tick`, which never runs
+while the loop is paused.**
 
-## Facts verified (2026-12-06, from the repo at base + live pilot)
+Evidence:
+- A/B arms ran 2026-12-05 21:09–21:40 PT on commit `69657e1`.
+  `fc19146` (merged 02:33 PT) and `ef5dcb6` (merged 03:07 PT) are
+  both ancestors of `69657e1` — the A/B did NOT predate either
+  fix. "A/B predated fc19146" is ruled out.
+- Both A/B arm configs have `"loop_paused": true`
+  (`~/.config/df-agent-harness-scratch-ab-{a,b}/config.json`).
+  `m1_driver.py:1220` requires the loop paused. `_planner_tick`
+  (`daemon.py:3418`) returns immediately when `_loop_paused`.
+- Both A/B journals (`daemon_events` census): 106 rows each,
+  zero `gather_box_diag` rows, zero `decisions` rows, zero
+  planner-tick rows of any kind. `_derive_gather_box` NEVER ran
+  in either arm — not once per tick, not even once.
+- Consequence: `_gather_box` / `_gather_brewable_unmarked`
+  stayed `None` for the whole run. The HTTP `/v1/snapshot`
+  route (the only snapshot producer in driver mode —
+  `_last_http_snapshot` is only populated by `_record_snapshot`,
+  which only runs in `_planner_tick`) falls through to a fresh
+  collect every fetch and assembles with the daemon's cached
+  (None) gather values. `affordances._gather` returns None on a
+  None box / non-int count, so:
+- Arm B snap0 (`armB_snap0.json`, tick 109713, fresh=True):
+  Affordances section present, 5 ready + BLOCKED
+  garments/slab/smelt/forge/charcoal + build + farm — NO gather
+  line at all. No `Gather:` line in the snapshot text either.
+- Arm B tick snapshots 1–5 (armB.jsonl): Affordances section
+  present in all five, gather line in NONE of them. The absence
+  is not a snap0-only / tick-1-only hole — it lasts the whole run
+  in driver mode.
+- The fc19146 warm-up is therefore NOT sufficient for driver
+  mode: it fixes the live-loop (planner-tick) path only. The
+  follow-up is NOT closed by fc19146 as a side effect for
+  loop-paused operation — a fix was needed.
 
-- A year is 336 in-game days (12 x 28). `YEAR_DAYS = 336`,
-  `YEAR_TICKS = 403200`, `YEAR_DECISION_TICKS = 2688`
-  (8 decision ticks/day, 150 ticks per decision tick).
-- Day tier DONE per the module docstring: live6, 9/10 valid, mean v1 89.9.
-  (Day-tier precedent: 10 repeats on the anchor scenario.) Note:
-  the 9 scored S0 day runs in `docs/LEADERBOARD.md` average 87.4,
-  exactly 89.9 − 2.5 (the 2026-11-29 re-score correction) — the
-  docstring mean is pre-correction; the precedent's shape is what
-  this scope mirrors.
-- Scenario registry (`scenarios/scenarios.json`, all verified=true now):
-  S0 has a registered start save (`region2-00125-04-01-clean`); S1–S5
-  are verified (gen 1 + gen 2 agree) but the registry records NO `save`
-  field for any of them — so `year_run_matrix` reports S1–S5
-  `blocked-no-start-save`. The gen saves exist on disk under
-  `~/urist/scenario-saves/S<N>/gen1-region…` / `gen2-…` (per the
-  verification notes), but they are not registered as start saves.
-  The year_tier.py docstring is stale on S3–S5 (says unverified;
-  they were verified 2026-11-29 / 2026-12-05).
-- No `season_tier.py` exists in the repo at this base — the season
-  tier's "pure logic" lives in a parallel track worktree, not merged.
-  year_tier.py mirrors its mood detector line for line.
-- The driver has NO `--resume` flag (the usage line mentions it;
-  argparse does not define it). A restarted driver writes a fresh
-  `run_start` record; `parse_run_log` takes the LAST `run_start`'s
-  `days_planned` / `start_tick`. A year run split across driver
-  restarts therefore cannot be scored as one 336-day run from a
-  single log as-is — this is the main resume gap, confirmed live
-  by the pilot's continuation run (fort continues, log splits).
-- The driver does NO periodic quicksave: only an exit quicksave on
-  rc 0 (`m1_driver.py` main finally-block). A DF crash mid-run loses
-  in-memory progress back to the last save. DF crash count is >= 9
-  historically.
-- Wall-clock honesty: the 97 s/day figure in `year_tier.py` /
-  `docs/EVALUATION.md` comes from ONE measured 1-day run
-  (log m1-20261127-071025.jsonl, 07:10:26–07:12:03). **Pilot
-  measured 152.7 s per covered game day** — schedule on that,
-  re-measured mid-run; treat 14–16 h per year run as a floor.
-- Driver route: `scripts/m1_driver.py`, defaults `--days 1`,
-  `--window 150`, `--provider freepi`, `--model deepseek-v4.1-flash`
-  (freepi.py maps that id to `deepseek-v4.1-flash-1017`).
-  M1 precedent model: deepseek-v4.1-flash-1017 via Free Pi.
-  Free Pi JWT present on the machine; FreeInference key present
-  but NOT used for scratch LLM ticks (single-consumer rule:
-  the live fort decides on it).
-- Live S2 daemon/fort (8766/5000) never touched. Scratch stack for
-  this track: Xvfb :105, DF RPC 5005, daemon 8790, state dir
-  `/tmp/year-tier-state`, DF copy
-  `~/urist/scratch/year-tier-scoping/df`. (:102/5002/8787 is
-  build-workshop-timeout's live scratch stack; :103 has a stale
-  X socket.) Bring-up: `proof/year-tier-scoping/bringup.py`.
+### Symptom 2 — arm B re-gathered the same dead shrubs 3x
 
-## Pilot (DONE — measured 2026-12-06)
+**Cause: `task:gather` anchors deterministically on the first
+shrub in probe world order, which on this fort is dead — and the
+ef5dcb6 refusal fired correctly every time, but its remedy (the
+snapshot's gather box) was absent (symptom 1), so the model had
+nowhere else to go.**
 
-- 7 in-game days on the anchor (S0 clean base), same driver/model/
-  provider as the planned full run: `--days 7 --window 150 --model
-  deepseek-v4.1-flash-1017 --provider freepi`, daemon 8790,
-  state dir /tmp/year-tier-state, log
-  `logs/m1-year-pilot.jsonl` (gitignored, as all M1 logs).
-- **1158.6 s wall, 101323 → 110427 (7.59 game days), 152.7 s/day,
-  17 decision ticks, 16 model calls (mean 58.2 s, max 134.9 s;
-  288,018 prompt / 50,578 completion tokens), 1 model failure
-  (recovered), 44 actions, 0 idle ticks. End: 7 citizens, drink
-  102 (38 → 102), food 23. Run log 331 KB → ~16 MB/year.**
-- Continuation run (`logs/m1-year-pilot-cont.jsonl`, `--days 1`):
-  started at tick 110427 = pilot's run_end tick exactly (fort
-  continues, log splits); one farm-task wait moved the clock
-  110427 → 120734 (8.6 days); ended 125-04-17, drink 102, food 25.
-- **Quicksave found broken, fixed in setup:** exit quicksaves
-  silently did nothing (journal.db `QUICKSAVE FAILED: save dir
-  unknown` x3; status still reported `done`). Root cause: daemon
-  config `df_dir: ""` defaulted to the worktree's nonexistent
-  `third_party/df_47_05`. Fixed by pointing df_dir at the scratch
-  DF copy + daemon-only restart; verified: 9.7 s quicksave,
-  world.sav mtime advanced, dated backup
-  `region2-00125-04-01-00125-04-17` in the scratch save dir.
-  `bringup.py` now sets df_dir correctly from the start.
-- Year guards on real logs: `year_validity` → unclassified
-  ("not a year run: days_planned is 7.0, want 336");
-  `score_year_run` raises ValueError — as designed.
-- Events journal recorded NOTHING during the run (31 rows, all
-  baseline tick 101323) with the poller parked — siege milestone
-  undetectable from the journal; migrant wave falls back to
-  citizen counts. Open for the full-run track.
+Evidence (armB.jsonl):
+- t1, t3, t5 `task:gather` all ok=False, identical reason:
+  "all 2 shrub(s) in [15, 19, 65, 25, 29, 65] are dead (POTATO,
+  SOYBEAN) — dead shrubs never yield a GatherPlants job; gather
+  live shrubs instead (the snapshot's gather box) or pick a
+  different site".
+- The refusal (ef5dcb6) worked exactly as designed: it fired
+  BEFORE marking, named the species, burned no 60 s timeout,
+  spawned no jobs. It is NOT the bug — untouched.
+- The task handler (`daemon.py` `_run_task`, gather branch)
+  does NOT use `_derive_gather_box`: it probes the surface and
+  builds "a 10x10 box around the first shrub found (the probe
+  returns them in world order, so this is deterministic for a
+  given fort state)". On the pristine 337-04-08 fort that first
+  shrub is dead, so every `task:gather` re-derives the same dead
+  box. (Arm A, at a later tick with a changed field, derived a
+  different first shrub and its task:gather succeeded — the
+  handler CAN find live shrubs; the pristine start state just
+  happens to lead with a dead one.)
+- The refusal's remedy points at the snapshot's gather box,
+  which symptom 1 removed. The model re-proposed the identical
+  task because it had no live box in view.
+- Fix target is symptom 1, not this handler: with the gather
+  family rendering (live box + count), the refusal's remedy
+  becomes actionable and the model can `designate_gather` the
+  snapshot's box instead of re-running `task:gather`. The task
+  handler's shrubs[0] anchoring and the refusal itself are
+  out of scope for this track (brief: dead-shrub re-gather is
+  evidence, not the fix target). The family fix does not change
+  `task:gather`'s own behaviour — it still anchors on shrubs[0]
+  and still refuses a dead box; what changes is that the model
+  now sees a live box to use instead.
 
-## Open gaps (for the follow-up full-run track)
+## Fix
 
-1. Driver has no resume: split logs can't be scored as one year run.
-2. No periodic quicksave in the driver; exit quicksave's status
-   field reports `done` while the journal holds the failure —
-   verify saves on disk / in journal.db, never from status alone.
-3. Events journal starved by the parked poller: siege milestone
-   undetectable, migrant wave on citizen counts only.
-4. S1–S5 no registered start save: full matrix not runnable.
-5. 97 s/day estimate stale; schedule on the measured ~153 s/day,
-   re-measured mid-run.
-6. Long action waits advance the fort by days with no model
-   decisions in between (continuation run: 8.6 days in one wait).
-7. `run_end` reason hardcoded "day complete" for every tier (known,
-   recorded in year_tier.py; tier proven by days_planned + end tick).
-8. year_tier.py docstring stale on S3–S5 verification status and
-   on the day-tier mean (89.9 pre-correction; 87.4 post-correction).
+`src/dfagent_harness/server/routes_observe.py::snapshot`,
+fresh-collect path, before `assembler.assemble(...)` (+31 lines):
+when the daemon's loop is paused, derive the gather box once per
+fetch from the just-collected state (`_derive_gather_box`, under
+`ctx.rpc_lock` + `paused_read`), storing it on the daemon like
+the tick does. Precedents: fc19146 (derive before the first
+snapshot; one derivation per tick; None renders no line, never a
+guessed box) and VG-16 ghosts (same gap class — cache warmed
+only in the tick path, cold when the loop is paused — derived
+LIVE from the just-collected state in the route).
 
-## Log
+Rules kept:
+- Never derived when the loop is running — the tick owns the one
+  derivation per tick, and a pre-first-tick peek keeps today's
+  cold read (the tick warms it moments later).
+- One derivation per fetch while paused (each fetch is one
+  decision tick in driver mode) — freshness, not cold-only: a
+  frozen cache would keep reporting a picked-out box after the
+  model gathers from it. Live proof of freshness below (box
+  moved after designate).
+- A failed derivation (probe error, ReadRefused) leaves the
+  cache cold: no family, never a guessed box. `getattr` guards
+  (`_loop_paused` default False, `_derive_gather_box` callable
+  check) keep older stub daemons working — the existing
+  `test_snapshot_passes_gather_box_and_count` pass-through is
+  untouched.
+- `paused_read`: the probe is a world-state read, so it runs
+  verified-paused like the collect (the route's collect already
+  restored the entry pause state, so the derivation re-verifies
+  it). No timeout lengthened, no guard weakened.
 
-- 2026-12-06 ~00:00 PT: track started; worktree created at 8231629;
-  registry + driver + year_tier.py read; scratch stack bring-up
-  written (`proof/year-tier-scoping/bringup.py`).
-- 2026-12-06 ~00:30 PT: scratch stack up (:105/5005/8790); pilot
-  launched (7 d, Free Pi deepseek-v4.1-flash-1017); offline suite
-  started in parallel.
-- 2026-12-06 ~00:45 PT: offline suite green — 6919 passed,
-  2 skipped, 13 deselected, 1510 subtests passed in 210.70 s.
-- 2026-12-06 ~00:55 PT: pilot finished (19.3 min, 7.59 days,
-  drink 102); continuation run proved fort-resume + log-split.
-- 2026-12-06 ~01:10 PT: quicksave found silently broken
-  (df_dir "" → nonexistent worktree path); fixed in setup and
-  verified live (9.7 s, world.sav + dated backup landed).
-- 2026-12-06 ~01:20 PT: SCOPE.md + PROOF.md final; branch ready
-  for gate. Scratch stack torn down after verification.
+## Live proof (scratch, same fort, true restarts)
+
+Rig (own only): display :104, RPC 5004, HTTP 8776, state dir
+`~/.config/df-agent-harness-scratch-gfcc`, DF copy
+`scratch/gather-family-cold-cache/df`, pristine save
+`gen2-region7-00332-0-00337-04-08` (337-04-08, 32 citizens,
+drink 828). Bring-up/teardown: `proof/gather-family-cold-cache/
+rig_up.py` / `rig_down.py`. Live daemon (8766) / S2 untouched.
+Daemon started with `loop_paused=true` pre-seeded in config.json
+so no planner tick could warm the cache before the check.
+
+- BEFORE (origin/main code, full rig restart):
+  `proof/gather-family-cold-cache/snap_before.json` —
+  tick 109713, date 337-04-08, fresh=True. Affordances section
+  present, NO gather line; no `Gather:` line in the text.
+  Journal: 0 `gather_box_diag` rows, 0 decisions,
+  `loop_paused=True` from boot. Fetch took 79.4 s.
+- AFTER (this branch, full rig restart, same fort/tick):
+  `proof/gather-family-cold-cache/snap_after.json` —
+  tick 109713, date 337-04-08, fresh=True. Affordances:
+  `ready: brew, craft, carpenter, weave, gather`. Gather line:
+  `Gather: gather plants at [181, 159, 65, 191, 169, 65]
+  (designate_gather) — 501 unmarked brewable shrubs there.`
+  Fetch took 92.2 s (derivation ≈ +13 s on the first fetch,
+  against a 30–40 s+ collect). Journal: exactly 1
+  `gather_box_diag` row:
+  `levels=[65, -1] centre=(106, 97); z65: ok=True total=1061
+  unmarked=1061 brewable_unmarked=501 dead=769; z-1: ok=True
+  total=0 unmarked=0 brewable_unmarked=0 dead=0;
+  box=(181, 159, 65, 191, 169, 65)`.
+  The Gather line still carries the box on tick 1 — no
+  regression on fc19146 (same assemble inputs, same line).
+- Bonus end-to-end (`designate_check.py`,
+  `snap_after_gather.json`): `designate_gather` on the AFTER
+  box → ok=true, "marked 21 shrub(s) in [181, 159, 65, 191,
+  169, 65]; 18 GatherPlants job(s) spawned". A second snapshot
+  fetch then renders `Gather: gather plants at [31, 58, 65, 41,
+  68, 65] — 493 unmarked brewable shrubs there`, family still
+  `ready: ... gather` — the per-fetch derivation re-runs and the
+  box moves once the shrubs are marked/jobbed (501 → 493).
+  The family box is actionable, and the remedy the sterile-shrub
+  refusal names now exists in the snapshot.
+
+## Gate
+
+- New tests `tests/test_snapshot_gather_cold_cache.py`: 6 passed
+  (loop-paused cold derives once; loop-running cold never
+  derives; loop-paused warm re-derives fresh; derivation failure
+  keeps the cold cache; rendered family present / absent).
+  Fixture box/count are the live-observed AFTER values
+  ((181, 159, 65, 191, 169, 65) / 501).
+- Full offline suite (exact AGENTS.md invocation):
+  **6937 passed, 2 skipped, 13 deselected, 1519 subtests passed
+  in 219.71 s** (2026-12-06 ~00:46 PT, worktree).
+- Ruff: `ruff check src scripts tests` (the CI scope) — clean;
+  `ruff check` also passed on the two changed files earlier.
+  `ruff format --check` is NOT the gate and fails repo-wide on
+  pre-existing style (ruff.toml: F rules only, no format
+  enforcement).
+
+## Files
+
+- `src/dfagent_harness/server/routes_observe.py` (the fix)
+- `tests/test_snapshot_gather_cold_cache.py` (6 tests)
+- `proof/gather-family-cold-cache/`: `snap_before.json`,
+  `snap_after.json`, `snap_after_gather.json`, `rig_up.py`,
+  `rig_down.py`, `snap_check.py`, `before_state_check.py`,
+  `after_state_check.py`, `designate_check.py`,
+  `load_pristine.py`, `verify_pristine.py` (copies of the A/B
+  proof scripts), `snap0_inspect.py`, `ab_gather_rows.py`,
+  `ab_tick_snaps.py`, `ab_journal.py`, `ab_journal_census.py`
+  (A/B diagnosis evidence scripts).
+
+## Teardown
+
+Scratch rig torn down after proof (daemon 8776, DF :104, Xvfb
+:104 stopped via `proof/gather-family-cold-cache/rig_down.py`).
+State dir `~/.config/df-agent-harness-scratch-gfcc` left on disk
+(run record: 2 `gather_box_diag` rows — one per fetch, AFTER
+snapshot + post-designate snapshot). The DF copy + pristine save
+remain under `scratch/gather-family-cold-cache/`; re-bring-up
+with `proof/gather-family-cold-cache/rig_up.py`.

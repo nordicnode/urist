@@ -159,6 +159,19 @@ class TestCatalogOffline(unittest.TestCase):
             self.assertIn("TRAPPARTS", text, name)
             self.assertNotIn("TRAPCOMP", text, name)
 
+    def test_labor_toggle_names_plant_as_farming_labor(self):
+        # 2026-12-06 (labor-toggle-catalog-plant): the affordance
+        # Arm A labor_toggle 3/4 ok=0 was the model guessing
+        # FARMING/FARMER — the in-game UI calls the labor
+        # "Farming", but df.unit_labor has neither; the farming
+        # labor is PLANT. The catalog must name it, in the same
+        # form as the HERBALIST-vs-PLANT_GATHERER warning.
+        desc = catalog.describe("labor_toggle")
+        about = desc["params"]["labor"]["about"]
+        self.assertIn("farming labor is PLANT", about)
+        self.assertIn("not FARMING or FARMER", about)
+        self.assertIn("HERBALIST, not PLANT_GATHERER", about)
+
     def test_every_example_matches_declared_params(self):
         # Every example's keys must be declared params (from the
         # real function signature), and every string example value

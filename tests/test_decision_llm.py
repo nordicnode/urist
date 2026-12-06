@@ -258,7 +258,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # horizontal-surface-dig-vanishing re-measured 2026-12-05
         # at 43212 (tree-trunk warning added, its prose tightened;
         # live 37257, omitted []); the cap moved 43200 -> 43300.
-        self.assertLess(len(text), 43300)
+        # labor-toggle-catalog-plant re-measured 2026-12-06 at
+        # 43388 (PLANT note added, its prose tightened; live
+        # 37433, omitted []); the cap moved 43300 -> 43400.
+        self.assertLess(len(text), 43400)
         self.assertGreater(len(text), 20000)
 
 

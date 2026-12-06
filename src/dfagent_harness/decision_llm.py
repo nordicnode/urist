@@ -305,14 +305,17 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 #: the tree-trunk warning is teaching the model needs — a dig on a
 #: tree trunk vanishes into a chop job — and the compact catalog
 #: measured 43,212 after tightening that prose; the cap moves one
-#: +100 step rather than trimming the warning to a nub).
+#: +100 step rather than trimming the warning to a nub);
+#: labor-toggle-catalog-plant re-measured 2026-12-06 at 43,388
+#: (PLANT note added, its prose tightened; live 37,433, omitted []);
+#: the cap moves 43300 -> 43400.
 #: The live catalog (no tasks, no query routes) measures
 #: 36,772. The live decider refuses to play on a truncated
 #: catalog — see ModelDecider.decide — and the offline
 #: completeness test pins the measurement, so a catalog that
 #: outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 43300
+CATALOG_MAX_CHARS = 43400
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,

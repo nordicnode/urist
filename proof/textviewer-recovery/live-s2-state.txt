@@ -1,0 +1,4 @@
+at 2026-12-06T03:48:01Z
+{"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": true, "tick_stagnant": false, "tick_stagnant_seconds": 120, "tick_stagnant_last_tick": 136100641}
+{"text": "M\u00f6rulethad, 337-07-18 (tick 222241) paused: True focus: textviewer.\n\nSuggested action: gather the brewing materials first \u2014 need 7 in total (1 empty barrel each), have 6 \u2014 queue make_barrel at curl: (23) Failure writing output to destination, passed 16384 returned 4096
+

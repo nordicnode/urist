@@ -3558,11 +3558,10 @@ class Daemon:
             # dismiss_current then never runs — the text is lost.
             # A game-over screen (static end3 page) goes through
             # the existing advance/dismiss path; a positively
-            # identified report popup is left held while the
-            # poller's clock reads as advancing, and the
-            # advance only engages it if the clock stalls. The
-            # capture is read-only (no dismiss, no pause, no
-            # keys); a failed capture falls through to the
+            # identified report popup is left held ONLY when a
+            # VALID baseline proves the poller tick moved with it
+            # up. The capture is read-only (no dismiss, no pause,
+            # no keys); a failed capture falls through to the
             # existing path. A stale _game_tick (None) also falls
             # through — the old behaviour — never to a stall.
             # VG-51 follow-up: the gate's decision is journaled
@@ -3573,16 +3572,14 @@ class Daemon:
             # again. The ignore now requires a positively
             # identified report (dialogs.is_report_textviewer):
             # an ok-but-content-free capture is unidentified and
-            # engages. NOTE on the clock test (follow-up finding):
-            # the poller collects only while paused, so
-            # _game_tick freezes whenever the game runs — the
-            # "advancing" test can only pass transiently, and the
-            # stall backstop fires on the 2nd–3rd tick by
-            # construction whether or not the game clock actually
-            # advances (see INTEGRATION-VG51-followup). The gate
-            # is a one-tick grace plus a diagnostic, not a proof
-            # of advancement — the behaviour is unchanged, only
-            # the claim is corrected.
+            # engages. First sightings engage too: the dialog-tick
+            # baseline ages out (seconds) long before a real
+            # planner tick finishes (minutes), so every S2 sighting
+            # on 2026-12-06 read baseline=none; treating that as
+            # "advancing" held a world-freezing textviewer at tick
+            # 222241 for ~30 minutes. Only a valid baseline the
+            # poller tick moved past is observed advancement; the
+            # gate no longer gives a one-tick grace on no evidence.
             _ignore_textviewer = False
             _held_capture: Optional[dict] = None
             if isinstance(focus, str) and focus.startswith("textviewer"):

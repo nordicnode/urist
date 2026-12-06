@@ -584,18 +584,31 @@ def textviewer_gate_decision(capture: Any, capture_error: Any,
     """The VG-51 gate's decision for one textviewer sighting
     (VG-51 follow-up). Pure: no RPC, safe to call on any values.
 
-    Returns ``("ignore", reason)`` when the capture positively
-    identifies a report popup (:func:`is_report_textviewer`)
-    and the poller's clock is advancing with it up (no baseline
-    — a first sighting — or the poller tick past the baseline),
-    and ``("engage", reason)`` otherwise. The reason names the
-    decision inputs, so the daemon can journal it before the
-    advance can die on it: a raised capture, a failed capture
-    (with its reason), a game-over screen (with its title/page),
-    a content-free capture (unidentified), a stale poller tick,
-    or a stalled clock (baseline vs poller tick). A non-dict
-    capture, a non-int game tick, and a non-int baseline all
-    degrade to the engage side — an unidentified screen is
+    Returns ``("ignore", reason)`` ONLY when the capture
+    positively identifies a report popup
+    (:func:`is_report_textviewer`) AND the poller tick is past a
+    VALID baseline — observed advancement with the screen held.
+    Everything else engages, including a first sighting: with no
+    baseline there is no evidence the clock advanced, so a
+    world-freezing textviewer must be dismissed. Live grounding
+    (S2, 2026-12-06): the dialog-tick baseline expires after
+    ``_DIALOG_TICK_MAX_AGE_S`` while a real planner tick runs for
+    minutes, so every sighting was a "first sighting"; the gate
+    read baseline=none as "clock advancing" and ignored the
+    held textviewer tick after tick while the fort stayed at
+    222241 for ~30 minutes. The first sighting is now engaged
+    (the same assumption ``is_blocking`` makes: no baseline is
+    assumed blocked) and the existing
+    :func:`dialogs.advance` dismissal path clears it.
+
+    The reason names the decision inputs, so the daemon can
+    journal it before the advance can die on it: a raised
+    capture, a failed capture (with its reason), a game-over
+    screen (with its title/page), a content-free capture
+    (unidentified), a stale poller tick, a first sighting, or a
+    stalled clock (baseline vs poller tick). A non-dict capture,
+    a non-int game tick, and a non-int baseline all degrade to
+    the engage side — an unidentified or unproven screen is
     never ignored.
     """
     if capture_error is not None:
@@ -629,16 +642,18 @@ def textviewer_gate_decision(capture: Any, capture_error: Any,
                 "capture unidentified: no title/page/text")
     if isinstance(game_tick, bool) or not isinstance(game_tick, int):
         return ("engage", f"stale poller tick: {game_tick!r}")
-    base = (baseline if isinstance(baseline, int)
-            and not isinstance(baseline, bool) else None)
-    if base is not None and game_tick <= base:
+    if isinstance(baseline, bool) or not isinstance(baseline, int):
         return ("engage",
-                f"clock stalled: baseline={base} "
+                "first sighting (no valid baseline): no observed "
+                f"advance; baseline={baseline!r} "
                 f"poller_tick={game_tick}")
-    base_s = base if base is not None else "none"
+    if game_tick <= baseline:
+        return ("engage",
+                f"clock stalled: baseline={baseline} "
+                f"poller_tick={game_tick}")
     return ("ignore",
             "report textviewer held; clock advancing with it up; "
-            f"baseline={base_s} poller_tick={game_tick}")
+            f"baseline={baseline} poller_tick={game_tick}")
 
 
 def journal_detail(audit: dict[str, Any]) -> str:

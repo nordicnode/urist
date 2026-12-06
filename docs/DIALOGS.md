@@ -123,20 +123,26 @@ Wired in:
   to None). The ignore now requires a positively identified
   report (`dialogs.is_report_textviewer`: ok, not game-over,
   and carrying a non-empty title, page, or text); an ok-but-
-  content-free capture is unidentified and engages. A failed
-  `dialog_advance_failed` row also carries `entry_paused=`
+  content-free capture is unidentified and engages. The ignore
+  ALSO requires a VALID baseline the poller tick moved past —
+  observed advancement with the screen held. A first sighting,
+  or a malformed/missing baseline, now engages: the dialog-tick
+  baseline ages out in seconds (`_DIALOG_TICK_MAX_AGE_S`) while
+  a real planner tick takes minutes, so in practice every
+  sighting is a first sighting. The live S2 fort was held at
+  one tick behind a liaison textviewer for ~30 min on
+  2026-12-06 (journal gate rows 7536/7547/7552, all
+  `baseline=none` and `ignore`); first-sighting engage is the
+  fix, proved live on scratch (`proof/textviewer-recovery/`).
+  A failed `dialog_advance_failed` row also carries
+  `entry_paused=`
   (the paused_read entry pause state: True means a "restore"
   death was the comparison read, False means it was the
-  restore's SetPauseState write). CORRECTION to the VG-51
-  premise (follow-up finding): the poller collects only while
-  paused, so its tick freezes whenever the game runs — the
-  "advancing" test can only pass transiently, and the stall
-  backstop fires on the 2nd–3rd tick by construction whether
-  or not the game clock actually advances. The gate is a
-  one-tick grace plus a diagnostic, not a proof of advancement;
-  see docs/integrations/INTEGRATION-VG51-followup.md for the
-  force-pause clock semantics, the recommendation (no behaviour
-  change), and the open live probe.
+  restore's SetPauseState write). The older VG-51 premise (a
+  report popup left held while the poller proves the game is
+  advancing) is superseded; see
+  docs/integrations/INTEGRATION-VG51-followup.md for the
+  force-pause clock semantics and the open live probe.
   This replaces the `DIALOG_KEYS` keystroke path entirely.
 - **HTTP** (`POST /v1/control/advance`): runs the advance check on
   the daemon's client and returns the result dict; cleared/refused

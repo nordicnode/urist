@@ -1,5 +1,16 @@
 # INTEGRATION.md — VG-51 follow-up: gate-decision instrumentation, force-pause clock semantics, capture failure modes
 
+> **Superseded decision (2026-12-06):** the "ignore a first
+> sighting / one-tick grace" behaviour recorded below was wrong in
+> practice. The dialog-tick baseline ages out in seconds while a
+> planner tick takes minutes, so every sighting read baseline=none;
+> a held textviewer froze the live S2 fort at tick 222241 for ~30
+> minutes (journal rows 7536/7547/7552). A first sighting now
+> ENGAGES the existing advance/dismiss path; only a valid baseline
+> the poller tick moved past is ignored. Live scratch before/after:
+> `proof/textviewer-recovery/PROOF.md`. The historical analysis below
+> is kept as the record that motivated the gate and its diagnostics.
+
 Gap register row (filed 2026-12-01, OPEN). Track branch:
 `track/vg51-followup`. Built and tested offline only — the
 coordinator owns live proof. No behaviour change to the
@@ -349,15 +360,17 @@ clean (0.17.6).
 
 ## 6. Live proof still owed (coordinator)
 
-1. **Next report popup:** expect a `dialog_gate_decision` row
-   BEFORE any failure — naming the decision and its inputs
-   (e.g. `gate: ignore — report textviewer held; ...;
-   baseline=none poller_tick=<n>` on first sighting, then
-   `gate: engage — clock stalled: baseline=<n>
-   poller_tick=<n>` on the next tick), plus the existing
-   `dialog_text_captured` row on the ignore. NO silent engage:
-   if the advance runs, its gate row must already be in the
-   journal.
+1. **Next report popup (updated 2026-12-06):** expect a
+   `dialog_gate_decision` row BEFORE any failure, naming the
+   decision and its inputs. A first sighting now engages:
+   `gate: engage — first sighting (no valid baseline): no
+   observed advance; baseline=None poller_tick=<n>`, followed by
+   the dismiss/`dialog_dismissed` path. Only a sighting with a
+   valid baseline the poller tick moved past may ignore
+   (`gate: ignore — ... baseline=<n> poller_tick=<n>`). NO
+   silent engage: if the advance runs, its gate row must already
+   be in the journal. Live scratch evidence:
+   `proof/textviewer-recovery/PROOF.md`.
 2. **Next `dialog_advance_failed` row:** expect the
    `entry_paused=` segment — `true` (restore death was the
    comparison read; the connection was already dead) or `false`

@@ -160,6 +160,7 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             snap["cost"] = {"tokens": snap["tokens"], "ms": 0}
             snap["fresh"] = False
             snap["snapshot_tick"] = cached.get("tick")
+            snap["loop_tick"] = cached.get("loop_tick")
             _at = cached.get("assembled_at")
             _age = (time.monotonic() - _at
                     if isinstance(_at, (int, float)) else 0.0)
@@ -643,6 +644,12 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
     snap["cost"] = {"tokens": snap["tokens"],
                     "ms": int((time.monotonic() - t0) * 1000)}
     snap["fresh"] = True
+    _planner = (getattr(ctx.daemon, "planner", None)
+                if ctx.daemon is not None else None)
+    # getattr, not .ticks: the planner always carries ticks
+    # in production, but a stubbed planner in tests may not.
+    snap["loop_tick"] = (getattr(_planner, "ticks", None)
+                         if _planner is not None else None)
     _json(handler, 200, snap)
 
 def cursor(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:

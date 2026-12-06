@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .helpers import _error, _exact, _prefix, _prefix_suffix, HEALTH_PATH
 from .routes_actions import action
 from .routes_catalog import catalog, catalog_one
+from .routes_decider import decider_decision, decider_prompt
 from .routes_events import advance, advance_clock, daemon_control, daemon_pause, daemon_resume, events, quicksave
 from .routes_goals import goal_create, goal_delete, goal_done, goal_get, goals_list
 from .routes_health import health, pause, state, status
@@ -45,6 +46,7 @@ ROUTES: list[tuple[str, Callable[[str], bool],
     ("GET", _exact("/v1/sites"), sites),
     ("GET", _exact("/v1/attention"), attention),
     ("GET", _exact("/v1/snapshot"), snapshot),
+    ("GET", _exact("/v1/decider/prompt"), decider_prompt),
     ("GET", _exact("/v1/trading"), trading),
     ("GET", _exact("/v1/clothing"), clothing),
     ("GET", _exact("/v1/industries"), industries),
@@ -77,6 +79,7 @@ ROUTES: list[tuple[str, Callable[[str], bool],
     ("POST", _exact("/v1/control/advance"), advance),
     ("POST", _exact("/v1/control/advance-clock"), advance_clock),
     ("POST", _exact("/v1/control/diary"), diary_write),
+    ("POST", _exact("/v1/decider/decision"), decider_decision),
     ("POST", _exact("/v1/control/daemon/pause"), daemon_pause),
     ("POST", _exact("/v1/control/daemon/resume"), daemon_resume),
     ("DELETE", _prefix("/v1/goals/"), goal_delete),

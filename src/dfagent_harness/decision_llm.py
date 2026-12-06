@@ -43,6 +43,7 @@ import http.client
 import inspect
 import json
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -66,15 +67,23 @@ __all__ = [
     "DIG_ACTIONS",
     "LIVE_PLAY_ADDENDUM",
     "MAX_COMPLETION_TOKENS",
+    "EXTERNAL_DECIDER_INBOX",
+    "ExternalDecider",
+    "ExternalDecisionInbox",
+    "HAL_DECISION_INVALID",
+    "HAL_DECISION_STALE",
+    "HAL_MAX_STALE_LOOP_TICKS",
     "ModelAttempt",
     "ModelCallError",
     "ModelDecider",
+    "NO_HAL_DECISION",
     "SYSTEM_PROMPT",
     "SYSTEM_PROMPT_KNOWLEDGE",
     "_PARSE_RETRY_PROMPT",
     "compact_catalog_text",
     "parse_model_reply",
     "system_prompt_for",
+    "validate_decision_body",
 ]
 
 # ----------------------------------------------------------------------
@@ -988,9 +997,10 @@ class ModelAttempt:
     """The outcome of one decide() call. ``decisions`` is None
     when the tick falls back to the rule engine; then
     ``decider`` is ``rule`` and ``fallback_reason`` names the
-    model-failure error class. When the model decided,
-    ``fallback_reason`` is None (an LLM row with a fallback
-    reason is a data bug, like a rule row without one)."""
+    model-failure error class. When the model (or HAL)
+    decided, ``fallback_reason`` is None (an LLM or HAL row
+    with a fallback reason is a data bug, like a rule row
+    without one)."""
     decisions: list[Decision] | None
     decider: str
     fallback_reason: str | None
@@ -1741,3 +1751,270 @@ class ModelDecider:
                             fallback_reason=None,
                             provider=provider.name,
                             model=provider.model)
+
+
+# ----------------------------------------------------------------------
+# HAL external decider (hal-decider-bridge, Shape B — async inbox).
+#
+# TEMPORARY trial (Mikey 2026-12-06 ~08:45 PT, "just for a while"):
+# HAL drives the live loop himself instead of the FreeInference /
+# Free Pi provider chain. This block is PURELY ADDITIVE: the
+# provider chain above (ModelDecider, _chat_once, freeinference,
+# freepi) stays in the tree, tested, and working, and the trial
+# ends by flipping config ``decider`` back to ``"llm"`` with no
+# code restoration. Nothing here imports or calls either provider.
+#
+# Shape B: the loop never waits on HAL. The daemon keeps ticking
+# on the rule engine; HAL steers it when a fresh HAL decision is
+# waiting in the one-slot inbox below. The decider implements the
+# SAME interface as ModelDecider.decide (same args, same
+# ModelAttempt return) so the planner needs zero changes:
+#
+# - inbox empty -> rule fallback, reason ``no_hal_decision``;
+# - decision older than HAL_MAX_STALE_LOOP_TICKS loop ticks (its
+#   ``base_loop_tick`` against this decider's own loop-tick
+#   counter, one count per decide() call) -> dropped, a
+#   ``hal_decision_stale`` journal event, rule fallback, reason
+#   ``hal_decision_stale``;
+# - every proposed action rejected by the SAME _validate path the
+#   model uses -> rule fallback, reason ``hal_decision_invalid``
+#   (the all_actions_invalid shape, with a HAL reason);
+# - valid -> ModelAttempt(decisions, decider="hal").
+#
+# One decision is consumed at most once (pop on read). A daemon
+# restart drops the inbox: it lives only in this process's
+# memory. An empty HAL decision (actions []) is an idle HAL
+# tick, exactly like an empty model reply — not a failure.
+#
+# Why decide() RETURNS a fallback attempt instead of raising
+# (the brief's first draft said "raise"): planner.tick() catches
+# a raising decider and collapses every failure to the single
+# reason "decider_error", which would destroy the distinct
+# no_hal_decision / hal_decision_stale / hal_decision_invalid
+# reasons the brief also requires. Returning the attempt is the
+# ModelDecider contract ("never raises for a model-side
+# failure") and preserves the distinct reasons in the journal.
+# ----------------------------------------------------------------------
+
+#: How many loop ticks old a HAL decision may be, counted in
+#: planner loop ticks from the snapshot it was decided from
+#: (``base_loop_tick``) to the tick that consumes it. A decision
+#: read from the current tick's snapshot is consumed by the next
+#: tick at age 1, or age 2 when it lands mid-tick; age 3 means
+#: the worker took more than two ticks to decide and the fort
+#: has moved on. Tunable; the design's "at most 2 loop-ticks
+#: old".
+HAL_MAX_STALE_LOOP_TICKS = 2
+
+#: Distinct fallback reasons for HAL ticks. Never overloaded
+#: onto the model-failure classes.
+NO_HAL_DECISION = "no_hal_decision"
+HAL_DECISION_STALE = "hal_decision_stale"
+HAL_DECISION_INVALID = "hal_decision_invalid"
+
+
+def validate_decision_body(body: Any) -> dict[str, Any]:
+    """Validate a POST /v1/decider/decision body (malformed-input
+    rule: a bad body is a 400, never a crash, never a half-stored
+    decision). Returns the normalised decision dict
+    ``{base_snapshot_tick, base_loop_tick, actions, reasoning}``.
+    Raises ValueError naming the first bad field.
+
+    ``base_snapshot_tick`` (the game tick of the snapshot the
+    decision was made from) is required; ``base_loop_tick`` (the
+    planner loop tick of that snapshot, from GET /v1/snapshot's
+    ``loop_tick`` — the staleness clock) is optional but the
+    worker always sends it, and a decision without it skips the
+    staleness check. ``actions`` is the same shape the model
+    returns: a list of ``{"action": name, "kwargs": {...},
+    "reason": ...}`` dicts. ``reasoning`` is free text.
+    """
+    if not isinstance(body, dict):
+        raise ValueError("decision body must be a JSON object")
+    tick = body.get("base_snapshot_tick")
+    if (not isinstance(tick, int) or isinstance(tick, bool)):
+        raise ValueError(
+            "bad base_snapshot_tick: want an integer game tick")
+    loop_tick = body.get("base_loop_tick")
+    if (loop_tick is not None
+            and (not isinstance(loop_tick, int)
+                 or isinstance(loop_tick, bool))):
+        raise ValueError("bad base_loop_tick: want an integer or null")
+    actions = body.get("actions")
+    if not isinstance(actions, list):
+        raise ValueError("bad actions: want a list")
+    for i, raw in enumerate(actions):
+        if not isinstance(raw, dict):
+            raise ValueError(f"bad actions[{i}]: want an object")
+        name = raw.get("action")
+        if (not isinstance(name, str) or not name.strip()):
+            raise ValueError(
+                f"bad actions[{i}].action: want a non-empty string")
+        kwargs = raw.get("kwargs")
+        if kwargs is not None and not isinstance(kwargs, dict):
+            raise ValueError(
+                f"bad actions[{i}].kwargs: want an object")
+    reasoning = body.get("reasoning")
+    if reasoning is not None and not isinstance(reasoning, str):
+        raise ValueError("bad reasoning: want a string")
+    return {
+        "base_snapshot_tick": tick,
+        "base_loop_tick": loop_tick,
+        "actions": actions,
+        "reasoning": reasoning,
+    }
+
+
+class ExternalDecisionInbox:
+    """The one-slot HAL decision inbox: in-memory, lock-guarded,
+    newest wins, consumed at most once, dropped on restart.
+
+    ``submit`` overwrites an older unconsumed decision and
+    reports whether it replaced one. ``pop`` takes the slot (or
+    None) — a decision is never executed twice. The loop-tick
+    counter is advanced by the decider, once per decide() call,
+    and is the staleness clock: a decision's ``base_loop_tick``
+    is measured against it at consume time.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._slot: dict[str, Any] | None = None
+        self._loop_tick = 0
+
+    @property
+    def loop_tick(self) -> int:
+        """Loop ticks seen (decide() calls) since daemon start."""
+        with self._lock:
+            return self._loop_tick
+
+    def note_tick(self) -> int:
+        """Record one loop tick (one decide() call); returns the
+        new count. Called by ExternalDecider.decide, never by
+        the POST route — the route stamps nothing, so a decision
+        cannot look fresh just because it arrived recently."""
+        with self._lock:
+            self._loop_tick += 1
+            return self._loop_tick
+
+    def submit(self, entry: dict[str, Any]) -> bool:
+        """Store ``entry`` (already normalised by
+        validate_decision_body). Returns True when it replaced
+        an older unconsumed decision."""
+        with self._lock:
+            replaced = self._slot is not None
+            self._slot = entry
+            return replaced
+
+    def pop(self) -> dict[str, Any] | None:
+        """Take the waiting decision, or None when the inbox is
+        empty. Consume-once: a second pop returns None."""
+        with self._lock:
+            entry, self._slot = self._slot, None
+            return entry
+
+    def waiting(self) -> bool:
+        """True when a decision is waiting unconsumed."""
+        with self._lock:
+            return self._slot is not None
+
+
+#: The daemon's inbox. Module-level on purpose: the POST route
+#: (server/routes_decider.py) and the decider share it, and a
+#: daemon restart rebuilds the module — dropping the slot, by
+#: design. Tests construct their own inbox per decider instead.
+EXTERNAL_DECIDER_INBOX = ExternalDecisionInbox()
+
+
+class ExternalDecider(ModelDecider):
+    """The HAL decider: ModelDecider's interface, no provider.
+
+    Subclasses ModelDecider only to reuse its validator
+    (``_validate``), its prompt assembly (``_prompt`` /
+    ``_catalog``, for the prompt endpoint's parity) and its
+    journal helpers — the transport, breaker, and provider
+    chain are inherited but NEVER called: decide() below pops
+    the inbox and validates, and makes zero outbound calls.
+    ``journal`` is the daemon journal (None in tests, where a
+    FakeJournal records the events).
+    """
+
+    def __init__(self, journal: Any = None, *,
+                 inbox: ExternalDecisionInbox | None = None,
+                 **kw: Any) -> None:
+        # **kw passes transport / clock / utcnow through to
+        # ModelDecider (tests inject a transport that fails
+        # if ever called — the zero-provider-calls proof).
+        # decide() never uses them.
+        super().__init__(journal, **kw)
+        self._inbox = inbox or EXTERNAL_DECIDER_INBOX
+
+    def _fail_hal(self, reason: str, detail: str,
+                  tick: Any) -> ModelAttempt:
+        """One failed HAL tick: a ``model_failure`` journal event
+        carrying the distinct HAL reason (so the assembler's
+        previous-tick-fallback line still surfaces it, exactly
+        as for a model failure), and the rule-fallback attempt.
+        The model-failure counters / breaker are NOT touched —
+        HAL failing is not a provider misbehaving."""
+        self._log_event("model_failure",
+                        f"{reason}: {detail}"[:300], tick)
+        return ModelAttempt(decisions=None, decider="rule",
+                            fallback_reason=reason)
+
+    def decide(self, snapshot_text: str | None, *,
+               tick: Any = None,
+               dig_site: dict[str, Any] | None = None,
+               buildings: Any = None,
+               jobs: Any = None) -> ModelAttempt:
+        """Decide one tick from the inbox. Never raises for a
+        HAL-side failure — every failure path returns a
+        rule-fallback attempt with its distinct reason (see the
+        module note for why raising would collapse them all to
+        "decider_error"). An unexpected internal error is the
+        one exception-shaped path, and it still returns a
+        fallback attempt (reason "decider_error", the planner's
+        own label for a raising decider) instead of escaping.
+        The snapshot text is not needed here: HAL already
+        decided from the snapshot the worker read, and the
+        decision carries its own base tick."""
+        try:
+            loop_tick = self._inbox.note_tick()
+            entry = self._inbox.pop()
+            if entry is None:
+                return self._fail_hal(
+                    NO_HAL_DECISION, "no HAL decision waiting", tick)
+            base_loop = entry.get("base_loop_tick")
+            if (isinstance(base_loop, int)
+                    and not isinstance(base_loop, bool)):
+                age = loop_tick - base_loop
+                if age > HAL_MAX_STALE_LOOP_TICKS:
+                    detail = (
+                        f"base snapshot loop tick {base_loop}, "
+                        f"now {loop_tick} "
+                        f"(age {age} > {HAL_MAX_STALE_LOOP_TICKS})")
+                    self._log_event(HAL_DECISION_STALE, detail, tick)
+                    return self._fail_hal(
+                        HAL_DECISION_STALE, detail, tick)
+            actions = entry.get("actions") or []
+            try:
+                decisions = self._validate(
+                    actions, tick, dig_site, buildings, jobs)
+            except Exception as exc:  # noqa: BLE001 - invalid HAL input
+                return self._fail_hal(
+                    HAL_DECISION_INVALID,
+                    f"validation failed: {exc}"[:200], tick)
+            if not decisions and actions:
+                # Every proposed action was rejected: the same
+                # failure shape as all_actions_invalid, with the
+                # HAL reason instead of the model class.
+                return self._fail_hal(
+                    HAL_DECISION_INVALID,
+                    f"{len(actions)} proposed, all rejected", tick)
+            return ModelAttempt(decisions=decisions, decider="hal",
+                                fallback_reason=None)
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            self._log_event(
+                "model_failure", f"decider_error: {exc}"[:300], tick)
+            return ModelAttempt(decisions=None, decider="rule",
+                                fallback_reason="decider_error")

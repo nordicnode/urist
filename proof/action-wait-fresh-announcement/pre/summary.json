@@ -1,0 +1,24 @@
+{
+  "arm": "pre",
+  "http_status": 200,
+  "took_s": 33.2,
+  "ok": false,
+  "reason": "pause flag did not stick: wanted False, got True (Space fallback disabled on this path)",
+  "evidence": null,
+  "journal_kinds": [],
+  "world_announcement": [],
+  "dialog_dismissed": [],
+  "guard_after_task": {
+    "allowed": false,
+    "blocked": "fresh-announcement",
+    "focus": "dwarfmode/Default",
+    "reports_empty": false,
+    "newest_age": 1,
+    "now": [
+      336,
+      146777
+    ]
+  },
+  "paused_after_task": true,
+  "focus_after_task": "dwarfmode/Default"
+}

@@ -1,0 +1,31 @@
+{
+  "arm": "post",
+  "http_status": 200,
+  "took_s": 33.6,
+  "ok": true,
+  "reason": "marked 3 shrub(s) in [15, 19, 65, 25, 29, 65]; 2 GatherPlants job(s) spawned",
+  "evidence": null,
+  "journal_kinds": [
+    "world_announcement",
+    "dialog_dismissed"
+  ],
+  "world_announcement": [
+    "world announcement (tick 146776, year 336, time 146776, source dfhack-announcements): capture-then-dismiss must clear this."
+  ],
+  "dialog_dismissed": [
+    "announcement popup -> dwarfmode/Default (attempts=1); text: capture-then-dismiss must clear this."
+  ],
+  "guard_after_task": {
+    "allowed": true,
+    "blocked": null,
+    "focus": "dwarfmode/Default",
+    "reports_empty": false,
+    "newest_age": 105,
+    "now": [
+      336,
+      146881
+    ]
+  },
+  "paused_after_task": true,
+  "focus_after_task": "dwarfmode/Default"
+}

@@ -59,10 +59,12 @@ The daemon (phase 4) will call :func:`act`; see ``docs/ACTIONS.md``.
 
 from __future__ import annotations
 
+import contextvars
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from dfhack_rpc import DFHackClient, DFHackError, TransportError
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
@@ -968,6 +970,44 @@ def set_paused(client: DFHackClient, paused: bool, *,
     return actual
 
 
+#: A callable that captures and dismisses a fresh announcement popup,
+#: returning True only when the popup is gone and the unpause now
+#: sticks. The daemon supplies its existing LP-17 resolver
+#: (``Daemon._resolve_announcement_popup``) for the duration of task,
+#: planner-tick and direct-action execution; the action layer never
+#: sends the dismiss key itself — capture-then-dismiss lives in that
+#: one resolver, not in a second mechanism here.
+PopupResolver = Callable[[], bool]
+
+# Fresh-announcement resolution is scoped to the execution that has a
+# daemon resolver. A ContextVar (not a module flag) keeps concurrent
+# HTTP task/action threads from stealing each other's resolver, and
+# nested task/recipe calls inherit the same one.
+_POPUP_RESOLVER: contextvars.ContextVar[Optional[PopupResolver]] = (
+    contextvars.ContextVar("dfagent_popup_resolver", default=None))
+
+
+@contextmanager
+def popup_resolver(resolver: Optional[PopupResolver]) -> Iterator[None]:
+    """Install ``resolver`` as the fresh-announcement resolver here.
+
+    The daemon wraps task execution, the live planner tick and the
+    direct-action route in this scope. A wait that hits a
+    ``fresh-announcement`` guard block then delegates to the daemon's
+    existing LP-17 capture-then-dismiss resolver (the same one the
+    daemon's tick-end unpause already uses) instead of re-raising —
+    the announcement text is recorded BEFORE Enter, and the wait
+    retries the plain unpause after the popup clears. Outside the
+    scope (plain action calls, tests, CLI), the resolver is None and
+    the wait keeps its old loud failure.
+    """
+    token = _POPUP_RESOLVER.set(resolver)
+    try:
+        yield
+    finally:
+        _POPUP_RESOLVER.reset(token)
+
+
 def unpause_with_guard(client: DFHackClient) -> None:
     """Unpause, recovering the post-load flake only behind the guard.
 
@@ -981,9 +1021,17 @@ def unpause_with_guard(client: DFHackClient) -> None:
     never go into a modal — and an in-dwarfmode announcement POPUP
     keeps the focus on the map, so focus alone is not proof. The
     decision is the SAME guard the daemon's tick-end retry uses
-    (:func:`announcement_popup.space_recovery_guard`). A blocked
-    guard re-raises the original ``_Fail``: the caller ends its own
-    step loudly, with no keypress.
+    (:func:`announcement_popup.space_recovery_guard`).
+
+    A blocked guard re-raises the original ``_Fail`` with one
+    exception: when the guard names ``fresh-announcement`` and a
+    resolver is installed (:func:`popup_resolver` — task, planner and
+    direct-action execution set the daemon's LP-17 resolver), the
+    wait delegates to that resolver, then retries the plain unpause
+    once. The resolver records the announcement text before it sends
+    Enter; the action layer itself still sends no key. A failed or
+    refused resolve re-raises the original failure, so a genuinely
+    stuck popup ends the step loudly exactly as before.
     """
     try:
         set_paused(client, False, send_space=False)
@@ -992,6 +1040,24 @@ def unpause_with_guard(client: DFHackClient) -> None:
 
         guard = space_recovery_guard(client)
         if not guard.get("allowed"):
+            if guard.get("blocked") == "fresh-announcement":
+                resolver = _POPUP_RESOLVER.get()
+                if resolver is not None:
+                    try:
+                        cleared = bool(resolver())
+                    except Exception as exc:  # noqa: BLE001 - the
+                        # resolver owns the journal/bus; its failure
+                        # is a failed recovery, never a crash.
+                        print("dfh actions: fresh-announcement "
+                              f"resolver failed: {exc}", flush=True)
+                        cleared = False
+                    if cleared:
+                        print("dfh actions: fresh announcement "
+                              "captured and cleared by the daemon "
+                              "resolver; retrying the unpause",
+                              flush=True)
+                        set_paused(client, False, send_space=False)
+                        return
             raise
         print("dfh actions: unpause did not stick; Space recovery "
               f"allowed (focus {guard.get('focus')}, reports "
@@ -1069,10 +1135,12 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
     with Space only when the shared VG-46 guard proves no modal
     can be up (map focus + empty-or-stale reports against a fresh
     clock) — the post-load flake the guard already covers on the
-    daemon's tick-end path. A blocked guard re-raises, so a modal
-    still ends the wait loudly with no keypress; the modal is then
-    the dialog advance / LP-17 path's problem on the next planner
-    tick, not this wait's.
+    daemon's tick-end path. A fresh-announcement block is resolved in
+    place through the daemon's existing LP-17 resolver when one is
+    installed (task/planner/direct-action execution); any other
+    blocked guard still re-raises, so a modal ends the wait loudly
+    with no keypress and is then the dialog advance / LP-17 path's
+    problem on the next planner tick.
     """
     was_paused = get_paused(client)
     deadline = time.monotonic() + timeout

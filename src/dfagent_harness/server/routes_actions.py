@@ -7,7 +7,7 @@ from typing import Any, Optional
 from .context import ServerContext
 from .helpers import KEYSYMS, _action_envelope, _error, _json, _req_int, _req_seq
 from ..actions import ActionResult, act
-from ..actions import set_paused
+from ..actions import popup_resolver, set_paused
 from ..digging import check_dig_box, designation_for_site
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
@@ -24,8 +24,17 @@ def action(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
                f"raw action {name!r} is disabled (start the "
                f"ctx.daemon with ctx.allow_raw_actions to enable it)")
         return
+    # The daemon's existing LP-17 resolver is installed for this
+    # action: a wait blocked by a fresh announcement popup captures/
+    # dismisses it (text recorded first) and proceeds, instead of
+    # re-raising on the paused frozen game-tick age. A daemon-less
+    # server has no resolver and keeps the old loud failure.
+    resolver = (getattr(ctx.daemon, "_resolve_announcement_popup", None)
+                if ctx.daemon is not None else None)
+    if not callable(resolver):
+        resolver = None
     try:
-        with ctx.rpc_lock:
+        with ctx.rpc_lock, popup_resolver(resolver):
             result = _dispatch_action(ctx, handler, name, body)
     except ValueError as exc:
         _error(handler, 400, "BAD_REQUEST", str(exc))

@@ -1,0 +1,10 @@
+{
+  "arm": "post",
+  "label": "post-fix (worktree)",
+  "save": "gen2-region7-00332-0-00336-05-02",
+  "focus": "dwarfmode/Default",
+  "date": "336-05-11",
+  "paused_at_load": true,
+  "tick_at_load": "146775",
+  "full_collect_s": 24.1
+}

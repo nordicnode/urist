@@ -60,6 +60,7 @@ The daemon (phase 4) will call :func:`act`; see ``docs/ACTIONS.md``.
 from __future__ import annotations
 
 import contextvars
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -896,6 +897,132 @@ def space_fallback_count() -> int:
     return _SPACE_FALLBACK_COUNT
 
 
+#: Pause-state ownership (daemon-poller-unpause, 2026-12-06).
+#:
+#: The pause flag has several writers in the daemon process — a task's
+#: ``_wait_for_paused`` bursts, the planner tick-end unpause, and every
+#: ``paused_read`` restore — and a task's action runs outside the daemon
+#: lock, so a writer can land between another writer's SetPauseState
+#: write and its verify read ("wanted True, got False", live
+#: 2026-12-06, farm task), or a stale-entry restore can unpause the
+#: game under a task that paused mid-read (same run, deterministic
+#: phase-D proof). The poller itself never writes the flag (verified
+#: in code on main and on the farm branch); the writers are the tick
+#: and the restores.
+#:
+#: Two mechanisms, both scoped by ContextVar (same shape as the
+#: ``popup_resolver`` below) and both inert when nothing is installed
+#: (plain CLI, scripts, tests behave exactly as before):
+#:
+#: * ``pause_rpc_lock`` installs the daemon's RPC lock. Every
+#:   ``set_paused`` write+verify runs under it, and
+#:   ``_wait_for_paused`` holds it across each pause+verify+read
+#:   triple — so no writer can land inside a write->verify window,
+#:   or between the verify and the read. The lock is the daemon's own
+#:   RLock (re-entrant: callers that already hold it re-enter), and
+#:   it is never held across a sleep (bursts sleep outside it).
+#: * ``pause_owner`` names the pause-needing scope (``"task"`` around
+#:   ``run_task``, ``"tick"`` around the planner tick, ``"action"``
+#:   around the direct-action route, ``"snapshot"`` around the
+#:   HTTP snapshot/state reads). Each scope gets a unique token in
+#:   the process-wide active set; a restore is skipped while a
+#:   foreign owner is active — the state is theirs now, not a stale
+#:   entry state to restore. Same-scope nested writes (an ``act()``
+#:   inside a ``paused_read``) do not block the restore, and the
+#:   last scope out performs its restore, so nothing is left
+#:   paused by a skip.
+#: Game-side flag flips (a popup force-pause) are not ``set_paused``
+#: writes and are not tracked here; that case stays with the
+#: LP-17/guard paths.
+_PAUSE_ACTIVE_LOCK = threading.Lock()
+_PAUSE_ACTIVE: set[str] = set()
+_PAUSE_TOKEN_SEQ = 0
+
+_PAUSE_OWNER_STACK: contextvars.ContextVar[tuple[str, ...]] = (
+    contextvars.ContextVar("dfagent_pause_owner_stack", default=()))
+
+_PAUSE_RPC_LOCK: contextvars.ContextVar[Optional[threading.RLock]] = (
+    contextvars.ContextVar("dfagent_pause_rpc_lock", default=None))
+
+
+@contextmanager
+def pause_owner(name: Optional[str]) -> Iterator[None]:
+    """Install ``name`` as the pause-state owner here.
+
+    The daemon wraps task execution (``"task"``), the live planner
+    tick (``"tick"``), the direct-action route (``"action"``) and
+    the HTTP snapshot/state reads (``"snapshot"``) in this scope,
+    mirroring :func:`popup_resolver`. Each entry mints a unique
+    token, active until the scope exits; a ``paused_read`` /
+    ``_wait_for_paused`` restore then knows whether another owner
+    is using the pause flag right now. Outside a scope the active
+    set is empty for this thread and restores behave exactly as
+    before.
+    """
+    global _PAUSE_TOKEN_SEQ
+    with _PAUSE_ACTIVE_LOCK:
+        _PAUSE_TOKEN_SEQ += 1
+        token = f"{name or 'owner'}#{_PAUSE_TOKEN_SEQ}"
+        _PAUSE_ACTIVE.add(token)
+    stack_token = _PAUSE_OWNER_STACK.set(
+        (*_PAUSE_OWNER_STACK.get(), token))
+    try:
+        yield
+    finally:
+        _PAUSE_OWNER_STACK.reset(stack_token)
+        with _PAUSE_ACTIVE_LOCK:
+            _PAUSE_ACTIVE.discard(token)
+
+
+@contextmanager
+def pause_rpc_lock(lock: Optional[threading.RLock]) -> Iterator[None]:
+    """Install ``lock`` as the RPC lock pause writes serialize on.
+
+    The daemon installs its own RLock around task execution, the
+    live planner tick and the direct-action route. ``set_paused``
+    acquires it for every write+verify, and ``_wait_for_paused``
+    holds it across each pause+verify+read triple. Callers that
+    already hold the lock (the tick collect, the snapshot route)
+    re-enter it; with nothing installed this is a no-op.
+    """
+    token = _PAUSE_RPC_LOCK.set(lock)
+    try:
+        yield
+    finally:
+        _PAUSE_RPC_LOCK.reset(token)
+
+
+@contextmanager
+def _pause_rpc_lock() -> Iterator[None]:
+    """Hold the installed RPC lock for a pause-critical section.
+
+    No-op when no lock is installed (plain CLI, scripts, tests).
+    Never held across a sleep: bursts sleep outside it, and the
+    triple it guards is pause + verify + read only.
+    """
+    lock = _PAUSE_RPC_LOCK.get()
+    if lock is None:
+        yield
+    else:
+        with lock:
+            yield
+
+
+def _foreign_pause_owner_active() -> bool:
+    """True if a pause owner other than this scope's own is active.
+
+    "Foreign" means any token in the process-wide active set that
+    is not on this thread's owner stack — including a named owner
+    seen from an ownerless scope (a snapshot read with no owner
+    installed sees every task/tick token as foreign and defers its
+    restore to them). Tokens on this thread's own stack (a nested
+    sub-task, an act inside a paused_read) never count.
+    """
+    mine = set(_PAUSE_OWNER_STACK.get())
+    with _PAUSE_ACTIVE_LOCK:
+        return any(token not in mine for token in _PAUSE_ACTIVE)
+
+
 def get_paused(client: DFHackClient) -> bool:
     """Read the pause flag via RFR GetPauseState."""
     state, _text = client.call("GetPauseState", core.EmptyMessage(),
@@ -922,7 +1049,23 @@ def set_paused(client: DFHackClient, paused: bool, *,
     raised) instead of sending Space. Every other caller keeps the
     default True: the Space fallback is the proven post-reload
     recovery and must keep working there.
+
+    The write + verify run under the installed RPC lock, when one
+    is (daemon-poller-unpause): the daemon installs its RPC lock
+    around task / tick / direct-action execution, so no two pause
+    writers can interleave inside one write -> verify window.
+    With no lock installed (plain CLI, scripts, tests) this is a
+    bare write exactly as before. ``send_space=False`` callers
+    still fail loudly by themselves (VG-42, unchanged).
     """
+    with _pause_rpc_lock():
+        return _set_paused_inner(client, paused,
+                                 send_space=send_space)
+
+
+def _set_paused_inner(client: DFHackClient, paused: bool, *,
+                      send_space: bool = True) -> bool:
+    """The set_paused write; see :func:`set_paused`."""
     try:
         client.call("SetPauseState", rfr.SingleBool(Value=paused),
                     core.EmptyMessage)
@@ -1149,9 +1292,15 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
         while True:
             try:
                 # Read while paused (pause first if the game was running).
-                if not get_paused(client):
-                    set_paused(client, True, send_space=False)
-                value = predicate()
+                # The pause + verify + read run under the daemon RPC
+                # lock (when one is installed): no other pause writer
+                # can land between the verify and the read, or
+                # between a SetPauseState write and its verify
+                # inside set_paused (daemon-poller-unpause).
+                with _pause_rpc_lock():
+                    if not get_paused(client):
+                        set_paused(client, True, send_space=False)
+                    value = predicate()
                 if value:
                     return value
                 if time.monotonic() >= deadline:
@@ -1173,13 +1322,23 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
                 continue
             transport_failures = 0
     finally:
-        if get_paused(client) != was_paused:
-            if was_paused:
-                set_paused(client, True, send_space=False)
-            else:
-                # Restoring "running" is the same flake as the burst
-                # unpause: recover it behind the same guard.
-                unpause_with_guard(client)
+        # The check + restore run under the RPC lock (when one is
+        # installed) so no writer can slip between the read and
+        # the write; a foreign pause owner active now means the
+        # state is theirs, not a stale entry state to restore
+        # (daemon-poller-unpause).
+        with _pause_rpc_lock():
+            if get_paused(client) != was_paused:
+                if _foreign_pause_owner_active():
+                    print("dfh actions: _wait_for_paused restore "
+                          "skipped (another pause owner is "
+                          "active)", flush=True)
+                elif was_paused:
+                    set_paused(client, True, send_space=False)
+                else:
+                    # Restoring "running" is the same flake as the burst
+                    # unpause: recover it behind the same guard.
+                    unpause_with_guard(client)
 
 
 def _flag_process_dig(client: DFHackClient) -> None:

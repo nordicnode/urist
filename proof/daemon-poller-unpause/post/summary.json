@@ -1,0 +1,14 @@
+{
+  "arm": "post",
+  "label": "post-fix (worktree)",
+  "full_collect_s": 24.1,
+  "phase_n_fail_count": 0,
+  "phase_n_farm_ok": [
+    false,
+    false,
+    false
+  ],
+  "phase_d_restore_undid_pause": false,
+  "phase_d_set_paused_failures": 0,
+  "phase_d_flips": []
+}

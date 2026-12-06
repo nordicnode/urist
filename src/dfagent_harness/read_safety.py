@@ -27,7 +27,8 @@ from typing import Any, Callable
 
 from dfhack_rpc import DFHackClient
 
-from .actions import _Fail, get_paused, set_paused
+from .actions import (_Fail, _foreign_pause_owner_active,
+                      _pause_rpc_lock, get_paused, set_paused)
 
 
 class ReadRefused(Exception):
@@ -143,17 +144,29 @@ def paused_read(client: DFHackClient, read_fn: Callable[[], Any],
         raise
     finally:
         if restore:
-            try:
-                needs_restore = get_paused(client) != was_paused
-            except Exception as exc:  # noqa: BLE001 - tag, re-raise
-                _tag_phase(exc, "restore")
-                _tag_entry_paused(exc, was_paused)
-                raise
-            if needs_restore:
+            with _pause_rpc_lock():
                 try:
-                    set_paused(client, was_paused,
-                               send_space=send_space)
+                    needs_restore = get_paused(client) != was_paused
                 except Exception as exc:  # noqa: BLE001 - tag, re-raise
                     _tag_phase(exc, "restore")
                     _tag_entry_paused(exc, was_paused)
                     raise
+                if needs_restore and _foreign_pause_owner_active():
+                    # Pause-state ownership (daemon-poller-unpause):
+                    # another pause owner is active now (e.g. a
+                    # task paused after our entry read), so our
+                    # entry state is stale. The state is the
+                    # other owner's now; restoring would unpause
+                    # under them. Leave it and say so.
+                    print("dfh read_safety: paused_read restore "
+                          "skipped (another pause owner is "
+                          "active)", flush=True)
+                    needs_restore = False
+                if needs_restore:
+                    try:
+                        set_paused(client, was_paused,
+                                   send_space=send_space)
+                    except Exception as exc:  # noqa: BLE001 - tag, re-raise
+                        _tag_phase(exc, "restore")
+                        _tag_entry_paused(exc, was_paused)
+                        raise

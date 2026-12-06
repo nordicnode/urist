@@ -7,7 +7,8 @@ from typing import Any, Optional
 from .context import ServerContext
 from .helpers import KEYSYMS, _action_envelope, _error, _json, _req_int, _req_seq
 from ..actions import ActionResult, act
-from ..actions import popup_resolver, set_paused
+from ..actions import (pause_owner, pause_rpc_lock,
+                       popup_resolver, set_paused)
 from ..digging import check_dig_box, designation_for_site
 from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
@@ -34,7 +35,9 @@ def action(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
     if not callable(resolver):
         resolver = None
     try:
-        with ctx.rpc_lock, popup_resolver(resolver):
+        with ctx.rpc_lock, popup_resolver(resolver), \
+                pause_owner("action"), \
+                pause_rpc_lock(ctx.rpc_lock):
             result = _dispatch_action(ctx, handler, name, body)
     except ValueError as exc:
         _error(handler, 400, "BAD_REQUEST", str(exc))

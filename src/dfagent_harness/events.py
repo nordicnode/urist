@@ -54,6 +54,7 @@ Thresholds — measured live on Athelunol 2026-11-26, not guessed
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -2391,7 +2392,14 @@ def _log_file_identity(path: Path | str) -> Optional[tuple[int, int]]:
     drain offset is bound to: an offset is a byte position in ONE
     file, and a file replaced since the offset was saved (a fresh
     DF copy, a new inode) is a different log — resuming into it
-    from the old offset replays another file's history."""
+    from the old offset replays another file's history. Identity
+    alone is NOT sufficient: inode numbers are reused after
+    unlink, so a replacement can land on the same inode (CI
+    failure 2026-12-06: unlink + recreate reused the inode and
+    the stale offset 307 was trusted). The content check in
+    :func:`saved_drain_offset_for_log` (:func:`_offset_window_hash`)
+    is what actually verifies the file; identity is only the
+    fast-path mismatch signal."""
     try:
         st = Path(path).stat()
     except OSError:
@@ -2412,6 +2420,34 @@ def _saved_offset_record(path: Path | str) -> Optional[dict[str, Any]]:
     return saved
 
 
+def _offset_window_hash(log_path: Path | str,
+                        offset: int) -> Optional[str]:
+    """SHA-256 (hex) of the log bytes immediately before ``offset``
+    — the last :data:`_OFFSET_HASH_WINDOW` bytes, or the whole
+    file when the offset is smaller. The content fingerprint a
+    saved offset is verified against: the bytes before the resume
+    point are append-only, so they are identical if and only if
+    this is the same file history (growth after the save does not
+    touch them; a replacement with different content changes
+    them). Returns None when the file cannot be read or is
+    shorter than ``offset`` (truncated/replaced with a shorter
+    file) — both are untrusted, never a hash of a partial
+    window."""
+    try:
+        start = max(0, offset - _OFFSET_HASH_WINDOW)
+        with open(log_path, "rb") as f:
+            f.seek(start)
+            data = f.read(offset - start)
+    except OSError:
+        return None
+    if len(data) != offset - start:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+_OFFSET_HASH_WINDOW = 1024
+
+
 def saved_drain_offset_for_log(offset_path: Path | str,
                                log_path: Path | str) -> Optional[int]:
     """The saved drain offset when it belongs to THIS watcher log
@@ -2419,18 +2455,29 @@ def saved_drain_offset_for_log(offset_path: Path | str,
 
     The offset file holds ``{"offset": N}`` plus, since this
     change, the log file's identity (``log_dev`` / ``log_ino``,
-    written by :meth:`WatcherDrainer._save_offset`). A bound
-    offset whose identity does not match the current file is not
-    a resume for this file (2026-12-06 year-tier pilot: the
-    daemon saved offset 0 against a nonexistent watcher file
-    — ``df_dir: ""`` defaulted to the worktree's
-    ``third_party/df_47_05`` — and the restart daemon resumed
-    from 0 against the real file, replaying 49,980 records from
-    other forts into the journal). An UNBOUND offset (old format,
-    no identity fields) is trusted — the live daemon's offset
-    file predates the binding, and its value is the resume point
-    for the live log; treating it as untrusted would skip every
-    record appended since the last pre-change drain. A malformed
+    written by :meth:`WatcherDrainer._save_offset`) and a
+    content fingerprint (``tail_hash``, the SHA-256 of the last
+    1024 bytes before the offset — see
+    :func:`_offset_window_hash`). A bound offset whose identity
+    does not match the current file is not a resume for this file
+    (2026-12-06 year-tier pilot: the daemon saved offset 0 against
+    a nonexistent watcher file — ``df_dir: ""`` defaulted to the
+    worktree's ``third_party/df_47_05`` — and the restart daemon
+    resumed from 0 against the real file, replaying 49,980 records
+    from other forts into the journal). Identity alone is not
+    enough: inode numbers are reused after unlink, so a
+    replacement can land on the same inode and pass the identity
+    check with a stale offset (CI failure 2026-12-06:
+    ``test_replaced_log_file_does_not_resume``, 307 != 0 — the
+    replaced file reused the inode). A record carrying
+    ``tail_hash`` is therefore verified against the current
+    file's bytes before the offset; a mismatch, a malformed
+    hash, or a file shorter than the offset is no saved offset.
+    An UNBOUND offset (old format, no identity fields and no
+    hash) is trusted — the live daemon's offset file predates
+    the binding, and its value is the resume point for the live
+    log; treating it as untrusted would skip every record
+    appended since the last pre-change drain. A malformed
     identity (non-int dev/ino, only one present) is unbound, not
     a mismatch. A missing/corrupt offset file, or an offset that
     is not an int, is no saved offset — exactly like
@@ -2444,19 +2491,26 @@ def saved_drain_offset_for_log(offset_path: Path | str,
         return None
     dev = record.get("log_dev")
     ino = record.get("log_ino")
-    if dev is None and ino is None:
-        return offset  # old format: unbound, trusted
-    if type(dev) is not int or type(ino) is not int:
-        return offset  # malformed identity: unbound, trusted
-    current = _log_file_identity(log_path)
-    if current is None:
-        # The log file is missing right now: there is nothing to
-        # resume into, and the offset cannot be verified — treat
-        # it as no saved offset, so the caller starts at 0 (a
-        # missing log drains nothing either way).
-        return None
-    if (dev, ino) != current:
-        return None
+    # Bound only when both identity fields are present ints;
+    # unbound (old format) or malformed identity is trusted
+    # (see the docstring) and skips the identity check.
+    if dev is not None and ino is not None \
+            and type(dev) is int and type(ino) is int:
+        current = _log_file_identity(log_path)
+        if current is None:
+            # The log file is missing right now: there is nothing
+            # to resume into, and the offset cannot be verified —
+            # treat it as no saved offset, so the caller starts
+            # at 0 (a missing log drains nothing either way).
+            return None
+        if (dev, ino) != current:
+            return None
+    tail = record.get("tail_hash")
+    if tail is not None:
+        if not isinstance(tail, str):
+            return None
+        if _offset_window_hash(log_path, offset) != tail:
+            return None
     return offset
 
 
@@ -2525,8 +2579,12 @@ class WatcherDrainer:
     (phase-3 known limitation, fixed in phase 4). The file holds one
     JSON object: ``{"offset": <int>}`` plus, since the
     events-journal-parked-poller fix, the log file's identity
-    (``log_dev`` / ``log_ino``) — see
-    :func:`saved_drain_offset_for_log`. A missing/corrupt file starts
+    (``log_dev`` / ``log_ino``) and a content fingerprint
+    (``tail_hash``, the SHA-256 of the last 1024 bytes before
+    the offset — see :func:`saved_drain_offset_for_log`).
+    Identity alone cannot prove the file is the same one
+    (inodes are reused after unlink), so the hash is what
+    actually verifies a resume. A missing/corrupt file starts
     at 0 (see :func:`read_saved_drain_offset`), unless
     ``initial_offset`` is given: the daemon passes the log's current
     end for a fresh state dir (see :func:`drain_start_offset`), so
@@ -2557,6 +2615,15 @@ class WatcherDrainer:
             identity = _log_file_identity(self.path)
             if identity is not None:
                 record["log_dev"], record["log_ino"] = identity
+            # Content fingerprint of the bytes before the offset
+            # (see _offset_window_hash): inode numbers are reused
+            # after unlink, so identity alone cannot prove this
+            # is the same file — the hash can. When the file
+            # cannot be read here the fields are omitted and the
+            # record reads as the old format (identity only).
+            tail = _offset_window_hash(self.path, self.offset)
+            if tail is not None:
+                record["tail_hash"] = tail
             self.offset_path.write_text(json.dumps(record))
         except OSError:
             pass

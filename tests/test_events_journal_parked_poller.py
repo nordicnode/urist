@@ -18,6 +18,11 @@ Two parts, both in the collection/journaling path:
    run's tick window, including 2 `invasion` + 3 `hostile_spawn`
    from other forts). A fresh state dir now starts the drain at
    the log's current end; a reused state dir keeps the M7 replay.
+   The saved offset is bound to the file by (dev, ino) AND a
+   SHA-256 of the bytes before the offset — identity alone is not
+   enough, since inode numbers are reused after unlink (CI
+   2026-12-06: the replaced file reused the inode and the stale
+   offset 307 was trusted).
 
 Fixtures are live-observed shapes: the watcher records use the
 year-tier pilot's journal rows (job_completed / unit_death /
@@ -25,6 +30,7 @@ report with year 125 and 306 ticks), and the offset file uses
 the real {"offset": N} shape.
 """
 
+import hashlib
 import io
 import json
 import sys
@@ -332,6 +338,117 @@ class TestDrainerInitialOffset(unittest.TestCase):
             d2 = WatcherDrainer(log, offset_path=off)
             self.assertEqual(d2.offset, 0)
             self.assertEqual(len(d2.drain()), 3)
+
+    def test_bound_identity_without_tail_hash_is_trusted(self):
+        # Live-compat: the live daemon's offset file was written
+        # by the pre-hash code (bound dev/ino, no tail_hash) — it
+        # must still resume. Only a record that CARRIES a hash
+        # is verified against it.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "dfh-events.jsonl"
+            log.write_text(LOG_LINES, encoding="utf-8")
+            off = tmp / "drain-offset.json"
+            d, i = _identity(log)
+            size = len("".join(LOG_LINES).encode())
+            off.write_text(
+                json.dumps({"offset": size,
+                            "log_dev": d, "log_ino": i}),
+                encoding="utf-8")
+            self.assertEqual(
+                ev.saved_drain_offset_for_log(off, log), size)
+            d2 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(d2.offset, size)
+            self.assertEqual(d2.drain(), [])
+
+    def test_replaced_log_different_content_does_not_resume(self):
+        # Same replacement as above but with different content:
+        # the old offset must never resume into another file's
+        # history, whatever the filesystem does with the inode.
+        # Passes on every filesystem — an identity mismatch
+        # rejects, and inode reuse is caught by the tail hash.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "dfh-events.jsonl"
+            log.write_text(LOG_LINES, encoding="utf-8")
+            off = tmp / "drain-offset.json"
+            d1 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(len(d1.drain()), 3)
+            log.unlink()
+            log.write_text(
+                "".join(LOG_LINES) + "".join((
+                    '{"kind": "REPORT", "text": "other fort",'
+                    ' "tick": 1, "year": 306, "time": 1,'
+                    ' "index": 1}\n'
+                    '{"kind": "REPORT", "text": "other fort 2",'
+                    ' "tick": 2, "year": 306, "time": 2,'
+                    ' "index": 2}\n')),
+                encoding="utf-8")
+            d2 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(d2.offset, 0)
+            self.assertEqual(len(d2.drain()), 5)
+
+    def test_bound_offset_with_wrong_tail_hash_is_rejected(self):
+        # CI 2026-12-06: unlink + recreate reused the inode, so
+        # identity matched and the stale offset 307 was trusted
+        # (AssertionError: 307 != 0). The tail hash is the real
+        # check: a record whose hash does not match the file's
+        # bytes before the offset is no saved offset, even when
+        # (dev, ino) match.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "dfh-events.jsonl"
+            log.write_text(LOG_LINES, encoding="utf-8")
+            off = tmp / "drain-offset.json"
+            d1 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(len(d1.drain()), 3)
+            record = json.loads(off.read_text())
+            self.assertIn("tail_hash", record)
+            record["tail_hash"] = "0" * 64
+            off.write_text(json.dumps(record), encoding="utf-8")
+            self.assertIsNone(
+                ev.saved_drain_offset_for_log(off, log))
+            d2 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(d2.offset, 0)
+            self.assertEqual(len(d2.drain()), 3)
+
+    def test_appended_log_still_resumes(self):
+        # Normal growth must NOT invalidate the offset: records
+        # appended after the save leave the bytes before the
+        # offset untouched, so the tail hash still matches and
+        # the drainer resumes instead of replaying.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "dfh-events.jsonl"
+            log.write_text(LOG_LINES, encoding="utf-8")
+            off = tmp / "drain-offset.json"
+            d1 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(len(d1.drain()), 3)
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write('{"kind": "REPORT", "text": "new",'
+                         ' "tick": 101400, "year": 125,'
+                         ' "time": 99, "index": 6}\n')
+            d2 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(d2.offset, d1.offset)
+            found = d2.drain()
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["data"]["text"], "new")
+
+    def test_save_writes_tail_hash(self):
+        # The saved record carries the SHA-256 of the bytes
+        # before the offset, so a later restart can verify the
+        # file is the same history.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "dfh-events.jsonl"
+            log.write_text(LOG_LINES, encoding="utf-8")
+            off = tmp / "drain-offset.json"
+            d1 = WatcherDrainer(log, offset_path=off)
+            self.assertEqual(len(d1.drain()), 3)
+            record = json.loads(off.read_text())
+            expect = hashlib.sha256(
+                "".join(LOG_LINES).encode()).hexdigest()
+            self.assertEqual(record["tail_hash"], expect)
 
 
 class _RecordingPoller:

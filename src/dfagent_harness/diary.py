@@ -4872,6 +4872,115 @@ def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
     return body
 
 
+# Rejected diary entries were never retained anywhere
+# (diary-dwarf-form finding, d13ee23f): write_ai_entry kept the
+# text in memory only, and the diary_error detail carried just
+# the exception + traceback — the next investigation had to
+# rebuild feeds from read-only .backup copies to learn what the
+# model had claimed. The helpers below retain the rejected text
+# in the raised error (which the callers log as the diary_error
+# detail), BOUNDED: the failing sentence where the validator
+# can name it, else a capped excerpt of the entry. This is
+# observability only — the validator accepts exactly what it
+# accepted before; nothing here changes a pass/fail.
+_REJECTED_TEXT_MAX_CHARS = 500
+
+# Words in a validator error too generic to tie a sentence to
+# the failure ("diary", "entry", "claims", "says", "feed").
+_REJECTED_STOPWORDS = frozenset({
+    "diary", "entry", "claim", "claims", "says", "feed",
+    "that", "this", "with", "from", "when", "which", "were",
+    "have", "been", "into", "then", "than", "also", "must",
+    "only", "after", "before", "today", "there", "here",
+})
+
+
+def _cap_rejected_text(text: str) -> str:
+    """Cap a retained sentence/excerpt at
+    _REJECTED_TEXT_MAX_CHARS, naming the cut."""
+    if len(text) <= _REJECTED_TEXT_MAX_CHARS:
+        return text
+    return text[:_REJECTED_TEXT_MAX_CHARS].rstrip() \
+        + " ... (truncated)"
+
+
+def _rejected_excerpt(text: str, exc: Exception
+                      ) -> tuple[str, str]:
+    """(kind, text) retaining a rejected diary entry for the
+    diary_error detail. ``kind`` is "sentence" when the
+    validator's error names the failing sentence, else
+    "excerpt" (the entry's first _REJECTED_TEXT_MAX_CHARS
+    chars, whitespace-collapsed).
+
+    A sentence counts as the failing one when the error quotes
+    a fragment of it (the ledger echo, debris) or names one of
+    its numbers AND shares a topical word with it — a bare
+    number alone is not enough (the quiet-day error names "two
+    or three" lines, and any sentence mentioning "two" is not
+    the failure). A sentence sharing two topical words with the
+    error also counts, with no number needed. Anything else
+    falls back to the excerpt: no single sentence is the
+    failure for a too-short entry, a list, or a quiet day run
+    past three sentences."""
+    if not isinstance(text, str) or not text.strip():
+        return "excerpt", "(empty — no text returned)"
+    msg = str(exc)
+    lowered_msg = msg.lower()
+    quoted = [q for q in
+              re.findall(r"'([^']{4,})'", msg)
+              + re.findall(r'"([^"]{4,})"', msg)]
+    err_numbers = {v for v, _s, _e in _find_numbers(msg)}
+    msg_tokens = {t for t in re.findall(r"[a-z]{4,}", lowered_msg)
+                  if t not in _REJECTED_STOPWORDS}
+    best: tuple[tuple[bool, int], str] | None = None
+    for sentence in _split_sentences(text):
+        low = sentence.lower()
+        overlap = len(msg_tokens
+                      & set(re.findall(r"[a-z]{4,}", low)))
+        strong = any(q.lower() in low for q in quoted)
+        if not strong and err_numbers:
+            sent_numbers = {v for v, _s, _e
+                            in _find_numbers(sentence)}
+            strong = bool(err_numbers & sent_numbers) \
+                and overlap >= 1
+        key = (strong, overlap)
+        if best is None or key > best[0]:
+            best = (key, sentence)
+    if best is not None:
+        (strong, overlap), sentence = best
+        if strong or overlap >= 2:
+            return "sentence", _cap_rejected_text(sentence)
+    collapsed = " ".join(text.split())
+    return "excerpt", _cap_rejected_text(collapsed)
+
+
+def _rejected_entry_error(
+        last_exc: Exception | None,
+        rejected: list[tuple[str, str, str]]) -> ValueError:
+    """The error write_ai_entry raises after its last rejection:
+    the last validator error first (unchanged, so the gap
+    marker's failure_reason — which reads only the first line —
+    and every existing message check keep working), then one
+    line per distinct rejected text, so the diary_error detail
+    carries what the model wrote. Identical repeats collapse
+    to one line with a count, keeping the detail bounded: at
+    most max_attempts lines of at most ~500 chars of entry
+    text each."""
+    if last_exc is None:
+        return ValueError("diary AI entry produced no output")
+    lines = [str(last_exc)]
+    counts: dict[tuple[str, str, str], int] = {}
+    for item in rejected:
+        counts[item] = counts.get(item, 0) + 1
+    for (error, kind, excerpt), count in counts.items():
+        times = f" x{count}" if count > 1 else ""
+        what = ("failing sentence" if kind == "sentence"
+                else "first 500 chars")
+        lines.append(f"Rejected diary entry{times} ({error}) — "
+                     f"{what}: {excerpt}")
+    return ValueError("\n".join(lines))
+
+
 def write_ai_entry(client: Any, feed: dict[str, Any],
                    state_dir: str | Path,
                    max_attempts: int = 3) -> Path:
@@ -4894,15 +5003,25 @@ def write_ai_entry(client: Any, feed: dict[str, Any],
     the Store's stale trend sample. The gap marker goes through
     write_ai_body directly and gets no ledger line: its summary's
     stocks are not the day's.
+
+    When every attempt is rejected, the raised error carries the
+    rejected text (failing sentence, else a bounded excerpt —
+    _rejected_entry_error), so the caller's diary_error detail
+    retains what the model wrote instead of only the validator's
+    message. A model failure (client.chat raising) carries no
+    text and re-raises unchanged.
     """
     messages = diary_prompt(feed)
     last_exc: Exception | None = None
+    rejected: list[tuple[str, str, str]] = []
     for _attempt in range(max_attempts):
         text = client.chat(messages)
         try:
             body = _validate_ai_entry(text, feed)
         except ValueError as exc:
             last_exc = exc
+            kind, excerpt = _rejected_excerpt(text, exc)
+            rejected.append((str(exc), kind, excerpt))
             messages = messages + [
                 {"role": "assistant", "content": text},
                 {"role": "user",
@@ -4916,7 +5035,7 @@ def write_ai_entry(client: Any, feed: dict[str, Any],
         if ledger:
             body = body.rstrip() + "\n\n" + ledger
         return write_ai_body(state_dir, feed["summary"], body)
-    raise last_exc  # type: ignore[misc]
+    raise _rejected_entry_error(last_exc, rejected)
 
 
 def parse_entries(md_text: str) -> list[dict[str, str]]:

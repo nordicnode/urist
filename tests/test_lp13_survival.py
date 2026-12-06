@@ -1076,10 +1076,14 @@ class TestConstructionBoundary(unittest.TestCase):
         self.assertIn("FORGE_WEAPON", got[0]["reason"])
 
     def test_mapped_plus_unmapped_keeps_old_behaviour(self):
-        # One unmapped pending construction (craftsdwarf) makes
+        # One unmapped pending construction (still, VG-55) makes
         # every sane citizen able for the whole tick, so the
         # non-holder is suspended too — the old behaviour, kept
-        # exactly for the unmapped half of the tick.
+        # exactly for the unmapped half of the tick. (The old
+        # shape used the craftsdwarf workshop as the unmapped
+        # half; craftsdwarf is now mapped to WOOD_CRAFT by the
+        # workshop-construction-labors-map track, so it no longer
+        # keeps the old behaviour.)
         holder = _bembul(job=_pickup(5754))
         other = _construction_citizen(
             uid=5074, name="Other One", labors=("MINE",),
@@ -1089,7 +1093,7 @@ class TestConstructionBoundary(unittest.TestCase):
                 _construction_job(job_id=6002, pos=(106, 106, 175))]
         got = construction_boundary_actions(
             [holder, other], jobs,
-            [_clothier_workshop(), _craftsdwarf_workshop()])
+            [_clothier_workshop(), _still_workshop()])
         self.assertEqual(len(got), 2)
         self.assertEqual({d["kwargs"]["unit"] for d in got},
                          {13525, 5074})

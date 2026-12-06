@@ -53,6 +53,12 @@ Evidence the families are grounded in (live S2 journal,
 * build_workshop: 34 proposed, 18 ok=0 — no accessible
   material (mason needs 1 stone boulder, stone 0) or site
   not free. Unblock: dig stone / pick a verified site.
+  (build-workshop-timeout, live 2026-12-06: the clothier's
+  shop took ~13.7k game ticks to build because its sole
+  CLOTHESMAKER holder had to claim the job — and with no
+  holder the action now fails fast. The build line names
+  that gate up front: a mapped kind with no sane holder is
+  blocked until the labor is toggled on.)
 * dig_to_completion: 56 proposed, 7 ok=0 — site refused
   (building overlap), no Dig job appeared (unreachable), job
   never claimed (no miner / no pick).
@@ -120,7 +126,10 @@ __all__ = [
 #: action names shortened): brew / cook / craft / carpenter /
 #: weave / garments / slab / smelt / forge / charcoal are
 #: queue_job jobs (or the manager-order route for cook);
-#: build is build_workshop (composite: one line for all kinds);
+#: build is build_workshop (composite: one line for all kinds,
+#: its detail also naming the own-construction-labor gate for
+#: mapped kinds — clothier, forge — when no sane citizen holds
+#: the labor, so the model learns it before proposing);
 #: dig is dig_to_completion / designate_dig via the derived
 #: site; gather is designate_gather; farm is set_farm_crop;
 #: manager-order is manager_order_create; depot is
@@ -683,6 +692,63 @@ def _forge(state: Any, sites: Any) -> Optional[dict[str, Any]]:
 # Build / dig / gather / farm / manager-order / depot
 # ----------------------------------------------------------------------
 
+#: df.mood_type values for the insane moods (planner LP-21):
+#: 5 Melancholy, 6 Raving, 7 Berserk. An insane dwarf will not
+#: construct (VG-14), so a sole labor holder in one of these
+#: moods is no holder at all — the same bar the build_workshop
+#: fail-fast uses (actions._INSANE_MOODS).
+_INSANE_MOODS = (5, 6, 7)
+
+
+def _own_labor_block(state: Any, kind: str
+                     ) -> Optional[tuple[str, str]]:
+    """(blocker, unblock) when no sane citizen holds ``kind``'s
+    own construction labor, else None.
+
+    The same verdict the build_workshop fail-fast reaches
+    (actions._construction_labor_holders), read off this
+    tick's snapshot state instead of a fresh units read: the
+    map is actions.WORKSHOP_CONSTRUCTION_LABORS (the single
+    source of truth — clothier -> CLOTHESMAKER, forge -> the
+    four forge labors), the pool is state["units"]["citizens"]
+    with their per-tick ``labors`` lists (the same read the
+    gather family makes for HERBALIST). Fail open exactly
+    like the gate: an unmapped kind reads as no gate, an
+    unknown pool (no units section, no citizens list) reads
+    as no verdict, and a holder whose mood field is missing
+    reads as sane. An insane-only pool counts as no holder —
+    the gate refuses that build, so the line says so too.
+    The import is lazy, like _free_site's assembler import,
+    so this module stays importable without actions.
+    """
+    try:
+        from .actions import WORKSHOP_CONSTRUCTION_LABORS as _map
+    except Exception:  # noqa: BLE001 - no map, no verdict
+        return None
+    labors = _map.get(kind)
+    if not labors:
+        return None
+    units = state.get("units") if isinstance(state, dict) else None
+    citizens = units.get("citizens") if isinstance(units, dict) else None
+    if not isinstance(citizens, list):
+        return None
+    for c in citizens:
+        if not isinstance(c, dict):
+            continue
+        if not any(lab in (c.get("labors") or [])
+                   for lab in labors):
+            continue
+        mood = c.get("mood")
+        if (isinstance(mood, int) and not isinstance(mood, bool)
+                and mood in _INSANE_MOODS):
+            continue
+        return None
+    names = " / ".join(labors)
+    return (f"no citizen holds {names}",
+            f"enable {labors[0]} on a citizen first "
+            "(labor_toggle)")
+
+
 def _build(state: Any, sites: Any) -> Optional[dict[str, Any]]:
     """Build a workshop, composite over the kinds the model
     proposes: which kinds are buildable right now (material on
@@ -692,6 +758,16 @@ def _build(state: Any, sites: Any) -> Optional[dict[str, Any]]:
     a build is ready either); when every kind is unknown the
     family stays out. The verified-site note rides the detail:
     a build with no verified site on hand has nowhere to go.
+
+    A material-ready kind with a live-grounded own
+    construction labor (actions.WORKSHOP_CONSTRUCTION_LABORS:
+    clothier, forge) is ready only when a sane citizen holds
+    that labor — otherwise it leaves the ready list and the
+    detail names the gate up front, with the labor_toggle
+    unblock step, so the model learns it before proposing
+    the build and hitting the fail-fast. The gate is checked
+    only for material-ready kinds: a kind already blocked on
+    material names the material shortage, not the labor.
     """
     stocks = _stocks(state)
     buildings = _buildings(state)
@@ -724,7 +800,16 @@ def _build(state: Any, sites: Any) -> Optional[dict[str, Any]]:
             groups[key] = []
             order.append(key)
         groups[key].append(kind)
-    if not ready and not groups:
+    labor_blocked: list[tuple[str, str, str]] = []
+    still_ready: list[str] = []
+    for kind in ready:
+        block = _own_labor_block(state, kind)
+        if block is None:
+            still_ready.append(kind)
+        else:
+            labor_blocked.append((kind, block[0], block[1]))
+    ready = still_ready
+    if not ready and not groups and not labor_blocked:
         return None
     detail = ""
     if ready:
@@ -735,13 +820,24 @@ def _build(state: Any, sites: Any) -> Optional[dict[str, Any]]:
         part = (f"{kinds} blocked (need {label}, have {have} "
                 f"— {fix})")
         detail += ("; " if detail else "") + part
+    for kind, blocker, unblock in labor_blocked:
+        part = f"{kind} blocked ({blocker} — {unblock})"
+        detail += ("; " if detail else "") + part
     site = _free_site(sites)
     if site is None:
         detail += ("; no verified free site on hand — use a "
                    "verified site from Placement")
     if ready:
         return _available("build", detail=detail)
-    first_fix = order[0][2]
+    if groups:
+        first_fix = order[0][2]
+    else:
+        # Nothing material-ready and nothing material-blocked:
+        # the only blockers are labor gates (unreachable with
+        # the current two-kind map — every mapped kind shares
+        # its material with an unmapped kind — but the verdict
+        # is the labor unblock when the map grows to cover one).
+        first_fix = labor_blocked[0][2]
     return _blocked("build", detail, first_fix, detail=detail)
 
 

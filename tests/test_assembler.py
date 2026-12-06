@@ -749,7 +749,17 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         # yields from the building list (the surface z comes from
         # ground_building_z, so no areas cache is needed) — the
         # same deliberate-addition class, not catalog drift.
-        self.assertEqual(uncut["tokens"], 1490)
+        # 1569 after the affordance-own-labor-gate track
+        # (2026-12-06): +79 for the two own-labor gate clauses
+        # in the Affordances build line — this fixture's citizens
+        # hold no labors at all, so both mapped kinds are
+        # labor-blocked (clothier: no CLOTHESMAKER holder; forge:
+        # no forge-labor holder) and each clause names the gate
+        # plus the labor_toggle unblock step. Deliberate
+        # snapshot addition, not catalog drift: the catalog pins
+        # are untouched (the text lands in the snapshot, not
+        # the catalog).
+        self.assertEqual(uncut["tokens"], 1569)
 
     def test_no_affordances_env_omits_the_section(self):
         # DFH_NO_AFFORDANCES=1 (affordance A/B re-run,

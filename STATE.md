@@ -1,208 +1,134 @@
-# STATE — gather-family-cold-cache
+# STATE — affordance-own-labor-gate
 
-Branch `track/gather-family-cold-cache`, base origin/main `c6d96b4`.
-Worktree `/home/mikey/urist-worktrees/gather-family-cold-cache`.
+Branch `track/affordance-own-labor-gate`, base origin/main `dc0aec9`.
+Worktree `/home/mikey/urist-worktrees/affordance-own-labor-gate`.
 Status: fix implemented + live-proved BEFORE/AFTER + tests green
-(full suite pending at write time — see "Gate" below).
+(full suite green 6958 passed, 0 failed).
 
 ## Diagnosis (from evidence, before any code change)
 
-Two bundled symptoms, two different causes. Neither is what the
-follow-up first guessed.
+The clothier/forge fail-fast (`d67d48c`) is live, but the model
+only learns the gate by proposing the build and getting ok=0.
+The affordance layer exists so the model knows BEFORE failing.
+The question was whether the layer can see the gate's inputs
+per tick — it can, with no new snapshot section and no new
+snapshot input.
 
-### Symptom 1 — gather family absent on a cold cache
+### Where the gate lives
 
-**Cause: the A/B arms ran with the daemon loop PAUSED, and the
-fc19146 warm-up lives inside `_planner_tick`, which never runs
-while the loop is paused.**
+- `actions.WORKSHOP_CONSTRUCTION_LABORS` (the single source of
+  truth): `clothier -> (CLOTHESMAKER,)`, `forge ->
+  (FORGE_WEAPON, FORGE_ARMOR, FORGE_FURNITURE, METAL_CRAFT)`.
+  Unmapped kinds fail open; insane holders (mood 5/6/7, VG-14)
+  don't count; unknown pool fails open; a holder whose mood
+  field is missing reads as sane. (`actions._construction_labor_holders`,
+  `actions._fail_fast_no_construction_labor`.)
+- The gate's fail-fast text: "no citizen holds {labors} — a
+  {kind} workshop's construction job can only be claimed by a
+  dwarf with one of those labors; enable {labors[0]} on a dwarf
+  first (labor_toggle) and retry".
 
-Evidence:
-- A/B arms ran 2026-12-05 21:09–21:40 PT on commit `69657e1`.
-  `fc19146` (merged 02:33 PT) and `ef5dcb6` (merged 03:07 PT) are
-  both ancestors of `69657e1` — the A/B did NOT predate either
-  fix. "A/B predated fc19146" is ruled out.
-- Both A/B arm configs have `"loop_paused": true`
-  (`~/.config/df-agent-harness-scratch-ab-{a,b}/config.json`).
-  `m1_driver.py:1220` requires the loop paused. `_planner_tick`
-  (`daemon.py:3418`) returns immediately when `_loop_paused`.
-- Both A/B journals (`daemon_events` census): 106 rows each,
-  zero `gather_box_diag` rows, zero `decisions` rows, zero
-  planner-tick rows of any kind. `_derive_gather_box` NEVER ran
-  in either arm — not once per tick, not even once.
-- Consequence: `_gather_box` / `_gather_brewable_unmarked`
-  stayed `None` for the whole run. The HTTP `/v1/snapshot`
-  route (the only snapshot producer in driver mode —
-  `_last_http_snapshot` is only populated by `_record_snapshot`,
-  which only runs in `_planner_tick`) falls through to a fresh
-  collect every fetch and assembles with the daemon's cached
-  (None) gather values. `affordances._gather` returns None on a
-  None box / non-int count, so:
-- Arm B snap0 (`armB_snap0.json`, tick 109713, fresh=True):
-  Affordances section present, 5 ready + BLOCKED
-  garments/slab/smelt/forge/charcoal + build + farm — NO gather
-  line at all. No `Gather:` line in the snapshot text either.
-- Arm B tick snapshots 1–5 (armB.jsonl): Affordances section
-  present in all five, gather line in NONE of them. The absence
-  is not a snap0-only / tick-1-only hole — it lasts the whole run
-  in driver mode.
-- The fc19146 warm-up is therefore NOT sufficient for driver
-  mode: it fixes the live-loop (planner-tick) path only. The
-  follow-up is NOT closed by fc19146 as a side effect for
-  loop-paused operation — a fix was needed.
+### What the affordance layer already has
 
-### Symptom 2 — arm B re-gathered the same dead shrubs 3x
+- `affordances.affordance_items(state, ...)` is computed per
+  tick over the FULL collect (the planner's full state, and the
+  snapshot route's fresh collect) — NOT the poller's lite state.
+  Verified live the hard way: `/v1/state` returns the lite
+  poller state, whose citizens carry NO `labors` key at all; the
+  full collect (`observe.collect`) carries `labors` + `mood` per
+  citizen (emitted by `lua/units.lua`, validated by
+  `observe.py`). The first verify run failed its census on
+  `/v1/state` for exactly this reason; the census was moved to
+  a direct-RPC full collect.
+- The existing `build` family (`affordances._build`) is the
+  composite over `_BUILD_KINDS` and already groups kinds by
+  material shortage in its detail. It is the slot: no new family
+  (a workshop family does not exist, and the gate is a property
+  of the build kinds, not a separate action).
+- Precedent for reading citizen labors in this module:
+  `_gather` reads `state["units"]["citizens"][i]["labors"]` for
+  HERBALIST the same way.
 
-**Cause: `task:gather` anchors deterministically on the first
-shrub in probe world order, which on this fort is dead — and the
-ef5dcb6 refusal fired correctly every time, but its remedy (the
-snapshot's gather box) was absent (symptom 1), so the model had
-nowhere else to go.**
+### Design (decided from the diagnosis, not assumed)
 
-Evidence (armB.jsonl):
-- t1, t3, t5 `task:gather` all ok=False, identical reason:
-  "all 2 shrub(s) in [15, 19, 65, 25, 29, 65] are dead (POTATO,
-  SOYBEAN) — dead shrubs never yield a GatherPlants job; gather
-  live shrubs instead (the snapshot's gather box) or pick a
-  different site".
-- The refusal (ef5dcb6) worked exactly as designed: it fired
-  BEFORE marking, named the species, burned no 60 s timeout,
-  spawned no jobs. It is NOT the bug — untouched.
-- The task handler (`daemon.py` `_run_task`, gather branch)
-  does NOT use `_derive_gather_box`: it probes the surface and
-  builds "a 10x10 box around the first shrub found (the probe
-  returns them in world order, so this is deterministic for a
-  given fort state)". On the pristine 337-04-08 fort that first
-  shrub is dead, so every `task:gather` re-derives the same dead
-  box. (Arm A, at a later tick with a changed field, derived a
-  different first shrub and its task:gather succeeded — the
-  handler CAN find live shrubs; the pristine start state just
-  happens to lead with a dead one.)
-- The refusal's remedy points at the snapshot's gather box,
-  which symptom 1 removed. The model re-proposed the identical
-  task because it had no live box in view.
-- Fix target is symptom 1, not this handler: with the gather
-  family rendering (live box + count), the refusal's remedy
-  becomes actionable and the model can `designate_gather` the
-  snapshot's box instead of re-running `task:gather`. The task
-  handler's shrubs[0] anchoring and the refusal itself are
-  out of scope for this track (brief: dead-shrub re-gather is
-  evidence, not the fix target). The family fix does not change
-  `task:gather`'s own behaviour — it still anchors on shrubs[0]
-  and still refuses a dead box; what changes is that the model
-  now sees a live box to use instead.
+- New helper `_own_labor_block(state, kind) -> (blocker,
+  unblock) | None`: the same verdict as
+  `actions._construction_labor_holders`, read off snapshot
+  state. Lazy-imports the map from `.actions` (like
+  `_free_site`'s lazy assembler import), so the module stays
+  importable without actions. Fail-open exactly like the gate:
+  unmapped kind → None; unknown pool (no units section, no
+  citizens list) → None; missing mood → sane. Insane-only pool
+  → BLOCKED, the same side as the gate (the gate refuses that
+  build, so the line says so too).
+- `_build` checks the gate ONLY for material-ready kinds: a
+  kind already blocked on material names the material shortage,
+  not the labor. A labor-blocked kind leaves the ready list and
+  its clause joins the detail:
+  `clothier blocked (no citizen holds CLOTHESMAKER — enable
+  CLOTHESMAKER on a citizen first (labor_toggle))`.
+  Holder present → nothing new (no AVAILABLE line: the existing
+  pattern states availability only via the ready list).
+- If the ready list empties on labor alone (unreachable with
+  the current two-kind map — every mapped kind shares its
+  material with an unmapped kind — but the verdict is the labor
+  unblock when the map grows), the family is BLOCKED with the
+  labor unblock. Tested by stubbing the helper, with a comment
+  that no labor mapping is asserted there.
+- Render: the clause rides the build detail, so it appears in
+  the full snapshot and is dropped by the compact form exactly
+  like material-blocked kinds (verdicts survive, prose does
+  not — consistent, not a special case).
 
-## Fix
+## Change
 
-`src/dfagent_harness/server/routes_observe.py::snapshot`,
-fresh-collect path, before `assembler.assemble(...)` (+31 lines):
-when the daemon's loop is paused, derive the gather box once per
-fetch from the just-collected state (`_derive_gather_box`, under
-`ctx.rpc_lock` + `paused_read`), storing it on the daemon like
-the tick does. Precedents: fc19146 (derive before the first
-snapshot; one derivation per tick; None renders no line, never a
-guessed box) and VG-16 ghosts (same gap class — cache warmed
-only in the tick path, cold when the loop is paused — derived
-LIVE from the just-collected state in the route).
+- `src/dfagent_harness/affordances.py` (+102): `_INSANE_MOODS`,
+  `_own_labor_block`, `_build` split + detail clauses, module
+  docstring build evidence + FAMILIES comment.
+- `tests/test_affordances.py` (+147): healthy-fixture citizens
+  now hold CLOTHESMAKER + FORGE_WEAPON (the holder-present
+  control); TestBuild gains clothier-blocked, forge-blocked,
+  insane-holder, unknown-pool-fails-open, only-labor-blocked;
+  new TestOwnLabor pins the helper contract (unmapped, holder,
+  no-holder text for both kinds, insane moods 5/6/7, missing
+  mood sane, unknown pool).
+- `tests/test_assembler.py` (+12): TokenAccountant uncut-total
+  pin re-measured 1490 → 1569 (+79, the two clauses on a
+  fixture whose citizens hold no labors) with the
+  deliberate-addition comment, per the 1465/1490 precedent.
+- No change to the gate, the map, the build path, the catalog,
+  any timeout, any guard. Affordance text only.
 
-Rules kept:
-- Never derived when the loop is running — the tick owns the one
-  derivation per tick, and a pre-first-tick peek keeps today's
-  cold read (the tick warms it moments later).
-- One derivation per fetch while paused (each fetch is one
-  decision tick in driver mode) — freshness, not cold-only: a
-  frozen cache would keep reporting a picked-out box after the
-  model gathers from it. Live proof of freshness below (box
-  moved after designate).
-- A failed derivation (probe error, ReadRefused) leaves the
-  cache cold: no family, never a guessed box. `getattr` guards
-  (`_loop_paused` default False, `_derive_gather_box` callable
-  check) keep older stub daemons working — the existing
-  `test_snapshot_passes_gather_box_and_count` pass-through is
-  untouched.
-- `paused_read`: the probe is a world-state read, so it runs
-  verified-paused like the collect (the route's collect already
-  restored the entry pause state, so the derivation re-verifies
-  it). No timeout lengthened, no guard weakened.
+## Live proof (summary; full text in proof/affordance-own-labor-gate/PROOF.md)
 
-## Live proof (scratch, same fort, true restarts)
+Same pristine 337-04-08 scratch fort (own tree / :104 / RPC
+5004 / daemon 8789 / loop paused; live daemon/fort untouched).
+Census: sole CLOTHESMAKER holder Bëmbul Ustuthvúsh id 13525
+mood -1; no forge-labor holder on the fort; stone 0, wood 199.
 
-Rig (own only): display :104, RPC 5004, HTTP 8776, state dir
-`~/.config/df-agent-harness-scratch-gfcc`, DF copy
-`scratch/gather-family-cold-cache/df`, pristine save
-`gen2-region7-00332-0-00337-04-08` (337-04-08, 32 citizens,
-drink 828). Bring-up/teardown: `proof/gather-family-cold-cache/
-rig_up.py` / `rig_down.py`. Live daemon (8766) / S2 untouched.
-Daemon started with `loop_paused=true` pre-seeded in config.json
-so no planner tick could warm the cache before the check.
-
-- BEFORE (origin/main code, full rig restart):
-  `proof/gather-family-cold-cache/snap_before.json` —
-  tick 109713, date 337-04-08, fresh=True. Affordances section
-  present, NO gather line; no `Gather:` line in the text.
-  Journal: 0 `gather_box_diag` rows, 0 decisions,
-  `loop_paused=True` from boot. Fetch took 79.4 s.
-- AFTER (this branch, full rig restart, same fort/tick):
-  `proof/gather-family-cold-cache/snap_after.json` —
-  tick 109713, date 337-04-08, fresh=True. Affordances:
-  `ready: brew, craft, carpenter, weave, gather`. Gather line:
-  `Gather: gather plants at [181, 159, 65, 191, 169, 65]
-  (designate_gather) — 501 unmarked brewable shrubs there.`
-  Fetch took 92.2 s (derivation ≈ +13 s on the first fetch,
-  against a 30–40 s+ collect). Journal: exactly 1
-  `gather_box_diag` row:
-  `levels=[65, -1] centre=(106, 97); z65: ok=True total=1061
-  unmarked=1061 brewable_unmarked=501 dead=769; z-1: ok=True
-  total=0 unmarked=0 brewable_unmarked=0 dead=0;
-  box=(181, 159, 65, 191, 169, 65)`.
-  The Gather line still carries the box on tick 1 — no
-  regression on fc19146 (same assemble inputs, same line).
-- Bonus end-to-end (`designate_check.py`,
-  `snap_after_gather.json`): `designate_gather` on the AFTER
-  box → ok=true, "marked 21 shrub(s) in [181, 159, 65, 191,
-  169, 65]; 18 GatherPlants job(s) spawned". A second snapshot
-  fetch then renders `Gather: gather plants at [31, 58, 65, 41,
-  68, 65] — 493 unmarked brewable shrubs there`, family still
-  `ready: ... gather` — the per-fetch derivation re-runs and the
-  box moves once the shrubs are marked/jobbed (501 → 493).
-  The family box is actionable, and the remedy the sterile-shrub
-  refusal names now exists in the snapshot.
+- Baseline (holder present): clothier ready, no labor clause.
+- Gate live (CLOTHESMAKER off): `clothier blocked (no citizen
+  holds CLOTHESMAKER — enable CLOTHESMAKER on a citizen first
+  (labor_toggle))`; forge stays on the stone group.
+- Same `build_workshop clothier` proposal fails identically:
+  ok=False, precondition, reason names CLOTHESMAKER, 19.3 s,
+  nothing placed.
+- Control (CLOTHESMAKER back on): baseline line restored
+  exactly, no false BLOCKED.
+- In-process on the same saved gate-case state: base (dc0aec9)
+  names no gate; this branch reproduces the live line
+  character-identically (sites=None — see PROOF.md correction
+  note on the first run's site-note-only mismatch).
+- Catalog pins unchanged: full 43570 (< 43600), live 37615
+  (< 37700).
 
 ## Gate
 
-- New tests `tests/test_snapshot_gather_cold_cache.py`: 6 passed
-  (loop-paused cold derives once; loop-running cold never
-  derives; loop-paused warm re-derives fresh; derivation failure
-  keeps the cold cache; rendered family present / absent).
-  Fixture box/count are the live-observed AFTER values
-  ((181, 159, 65, 191, 169, 65) / 501).
-- Full offline suite (exact AGENTS.md invocation):
-  **6937 passed, 2 skipped, 13 deselected, 1519 subtests passed
-  in 219.71 s** (2026-12-06 ~00:46 PT, worktree).
-- Ruff: `ruff check src scripts tests` (the CI scope) — clean;
-  `ruff check` also passed on the two changed files earlier.
-  `ruff format --check` is NOT the gate and fails repo-wide on
-  pre-existing style (ruff.toml: F rules only, no format
-  enforcement).
-
-## Files
-
-- `src/dfagent_harness/server/routes_observe.py` (the fix)
-- `tests/test_snapshot_gather_cold_cache.py` (6 tests)
-- `proof/gather-family-cold-cache/`: `snap_before.json`,
-  `snap_after.json`, `snap_after_gather.json`, `rig_up.py`,
-  `rig_down.py`, `snap_check.py`, `before_state_check.py`,
-  `after_state_check.py`, `designate_check.py`,
-  `load_pristine.py`, `verify_pristine.py` (copies of the A/B
-  proof scripts), `snap0_inspect.py`, `ab_gather_rows.py`,
-  `ab_tick_snaps.py`, `ab_journal.py`, `ab_journal_census.py`
-  (A/B diagnosis evidence scripts).
-
-## Teardown
-
-Scratch rig torn down after proof (daemon 8776, DF :104, Xvfb
-:104 stopped via `proof/gather-family-cold-cache/rig_down.py`).
-State dir `~/.config/df-agent-harness-scratch-gfcc` left on disk
-(run record: 2 `gather_box_diag` rows — one per fetch, AFTER
-snapshot + post-designate snapshot). The DF copy + pristine save
-remain under `scratch/gather-family-cold-cache/`; re-bring-up
-with `proof/gather-family-cold-cache/rig_up.py`.
+- Offline suite (exact AGENTS.md invocation): 6958 passed,
+  0 failed, 2 skipped, 13 deselected, 1519 subtests passed
+  in 232.36 s.
+- `ruff check`: clean.
+- SELF-REVIEW.md on the branch; proof under
+  `proof/affordance-own-labor-gate/`.
+- Do NOT merge from this track — the coordinator gates and
+  merges.

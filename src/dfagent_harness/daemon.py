@@ -525,6 +525,21 @@ class DaemonConfig:
     # Set in config.json as {"diary_enabled": false}; no CLI
     # change required (from_dict passes known fields through).
     diary_enabled: bool = True
+    # HAL diary writer (hal-diary-writer): who writes the diary
+    # entries. "llm" (default, shipped) means the daemon's own
+    # day-boundary trigger writes them via FreeInference, as
+    # before. "external" means the daemon never auto-writes and
+    # never auto-GAPs — a Muse-agent worker writes through the
+    # /v1/diary/* routes instead (see server/routes_diary.py),
+    # with zero provider calls anywhere in that path. The
+    # routes refuse to run unless this is "external", so the
+    # worker can never race the DeepSeek writer. Temporary
+    # trial, like the decider: the trial ends by flipping this
+    # back to "llm" (and diary_enabled to true) — the provider
+    # path stays in the tree, tested, and working. Set in
+    # config.json as {"diary_writer": "external"}; no CLI
+    # change required (from_dict passes known fields through).
+    diary_writer: str = "llm"
     # LLM live play (step 2): who decides the live ticks.
     # "rule" (default, shipped) means the deterministic rule
     # engine decides every tick, exactly as before — the model
@@ -548,6 +563,10 @@ class DaemonConfig:
             raise ValueError(
                 f"bad decider: {self.decider!r} "
                 f"(want 'rule', 'llm' or 'external')")
+        if self.diary_writer not in ("llm", "external"):
+            raise ValueError(
+                f"bad diary_writer: {self.diary_writer!r} "
+                f"(want 'llm' or 'external')")
     backoff_s: float = 180.0
     quicksave_interval: float = 1800.0
     #: Poll budget for one quicksave, from the unpause. A
@@ -5994,8 +6013,15 @@ class Daemon:
         # skipped entirely while the flag is off: no feed build,
         # no model call, no gap marker, no diary_error rows from
         # the diary path. The snapshot/history/events wiring
-        # above is untouched.
-        if (self.config.diary_enabled and days
+        # above is untouched. Also skipped entirely when
+        # diary_writer is "external" (hal-diary-writer): the HAL
+        # worker owns diary writes and GAPs through the
+        # /v1/diary/* routes, and the daemon must never race it
+        # — in external mode the daemon makes no diary model
+        # call at all, which is what stops the second
+        # FreeInference consumer in the HAL-decider trial.
+        if (self.config.diary_enabled
+                and self.config.diary_writer == "llm" and days
                 and isinstance(tick, int) and tick >= TICKS_PER_DAY):
             try:
                 from .diary import (TICKS_PER_DAY as _TPD,

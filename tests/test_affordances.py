@@ -34,7 +34,8 @@ def _citizen(i, **over):
          "counters": {"hunger": 1000, "thirst": 1000,
                       "sleepiness": 1000},
          "needs": [], "skills": [],
-         "labors": ["MINE", "HERBALIST"], "wounds": []}
+         "labors": ["MINE", "HERBALIST", "CLOTHESMAKER",
+                    "FORGE_WEAPON"], "wounds": []}
     c.update(over)
     return c
 
@@ -56,7 +57,8 @@ def _all_workshops():
 
 def _state(**over):
     """A healthy fort: every workshop built, every stock on
-    hand, a miner + a herbalist, picks in play, ore on hand."""
+    hand, a miner + a herbalist + a clothesmaker + a smith,
+    picks in play, ore on hand."""
     s = {
         "meta": {"schema_version": 1, "fps": 50.0},
         "errors": [],
@@ -469,6 +471,92 @@ class TestBuild(unittest.TestCase):
         self.assertIn("ready: still, kitchen, carpenter, mason, "
                       "craftsdwarf, loom, clothier, smelter, forge",
                       item["detail"])
+        # Holder present: the gate says nothing new.
+        self.assertNotIn("CLOTHESMAKER", item["detail"])
+        self.assertNotIn("FORGE_WEAPON", item["detail"])
+
+    def test_clothier_labor_blocked(self):
+        # No CLOTHESMAKER holder (forge labor present, so the
+        # forge stays ready): the clothier leaves the ready
+        # list and the detail names the gate + the unblock step.
+        state = _state()
+        state["units"]["citizens"] = [
+            _citizen(0, labors=["MINE", "HERBALIST",
+                                "FORGE_WEAPON"]),
+            _citizen(1, labors=["MINE", "BREWER"])]
+        item = _by_family(_items(state))["build"]
+        self.assertEqual(item["status"], "available")
+        self.assertIn("ready: still, kitchen, carpenter, mason, "
+                      "craftsdwarf, loom, smelter, forge",
+                      item["detail"])
+        self.assertIn("clothier blocked (no citizen holds "
+                      "CLOTHESMAKER — enable CLOTHESMAKER on a "
+                      "citizen first (labor_toggle))",
+                      item["detail"])
+
+    def test_forge_labor_blocked(self):
+        # No forge-labor holder (clothesmaker present, so the
+        # clothier stays ready): the forge clause names all
+        # four labors and enables the first.
+        state = _state()
+        state["units"]["citizens"] = [
+            _citizen(0, labors=["MINE", "HERBALIST",
+                                "CLOTHESMAKER"]),
+            _citizen(1, labors=["MINE", "BREWER"])]
+        item = _by_family(_items(state))["build"]
+        self.assertEqual(item["status"], "available")
+        self.assertIn("ready: still, kitchen, carpenter, mason, "
+                      "craftsdwarf, loom, clothier, smelter",
+                      item["detail"])
+        self.assertIn("forge blocked (no citizen holds "
+                      "FORGE_WEAPON / FORGE_ARMOR / "
+                      "FORGE_FURNITURE / METAL_CRAFT — enable "
+                      "FORGE_WEAPON on a citizen first "
+                      "(labor_toggle))",
+                      item["detail"])
+
+    def test_insane_holder_does_not_count(self):
+        # The sole CLOTHESMAKER holder is Raving (mood 6):
+        # the gate refuses the build, so the line says so too.
+        state = _state()
+        state["units"]["citizens"] = [
+            _citizen(0, labors=["MINE", "HERBALIST",
+                                "CLOTHESMAKER"], mood=6),
+            _citizen(1, labors=["MINE", "BREWER",
+                                "FORGE_WEAPON"])]
+        item = _by_family(_items(state))["build"]
+        self.assertIn("clothier blocked (no citizen holds "
+                      "CLOTHESMAKER", item["detail"])
+        self.assertIn("forge", item["detail"].split("ready: ")[1]
+                      .split(";")[0])
+
+    def test_unknown_pool_fails_open(self):
+        # No units section at all: the pool is unknown, so
+        # the gate is not claimed — clothier stays ready.
+        state = _state()
+        del state["units"]
+        item = _by_family(_items(state))["build"]
+        self.assertEqual(item["status"], "available")
+        self.assertIn("clothier, smelter, forge",
+                      item["detail"])
+        self.assertNotIn("CLOTHESMAKER", item["detail"])
+
+    def test_only_labor_blocked_is_blocked(self):
+        # Wiring only: the gate's verdict is stubbed (no labor
+        # mapping is asserted here — the map lives in actions),
+        # so every material-ready kind reads as labor-blocked
+        # and the family is BLOCKED with the labor unblock.
+        from unittest import mock
+        with mock.patch.object(
+                aff, "_own_labor_block",
+                return_value=("no citizen holds X",
+                              "enable X on a citizen first "
+                              "(labor_toggle)")):
+            item = _by_family(_items(_state()))["build"]
+        self.assertEqual(item["status"], "blocked")
+        self.assertIn("still blocked", item["blocker"])
+        self.assertIn("enable X on a citizen first (labor_toggle)",
+                      item["unblock"])
 
     def test_stone_kinds_blocked(self):
         # Stone 0, wood on hand: mason / smelter / forge are
@@ -505,6 +593,61 @@ class TestBuild(unittest.TestCase):
         state = _state()
         del state["stocks"]
         self.assertNotIn("build", _by_family(_items(state)))
+
+
+class TestOwnLabor(unittest.TestCase):
+    def test_unmapped_kind_has_no_gate(self):
+        self.assertIsNone(aff._own_labor_block(_state(), "mason"))
+        self.assertIsNone(aff._own_labor_block(_state(), "still"))
+        self.assertIsNone(aff._own_labor_block(_state(), "loom"))
+
+    def test_holder_present(self):
+        self.assertIsNone(aff._own_labor_block(_state(), "clothier"))
+        self.assertIsNone(aff._own_labor_block(_state(), "forge"))
+
+    def test_no_holder(self):
+        state = _state()
+        state["units"]["citizens"] = [
+            _citizen(0, labors=["MINE"]),
+            _citizen(1, labors=["BREWER"])]
+        self.assertEqual(
+            aff._own_labor_block(state, "clothier"),
+            ("no citizen holds CLOTHESMAKER",
+             "enable CLOTHESMAKER on a citizen first "
+             "(labor_toggle)"))
+        self.assertEqual(
+            aff._own_labor_block(state, "forge"),
+            ("no citizen holds FORGE_WEAPON / FORGE_ARMOR / "
+             "FORGE_FURNITURE / METAL_CRAFT",
+             "enable FORGE_WEAPON on a citizen first "
+             "(labor_toggle)"))
+
+    def test_insane_only_holder_does_not_count(self):
+        # Moods 5/6/7 (Melancholy/Raving/Berserk) each on their
+        # own: a sole holder in any insane mood is no holder.
+        for mood in (5, 6, 7):
+            state = _state()
+            state["units"]["citizens"] = [
+                _citizen(0, labors=["CLOTHESMAKER"], mood=mood)]
+            self.assertIsNotNone(
+                aff._own_labor_block(state, "clothier"),
+                f"mood {mood}")
+
+    def test_missing_mood_reads_as_sane(self):
+        # The gate reads a missing mood as sane (fail open);
+        # the line does the same.
+        state = _state()
+        state["units"]["citizens"] = [
+            _citizen(0, labors=["CLOTHESMAKER"], mood=None)]
+        self.assertIsNone(aff._own_labor_block(state, "clothier"))
+
+    def test_unknown_pool_fails_open(self):
+        state = _state()
+        del state["units"]
+        self.assertIsNone(aff._own_labor_block(state, "clothier"))
+        state = _state()
+        state["units"] = {"citizens": "nope"}
+        self.assertIsNone(aff._own_labor_block(state, "clothier"))
 
 
 class TestDig(unittest.TestCase):

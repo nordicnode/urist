@@ -1,0 +1,25 @@
+{
+  "clothesmaker_holders": [
+    "B\u00ebmbul Ustuthv\u00fash"
+  ],
+  "forge_holders": [],
+  "baseline_build_line": "  build: ready: still, kitchen, carpenter, craftsdwarf, loom, clothier; mason blocked (need 1 stone (boulder), have 0 \u2014 dig stone first (designate_dig \u2014 needs a dwarf with the MINER labor and a pick)); smelter, forge blocked (need 1 stone, have 0 \u2014 dig for stone first (the deep-stone dig \u2014 stone comes from below the surface)); no verified free site on hand \u2014 use a verified site from Placement",
+  "gate_build_line": "  build: ready: still, kitchen, carpenter, craftsdwarf, loom; mason blocked (need 1 stone (boulder), have 0 \u2014 dig stone first (designate_dig \u2014 needs a dwarf with the MINER labor and a pick)); smelter, forge blocked (need 1 stone, have 0 \u2014 dig for stone first (the deep-stone dig \u2014 stone comes from below the surface)); clothier blocked (no citizen holds CLOTHESMAKER \u2014 enable CLOTHESMAKER on a citizen first (labor_toggle)); no verified free site on hand \u2014 use a verified site from Placement",
+  "control_build_line": "  build: ready: still, kitchen, carpenter, craftsdwarf, loom, clothier; mason blocked (need 1 stone (boulder), have 0 \u2014 dig stone first (designate_dig \u2014 needs a dwarf with the MINER labor and a pick)); smelter, forge blocked (need 1 stone, have 0 \u2014 dig for stone first (the deep-stone dig \u2014 stone comes from below the surface)); no verified free site on hand \u2014 use a verified site from Placement",
+  "fail_fast_site": [
+    100,
+    96,
+    65
+  ],
+  "fail_fast_ok": false,
+  "fail_fast_error_kind": "precondition",
+  "fail_fast_reason": "no citizen holds CLOTHESMAKER \u2014 a clothier workshop's construction job can only be claimed by a dwarf with one of those labors; enable CLOTHESMAKER on a dwarf first (labor_toggle) and retry",
+  "fail_fast_wall_s": 19.3,
+  "fail_fast_nothing_placed": true,
+  "live_matches_in_process": true,
+  "base_names_gate": false,
+  "catalog_full_chars": 43570,
+  "catalog_live_chars": 37615,
+  "final_paused": true,
+  "live_matches_in_process_note": "first run compared against sites from /v1/sites (live-scored) and differed ONLY by the verified-site note; corrected comparison with sites=None (the daemon cache-cold input) matches the live line exactly \u2014 see before-after.json and verify_before_after.py"
+}

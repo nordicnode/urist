@@ -20,7 +20,10 @@ This wrapper owns the whole sequence:
   4. Watch the pid. If DF dies, exit nonzero -> systemd relaunches
      and reloads the fort from the last save. On SIGTERM/SIGINT
      (systemctl stop), SIGKILL the DF pid (DF ignores SIGTERM) and
-     exit 0 — a clean stop, not a crash.
+     exit 0 — a clean stop, not a crash. Every watched death is
+     also recorded in logs/df-crashes.jsonl (see record_df_crash),
+     so the crash count is durable instead of reconstructed from
+     coredumpctl by hand.
 
 Requested reloads (eval suite): the suite runner may ask this
 wrapper to load a different save for ONE restart (e.g. the S0
@@ -38,13 +41,21 @@ The wrapper never guesses a pid: the DF it watches is identified by
 (process name, cwd), the same identification kill_df uses.
 """
 
+import datetime
+import hashlib
+import json
 import os
+import re
 import shlex
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+#: Repo root (this file is scripts/supervisor/run_df.py).
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 # Requested reloads (see the module docstring). One line holding
@@ -173,6 +184,149 @@ def _notify_ready() -> None:
         print(f"run_df: systemd-notify failed: {exc}", flush=True)
 
 
+#: Durable crash log (live-df-crash-cluster, 2026-12-06): one JSON
+#: line per watched DF death, at <repo>/logs/df-crashes.jsonl
+#: (gitignored like the other run logs). The coordinator missed 10
+#: Dec 6 SIGABRTs because counting was manual — the next review
+#: reads the count (and the stack hash, which groups identical
+#: crashes) from this file instead of reconstructing it from
+#: coredumpctl. Time, signal and stack come from
+#: `coredumpctl info <pid>`; when coredumpctl is unavailable the
+#: death is still logged with signal/stack_hash null, so the count
+#: never depends on the coredump store. A clean stop
+#: (SIGTERM/SIGINT) is not a death and is never logged.
+CRASH_LOG_NAME = "df-crashes.jsonl"
+COREDUMPCTL_TIMEOUT_S = 30
+#: Frames of the crashing thread kept for the stack hash: the top
+#: of the abort chain is what distinguishes one crash shape from
+#: another; the tail (libc start, thread boilerplate) is identical
+#: across crashes and adds nothing.
+STACK_HASH_FRAMES = 12
+
+_FRAME_RE = re.compile(r"#\d+\s+0x[0-9a-f]+\s+(.*?)\s*\(([^)]+)\)")
+
+
+def parse_coredump_info(text: str) -> tuple[int | None, list[str]]:
+    """(signal, frames) from `coredumpctl info` output.
+
+    signal is the int after "Signal:", or None. frames are the
+    crashing thread's symbols — the FIRST "Stack trace of thread"
+    block — as "symbol [lib + offset]" strings; an unnamed ("n/a")
+    frame is rendered by its library instead (its address is ASLR
+    noise; the library + offset is the stable part). [] when no
+    stack block is present. Never raises.
+    """
+    try:
+        signal: int | None = None
+        m = re.search(r"Signal:\s*(\d+)", text)
+        if m:
+            signal = int(m.group(1))
+        # The split keeps the thread ids (capturing group), so the
+        # layout is [preamble, tid, body, tid, body, ...] and
+        # blocks[2] is the FIRST — crashing — thread's body. (Without
+        # the group, blocks[2] would be the SECOND thread's body.)
+        blocks = re.split(r"Stack trace of thread (\d+):", text)
+        if len(blocks) < 3:
+            return signal, []
+        frames = []
+        for fm in _FRAME_RE.finditer(blocks[2]):
+            sym = fm.group(1).strip()
+            lib = fm.group(2).strip()
+            frames.append(f"{sym} [{lib}]" if sym != "n/a"
+                          else f"n/a [{lib}]")
+        return signal, frames
+    except Exception:  # noqa: BLE001 - parse failure is not a crash
+        return None, []
+
+
+def _normalize_frame(frame: str) -> str:
+    """One frame with any install-dir prefix stripped from the
+    library path inside ``[...]``.
+
+    The same crash in two checkouts (live
+    ``third_party/df_47_05`` vs a scratch copy) has identical
+    symbols and offsets but different absolute paths; the hash
+    must not split them. Only the first token inside the
+    brackets (the path) is basenamed; the offset and the symbol
+    are untouched.
+    """
+    m = re.match(r"^(.*\[)(\S+)( .*)$", frame)
+    if not m:
+        return frame
+    return f"{m.group(1)}{Path(m.group(2)).name}{m.group(3)}"
+
+
+def crash_stack_hash(frames: list[str]) -> str:
+    """Short stable hash of a crashing-thread frame list.
+
+    "" when the list is empty. Two crashes with the same top
+    frames hash the same — across install dirs, since frames
+    are path-normalized first. The live Dec 6 cluster (20
+    SIGABRTs) and the scratch reproduction collapse to one hash.
+    """
+    if not frames:
+        return ""
+    digest = hashlib.sha256(
+        "\n".join(_normalize_frame(f)
+                  for f in frames[:STACK_HASH_FRAMES]).encode("utf-8")
+    ).hexdigest()
+    return digest[:16]
+
+
+def record_df_crash(repo_root: Path | str, *, name: str,
+                    df_dir: Path | str, pid: int, reason: str,
+                    runner=None, now: float | None = None
+                    ) -> dict | None:
+    """Append one JSON line for a watched DF death. Never raises.
+
+    repo_root: repo root (the log is <repo_root>/logs/df-crashes.jsonl).
+    reason: "died" (pid gone) or "replaced" (another DF took the dir).
+    runner: a subprocess.run-compatible callable (tests inject a
+    fake); defaults to subprocess.run. now: epoch seconds (tests
+    inject); defaults to time.time(). Returns the record dict, or
+    None when even the append failed (the caller still exits for
+    restart — a logging failure must never block the recovery).
+    """
+    ts = time.time() if now is None else now
+    record: dict = {
+        "ts": datetime.datetime.fromtimestamp(
+            ts, datetime.timezone.utc).isoformat().replace("+00:00",
+                                                          "Z"),
+        "name": name,
+        "df_dir": str(df_dir),
+        "pid": pid,
+        "reason": reason,
+        "signal": None,
+        "stack_hash": None,
+        "stack_top": [],
+    }
+    run = runner or subprocess.run
+    try:
+        proc = run(["coredumpctl", "info", str(pid), "--no-pager"],
+                   capture_output=True, text=True,
+                   timeout=COREDUMPCTL_TIMEOUT_S)
+        if proc.returncode == 0:
+            signal, frames = parse_coredump_info(proc.stdout)
+            record["signal"] = signal
+            record["stack_top"] = frames[:STACK_HASH_FRAMES]
+            record["stack_hash"] = crash_stack_hash(frames) or None
+    except Exception as exc:  # noqa: BLE001 - count survives coredumpctl
+        record["coredump_error"] = f"{type(exc).__name__}: {exc}"
+    try:
+        log_path = Path(repo_root) / "logs" / CRASH_LOG_NAME
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except Exception as exc:  # noqa: BLE001 - never block the restart
+        print(f"run_df[{name}]: crash log append failed: {exc}",
+              flush=True)
+        return None
+    print(f"run_df[{name}]: DF pid {pid} died ({reason}); crash "
+          f"recorded (signal={record['signal']}, "
+          f"stack_hash={record['stack_hash']})", flush=True)
+    return record
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -282,11 +436,15 @@ def main(argv: list[str] | None = None) -> int:
         if _pid_dead(pid):
             print(f"run_df[{args.name}]: DF pid {pid} died; exiting "
                   f"for restart", flush=True)
+            record_df_crash(REPO_ROOT, name=args.name, df_dir=df_dir,
+                            pid=pid, reason="died")
             return 1
         if find_df_pid(df_dir) != pid:
             # The pid was recycled, or another DF took over the dir.
             print(f"run_df[{args.name}]: DF pid {pid} no longer the "
                   f"DF in {df_dir}; exiting for restart", flush=True)
+            record_df_crash(REPO_ROOT, name=args.name, df_dir=df_dir,
+                            pid=pid, reason="replaced")
             return 1
         time.sleep(2)
 

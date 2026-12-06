@@ -1430,8 +1430,8 @@ class TestSingleTaskCancelOffline(unittest.TestCase):
     unrelated go-drink cancel. These tests drive _run_single_task
     for brew with the same fake-act/fake-collect harness as
     TestSmeltTaskOffline, and assert the cancel match is by job
-    display name (live dfhack.job.getName, e.g. "Brew drink from
-    plant") with the derived name as fallback.
+    display name (derived in jobs.lua, e.g. "Brew drink from
+    plant") with the spec-derived name as fallback.
     """
 
     BREW_JOB = {"id": 13529, "type": "CustomReaction",

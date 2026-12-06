@@ -224,16 +224,31 @@ def quicksave(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[s
         _error(handler, 503, "GAME_NOT_RUNNING",
                "quicksave needs the daemon")
         return
-    # H3 (2026-11-27): the only RPC-touching handler that
-    # did not hold rpc_lock. A quicksave unpauses the game
-    # for up to 90 s; holding the lock for the call keeps
-    # every other handler from reading while it runs.
-    with ctx.rpc_lock:
-        ctx.daemon._quicksave_if_due(force=True)
-    _json(handler, 200, {"ok": True, "action": "quicksave",
-                      "detail": "quicksave requested; see the "
-                                "event log for the save event",
-                      "evidence": None, "took_ms": 0})
+    # Async acknowledgement (2026-12-05): the save holds rpc_lock
+    # for 30-200 s. The old handler took that lock itself, so a
+    # client with a sane timeout (10 s) got HTTP 000 while the save
+    # ran, with no answer either way. request_quicksave starts the
+    # worker — which holds the same lock for the save — and returns
+    # at once. Deduped: a request during a save returns
+    # already_running instead of queueing a second save. The save's
+    # outcome is journaled and queryable at
+    # /v1/control/daemon -> quicksave.
+    started = time.monotonic()
+    try:
+        out = ctx.daemon.request_quicksave()
+    except Exception as exc:  # noqa: BLE001 - a refused request is a 503
+        _error(handler, 503, "RPC_ERROR",
+               f"quicksave could not be accepted: {exc}")
+        return
+    _json(handler, 200, {
+        "ok": True, "action": "quicksave", "accepted": True,
+        "state": out.get("state"),
+        "already_running": bool(out.get("already_running")),
+        "detail": ("quicksave accepted; the save runs in the "
+                   "background — poll /v1/control/daemon "
+                   "(quicksave) or the event log"),
+        "evidence": None,
+        "took_ms": round((time.monotonic() - started) * 1000)})
 
 def _daemon_pause(ctx: ServerContext, handler: BaseHTTPRequestHandler, paused: bool) -> None:
     if ctx.daemon is None:

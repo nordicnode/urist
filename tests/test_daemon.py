@@ -412,6 +412,10 @@ class TestQuicksaveLocks(unittest.TestCase):
         daemon.client = _SaveClient()
         return daemon, df_dir
 
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
     def test_quicksave_holds_lock_across_unpause_window(self):
         import dfagent_harness.daemon as daemon_mod
         with tempfile.TemporaryDirectory() as tmp:
@@ -452,6 +456,84 @@ class TestQuicksaveLocks(unittest.TestCase):
             self.assertTrue(daemon.lock.acquire(timeout=0.5))
             daemon.lock.release()
 
+    def test_request_quicksave_is_async_and_deduped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir = self._daemon(tmp)
+            entered = threading.Event()
+            release = threading.Event()
+
+            def fake(force=False):
+                entered.set()
+                release.wait(timeout=10)
+
+            daemon._quicksave_if_due = fake
+            first = daemon.request_quicksave()
+            self.assertTrue(first["accepted"])
+            self.assertFalse(first["already_running"])
+            self.assertEqual(first["state"], "running")
+            self.assertTrue(entered.wait(timeout=5))
+            # The worker — not the HTTP request — holds the RPC
+            # lock for the save (the old route held it in-request).
+            acquired = daemon.lock.acquire(timeout=0.2)
+            if acquired:
+                daemon.lock.release()
+            self.assertFalse(acquired)
+            second = daemon.request_quicksave()
+            self.assertTrue(second["already_running"])
+            self.assertEqual(second["state"], "running")
+            self.assertEqual(daemon.quicksave_status()["state"],
+                             "running")
+            release.set()
+            worker = daemon._quicksave_worker
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            status = daemon.quicksave_status()
+            self.assertEqual(status["state"], "done")
+            self.assertIsNotNone(status["finished_at"])
+            self.assertIsNone(status["error"])
+            self._close(daemon)
+
+    def test_request_quicksave_records_worker_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir = self._daemon(tmp)
+
+            def boom(force=False):
+                raise RuntimeError("RPC down")
+
+            daemon._quicksave_if_due = boom
+            daemon.request_quicksave()
+            daemon._quicksave_worker.join(timeout=5)
+            self.assertFalse(daemon._quicksave_worker.is_alive())
+            status = daemon.quicksave_status()
+            self.assertEqual(status["state"], "error")
+            self.assertIn("RPC down", status["error"])
+            import sqlite3
+            rows = list(sqlite3.connect(
+                str(tmp / "state" / "journal.db")).execute(
+                    "SELECT kind, detail FROM daemon_events "
+                    "WHERE kind = 'daemon_error'"))
+            self.assertTrue(any("async quicksave failed" in d
+                                for _k, d in rows))
+            self._close(daemon)
+
+    def test_request_quicksave_records_start_failure(self):
+        # A worker thread that never starts must not read as
+        # "running" forever: the route 503s and the status is error.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon, _df_dir = self._daemon(tmp)
+            with mock.patch.object(threading.Thread, "start",
+                                   side_effect=RuntimeError("no threads")):
+                with self.assertRaises(RuntimeError):
+                    daemon.request_quicksave()
+            status = daemon.quicksave_status()
+            self.assertEqual(status["state"], "error")
+            self.assertIn("failed to start", status["error"])
+            self.assertIsNotNone(status["finished_at"])
+            self._close(daemon)
+
     def test_stop_survives_failed_quicksave(self):
         import dfagent_harness.daemon as daemon_mod
         with tempfile.TemporaryDirectory() as tmp:
@@ -482,19 +564,25 @@ class TestQuicksaveLocks(unittest.TestCase):
                 daemon.stop()  # must not raise
             self.assertEqual(stopped, ["poller", "shutdown", "close"])
 
-    def test_quicksave_endpoint_holds_rpc_lock(self):
-        # Server half of H3: while a quicksave is in flight, a
-        # concurrent GET /v1/health must NOT make an RPC read
-        # (the game is running) — and, since the T3 row 6 fix, it
-        # must not block on rpc_lock either: it answers at once
-        # with busy=true instead of waiting for the quicksave.
+    def test_quicksave_endpoint_returns_before_save_finishes(self):
+        # Server half of H3, async shape (2026-12-05): the POST
+        # must answer while the save still holds rpc_lock, and the
+        # worker (not the request) holds the lock, so a concurrent
+        # GET /v1/health answers busy without an RPC read.
         entered = threading.Event()
         release = threading.Event()
+        lock = threading.RLock()
 
         class _BlockingDaemon:
-            def _quicksave_if_due(self, force=False):
-                entered.set()
-                release.wait(timeout=10)
+            def _save(self):
+                with lock:
+                    entered.set()
+                    release.wait(timeout=10)
+
+            def request_quicksave(self):
+                threading.Thread(target=self._save, daemon=True).start()
+                return {"accepted": True, "state": "running",
+                        "already_running": False}
 
         class _CountingClient(_FakeClient):
             def __init__(self):
@@ -506,7 +594,8 @@ class TestQuicksaveLocks(unittest.TestCase):
 
         client = _CountingClient()
         server, port = _serve(EventBus(), client=client,
-                              daemon=_BlockingDaemon(), token="<redacted>")
+                              daemon=_BlockingDaemon(), token="<redacted>",
+                              lock=lock)
         try:
             result = {}
 
@@ -518,22 +607,30 @@ class TestQuicksaveLocks(unittest.TestCase):
             t.start()
             try:
                 self.assertTrue(entered.wait(timeout=5),
-                                "quicksave never started")
-                status, body = _get(port, "/v1/health", token="<redacted>")
+                                "save never started")
+                t.join(timeout=2)
+                self.assertFalse(t.is_alive(),
+                                 "the POST blocked on the save")
+                self.assertEqual(result["post"][0], 200)
+                self.assertTrue(result["post"][1]["accepted"])
+                status, body = _get(port, "/v1/health",
+                                    token="<redacted>")
                 self.assertEqual(status, 200)
                 self.assertTrue(body["busy"])
                 self.assertEqual(client.version_calls, 0)
             finally:
                 release.set()
-            t.join(timeout=5)
-            self.assertFalse(t.is_alive())
-            self.assertEqual(result["post"][0], 200)
+            for _ in range(100):
+                if lock.acquire(timeout=0.05):
+                    lock.release()
+                    break
             status, body = _get(port, "/v1/health", token="<redacted>")
             self.assertEqual(status, 200)
             self.assertTrue(body["df_reachable"])
             self.assertFalse(body["busy"])
             self.assertEqual(client.version_calls, 1)
         finally:
+            release.set()
             server.shutdown()
             server.server_close()
 

@@ -14,8 +14,8 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~22:55 UTC (2026-12-06 ~14:55 PT). HEAD = origin/main = `594ea6a` (frozen-tick-guard merged 594ea6a, DEPLOYED — daemon 3696988, fresh decisions 3128–3137, tick 51214; appoint-manager-followup gate in progress — its fix targets the confirmed pattern, and decision 3131 shows a NEW variant of the old failure (Escape from holder view did not return to the nobles list, focus 'unit' — Kib now holds hammerer, so the old code lands on an occupied row); manager-office-ensure backfill spawned; diary cutover still pending parent clearance; crash count ~29; HAL decider share 70% last-20 at ~13:08 PT).
-- Sources: git history (`git log --merges`, 278 merges, 1104 commits),
+- Last updated: 2026-12-06 ~23:10 UTC (2026-12-06 ~15:10 PT). HEAD = origin/main = `7e17867` (appoint-manager-followup merged 7e17867, DEPLOYED — daemon 3716174, fresh decisions 3144–3146, tick 58046; frozen-tick-guard merged 594ea6a, DEPLOYED daemon 3696988; the live appoint proof is still owed — no appoint attempt has fired yet on the new code, the next attempt is the proof; decision 3111 (22:29:16 UTC) was a single transient window-lookup failure between deploys, not a pattern; manager-office-ensure running; diary cutover still pending parent clearance; crash count ~29; HAL decider share 70% last-20 at ~13:08 PT).
+- Sources: git history (`git log --merges`, 279 merges, 1108 commits),
   the coordinator log (15,641+ lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
@@ -1899,12 +1899,13 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 278 merges, from git log)
+## Appendix — full merge inventory (all 279 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
 curated Implemented section above where established; anything not
 there has its status in the coordinator log, not here.
+- `7e17867` (2026-12-06) Merge branch 'track/appoint-manager-followup-rebased'
 - `594ea6a` (2026-12-06) Merge branch 'track/frozen-tick-guard-rebased'
 - `59e36b2` (2026-12-06) Merge branch 'track/appoint-manager-window-rebased'
 - `7f66853` (2026-12-06) Merge branch 'track/year-run-save-strategy-rebased'

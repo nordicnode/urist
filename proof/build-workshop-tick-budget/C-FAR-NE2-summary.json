@@ -1,0 +1,95 @@
+{
+  "tag": "C-FAR-NE2",
+  "kind": "clothier",
+  "site": [
+    100,
+    96,
+    65
+  ],
+  "pin_box": [
+    125,
+    5,
+    65,
+    155,
+    35,
+    65
+  ],
+  "poll_sleep_s": 3.0,
+  "census": {
+    "citizens": 32,
+    "tick": 109713,
+    "holders": [
+      [
+        "B\u00ebmbul Ustuthv\u00fash",
+        13525,
+        -1,
+        [
+          2,
+          16,
+          66
+        ]
+      ]
+    ],
+    "holder_id": 13525,
+    "holder_name": "B\u00ebmbul Ustuthv\u00fash"
+  },
+  "holder_state_at_place": "busy",
+  "holder_job": "GatherPlants",
+  "site_used": [
+    100,
+    96,
+    65
+  ],
+  "tick_place": 120156,
+  "holder_pos_at_place": [
+    41,
+    42,
+    65
+  ],
+  "holder_job_at_place": "GatherPlants",
+  "build_thread_started": true,
+  "polls": 79,
+  "tick_claim": 127606,
+  "tick_arrive": 129034,
+  "tick_done": 154561,
+  "claimed": {
+    "tick": 127606,
+    "worker": 13525,
+    "holder_pos": [
+      17,
+      25,
+      66
+    ],
+    "dist_cheb": 84,
+    "dist_manh": 157
+  },
+  "arrived": {
+    "tick": 129034,
+    "holder_pos": [
+      99,
+      96,
+      65
+    ]
+  },
+  "done": {
+    "tick": 154561,
+    "stage": 3,
+    "holder_pos": [
+      78,
+      75,
+      65
+    ]
+  },
+  "claim_ticks": 7450,
+  "walk_ticks": 1428,
+  "build_ticks": 25527,
+  "total_ticks": 34405,
+  "claim_to_done_ticks": 26955,
+  "build_thread": {
+    "ok": false,
+    "error_kind": "timeout",
+    "reason": "workshop #43 placed but construction did not finish within the 600s wall backstop (game advanced 10482 ticks)",
+    "ticks_elapsed": 10482,
+    "tick_budget": 15000.0
+  }
+}

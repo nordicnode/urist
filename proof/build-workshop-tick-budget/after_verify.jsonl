@@ -1,0 +1,15 @@
+{"phase": "daemon_started", "pid": 2734075, "t_wall": 1796569922.7}
+{"phase": "health_retry", "error": "[Errno 2] No such file or directory: '/home/mikey/urist/scratch/build-workshop-tick-budget/state/token'", "t_wall": 1796569922.7}
+{"phase": "health_retry", "error": "timed out", "t_wall": 1796569942.8}
+{"phase": "daemon_healthy", "t_wall": 1796569953.6}
+{"phase": "census", "citizens": 32, "tick": 109713, "t_wall": 1796569973.2}
+{"phase": "designate_gather", "box": [85, 85, 65, 115, 115, 65], "ok": true, "reason": "marked 49 shrub(s) in [85, 85, 65, 115, 115, 65]; 33 GatherPlants job(s) spawned", "t_wall": 1796570037.8}
+{"phase": "holder_busy", "tick": 121176, "job": "GatherPlants", "pos": [45, 45, 65], "t_wall": 1796570633.5}
+{"phase": "holder_busy", "busy": true, "t_wall": 1796570633.5}
+{"phase": "poll", "tick": 121185, "holder_pos": [46, 46, 65], "holder_job": "GatherPlants", "cjob_worker": null, "stage": null, "dist_cheb": 55, "dist_manh": 106, "gp_unassigned": 71, "cba": 0, "t_wall": 1796570646.6}
+{"phase": "poll", "tick": 122882, "holder_pos": [129, 81, 65], "holder_job": null, "cjob_worker": null, "stage": 0, "dist_cheb": 28, "dist_manh": 44, "gp_unassigned": 11, "cba": 0, "t_wall": 1796570688.5}
+{"phase": "poll", "tick": 125614, "holder_pos": [101, 95, 65], "holder_job": "ConstructBuilding", "cjob_worker": 13525, "stage": 0, "dist_cheb": 2, "dist_manh": 2, "gp_unassigned": 0, "cba": 0, "t_wall": 1796570732.4}
+{"phase": "claimed", "tick": 125614, "worker": 13525, "holder_pos": [101, 95, 65], "dist_cheb": 2, "dist_manh": 2, "t_wall": 1796570732.4}
+{"phase": "arrived", "tick": 125614, "holder_pos": [101, 95, 65], "t_wall": 1796570732.4}
+{"phase": "poll", "tick": 127620, "holder_pos": [38, 40, 65], "holder_job": "ConstructBuilding", "cjob_worker": 13525, "stage": 0, "dist_cheb": 63, "dist_manh": 120, "gp_unassigned": 149, "cba": 0, "t_wall": 1796570783.1}
+{"phase": "poll", "tick": 129978, "holder_pos": [100, 99, 65], "holder_job": "ConstructBuilding", "cjob_worker": 13525, "stage": 0, "dist_cheb": 2, "dist_manh": 3, "gp_unassigned": 77, "cba": 0, "t_wall": 1796570826.0}

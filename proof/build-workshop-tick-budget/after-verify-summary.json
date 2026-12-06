@@ -1,0 +1,57 @@
+{
+  "tag": "AFTER-DAEMON",
+  "kind": "clothier",
+  "site": [
+    100,
+    96,
+    65
+  ],
+  "tick_place": 118291,
+  "tick_after": 118291,
+  "total_ticks": 0,
+  "wall_s": 199.6,
+  "phases": {
+    "claim": {
+      "tick": 125614,
+      "worker": 13525,
+      "holder_pos": [
+        101,
+        95,
+        65
+      ],
+      "dist_cheb": 2,
+      "dist_manh": 2
+    },
+    "arrive": {
+      "tick": 125614,
+      "holder_pos": [
+        101,
+        95,
+        65
+      ]
+    }
+  },
+  "claim_ticks": 7323,
+  "walk_ticks": 0,
+  "build_ticks": null,
+  "outcome": {
+    "ok": true,
+    "error_kind": null,
+    "reason": "clothier workshop #43 built at [101, 97, 65] (construction_stage 3)",
+    "detail": {
+      "kind": "clothier",
+      "pos": [
+        100,
+        96,
+        65
+      ],
+      "building_id": 43,
+      "stage_at_placement": 0,
+      "tick_budget": 38000.0,
+      "ticks_elapsed": null,
+      "stage_final": 3
+    },
+    "took_ms": 199521
+  },
+  "holder_busy_at_place": true
+}

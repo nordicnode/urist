@@ -1,0 +1,94 @@
+{
+  "tag": "C-NEAR",
+  "kind": "clothier",
+  "site": [
+    100,
+    96,
+    65
+  ],
+  "pin_box": [
+    85,
+    85,
+    65,
+    115,
+    115,
+    65
+  ],
+  "census": {
+    "citizens": 32,
+    "tick": 109713,
+    "holders": [
+      [
+        "B\u00ebmbul Ustuthv\u00fash",
+        13525,
+        -1,
+        [
+          2,
+          16,
+          66
+        ]
+      ]
+    ],
+    "holder_id": 13525,
+    "holder_name": "B\u00ebmbul Ustuthv\u00fash"
+  },
+  "holder_state_at_place": "busy",
+  "holder_job": "GatherPlants",
+  "site_used": [
+    100,
+    96,
+    65
+  ],
+  "tick_place": 119677,
+  "holder_pos_at_place": [
+    25,
+    29,
+    66
+  ],
+  "holder_job_at_place": "GatherPlants",
+  "build_thread_started": true,
+  "polls": 35,
+  "tick_claim": 123922,
+  "tick_arrive": 125349,
+  "tick_done": 130365,
+  "claimed": {
+    "tick": 123922,
+    "worker": 13525,
+    "holder_pos": [
+      18,
+      30,
+      66
+    ],
+    "dist_cheb": 83,
+    "dist_manh": 151
+  },
+  "arrived": {
+    "tick": 125349,
+    "holder_pos": [
+      100,
+      96,
+      65
+    ]
+  },
+  "done": {
+    "tick": 130365,
+    "stage": 3,
+    "holder_pos": [
+      101,
+      97,
+      65
+    ]
+  },
+  "claim_ticks": 4245,
+  "walk_ticks": 1427,
+  "build_ticks": 5016,
+  "total_ticks": 10688,
+  "claim_to_done_ticks": 6443,
+  "build_thread": {
+    "ok": true,
+    "error_kind": null,
+    "reason": "clothier workshop #43 built at [101, 97, 65] (construction_stage 3)",
+    "ticks_elapsed": null,
+    "tick_budget": 15000.0
+  }
+}

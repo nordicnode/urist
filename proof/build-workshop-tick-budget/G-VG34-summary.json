@@ -1,0 +1,89 @@
+{
+  "tag": "G-VG34",
+  "kind": "clothier",
+  "site": [
+    100,
+    96,
+    65
+  ],
+  "pin_box": [
+    85,
+    85,
+    65,
+    115,
+    115,
+    65
+  ],
+  "census": {
+    "citizens": 32,
+    "tick": 109713,
+    "holders": [
+      [
+        "B\u00ebmbul Ustuthv\u00fash",
+        13525,
+        -1,
+        [
+          2,
+          16,
+          66
+        ]
+      ]
+    ],
+    "holder_id": 13525,
+    "holder_name": "B\u00ebmbul Ustuthv\u00fash"
+  },
+  "holder_state_at_place": "busy",
+  "holder_job": "GatherPlants",
+  "site_used": [
+    100,
+    96,
+    65
+  ],
+  "tick_place": 120234,
+  "holder_pos_at_place": [
+    36,
+    42,
+    65
+  ],
+  "holder_job_at_place": "GatherPlants",
+  "build_thread_started": true,
+  "vg34": {
+    "step": "vg34_guard_check",
+    "wall_s": 52.1,
+    "buildings_before": 34,
+    "buildings_after": 34,
+    "clothier_buildings": 1,
+    "ok": false,
+    "error_kind": "timeout",
+    "reason": "clothier workshop #43 already under construction (construction_stage 0) but did not finish within 200 game ticks (game advanced 372 ticks) \u2014 no second workshop placed",
+    "detail": {
+      "kind": "clothier",
+      "pos": [
+        109,
+        88,
+        65
+      ],
+      "building_id": 43,
+      "already_under_construction": true,
+      "stage_at_guard": 0,
+      "tick_budget": 200.0,
+      "ticks_elapsed": 372
+    },
+    "tag": "G-VG34",
+    "t_wall": 1796559785.0
+  },
+  "polls": 2,
+  "tick_claim": null,
+  "tick_arrive": null,
+  "tick_done": null,
+  "claimed": null,
+  "arrived": null,
+  "done": null,
+  "build_thread": {
+    "ok": true,
+    "error_kind": null,
+    "reason": "clothier workshop #43 built at [101, 97, 65] (construction_stage 3)",
+    "ticks_elapsed": null,
+    "tick_budget": 15000.0
+  }
+}

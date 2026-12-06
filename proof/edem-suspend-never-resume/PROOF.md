@@ -211,4 +211,14 @@ started (pid 3716872, then 3729637 after a restart).
 
 ## Teardown verification
 
-(To be filled after `teardown_scratch.py teardown`.)
+`scripts/teardown_scratch.py teardown --stack
+/home/mikey/urist/scratch/edem-suspend-never-resume/stack.json`,
+2026-12-06 ~23:30 UTC. Daemon pid 3729637 already gone
+(stopped cleanly before the push), DF pid 3716102 already
+gone (5th SIGABRT, 15:17 PST), Xvfb pid 3147072 SIGTERMed
+and exited. `teardown_scratch.py check` exit 0: "stack
+'edem-suspend-never-resume' is DOWN (all pids gone, ports
+free)". Display :114, RPC 5014, daemon HTTP 8798 all free.
+No files deleted (teardown stops processes only); the
+scratch DF tree, state dir (journal.db), and
+presuspend-save/ checkpoint remain in place.

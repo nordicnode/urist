@@ -315,11 +315,13 @@ def main() -> int:
     if "--stop" in sys.argv:
         stop_stack()
         return 0
+    # Stop any leftover stack from an earlier run FIRST (a failed run
+    # leaves the daemon/DF up), then check the ports are free.
+    stop_stack()
     if not port_free(PORT):
         raise SystemExit(f"port {PORT} busy — another stack owns it")
     if not port_free(DF_PORT):
         raise SystemExit(f"port {DF_PORT} busy — another stack owns it")
-    stop_stack()
     ensure_df_copy()
     start_xvfb()
     start_df()

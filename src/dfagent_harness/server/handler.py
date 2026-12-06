@@ -11,6 +11,7 @@ from .helpers import _error, _exact, _prefix, _prefix_suffix, HEALTH_PATH
 from .routes_actions import action
 from .routes_catalog import catalog, catalog_one
 from .routes_decider import decider_decision, decider_prompt
+from .routes_debug import threads
 from .routes_diary import diary_entry, diary_feed, diary_gap, diary_pending
 from .routes_events import advance, advance_clock, daemon_control, daemon_pause, daemon_resume, events, quicksave
 from .routes_goals import goal_create, goal_delete, goal_done, goal_get, goals_list
@@ -47,6 +48,7 @@ ROUTES: list[tuple[str, Callable[[str], bool],
     ("GET", _exact("/v1/sites"), sites),
     ("GET", _exact("/v1/attention"), attention),
     ("GET", _exact("/v1/snapshot"), snapshot),
+    ("GET", _exact("/v1/debug/threads"), threads),
     ("GET", _exact("/v1/decider/prompt"), decider_prompt),
     ("GET", _exact("/v1/trading"), trading),
     ("GET", _exact("/v1/clothing"), clothing),

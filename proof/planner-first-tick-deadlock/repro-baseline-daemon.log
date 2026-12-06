@@ -1,0 +1,5 @@
+2026-12-06T20:07:25 dfh daemon: starting on http://127.0.0.1:8791 (DFHack 127.0.0.1:5006, auth=token)
+2026-12-06T20:07:25 dfh daemon: d_init AUTOSAVE=NONE AUTOBACKUP=YES (/home/mikey/urist/scratch/planner-first-tick-deadlock/df/data/init/d_init.txt)
+2026-12-06T20:07:38 dfh daemon: running (Ctrl-C / SIGTERM to stop)
+2026-12-06T20:08:37 dfh planner: tick 1 done: 7 decision(s), 3 ok, game tick 101323, 29621ms, rss 68MB
+2026-12-06T20:09:43 dfh planner: tick 2 done: 5 decision(s), 2 ok, game tick 104376, 34618ms, rss 68MB

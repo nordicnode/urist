@@ -1,0 +1,14 @@
+{
+  "xvfb_pid": 3415595,
+  "df_wrapper_pid": 3415597,
+  "daemon_pid": 3473888,
+  "display": ":106",
+  "df_port": 5006,
+  "daemon_port": 8791,
+  "state_dir": "/home/mikey/urist/scratch/planner-first-tick-deadlock/state",
+  "save": "region2-00125-04-01",
+  "date_at_load": "125-04-15",
+  "citizens_at_load": null,
+  "drink_at_load": null,
+  "tick_at_load": "117741"
+}

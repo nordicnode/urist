@@ -1,0 +1,54 @@
+[12:10:15] old daemon pid 3058155
+[12:10:15] baseline decisions before restart: 12
+[12:10:39] old daemon exited after SIGTERM
+[12:10:39] daemon pid 3061272 on port 8791
+[12:10:52] new daemon pid 3061272 healthy at +13.1s: health.get('busy')=False
+[12:10:52] token loaded (32 chars)
+[12:10:54] fetch#1 START GET /v1/snapshot
+[12:10:58] fetch#1 END status=200 after 4.5s info=30363 bytes
+[12:11:02] sample +10s planner_cpu=tid=3061437 utime+stime=0 decisions=0 prompt_status=503
+[12:11:12] sample +20s planner_cpu=tid=3061437 utime+stime=0 decisions=0 prompt_status=503
+[12:11:22] sample +30s planner_cpu=tid=3061437 utime+stime=0 decisions=0 prompt_status=503
+[12:11:32] sample +40s planner_cpu=tid=3061437 utime+stime=2 decisions=0 prompt_status=503
+[12:11:39] fetch#2 START GET /v1/snapshot
+[12:11:39] fetch#2 END status=200 after 0.0s info=31187 bytes
+[12:11:42] sample +50s planner_cpu=tid=3061437 utime+stime=8 decisions=1 prompt_status=200
+[12:11:52] sample +60s planner_cpu=tid=3061437 utime+stime=10 decisions=1 prompt_status=200
+[12:12:02] sample +70s planner_cpu=tid=3061437 utime+stime=11 decisions=4 prompt_status=200
+[12:12:12] sample +80s planner_cpu=tid=3061437 utime+stime=11 decisions=4 prompt_status=200
+[12:12:22] sample +90s planner_cpu=tid=3061437 utime+stime=11 decisions=4 prompt_status=200
+[12:12:24] fetch#3 START GET /v1/snapshot
+[12:12:24] fetch#3 END status=200 after 0.0s info=31188 bytes
+[12:12:32] sample +100s planner_cpu=tid=3061437 utime+stime=12 decisions=4 prompt_status=200
+[12:12:42] sample +110s planner_cpu=tid=3061437 utime+stime=23 decisions=4 prompt_status=200
+[12:12:52] sample +120s planner_cpu=tid=3061437 utime+stime=24 decisions=4 prompt_status=200
+[12:13:02] sample +130s planner_cpu=tid=3061437 utime+stime=25 decisions=8 prompt_status=200
+[12:13:09] fetch#4 START GET /v1/snapshot
+[12:13:09] fetch#4 END status=200 after 0.0s info=30744 bytes
+[12:13:12] sample +140s planner_cpu=tid=3061437 utime+stime=25 decisions=8 prompt_status=200
+[12:13:22] sample +150s planner_cpu=tid=3061437 utime+stime=25 decisions=8 prompt_status=200
+[12:13:32] sample +160s planner_cpu=tid=3061437 utime+stime=26 decisions=8 prompt_status=200
+[12:13:42] sample +170s planner_cpu=tid=3061437 utime+stime=34 decisions=8 prompt_status=200
+[12:13:52] sample +180s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:13:54] fetch#5 START GET /v1/snapshot
+[12:13:54] fetch#5 END status=200 after 0.0s info=27014 bytes
+[12:14:02] sample +190s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:14:12] sample +200s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:14:22] sample +210s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:14:32] sample +220s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:14:39] fetch#6 START GET /v1/snapshot
+[12:14:39] fetch#6 END status=200 after 0.0s info=27014 bytes
+[12:14:42] sample +230s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:14:52] sample +240s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:15:02] sample +250s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:15:12] sample +260s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:15:22] sample +270s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:15:32] sample +280s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:15:42] sample +290s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:15:52] sample +300s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:16:02] sample +310s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:16:12] sample +320s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:16:22] sample +330s planner_cpu=tid=3061437 utime+stime=37 decisions=12 prompt_status=200
+[12:16:25] FINAL decisions=12 planner_cpu=tid=3061437 utime+stime=37
+[12:16:25] FINAL prompt_status=200 info=116018 bytes
+[12:16:25] REPRO-DONE

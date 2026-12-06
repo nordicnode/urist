@@ -1,115 +1,112 @@
-# STATE — diary-rejected-text-logging
+# STATE.md — m1-clock-advance-overshoot
 
-Branch: `track/diary-rejected-text-logging`
-Base: origin/main `b80f357`
-Worktree: `/home/mikey/urist-worktrees/diary-rejected-text-logging`
-Date: 2026-12-06
+Track: `track/m1-clock-advance-overshoot`
+Worktree: `/home/mikey/urist-worktrees/m1-clock-advance-overshoot`
+Base: `origin/main` @ `15b5ab3` (H9 pruner enablement merged)
+Status: fix built, live-proved on scratch, gates running — see below.
 
-## Brief
+## What this track is
 
-Log the rejected diary entry text (or the failing sentence,
-bounded) in the `diary_error` detail, so a future investigation
-can read what the model wrote without rebuilding feeds.
-Observability only — do not change what the validator accepts,
-and do NOT build a "newly wounded today" feed count.
+The M1 day run (2026-12-06) found `_advance_clock` overshooting its
+150-tick window: the tick-2 advance slept 1.803 s on an 83/s rate
+estimate and the game ran 218 ticks (+45%), ending the day early with
+only two re-mark chances. (The 10,191-tick jump in the same run was
+the build_workshop wait, not the advance — established by the
+brew-false-block track; the advance's own overshoot was 218 vs 150.)
 
-## Step 1 — confirmed the gap on current main
+## Step 1 — re-measurement (done, overshoot reproduced)
 
-- `write_ai_entry` (`src/dfagent_harness/diary.py`) kept the
-  rejected text in memory only: on the final rejection it raised
-  `last_exc` alone. The daemon's per-day except path logs
-  `diary write failed: {exc}` + traceback, and the gap marker
-  carries only `failure_reason(exc, "write")` (first line of the
-  error). The M1 diary route (`routes_journal.py`) returns
-  `diary write failed: {exc}`. No retained text exists anywhere
-  — the finding's premise holds; nothing already retained was
-  found.
+Scratch only: pristine `gen2-region7-00332-0-00337-04-08` (337-04-08,
+32 citizens, drink 828, food 59, tick 109713), own DF copy at
+`scratch/m1-clock-advance/df`, Xvfb `:103`, DFHack RPC 5003, daemon
+HTTP 8788, state dir `/tmp/m1-clock-state`, poller parked, loop
+paused. The live S2 daemon/fort (8766/5000/:99) and the other track's
+`:102`/5002/8787 scratch stack were never touched. Real
+`M1Driver._advance_clock`, current main code, 10 × 150-tick windows
+from a fresh driver (rate 400.0), plus a 5-window run with M1-like
+load (PrepareMeal x8 manager order).
 
-## The change (2 files, +243/-1)
+- Idle: 61, 176, 158, 153, 152, 155, 153, 148, 155, 154.
+  Total 1465/1500 (-2.3%). Worst window +17.3% (176 vs 150).
+  Window 1 -59.3% (initial 400/s vs true ~100/s), window 2 +17.3%
+  (rate read off the short, ramp-affected first window).
+- Loaded: 45, 143, 158, 153, 153. Total 652/750 (-13.1%).
+  Worst +5.3%. (The dig designation failed its precondition —
+  not all tiles in the box are diggable — so the load was the
+  manager order plus the fort's own jobs; the rate stayed ~100/s.)
+- Verdict: the overshoot is NOT gone. No later change closed it
+  (`_advance_clock` is unchanged since the M1 run except the
+  tick_before logging). Fix built per the brief.
 
-- `src/dfagent_harness/diary.py`:
-  - `_rejected_excerpt(text, exc)` — (kind, text): "sentence"
-    when the validator's error names the failing sentence
-    (a quoted fragment of it, or one of its numbers plus a
-    shared topical word — a bare number alone is not enough),
-    else "excerpt" (first 500 chars, whitespace-collapsed).
-    Every retained sentence/excerpt is capped at 500 chars
-    (`_REJECTED_TEXT_MAX_CHARS`), with the cut named.
-  - `_rejected_entry_error(last_exc, rejected)` — the raised
-    error keeps the last validator error as its first line
-    (unchanged, so `failure_reason` and every existing message
-    check keep working), then one line per distinct rejected
-    text; identical repeats collapse to one line with a count
-    (`x3`). At most max_attempts lines of ~500 chars each.
-  - `write_ai_entry` collects (error, kind, excerpt) per
-    rejected attempt and raises the enriched error. The
-    validator, the retry prompt, and the retry count are
-    untouched. A model failure (`client.chat` raising) carries
-    no text and re-raises unchanged.
-- `tests/test_diary_feed.py` — 6 new tests in `TestAIWriter`:
-  give-up error carries the failing sentence (first line still
-  the validator error; `failure_reason` unchanged); excerpt
-  fallback for a bland entry; distinct rejections all retained
-  (2 lines for [wrong, echo, wrong]); model failure carries no
-  rejected text; `_rejected_excerpt` names the wound-count
-  sentence (digits in the error, words in the entry); long
-  entry capped at 500 chars with the cut named.
+## The fix (scripts/m1_driver.py only, no daemon change)
+
+`_advance_clock` advances in slices of at most `CLOCK_SLICE_TICKS`
+(50), re-reading the tick and recalibrating the rate after every
+slice through the same atomic `POST /v1/control/advance-clock`
+endpoint (RPC lock held across each unpause — the runs #12/#13
+crash protection is unchanged). The tail is landed short when the
+remainder is within tolerance (one 0.25 s minimum slice at the
+current rate, floored 10, capped 25) instead of spending the
+endpoint's 0.25 s floor on it. Max 40 slices; a slice that
+advances 0 runs the existing advance check and stops, as before.
+One `clock_advance` summary record per call (same fields as before,
+plus `slices`/`stuck`); each slice logs `clock_advance_slice`.
+Pre-flight guards untouched; day-window semantics untouched (the
+run loop checks day-complete from the snapshot tick each tick, so
+landing a few ticks short just costs another tick — all three
+callers ignore the return value).
+
+Tests: `TestAdvanceClockSlicing` (5 tests) + two fake daemons in
+`tests/test_m1_driver_helpers.py` — slicing/landing, the M1-day
+shape (83/s in, 121/s true), stuck clock, zero/tiny window,
+malformed-response table (bad `advanced`/`tick_after`/`tick_before`/
+`unpaused_s`).
+
+## Live proof, post-fix (same scratch fort)
+
+10 × 150-tick windows, fresh driver: 136, 152, 156, 154, 155, 153,
+152, 151, 154, 155. Total 1518/1500 (+1.2%). Worst window +4.0%
+(156 vs 150). Every window 3 slices, all chained, game paused
+before/after. Raw data: `proof/m1-clock-advance-overshoot/`
+(`measure.py`, `load.py`, `measurement-prefix-*.jsonl`); write-up:
+`proof/m1-clock-advance-overshoot/PROOF.md`.
 
 ## Gates
 
-- Offline suite (exact AGENTS.md invocation):
-  **6880 passed, 2 skipped, 13 deselected, 1506 subtests
-  passed** — on the local b80f357 tree (twice: before and
-  after the /tmp wipe reconstruction) AND on the remote
-  worktree (223.6 s).
-- Ruff: `ruff check` clean on both touched files, local and
-  remote. `ruff format --check` reports both files "would be
-  reformatted" — but it says the same for the BASE versions
-  (pre-existing format drift in import blocks etc., not in
-  this change's regions), so no whole-file reformat was done;
-  the diff stays minimal.
-- Live proof (scratch, before/after on the same scratch fort):
-  DONE — see `proof/diary-rejected-text-logging/PROOF.md`.
-  BEFORE (base code): diary_error id=97, food 1 vs 56, error
-  only, no text. AFTER (this branch): diary_error id=140
-  (wound class, 1 vs 8 of 32) plus id=141/142/149, all
-  carrying `Rejected diary entry` lines with failing
-  sentences. Full transcript in
-  `proof/diary-rejected-text-logging/scratch-journal-diary-errors.txt`.
-- Self-review: DONE — `SELF-REVIEW.md` (one nit found and
-  fixed during development: overlap computed once, not in
-  two branches).
+- New tests: 8 passed (`TestAdvanceClockSlicing` + `TestClockMoved`).
+- Ruff check (`ruff check`, the repo's gate per ruff.toml): clean.
+  (`ruff format --check` is NOT a gate — the repo never adopted
+  format; the files were already non-format-clean at HEAD.)
+- Full offline suite (AGENTS.md invocation): **6895 passed, 2 skipped,
+  13 deselected, 1506 subtests passed** (209 s, final tree re-run;
+  an identical 6895-passed run on the pre-review tree preceded it).
+- Pre-push self-review: `SELF-REVIEW.md` (4 findings, all fixed).
 
-## Scratch run (BEFORE phase, base code)
+## Known limits / follow-ups (not fixed here)
 
-- Scratch DF copy
-  `scratch/diary-rejected-text-logging/df` (144M, data/save
-  excluded), pristine save `gen2-region7-00332-0-00337-04-08`
-  restored, RPC 5003, Xvfb :103, daemon HTTP 8798, state dir
-  `~/.config/df-agent-harness-scratch-diary-rejected`,
-  diary enabled, rule decider, loop resumed ~22:01 UTC.
-- Scratch DF pid 2243891, loaded 337-04-08, 32 citizens,
-  drink 828, food 59, paused (GUARD 1 OK). Scratch daemon pid
-  2245938, healthy, df_reachable.
-- Live S2 observed, not touched: live DF pid 2132383; live
-  daemon restarted at 21:58 (new pid 2243545, was 2229841) and
-  its port 8766 REFUSED connections at 22:00–22:01 while the
-  process was alive — a live-stack anomaly for the
-  coordinator; this track did not touch it and does not own
-  the fix. Systemd stack units report inactive (manual run).
+- Residual steady-state overshoot +0.7–4.0% per window remains:
+  `advanced/unpaused_s` slightly understates the true rate because
+  `unpaused_s` includes the re-pause verification round trip, so
+  each slice sleeps marginally long. Bounded and small; the M1
+  failure mode (one advance ending the day early) is closed.
+- At tick rates above ~200/s the endpoint's 0.25 s floor exceeds a
+  50-tick slice, so the slice bound degrades there; only a server
+  clamp change fixes that regime. The live fort measured ~100–121/s.
+- No full M1 day run was driven with the fix (the brief's bar is
+  the direct advance proof, which is recorded); the day-complete
+  path itself is unchanged.
 
-## Notes
+## Scratch teardown (done 2026-12-06 ~07:55 UTC)
 
-- A VM service restart mid-run wiped the first local staging
-  worktree (/tmp/drt-b80f357) and the local copies of the
-  scratch helper scripts. The remote worktree, the scratch
-  stack, and the shipped scripts on Mikey's machine were
-  unaffected. The change was reconstructed verbatim from the
-  edit record (same diff stats: diary.py +121, tests +123)
-  into a durable worktree at `~/workspace/drt-b80f357`, and
-  the diary tests + ruff re-verified there (316 passed).
-  Lesson: stage track work under ~/workspace, never /tmp.
+- Scratch daemon 8788 stopped (`dfh.py stop`, pid 2277124).
+- Scratch DF killed by PID (2276140) after cwd check
+  (`.../m1-clock-advance-overshoot/scratch/m1-clock-advance/df`);
+  live DF 2132383 and the other track's DF 2261459 untouched.
+- Xvfb :103 stopped by PID; :99/:98/:102 still running.
+- Scratch ports 8788/5003 free. Live daemon verified healthy
+  afterwards (`/v1/health` ok:true, df_reachable:true — via the
+  Tailscale IP; it binds 100.73.234.47, not loopback).
 
-## Follow-ups
-
-- None yet.
+Note for merge: `origin/main` moved while this track ran (now
+`a4b13a6`, diary-rejected-text-logging merged); this branch is
+based on `15b5ab3` and will need a rebase at merge time.

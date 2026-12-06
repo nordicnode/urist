@@ -116,6 +116,36 @@ MODEL_PARSE_RETRIES = 2  # bad JSON -> re-prompt in-tick, then fail
 #: queue) take 10-30 s on a mature fort; a wait is 60 s+.
 STALE_ACTION_S = 45.0
 
+#: Clock-advance slicing (M1 clock overshoot, 2026-12-06): one
+#: open-loop sleep for the whole window overshoots — the rate it
+#: is computed from is read off a short, ramp-affected first
+#: window (the M1 day run's tick-2 advance slept 1.803 s on an
+#: 83/s estimate and ran 218 ticks for a 150 target, +45%;
+#: re-measured on scratch with current main, window 2 ran 176
+#: for 150, +17.3%). _advance_clock therefore advances in slices
+#: of at most CLOCK_SLICE_TICKS, re-reading the tick and
+#: recalibrating the rate after each slice, so a bad estimate can
+#: only overshoot its own slice, never the whole window. The tail
+#: is landed short when the remainder is within tolerance: the
+#: endpoint clamps sleep_s to a 0.25 s minimum, so a slice for
+#: fewer than one minimum-slice worth of ticks would overshoot the
+#: remainder — when the remainder is within tolerance the advance
+#: stops (the run loop checks day-complete against the tick each
+#: tick, so landing a few ticks short just costs another tick,
+#: while landing over ends the day early). A slice can still
+#: overshoot its own chunk by a few ticks when the rate jitters
+#: between slices; the re-read bounds the total. The tolerance is
+#: one minimum slice at the current rate, floored and capped: at
+#: tick rates above ~200/s the 0.25 s floor itself is more than a
+#: 50-tick slice, so the slice bound degrades there (the endpoint
+#: clamp is the binding constraint, not the driver's window math).
+#: CLOCK_MAX_SLICES bounds a frozen clock (a slice that advances 0
+#: runs the advance check and stops, as before).
+CLOCK_SLICE_TICKS = 50
+CLOCK_MIN_TOLERANCE_TICKS = 10
+CLOCK_MAX_TOLERANCE_TICKS = 25
+CLOCK_MAX_SLICES = 40
+
 # The parse-retry prompt, the system prompts, and
 # parse_model_reply live in the harness package now
 # (dfagent_harness.decision_llm): the live-loop decider shares
@@ -1323,17 +1353,35 @@ class M1Driver:
             return reasoning, actions
 
     def _advance_clock(self, target_tick: int, current_tick: int) -> int:
-        """Unpause for a wall-clock estimate of the window, re-pause,
-        and read the tick reached. Returns the tick reached.
+        """Advance the clock to target_tick in slices, re-pausing
+        and re-reading the tick between slices. Returns the tick
+        reached.
 
-        The advance is ONE server-side call (POST
-        /v1/control/advance-clock) that holds the daemon's RPC lock
-        across the whole unpause — no other thread can make an RPC
-        call while the game is running. The old three-call advance
-        (unpause, sleep client-side, re-pause) left the unpause
-        window open, and the poller/guard's RFR reads landing in
-        it crashed DF twice (runs #12/#13, double-free abort in
-        the DFHack RPC server).
+        The advance is a series of server-side calls (POST
+        /v1/control/advance-clock), each holding the daemon's RPC
+        lock across its whole unpause — no other thread can make
+        an RPC call while the game is running. The old three-call
+        advance (unpause, sleep client-side, re-pause) left the
+        unpause window open, and the poller/guard's RFR reads
+        landing in it crashed DF twice (runs #12/#13, double-free
+        abort in the DFHack RPC server).
+
+        One open-loop sleep for the whole window overshoots: the
+        rate the sleep is computed from is read off a short,
+        ramp-affected first window (M1 day run, 2026-12-06: the
+        tick-2 advance slept 1.803 s on an 83/s estimate and the
+        game ran 218 ticks for a 150 target, +45%; re-measured
+        2026-12-06 on scratch with current main: window 2 ran 176
+        for 150, +17.3%, while later windows settled at +1-5%).
+        Slicing bounds the damage to one slice: each slice is at
+        most CLOCK_SLICE_TICKS, the tick is re-read after every
+        slice, and the rate is recalibrated per slice, so a bad
+        estimate can only overshoot its own slice, never the
+        whole window. The tail is landed short when the remainder
+        is within one minimum slice (see the CLOCK_* constants
+        above); a slice can still overshoot its own chunk by a few
+        ticks when the rate jitters, but the re-read bounds the
+        total.
 
         Windows are measured in game ticks, but the tick CANNOT be
         read while the game is running: /v1/status returns the
@@ -1349,61 +1397,113 @@ class M1Driver:
         window = target_tick - current_tick
         if window <= 0:
             return current_tick
-        sleep_s = window / self._tick_rate
-        sleep_s = max(0.25, min(sleep_s, 30.0))
-        res = self.daemon.post("/v1/control/advance-clock",
-                               {"sleep_s": sleep_s})
-        advanced = res.get("advanced", 0)
-        reached = res.get("tick_after", current_tick)
-        if not isinstance(reached, int):
-            reached = current_tick
-        # Calibrate the tick rate on the UNPAUSED span, not the
-        # sleep: the set_paused round trips run while the game
-        # ticks, so advanced / sleep_s overstates the rate (run
-        # #12's first window: 803 ticks for a 150 target, rate
-        # read as 2141/s and capped at 1000). The server returns
-        # unpaused_s; older servers lack it — fall back to sleep_s.
+        # One minimum slice's worth of ticks at the current rate
+        # (rate / 4, rounded up on the truncated rate — a 0.25 s
+        # minimum slice), floored and capped: below this remainder
+        # a further slice would spend the endpoint's 0.25 s floor
+        # and overshoot the tail.
+        tolerance = min(CLOCK_MAX_TOLERANCE_TICKS,
+                        max(CLOCK_MIN_TOLERANCE_TICKS,
+                            (int(self._tick_rate) + 3) // 4))
+        reached = current_tick
+        first_before = current_tick
+        total_sleep = 0.0
+        total_unpaused = 0.0
+        total_advanced = 0
+        slices = 0
+        stuck = False
+        while reached < target_tick and slices < CLOCK_MAX_SLICES:
+            remaining = target_tick - reached
+            if remaining <= tolerance:
+                break
+            chunk = min(remaining, CLOCK_SLICE_TICKS)
+            sleep_s = chunk / self._tick_rate
+            sleep_s = max(0.25, min(sleep_s, 30.0))
+            res = self.daemon.post("/v1/control/advance-clock",
+                                   {"sleep_s": sleep_s})
+            # The response is untrusted input (an HTTP body): coerce
+            # defensively. A non-int advanced counts as 0, which
+            # takes the stuck path below (advance check, stop) —
+            # the old single-window code did the same. A non-int
+            # tick_after cannot be chained: the slice is not
+            # counted and the advance stops here, so a lying
+            # response can never drive the loop through all 40
+            # slices while the game actually runs.
+            advanced = res.get("advanced", 0)
+            if not isinstance(advanced, int) \
+                    or isinstance(advanced, bool):
+                advanced = 0
+            tick_after = res.get("tick_after", reached)
+            if not isinstance(tick_after, int) \
+                    or isinstance(tick_after, bool):
+                self._log("clock_advance_bad_tick",
+                          tick_after=repr(tick_after)[:100])
+                break
+            # Calibrate the tick rate on the UNPAUSED span, not the
+            # sleep: the set_paused round trips run while the game
+            # ticks, so advanced / sleep_s overstates the rate (run
+            # #12's first window: 803 ticks for a 150 target, rate
+            # read as 2141/s and capped at 1000). The server returns
+            # unpaused_s; older servers lack it — fall back to sleep_s.
+            unpaused_s = res.get("unpaused_s")
+            if not isinstance(unpaused_s, (int, float)) \
+                    or unpaused_s <= 0:
+                unpaused_s = sleep_s
+            if advanced > 0 and unpaused_s > 0:
+                rate = advanced / unpaused_s
+                self._tick_rate = max(10.0, min(1000.0, rate))
+            # The server returns its own fresh pre-unpause tick. Logging
+            # the driver's `current_tick` instead mixed a pre-action tick
+            # with a post-action delta: the M1 run's record read
+            # tick_before 109773 + advanced 218 -> tick_after 119964,
+            # because a build wait had already moved the fort to 119746.
+            # The server's tick_before makes the record consistent.
+            raw_before = res.get("tick_before")
+            logged_before = (raw_before if isinstance(raw_before, int)
+                             and not isinstance(raw_before, bool)
+                             else reached)
+            if slices == 0:
+                first_before = logged_before
+            self._log("clock_advance_slice",
+                      sleep_s=round(sleep_s, 3),
+                      unpaused_s=round(unpaused_s, 3),
+                      tick_before=logged_before,
+                      tick_after=tick_after,
+                      advanced=advanced,
+                      rate=round(self._tick_rate, 1))
+            total_sleep += sleep_s
+            total_unpaused += unpaused_s
+            total_advanced += advanced
+            slices += 1
+            reached = tick_after
+            if advanced <= 0:
+                # The clock did not move during the slice. A modal
+                # dialog freezes the tick even when the pause flag is
+                # clear — run the advance check (POST /v1/control/
+                # advance): it dismisses a blocking screen
+                # programmatically (per the allowlist) or names the
+                # blocking screen as a failure, so a modal can never
+                # stall a run silently.
+                stuck = True
+                try:
+                    res = self.daemon.post("/v1/control/advance", {})
+                    self._log("advance", result=res)
+                    print(f"m1: advance check: {res}", flush=True)
+                except Exception as exc:
+                    self._log("advance_error", error=str(exc)[:300])
+                break
         # Every advance is logged (sleep, unpaused span, ticks,
         # rate) so a run-log review can verify the accounting
-        # instead of inferring it from snapshot ticks.
-        unpaused_s = res.get("unpaused_s")
-        if not isinstance(unpaused_s, (int, float)) \
-                or unpaused_s <= 0:
-            unpaused_s = sleep_s
-        if isinstance(advanced, int) and advanced > 0 \
-                and unpaused_s > 0:
-            rate = advanced / unpaused_s
-            self._tick_rate = max(10.0, min(1000.0, rate))
-        # The server returns its own fresh pre-unpause tick. Logging
-        # the driver's `current_tick` instead mixed a pre-action tick
-        # with a post-action delta: the M1 run's record read
-        # tick_before 109773 + advanced 218 -> tick_after 119964,
-        # because a build wait had already moved the fort to 119746.
-        # The server's tick_before makes the record consistent.
-        raw_before = res.get("tick_before")
-        logged_before = (raw_before if isinstance(raw_before, int)
-                         and not isinstance(raw_before, bool)
-                         else current_tick)
-        self._log("clock_advance", sleep_s=round(sleep_s, 3),
-                  unpaused_s=round(unpaused_s, 3),
-                  tick_before=logged_before, tick_after=reached,
-                  advanced=advanced if isinstance(advanced, int)
-                  else None,
-                  rate=round(self._tick_rate, 1))
-        if not isinstance(advanced, int) or advanced <= 0:
-            # The clock did not move during the window. A modal
-            # dialog freezes the tick even when the pause flag is
-            # clear — run the advance check (POST /v1/control/
-            # advance): it dismisses a blocking screen
-            # programmatically (per the allowlist) or names the
-            # blocking screen as a failure, so a modal can never
-            # stall a run silently.
-            try:
-                res = self.daemon.post("/v1/control/advance", {})
-                self._log("advance", result=res)
-                print(f"m1: advance check: {res}", flush=True)
-            except Exception as exc:
-                self._log("advance_error", error=str(exc)[:300])
+        # instead of inferring it from snapshot ticks. One summary
+        # record per call, with the same fields the single-window
+        # record had, plus the slice count and whether a slice
+        # stuck — the per-slice records above carry the detail.
+        self._log("clock_advance", sleep_s=round(total_sleep, 3),
+                  unpaused_s=round(total_unpaused, 3),
+                  tick_before=first_before, tick_after=reached,
+                  advanced=total_advanced,
+                  rate=round(self._tick_rate, 1),
+                  slices=slices, stuck=stuck)
         return reached
 
     def run(self) -> int:

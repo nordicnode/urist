@@ -1,172 +1,154 @@
-# STATE — diary wound-date attribution
+# STATE.md — year-tier-scoping
 
-Branch: `track/diary-wound-date-attribution`
-Worktree: `/home/mikey/urist-worktrees/diary-wound-date-attribution`
-Base: origin/main `9c0a376` (m1-end-diary-wound-mismatch merged)
+Track: `track/year-tier-scoping`, worktree
+`/home/mikey/urist-worktrees/year-tier-scoping`, base `8231629`
+(just merged: farm-plan-fallow-why-biome).
+Status: **DONE — scope final, pilot measured, branch ready for gate.**
 
-## Diagnosis — PINNED (step 1 done)
+## What this track owes
 
-**Side pinned: the prompt and the validator have no day-scoped
-DWARF truth.** Not a feed off-by-one, not a diff/display lag,
-not a validator misattribution. The feed's day boundary is
-exact, and the model counts the previous day's first-recorded
-wound threads as "wounded today" because the feed offers no
-day-scoped dwarf number — and on a zero-new-wound day, no
-day-scoped number at all.
+The year tier is pure logic only (`src/dfagent_harness/year_tier.py`,
+merged `2446534`): config, run matrix, wall-clock estimate, validity,
+milestones, scoring, manifest, report. Owed: proving it live — a real
+336-in-game-day run, driven end to end and scored by the year-tier
+scorer. This track scopes that run (STATE.md + scoping note) and runs
+a short pilot to measure the real pace; it does NOT launch the full
+336-day run (that is a follow-up track with its own scheduling
+decision). It does NOT prove the season tier.
 
-### The live facts (rebuilt, not assumed)
+## Recommendation (final)
 
-Rebuilt from read-only copies of the live S2 state
-(`/tmp/dwd-recon/world.db`, `journal.db`, `events.jsonl`) with
-the real `build_diary_feed` + `diary_prompt`:
+- **"Year-tier proven" = ONE full 336-day run on the anchor S0**,
+  M1 driver, Free Pi deepseek-v4.1-flash-1017, scored by
+  `score_year_run`, valid per `year_validity`. Full 6-scenario
+  matrix OUT of the first proof (S1–S5 have no registered start
+  save; 6 runs serial ≈ 4 days).
+- **Measured pilot pace: 152.7 s per covered game day** (1158.6 s
+  for 7.59 days) → **one 336-day run ≈ 14–16 h** at pilot pace
+  (floor, not promise — pace decays as the fort grows).
+  The 97 s/day estimate is stale (~60% slow).
+- **Driving route: M1 driver**, not the daemon loop.
+- Full scope: `proof/year-tier-scoping/SCOPE.md`. Live proof:
+  `proof/year-tier-scoping/PROOF.md`.
 
-- **337-03-08**: Edëm Ulzesttulon `was wounded (1 new wound)`,
-  `wounds_new_today=1`. His wound id 78 first appears in the
-  03-08 sample (tick 135955199). The 03-08 entry itself is a
-  GAP (drink 774 vs 773), so no continuity record of the
-  wounding exists.
-- **337-03-09**: `wounds_new_today=0`, NO `wound_new` change
-  anywhere. Wounded 7 of 26, wound_total 22. The only wound
-  thread first recorded the previous day is Edëm's
-  (`1 wound (first recorded 337-03-08)`; Kib's is 03-07, the
-  rest 337-01-01). Prompt the model saw: `Wounded: 7 of 26
-  (22 wounds in total)` — no day number at all. Live failure
-  (journal id=7102, GAP marker): `diary AI entry claims 1
-  wounded but the feed says 7 of 26 are`.
-- **337-03-20**: `wounds_new_today=4` — Athel Telingtobul,
-  Bëmbul Ustuthvúsh, Dodók Edëmathel, Etur Koloddom, 1 new
-  wound each. The 03-20 entry mentions Athel + Bëmbul only;
-  no continuity record of Etur/Dodók being wounded.
-- **337-03-21**: `wounds_new_today=0`, NO `wound_new` change.
-  Wounded 10 of 26, wound_total 30. Exactly two threads first
-  recorded the previous day: Etur Koloddom + Dodók Edëmathel
-  (`1 wound (first recorded 337-03-20)`). Live failure
-  (journal id=7147, GAP marker): `diary AI entry claims 2
-  wounded but the feed says 10 of 26 are`.
-- **337-03-10** (the counterexample that decides the fix):
-  Edëm took 2 new wounds, Obok 9, Tekkud 1 — `wounds_new_today`
-  would be 12 across **3** dwarves. A dwarf-form day claim
-  cannot be checked against the wound total.
+## Facts verified (2026-12-06, from the repo at base + live pilot)
 
-### Ruled out
+- A year is 336 in-game days (12 x 28). `YEAR_DAYS = 336`,
+  `YEAR_TICKS = 403200`, `YEAR_DECISION_TICKS = 2688`
+  (8 decision ticks/day, 150 ticks per decision tick).
+- Day tier DONE per the module docstring: live6, 9/10 valid, mean v1 89.9.
+  (Day-tier precedent: 10 repeats on the anchor scenario.) Note:
+  the 9 scored S0 day runs in `docs/LEADERBOARD.md` average 87.4,
+  exactly 89.9 − 2.5 (the 2026-11-29 re-score correction) — the
+  docstring mean is pre-correction; the precedent's shape is what
+  this scope mirrors.
+- Scenario registry (`scenarios/scenarios.json`, all verified=true now):
+  S0 has a registered start save (`region2-00125-04-01-clean`); S1–S5
+  are verified (gen 1 + gen 2 agree) but the registry records NO `save`
+  field for any of them — so `year_run_matrix` reports S1–S5
+  `blocked-no-start-save`. The gen saves exist on disk under
+  `~/urist/scenario-saves/S<N>/gen1-region…` / `gen2-…` (per the
+  verification notes), but they are not registered as start saves.
+  The year_tier.py docstring is stale on S3–S5 (says unverified;
+  they were verified 2026-11-29 / 2026-12-05).
+- No `season_tier.py` exists in the repo at this base — the season
+  tier's "pure logic" lives in a parallel track worktree, not merged.
+  year_tier.py mirrors its mood detector line for line.
+- The driver has NO `--resume` flag (the usage line mentions it;
+  argparse does not define it). A restarted driver writes a fresh
+  `run_start` record; `parse_run_log` takes the LAST `run_start`'s
+  `days_planned` / `start_tick`. A year run split across driver
+  restarts therefore cannot be scored as one 336-day run from a
+  single log as-is — this is the main resume gap, confirmed live
+  by the pilot's continuation run (fort continues, log splits).
+- The driver does NO periodic quicksave: only an exit quicksave on
+  rc 0 (`m1_driver.py` main finally-block). A DF crash mid-run loses
+  in-memory progress back to the last save. DF crash count is >= 9
+  historically.
+- Wall-clock honesty: the 97 s/day figure in `year_tier.py` /
+  `docs/EVALUATION.md` comes from ONE measured 1-day run
+  (log m1-20261127-071025.jsonl, 07:10:26–07:12:03). **Pilot
+  measured 152.7 s per covered game day** — schedule on that,
+  re-measured mid-run; treat 14–16 h per year run as a floor.
+- Driver route: `scripts/m1_driver.py`, defaults `--days 1`,
+  `--window 150`, `--provider freepi`, `--model deepseek-v4.1-flash`
+  (freepi.py maps that id to `deepseek-v4.1-flash-1017`).
+  M1 precedent model: deepseek-v4.1-flash-1017 via Free Pi.
+  Free Pi JWT present on the machine; FreeInference key present
+  but NOT used for scratch LLM ticks (single-consumer rule:
+  the live fort decides on it).
+- Live S2 daemon/fort (8766/5000) never touched. Scratch stack for
+  this track: Xvfb :105, DF RPC 5005, daemon 8790, state dir
+  `/tmp/year-tier-state`, DF copy
+  `~/urist/scratch/year-tier-scoping/df`. (:102/5002/8787 is
+  build-workshop-timeout's live scratch stack; :103 has a stale
+  X socket.) Bring-up: `proof/year-tier-scoping/bringup.py`.
 
-- **Feed day boundary off by one:** the diffs are day-exact.
-  03-08 shows Edëm's wound_new, 03-09 shows none, 03-20
-  shows four, 03-21 shows none. `_feed_samples` prev/curr
-  selection and the tick-to-date mapping are right; one full
-  sample per dwarf per in-game day in year 337.
-- **Diff vs display lag:** wound ids and their "was wounded"
-  text surface in the same day's feed (03-08's feed carries
-  Edëm's wound_new the same day the thread dates it).
-- **Validator misattribution:** the rejections are correct
-  under the validator's contract — a dwarf-form claim is
-  checked against the all-time wounded count, and "1 wounded"
-  ≠ 7. The validator's gap is the missing day-scoped dwarf
-  truth, not a wrong check.
-- **Continuity:** neither day's number comes from the recent
-  entries — 03-08 is a GAP and the 03-20 entry never mentions
-  Etur/Dodók. The only source for the numbers in the 03-09 /
-  03-21 feeds is the first-recorded dates on the wound
-  threads / per-dwarf lines.
+## Pilot (DONE — measured 2026-12-06)
 
-### Pattern, not anecdote
+- 7 in-game days on the anchor (S0 clean base), same driver/model/
+  provider as the planned full run: `--days 7 --window 150 --model
+  deepseek-v4.1-flash-1017 --provider freepi`, daemon 8790,
+  state dir /tmp/year-tier-state, log
+  `logs/m1-year-pilot.jsonl` (gitignored, as all M1 logs).
+- **1158.6 s wall, 101323 → 110427 (7.59 game days), 152.7 s/day,
+  17 decision ticks, 16 model calls (mean 58.2 s, max 134.9 s;
+  288,018 prompt / 50,578 completion tokens), 1 model failure
+  (recovered), 44 actions, 0 idle ticks. End: 7 citizens, drink
+  102 (38 → 102), food 23. Run log 331 KB → ~16 MB/year.**
+- Continuation run (`logs/m1-year-pilot-cont.jsonl`, `--days 1`):
+  started at tick 110427 = pilot's run_end tick exactly (fort
+  continues, log splits); one farm-task wait moved the clock
+  110427 → 120734 (8.6 days); ended 125-04-17, drink 102, food 25.
+- **Quicksave found broken, fixed in setup:** exit quicksaves
+  silently did nothing (journal.db `QUICKSAVE FAILED: save dir
+  unknown` x3; status still reported `done`). Root cause: daemon
+  config `df_dir: ""` defaulted to the worktree's nonexistent
+  `third_party/df_47_05`. Fixed by pointing df_dir at the scratch
+  DF copy + daemon-only restart; verified: 9.7 s quicksave,
+  world.sav mtime advanced, dated backup
+  `region2-00125-04-01-00125-04-17` in the scratch save dir.
+  `bringup.py` now sets df_dir correctly from the start.
+- Year guards on real logs: `year_validity` → unclassified
+  ("not a year run: days_planned is 7.0, want 336");
+  `score_year_run` raises ValueError — as designed.
+- Events journal recorded NOTHING during the run (31 rows, all
+  baseline tick 101323) with the poller parked — siege milestone
+  undetectable from the journal; migrant wave falls back to
+  citizen counts. Open for the full-run track.
 
-The live journal holds 10 `claims 1 wounded` and 3 `claims 2
-wounded` diary_error rows (plus the two named cases above).
-The rejected entry text itself is unrecoverable for 03-09 /
-03-21: the live daemon ran pre-retention code then
-(tracebacks show `diary.py:4919 raise last_exc`, not
-`_rejected_entry_error`). The newest row (id=8222) carries
-retention-format text, so the retention change has since been
-deployed — future occurrences will retain the sentence.
+## Open gaps (for the follow-up full-run track)
 
-### Same root cause as the M1 track's out-of-scope item — fix here
+1. Driver has no resume: split logs can't be scored as one year run.
+2. No periodic quicksave in the driver; exit quicksave's status
+   field reports `done` while the journal holds the failure —
+   verify saves on disk / in journal.db, never from status alone.
+3. Events journal starved by the parked poller: siege milestone
+   undetectable, migrant wave on citizen counts only.
+4. S1–S5 no registered start save: full matrix not runnable.
+5. 97 s/day estimate stale; schedule on the measured ~153 s/day,
+   re-measured mid-run.
+6. Long action waits advance the fort by days with no model
+   decisions in between (continuation run: 8.6 days in one wait).
+7. `run_end` reason hardcoded "day complete" for every tier (known,
+   recorded in year_tier.py; tier proven by days_planned + end tick).
+8. year_tier.py docstring stale on S3–S5 verification status and
+   on the day-tier mean (89.9 pre-correction; 87.4 post-correction).
 
-This is the dwarf-form day claim the M1 end-diary track
-explicitly left out ("same shape one level up"). Its root
-cause is the same: the day's true story has no passing
-phrasing. The wound-NOUN day truth (`wounds_new_today`)
-exists; the DWARF day truth does not, and on a zero day the
-prompt renders no day number at all. Fixing it here, per the
-brief.
+## Log
 
-### Open question (brief step 2): bare-count validator and dates/names
-
-**Answer: no.** The evidence says the bare-count check is
-not the problem — both failures are dwarf-form claims the
-validator correctly reads as all-time claims, and true
-all-time phrasings ("thirteen wounded", 03-19 entry) must
-keep passing bare. Requiring a date or names on every bare
-count would reject true all-time statements and would not
-have prevented either failure. The fix is the opposite
-direction: give DAY-marked claims day ground truth, and
-leave bare claims on the all-time check, unchanged.
-
-### Hard-limit note: no new feed key
-
-The distinct newly-wounded-dwarf count is NOT
-`wounds_new_today` (wound ids, not dwarves — 03-10: 12
-wounds / 3 dwarves — so checking a dwarf claim against the
-wound total would weaken the validator: it would accept
-"twelve dwarves were wounded today" on 03-10 and reject the
-true "three dwarves"). It is derived in the prompt and the
-validator from the `wound_new` changes already in the feed's
-dwarf records — the same source `wounds_new_today` is summed
-from, a different aggregation, no new feed key, no new
-diffing. One shared helper, so prompt and validator cannot
-drift.
-
-## Fix (to be built)
-
-- G0 — **singular "dwarf" hole in the bare-count regex**
-  (found while building the reproduction): `(?:dwarves?|...)`
-  does not match the singular "dwarf" ("dwarve" is not a
-  word), so "one dwarf was wounded" went entirely unchecked
-  — the most natural phrasing for a count of one, i.e. the
-  03-09 case itself. Fixed to `dwarfs?|dwarves` in the match
-  group and in the `has_dwarf` span check. A tightening (a
-  previously-unchecked form is now checked), not a weakening.
-- Helper `_newly_wounded_dwarf_count(feed)`: distinct dwarves
-  with a `wound_new` change; None when the feed carries no
-  day-scoped wound truth (not `feed_fresh` — a lite day's 0
-  would be a guess, mirroring `wounds_new_today`).
-- Prompt: the Wounded line always renders the day fact on
-  fresh days — `; no new wounds today` when 0 (0 wounds
-  implies 0 dwarves), `; N new wounds today across D dwarves`
-  when > 0. Lite days unchanged (no day number, never guessed).
-- Validator, dwarf-form branch: a day-marked claim
-  ("today"/"this day" after the keyword, or "new"/"fresh"/
-  "newly" before the dwarf state — so "two new wounded
-  dwarves" now matches instead of staying unverified) is
-  checked against the day's dwarf count, with the all-time
-  count as the other true reading (M1 precedent); totality
-  wins. A wrong day claim rejects naming both numbers. No day
-  truth on a lite day means unverified, never guessed. Bare
-  claims keep the exact all-time check.
-- Validator, none-branch and bare-zero, wounded only: a
-  day-marked "no dwarf was wounded today" / "no wounds today"
-  is checked against the day truth (passes on a 0-day,
-  rejects naming the day number otherwise); unmarked claims
-  keep the all-time check. Without this, the 0-day's true
-  story still has no passing phrasing.
-
-## Status
-
-- [x] Step 1 diagnosis pinned (rebuilt feeds 03-08/09/20/21)
-- [x] Fix built (diary.py + tests; worktree suite green, see below)
-- [x] Scratch before/after proof (failing case reproduces on base code first)
-- [x] Offline suite (exact AGENTS.md invocation) green in the worktree
-- [x] Ruff clean, pre-push self-review logged (SELF-REVIEW.md)
-- [ ] Coordinator merges (I do not merge)
-
-Worktree suite: 6927 passed, 2 skipped (stock DF copy absent
-in the fresh worktree — pre-existing, unrelated), 13
-deselected, 1519 subtests passed. Ruff clean on diary.py and
-test_diary_feed.py.
-
-## Follow-ups (for the coordinator — NOT built here)
-
-- None yet. The retention deploy (live daemon now carries
-  rejected-entry text, journal id=8222) postdates the M1
-  track's "live runs pre-retention code" note — worth a line
-  in HANDOVER.md when the coordinator next touches it.
+- 2026-12-06 ~00:00 PT: track started; worktree created at 8231629;
+  registry + driver + year_tier.py read; scratch stack bring-up
+  written (`proof/year-tier-scoping/bringup.py`).
+- 2026-12-06 ~00:30 PT: scratch stack up (:105/5005/8790); pilot
+  launched (7 d, Free Pi deepseek-v4.1-flash-1017); offline suite
+  started in parallel.
+- 2026-12-06 ~00:45 PT: offline suite green — 6919 passed,
+  2 skipped, 13 deselected, 1510 subtests passed in 210.70 s.
+- 2026-12-06 ~00:55 PT: pilot finished (19.3 min, 7.59 days,
+  drink 102); continuation run proved fort-resume + log-split.
+- 2026-12-06 ~01:10 PT: quicksave found silently broken
+  (df_dir "" → nonexistent worktree path); fixed in setup and
+  verified live (9.7 s, world.sav + dated backup landed).
+- 2026-12-06 ~01:20 PT: SCOPE.md + PROOF.md final; branch ready
+  for gate. Scratch stack torn down after verification.

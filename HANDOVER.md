@@ -14,16 +14,16 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-05 ~18:00 UTC. HEAD = origin/main = `7406932` (logs-cleanup merged; wind-down in progress — see below).
-- Sources: git history (`git log --merges`, 177 merges, 718 commits),
-  the coordinator log (14,467 lines), the per-track briefs in
+- Last updated: 2026-12-06 ~05:00 UTC (2026-12-05 ~21:00 PT). HEAD = origin/main = `69657e1` (action-wait-fresh-announcement merged; coordinator resumed — see Current state).
+- Sources: git history (`git log --merges`, 244 merges, 976 commits),
+  the coordinator log (15,249 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
   the log — the log is the source of truth). Every entry below was
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~18:10 UTC)
+## Current state (2026-12-05 ~21:00 PT / 2026-12-06 ~05:00 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -31,77 +31,86 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid 1681967 (snapshot-endpoint deploy), NRestarts=0. Decider
-  deepseek-v4-flash (GLM tried and reverted 2026-12-03 — too slow:
-  median 42s vs DeepSeek 1.3–2.9s). Diary writing ON, DeepSeek
-  writer. Thinking ON on decision calls; max_tokens cap 8192,
-  budget 90/75/15.
-- **Live numbers** (trends tick 135998808, ~17:52 UTC —
-  numbers from the trends table): drink **826** (flat vs 828),
-  food **24** (DOWN from 59 — CRITICAL fall; the model is acting
-  on it: decisions 1882/1884 are both about cooking/food,
-  1884 llm ok=1 "Cooking only works via a manager order; the
-  Kitche..."). Wood 196, stone 0. Population trend 32 (flat).
-  Latest decision still 1885 at 17:48:15 UTC (OLD daemon —
-  the new daemon restarted 17:48:47, resumed ~17:49:45; first
-  fresh decisions take ~4–5 min and had not landed at 17:52,
-  but the tick's snapshot cache is already populated — tick
-  120408 — so the new daemon has ticked). Daemon pid 1681967
-  (snapshot-endpoint deploy). daemon_error 46 total, all
-  pre-move, none since. diary_error 366 (+3 since 363).
-  Deaths total 4123 (+5); all 5 new rows are "unknown — no
-  history recorded" (units 15035/15046/15047/15048/15049),
-  population flat — world-history noise, NOT new citizen
-  deaths. Exactly 1 "last report" row remains (Cog 14183, not
-  rewritten — coordinator re-diagnosis decision still owed).
-  Population **15 citizens**, 0 hostiles.
-  **Snapshot live proof OBTAINED:** GET `/v1/snapshot` returned
-  200 in **0.0018 s** first try (`fresh:false`, tick 120408,
-  age 22.1 s, 115,140 bytes) once the cache populated. Two
-  earlier attempts (right after resume) timed out at 30 s —
-  no tick had completed yet, so the cache was empty and the
-  route fell through to the fresh-collect path by design.
-  Pid-file finding resolved: the track's `530581655549` was a
-  misread (two pid files catted together); on disk the files
-  hold `53058` (Nov 27) and `42509` (Dec 3) — both stale,
-  harmless, the systemd daemon writes no pid file.
-- **Four more deaths, 336-12-10** (population 19 -> 15, dead
-  total 14 -> 18): **Cog Melbilatöl** (13523) — died of thirst
-  (thirst 20490, drinks at 20,000; drink 529+ in stock; he
-  cancelled his drink without a recorded reason; felt terror
-  and vengefulness in a conflict, then went idle). **Iden
-  Lisatkikrost** (13526) — died of wounds (1 wound); at
-  breaking point since 4th Obsidian, wound since 24th
-  Moonstone. **Kikrost ôsustasob**, child (14266) — died of
-  thirst (thirst 21876, drinks at 20,000); highly stressed
-  since 2nd Obsidian. **Limul Momuzrabed** (6043) — unknown
-  cause (no need at threshold, no wounds). Supplies were FINE
-  — these are NOT supply deaths. The breaking-dwarf
-  intervention did not save Iden or Kikrost: surfacing is not
-  saving; the intervention path needs outcome review.
-- **Two more deaths, 2026-12-05** (population 21 -> 19, dead
-  total 12 -> 14): **Bëmbul Libashuzol**, Hunter, unit 10358 —
-  'died of wounds (3 wounds in the last sample)', tick
-  135839163. **Cog Kêshshakkilrud**, child, unit 14183 — death
-  row tick 135839226 (63 ticks after Bëmbul's) with cause
-  'unknown cause — last report: Bëmbul Libashuzol, Hunter has
-  been found dead.' — the cause NAMES ANOTHER DWARF'S DEATH:
-  the Store attached the most recent death report to Cog's row.
-  Diagnosis misattribution, queued as a candidate (sibling of
-  deaths-fort-attribution). Diary 336-12-02: "A dwarf died
-  today. No history for them, no name in the record. Bëmbul
-  Ustuthvúsh saw the body and felt sadness. Obok Sholididen
-  felt adoration — gave birth today." (Bëmbul Ustuthvúsh the
-  witness is a different dwarf from Bëmbul Libashuzol the dead
-  Hunter.) The deaths happened while food was at 9 — do NOT
-  claim starvation killed them: Bëmbul's diagnosed cause is
-  wounds, Cog's cause is unknown (misattributed).
-- **Catalog:** full 43,300 / live 37,500 pins. Compact 43,260/43,300, headroom 40, omitted [] (measured on the merged dedupe tree at the `0900eb6` gate; the older 43,212/88 figure was the GLM-tree `3c11731` measurement and predates the farm merge) — TIGHT; re-measure on the rebased tree at every gate.
+- **Daemon:** healthy, pid **2175799** (deployed `69657e1` 2026-12-05
+  ~20:48 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
+  reverted 2026-12-03 — too slow: median 42s vs DeepSeek 1.3–2.9s).
+  Diary writing ON, DeepSeek writer. Thinking ON on decision calls;
+  max_tokens cap 8192, budget 90/75/15. FreeInference $2/day
+  allowance reset 16:00 PT; LLM decisions flowing again this evening
+  (2218/2219 llm ok=1) after the daytime quota exhaustion (last-30
+  was 9 LLM / 21 rule at ~20:40 PT).
+- **Live numbers** (snapshot ~21:00 PT, tick 246314, date 337-08-10):
+  drink **910** (rising 2.7/day), food **59 total (edible raw 16)**,
+  falling 3.6/day, 16.5 days left — the attention section still flags
+  "Food is low: 11 edible units left", and the cook-task suggestion is
+  live. Wood 179, stone 0, brewable plants 10 stacks (24 plants; 1
+  rotten stack), 2 more brews possible, 353 brewable shrubs in the
+  field (gather box [179,72,65,189,82,65]), 2 empty barrels.
+  Population **58 living citizens (49 idle, 20 wounded)**, 10 ghosts,
+  8 dead, 85 animals, 0 hostiles. Latest decisions 2218/2219 (llm
+  ok=1) and 2220 (rule ok=1) at 04:53:40 UTC, tick 246314. The
+  snapshot carries the **affordances** section live (16 families,
+  ready/BLOCKED with unblock steps). diary_error 394 (+28 since 366
+  at 18:10 UTC) — the wound-count class still GAPs (latest 04:46:48
+  UTC: "diary AI entry claims 4 wounds but the feed says 34").
+  daemon_error 51 (+5 since 46 — window includes the crash #10
+  recovery and the deploy stop). P1 attention: death
+  of unit 15128 "unknown — no history recorded" (world-history noise
+  pattern, not a verified citizen death); Kib Rakustzim, Catten
+  Titthalnil and Zuntîr Avuzsebs at breaking point (temple / family /
+  acquire routes all "no route" — known gaps).
+- **RESUMED (Mikey, 2026-12-05 ~20:39 PT):** "pick up development
+  from my machine and continue from where DeepSeek left off. Never
+  let development stop." The ~09:56 PT wind-down is superseded. New
+  coordinator (successor to 53817eb4) reconciled, deployed the
+  backlog, and spawned three tracks (see In progress). The no-stop
+  mandate is back in force; progress cron (5m) and periodic push
+  cron (4h) re-enabled on resume.
+- **DeepSeek's day (2026-12-05, d4aba1b → 69657e1, 55 commits):**
+  affordance layer MERGED `4fa80ba` (A/B verdict inconclusive on
+  futility at n=1 — 2 decisions vs 1; equal-decision re-run owed,
+  now a running track); typed-ids-macros MERGED `6e81e9c`;
+  brews-held-double-count MERGED `0900eb6` (live proof 337-07-18);
+  M1 day live proof NEGATIVE, recorded honestly (`ae94c65`);
+  textviewer-recovery `14fa81d`, brew-false-block `62d07be`,
+  quicksave-async-ack `d8a0b50`, paused-loop-unpause `f695948`,
+  brew-shortage live-proved `a80d6fa`, dig-no-box `8effe74`,
+  suggest-drink-kind-gate `37f600e`, task-wait-pause-truth `90d23e8`,
+  action-wait-fresh-announcement `69657e1` (HEAD).
+  Farm-wait-reachability BLOCKED, unmerged (local branch `837ab68`
+  on his machine — no PlantSeeds job spawns on the tested saves, so
+  no post-fix live proof exists). DeepSeek's last merge 20:37:37 PT;
+  quiet window verified clear (no scratch processes, no new commits)
+  before the resume deploy.
+- **Crash #10 recovery, clean:** DF pid 25808 aborted 19:49:37 PT
+  (SIGABRT in libruby, DFHack Ruby-plugin abort). User supervisor
+  relaunched DF 2132383 at 19:50:32 and daemon 2133323 at 19:51:47;
+  save 337-07-18 reloaded paused, 46 citizens, drink 849, food 93;
+  post-load unpause recovered via the VG-46 guard 19:57:30 PT. Crash
+  log `logs/df-crashes/dfhack-20261206-035029.log` on his machine.
+  No H7 escalation.
+- **Deploy 69657e1 DONE 2026-12-05 ~20:48 PT:** pause at decision
+  2217, pull (already up to date), `systemctl --user restart
+  urist-daemon.service`, health healthy (busy True, df_reachable
+  True), loop_paused persisted True, explicit resume, fresh decisions
+  2218/2219/2220 (ok=1) at tick 246314. New daemon pid 2175799.
+  Deploy backlog cleared — everything on origin/main is now live.
+- **Scratch hygiene:** orphaned Xvfb displays left by DeepSeek's
+  tracks killed 2026-12-05 ~20:45 PT (12 displays: :90, :92, :93,
+  :94, :95, :96, :97, :98, :100, :101, :103, :105); live :99
+  untouched; no scratch DF/daemon processes were running.
+- **Catalog:** full 43,300 / live 37,500 pins. Compact 43,260/43,300,
+  headroom 40, omitted [] (measured on the merged dedupe tree at the
+  `0900eb6` gate) — TIGHT; re-measure on the rebased tree at every
+  gate.
 - **Deploys are standing-approved** (Mikey 2026-12-04): deploy every
   merge immediately, no per-deploy approval. Nothing sent/posted as
   him, no spending, no deletions without his explicit say-so. Never
   reboot his machine.
-- **WIND-DOWN (Mikey, 2026-12-05 ~09:56 PT):** the autonomous pipeline is winding down to a good stopping point; Mikey continues development locally for a few hours. No new tracks, no more deploys, no successor coordinator. The live S2 daemon stays on the snapshot-endpoint code (pid 1681967) and keeps playing. The no-stop mandate is paused by his explicit word, not abandoned — when he says resume, the next coordinator picks up from this file and the log.
+- **Pending decision from Mikey (do NOT decide):** the farm fix's
+  crop-set route requires keystrokes; house rules bar UI keystrokes
+  for game actions. Asked ~05:10 PT Dec 5, still unanswered. Keep
+  flagged; do not work around the rule. Do not re-ask unprompted.
 - **Standing mandates:** no-stop (never stop or wait for a decision);
   at least 3 parallel tracks at all times, backfill immediately on
   every finish; live-target turns serialize through the coordinator;
@@ -119,11 +128,11 @@ and 2 closed, scenarios S2–S6 verified.
 
 | Item | Status |
 |------|--------|
-| Loop resumed and stable | DONE — S2 live on his machine, deciding (latest 1529) |
+| Loop resumed and stable | DONE — S2 live on his machine, deciding (latest 2220, tick 246314, 2026-12-05 ~20:53 PT; deployed `69657e1`, daemon 2175799) |
 | M1 day passed | **DONE — the owed re-mark live proof was run and the answer is NEGATIVE.** M1 itself is the earlier merged work (`7f61a7e`); the board's pending proof (a re-mark firing the loop-pattern line in a live M1 day) was driven on a real scratch copy of 337-04-08 (32 citizens, drink 828, food 59; daemon 8787 / RPC 5002 / :102; live Free Pi `deepseek-v4.1-flash-1017`). The run logged `run_end: day complete` (10 actions, 0 idle) but the clock overshot the day window to tick 119964 (end 110913, date 337-04-16). The model repeated the same `designate_dig` on `[92,93,64]` **twice** (ticks 1 and 2), one below the detector's threshold 3; **no third re-mark and no loop-pattern line appeared**, so the detector's live intervention is **not proven**. Per the board, the negative is recorded honestly. Details, limitations and the five side findings: [proof/m1-day-live-proof/PROOF.md](proof/m1-day-live-proof/PROOF.md). |
 | Year-tier proven | OPEN — queued (scope carefully; long serial run) |
-| GLM Tier 1 and 2 closed | DONE — merged `3c11731` 2026-12-05 ~17:25 UTC (dig gates on route, stop() join, diary write bound, poller freshness, JOB_SPECS pin); deploy in progress, live proof owed per item |
-| Scenarios S2–S6 verified | PARTIAL — S0–S3 verified; S5 verified + merged (seed 510277, 55 matches); **S6 verified + merged (seed 610279, 37 matches)**; S4 gen2 running (gen1: 30 matches at true 250y, seed 410031, region 9) |
+| GLM Tier 1 and 2 closed | DONE — merged `3c11731` 2026-12-05 ~17:25 UTC (dig gates on route, stop() join, diary write bound, poller freshness, JOB_SPECS pin); deployed 2026-12-05 ~17:30 UTC (daemon 1655549, fresh decisions 1877/1878); live proof owed per item |
+| Scenarios S2–S6 verified | DONE — S0–S6 all verified (finish-line item CLOSED). |
 
 ## Implemented — merged items (curated, Dec 4–5 era)
 
@@ -144,7 +153,7 @@ Dec 3–5 in detail.
 | `62d07be` (branch `track/brew-false-block`; base `f022559`) | **Brew "false block" on 337-04-08 — REFUTED, and the real cause fixed (2026-12-06).** The M1 side finding 3 was a misread: on the pristine 337-04-08 state the same route accepts `queue_job brew x2` (jobs 13284/13285; need 3 vs 6 stacks / 8 plants / 4 barrels, 1 held). The M1 refusal was truthful at action time: the 120 s `build_workshop` (Clothiers bldg_43) wait ran the fort from tick 109773 to 119746 (M1 journal: `pause_guard` re-paused at 119746, newcomers arriving then), and the brew at 02:28:50 ran against 337-04-16 with 0 brewable. The real defect was the driver executing the tick's remaining actions after the clock moved. Fix in `scripts/m1_driver.py`: `STALE_ACTION_S = 45.0`; `clock_moved()` (fail-open on an unreadable tick); after any action that ran ≥ 45 s the driver fetches a fresh snapshot and, if the tick moved, logs `stale_tick` plus one `action_skipped` per remaining action and breaks; `_advance_clock` now logs the server's `tick_before`, so the record is consistent. Tests: `TestClockMoved` (moved/backward, same, and the fail-open table). | **Live before/after on the same reloaded pristine 337-04-08 state** (real game, daemon, routes; only the model reply is scripted): Arm A (pre-fix `f022559`): the real `task:brew` ran 120 s, then the stale `queue_job brew x2` **executed** (jobs 13300/13301); Arm B (fixed): the same `task:brew` completed in 119.9 s, then `stale_tick {"decision_tick": 109713, "moved_tick": 113058, "elapsed_s": 119.9, "skipped": ["queue_job"]}` and one `action_skipped` — **no queue_job record**; `clock_advance` 113058→113100 (advanced 42) consistent. Proof: [proof/brew-false-block/PROOF.md](proof/brew-false-block/PROOF.md). Gate: offline suite + ruff on this worktree (see the commit); catalog untouched; scratch DF/Xvfb/daemon torn down; live S2 untouched. |
 | `c3cb475` (branch `track/m1-day-live-proof`, **merged `ae94c65`**; base `b5daaa0` tree + the catalog pin `47a7ae7`) | **M1 day live proof — the owed re-mark run, answered NEGATIVE (2026-12-06).** The board's finish-line cell asked for a live M1 day where the model re-marks enough to fire the loop-pattern line (`assembler.detect_loop_patterns`, threshold 3 within 20 decisions). Driven for real on a scratch copy of the pristine `gen2-region7-00332-0-00337-04-08` save (32 citizens, drink 828, food 59; daemon 8787 / RPC 5002 / :102; live Free Pi `deepseek-v4.1-flash-1017`; the live S2 daemon/fort untouched). Run: `run_start` 02:19:21, `start_tick` 109713 → `end_tick` 110913, **`run_end: day complete`, tick 119964, 10 actions, 0 idle**. The model made the same `designate_dig` on `[92,93,64]` twice (ticks 1 and 2), one short of threshold 3; the clock advance then ran past the day end and the run ended at the tick-3 snapshot, so **no loop-pattern line ever rendered** — the detector's live line is not proven. The day itself completed, and the run is an honest negative, not a fix. End state: drink 812, food 26 (edible raw 1u — critical), stone 0; end diary rejected (`8 wounds` vs the feed's 31). Full write-up with the setup, the refused first pre-flight (poller lock starvation), the action table and the limits: [proof/m1-day-live-proof/PROOF.md](proof/m1-day-live-proof/PROOF.md). | **Live on scratch** (real game, real HTTP surface, real model); the live S2 daemon/fort untouched — no deploy needed. Run log local at `logs/m1-20261206-021921.jsonl` (gitignored, as all M1 logs); first refused attempt `logs/m1-20261206-021520.jsonl`. Gate: no production code changed (proof + HANDOVER only); offline suite and ruff on this tree, self-review logged in the proof. |
 | `f2effed` (branch `track/quicksave-async-ack`; **merged `d8a0b50`**) | **Quicksave endpoint acks before the save; the save runs on a worker.** The route ran `_quicksave_if_due(force=True)` inside the request under `rpc_lock`, so the 200 could only be written after a 14–200 s save and a 10 s client got HTTP 000. New `Daemon.request_quicksave()` starts a `dfh-quicksave` worker that holds the same `self.lock` (= the server's `rpc_lock`, `create_server(lock=self.lock)`) for the save and returns at once (`accepted/state/already_running/took_ms`); a second request while the worker is alive is deduped; `quicksave_status()` (idle/running/done/error + started/finished/error) is on `GET /v1/control/daemon -> quicksave` without taking the RPC lock; `stop()` joins an in-flight endpoint save (150 s bound) before the stop-time save and skips the stop-time save while one is running; a worker thread that never starts is state `error` + route 503, not a forever-running status. Tests: async/dedupe, worker error, start failure, endpoint-returns-before-save. | **Live-proved on scratch** (real game, real HTTP surface; `proof/quicksave-async-ack/PROOF.md`): scratch fort `gen2-region7-00332-0-00336-05-11` (18 citizens, paused; RPC 5002, Xvfb :102), daemon from this worktree on 8786. `POST /v1/control/quicksave` **200 in 0.001 s**, `accepted:true/state:running/already_running:false`; an immediate second POST **200 in 0.001 s**, `already_running:true`; `GET /v1/health` during the save **200, busy:true, df_reachable:true**; the save's own `started_at→finished_at` = **14.4 s**, polls running at 0–14 s and **done at 16 s** (busy false, error null); new dated backup `.../save/gen2-region7-00332-0-00336-05-11/world.sav` **35,187,256 B at 17:46**; after: health ok/busy false, `event_seq` 41670 in two reads 3 s apart, `GET /v1/jobs` 200 (count 4). Limit: pre-fix no-ack is by construction, not a live pre-fix capture; poller parked for the run (separate farm finding), route/worker untouched by it. | Gate (worktree, rebased on `3ff41fc`): suite **6862 passed, 2 skipped, 13 deselected, 1506 subtests**; ruff clean; focused quicksave 38 passed; catalog untouched; SELF-REVIEW.md on the branch. |
-| `8130e74` (branch `track/paused-loop-unpause`, **merged `f695948`**) | **Paused loop leaves the game running — race closed.** `set_loop_paused(True)` sets `_loop_paused` BEFORE it takes `daemon.lock` to pause the game, but `_unpause_at_tick_end` only checked the flag before the lock: a tick that read it false could take the lock after the pause request paused the game and unpause it at the tick's end, and the paused loop never ran again to re-pause it (live 2026-12-05: a scratch fort ran ~40 min / ~30+ game days unpaused). The flag is now re-read inside the lock; either lock order ends paused. Regression test `test_tick_end_unpause_rechecks_pause_under_lock` fails on the pre-fix code (`AssertionError: False is not true`) and passes with the fix. | **Live-proved on scratch** (this worktree, real game): the 336-04-13 fort (18 citizens, drink 5, 42 jobs) on RPC 5002/:102, daemon 8785 with the loop running; `POST /v1/control/daemon/pause` during a real in-flight tick blocked **18.285 s** on the tick's lock and returned `loop_paused:true`; after `tick 1 done: 16 decision(s), 1 ok, game tick 115266, 130700ms` the game stayed paused (`/v1/pause {"paused": true}` at every sample through 00:54:37) and the log read `tick skipped (loop paused or not ready)`; journal row 72 `daemon_loop_paused`. Limit: the live run cannot force the sub-millisecond interleaving; the regression test models it and fails on pre-fix code. Gate: suite **6859 passed, 2 skipped, 13 deselected, 1506 subtests**, ruff clean; `proof/paused-loop-unpause/PROOF.md` + SELF-REVIEW.md. Not deployed (wind-down; live S2 daemon unchanged). |
+| `8130e74` (branch `track/paused-loop-unpause`, **merged `f695948`**) | **Paused loop leaves the game running — race closed.** `set_loop_paused(True)` sets `_loop_paused` BEFORE it takes `daemon.lock` to pause the game, but `_unpause_at_tick_end` only checked the flag before the lock: a tick that read it false could take the lock after the pause request paused the game and unpause it at the tick's end, and the paused loop never ran again to re-pause it (live 2026-12-05: a scratch fort ran ~40 min / ~30+ game days unpaused). The flag is now re-read inside the lock; either lock order ends paused. Regression test `test_tick_end_unpause_rechecks_pause_under_lock` fails on the pre-fix code (`AssertionError: False is not true`) and passes with the fix. | **Live-proved on scratch** (this worktree, real game): the 336-04-13 fort (18 citizens, drink 5, 42 jobs) on RPC 5002/:102, daemon 8785 with the loop running; `POST /v1/control/daemon/pause` during a real in-flight tick blocked **18.285 s** on the tick's lock and returned `loop_paused:true`; after `tick 1 done: 16 decision(s), 1 ok, game tick 115266, 130700ms` the game stayed paused (`/v1/pause {"paused": true}` at every sample through 00:54:37) and the log read `tick skipped (loop paused or not ready)`; journal row 72 `daemon_loop_paused`. Limit: the live run cannot force the sub-millisecond interleaving; the regression test models it and fails on pre-fix code. Gate: suite **6859 passed, 2 skipped, 13 deselected, 1506 subtests**, ruff clean; `proof/paused-loop-unpause/PROOF.md` + SELF-REVIEW.md. Deployed 2026-12-05 ~20:48 PT as part of `69657e1` (daemon 2175799). |
 | `37e6a04` (rule `3f72e04`; **live proof merged `a80d6fa`**) | **Brew-shortage gather injection — LIVE-PROVED 2026-12-06.** When the drink step is critical and brewable stock is in stock but no further brew can land (all stacks held by queued/in-flight brews), the planner emits a priority-1 `gather plants for brewing (brew short on plants)` (`designate_gather`) instead of leaving the model's futile brew unanswered. Proved on the real S2-era state `gen2-region7-00332-0-00336-03-28` driven to **336-04-12, drink 5, 18 citizens, 14 brewable stacks (27 plants), 25 empty barrels, 2 stills** by real play only (real drinking; a real `designate_gather` of 30 shrubs → 29 jobs → brewable 2→15 stacks, food 9→46; no spawns/forbidden/UI). Pre-injection snapshot said “Drink is CRITICAL: 5u left” and suggested the brew task; the real route accepted `queue_job brew x14` (jobs 11254–11267, holding all 27 plants), then refused the next `brew x1` with “need 15 in total …, have 14 — gather plants first”. Fixed arithmetic on that state: held 14, affordable 0, short_on_plants true. Pre-fix `decide()` on the same collect returns **0 drink decisions**; fixed returns **1** priority-1 gather. The real daemon tick executed it: decision **32**, `designate_gather`, ok=1, “marked 27 shrub(s) in [175,99,65,185,109,65]; 25 GatherPlants job(s) spawned” (jobs 11268–11292), daemon log `tick 1 done: 16 decision(s), 1 ok … 92404ms`. | **Live-proved on a scratch copy of the real save** (house scratch rule); live S2 daemon/fort untouched, no deploy needed for this proof. Full write-up and limits: `proof/brew-short-live/PROOF.md`; raw artifacts `/tmp/brew_short_*.json` and `/tmp/brew-short-live-state/`. |
 | `43fd6b3` (branch `track/brews-held-double-count`; **merged `0900eb6`**) | **Brews held: a claimed brew counts once** (the audit's live false block): `brews_held`, the planner's `_held_brews`, the `queue_job` fail-fast and the daemon task guard now read one `materials.held_count`, which dedupes the queued and in-flight lists by `df.job` id. A claimed brew stays in the world job list until it starts (the walk to the still), so the old sum counted it twice: on 337-07-18 queued 5 + in-flight 1 (job 13855 in both) read held 6 and affordable 0, while the true distinct held was 5 and 1 brew could land. Id-less jobs are counted on each side (never under-counts); bool ids are not ids. | **Live before/after on the real 337-07-18 save** (46 citizens, drink 849; scratch DF, game paused): main `8fc1b52` snapshot `BLOCKED brew: need 7 ... have 6`, route `brew x1` refused `precondition`; fix `43fd6b3` snapshot `ready: brew` (`enough for 1 more brew`), route accepted `brew x1` (job 13891), post-state held 6 / affordable 0. Raw `/tmp/brew_dedupe_*.json`; full write-up `proof/brew-dedupe/PROOF.md`. Gate: suite **6858 passed, 2 skipped, 13 deselected, 1506 subtests**, ruff clean, catalog 43,260/43,300 headroom 40 omitted [] (unchanged from main); self-review logged in the proof. |
 | `2bf223a` (branch `track/affordance-farm`, **merged `afda601`**) | **Affordance farm light from live state** (A/B verdict follow-up, 2026-12-05): the farm family read only the previous planner tick's season plan, so it was absent from every paused-loop / HTTP-route snapshot — and the A/B treatment arm then proposed MUSHROOM_HELMET_PLUMP on sunlit plots twice. New `affordances._farm_light`: a fallow plot's z against the fort's surface (buildings.lua's FarmPlot z; the LP-10/VG-53 definition) says which plots can take underground crops and which are above ground; the assembler falls back to `spatial.ground_building_z` over the state's own building list when the areas cache is cold (no probe, no pause). An empty plan `{}` is treated as no plan content, so the line still renders on the daemon route; a non-empty plan still wins. Not BLOCKED on an all-above-ground fort — an above-ground crop can still be valid and the biome check stays with the action's probe; the line names the constraint instead. Unknown surface/list/crop_index never becomes a verdict. 12 new tests; assembler token pin 1465 → 1490 (+25, documented). | Live BEFORE/AFTER on the same pristine 337-04-08 fort (5 fallow plots at z65, surface 65, same tick): main daemon `8774` section had **no farm line**; fix daemon `8775` renders `farm: all 5 fallow plot(s) are above ground (sunlit) — only above-ground crops can be planted there; underground crops (plump helmets, …) need a plot below the surface (build_farm_plot underground)` (`/tmp/farm_before.json`, `/tmp/farm_fix.json`, `/tmp/farm_ab.txt`). Gate (worktree): suite **6850 passed, 2 skipped, 13 deselected, 1506 subtests**, ruff clean, SELF-REVIEW.md on the branch; the assembler token pin moved 1465 → 1490 with the reason at the pin. |
@@ -261,15 +270,18 @@ Findings:
 4. Prompt cost: the first-call model prompt grew +120 tokens (A2d 26,038 → B2 26,158); the snapshot text itself grew 1,369 tokens (16,223 → 17,592) and the calls are on different ticks, so +120 is not a controlled measure of the section alone.
 5. What the section does prove live: the pristine snapshot renders 5 ready families and BLOCKED garments/slab/smelt/forge/charcoal with correct blockers and unblock steps (`/tmp/sa_b2_snap0.json`), and B2's model acted on them — it cited the stone → mason → slab chain, designated the deep stair as the unblock step, and its `manager_order_create` succeeded.
 
-Disposition: **keep the mechanism and the section** — it is the requested information layer, its blocker text is correct wherever it renders, and the single treatment decision shows the model using it; the A/B is **inconclusive on futility (n=1)**, not a negative result. The farm family defect is fixed (`afda601`); the remaining farm gap is biome, which the light line does not cover. Next: re-run with equal decision counts (long window + `--max-ticks N`) and add the biome detail before making any effect claim. Do not re-run day-window arms for this comparison.
+Disposition: **keep the mechanism and the section** — it is the requested information layer, its blocker text is correct wherever it renders, and the single treatment decision shows the model using it; the A/B is **inconclusive on futility (n=1)**, not a negative result. The farm family defect is fixed (`afda601`); the remaining farm gap is biome, which the light line does not cover. Next: re-run with equal decision counts (long window + `--max-ticks N`) and add the biome detail before making any effect claim. Do not re-run day-window arms for this comparison. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-05, close-out refresh)
+## In progress — running tracks (2026-12-05 ~21:00 PT, resume refresh)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
-The stale DONE rows that used to sit here were cleared at this refresh — finished tracks live in Implemented, not here.
 
-No tracks running at this refresh. The three rows that used to sit here are merged: daemon-cumulative `33639b1` (Implemented above; not deployed), typed-ids-macros `6e81e9c`, and the brews-held dedupe `0900eb6`.
+| Track | Brief | Worktree | Spawned |
+|-------|-------|----------|---------|
+| affordance-ab-rerun | `affordance-ab-rerun-brief.md` | `/home/mikey/urist-worktrees/affordance-ab-rerun` | 2026-12-05 ~21:00 PT |
+| daemon-poller-unpause | `daemon-poller-unpause-brief.md` | `/home/mikey/urist-worktrees/daemon-poller-unpause` | 2026-12-05 ~21:00 PT |
+| labor-toggle-stale-names | `labor-toggle-stale-names-brief.md` | `/home/mikey/urist-worktrees/labor-toggle-stale-names` | 2026-12-05 ~21:00 PT |
 
 ## Queued — every owed item, in priority order
 
@@ -308,15 +320,15 @@ the reason logged).
 |------|----------------|
 | Farm-root-cause-hunt (investigation) | **DONE** — merged as `c4dea55` (see Implemented). Verdict: the job completes, the plant is never created — game-side failure in the PlantSeeds job-completion step. Route (b) REA **DONE** — merged as `d37de22` (see Implemented): the completion needs a non-empty `job->items` vector AND the seed already in the plot's `contained_items` (TEMP) for the PERM flip; the farm path never uses `df.plant`. Route (a) UI struct diff still needs Mikey's keystroke-rule decision; H1-vs-H2 live trace still open |
 | Farm-wait reachability (from farm-plant-guard finding 4) | **BLOCKED — not fixed, not merged.** The defect is real and was reproduced live: the driver-shaped farm call at the old 120 s timeout aborted while the daemon still had **6 live PlantSeeds jobs on plot #8** (a 180 s retry also outlived the task's appear+finish waits). The proposed fix (farm task default wait 480 s, farm-call budget 660 s, per-task route default) is code-complete and offline-tested on the **unmerged** local branch `track/farm-wait-reachability` (commit `837ab68`), but its post-fix live proof is not obtainable on the reloadable save tested: on the 05-02 save and its 05-28 continuation, with a live PLANT farmer (unit 544, Zuntîr) and the crop in the correct summer slot (`plant_id[1]=23`; 9 finger-millet seed items in plot #8), the crop set spawned **no PlantSeeds job** — 0 after the task's 60 s burst wait and 0 after 10 s of continuous unpause — and at 05-28 all five plots held **0 plants** (`probe_farm_plants.lua` ok, empty). With no live job to wait on, a call that waits >120 s and finishes cannot be produced, so no post-fix live proof exists. `proof/farm-wait-reachability/BLOCKED.md` on the branch records the routes and artifacts. The farm crop-set keystroke question (UI struct route) remains **flagged for Mikey**; nothing was decided or acted on. |
-| Daemon poller can unpause the game under an in-progress task (from the farm-wait investigation) | **QUEUED — recorded, not started** (not a new track). Evidence (2026-12-06 scratch, farm task on :8785, poller at 20 s with a ~30 s full collect): repeated `set_paused(True): wanted True, got False` at `_wait_for_paused` (daemon log 01:19:54, 01:23:08, 01:24:07); with the poller interval parked at 86400 the same task ran past that point (and then failed on the no-PlantSeeds-job state). The poller's read-safety restore uses its entry pause state, so a task that pauses after the poller's entry read can be unpaused by the restore. Candidate fix to scope later: pause-state ownership between poller and task (mutual exclusion, or a paused-generation check verified after the restore), with live proof. |
-| Post-load announcement age freezes while paused, so the Space guard refuses forever (from the farm-wait investigation) | **QUEUED — recorded, not started**. Evidence (2026-12-06 scratch): after `load-save`, `space_recovery_guard` read `{allowed:false, blocked:'fresh-announcement', newest_age:5, now:(336,136768)}` while the game was paused; the age is in game ticks, which freeze while paused, so `unpause_with_guard` re-raised `wanted False, got True` (01:38:09) on every attempt. One manual Space unpause moved the clock and the guard then read `newest_age:36, allowed:true`. Candidate fix to scope later: age the announcement by paused wall time (or exempt the load announcement) and verify no modal is up, with live proof. **2026-12-06 check:** not the same root cause as the textviewer gate (`14fa81d`); in that track's live scratch run the guard read `newest age 4124` (stale) and fired, so this frozen-fresh case was not reproduced. The tick-end caller already recovers a fresh-announcement block via `_resolve_announcement_popup` (LP-17 capture+dismiss); the gap is the action wait's `unpause_with_guard`, which re-raises. Still queued. |
+| Daemon poller can unpause the game under an in-progress task (from the farm-wait investigation) | **IN PROGRESS — track spawned 2026-12-05 ~21:00 PT** (brief `daemon-poller-unpause-brief.md`, worktree `/home/mikey/urist-worktrees/daemon-poller-unpause`). Evidence (2026-12-06 scratch, farm task on :8785, poller at 20 s with a ~30 s full collect): repeated `set_paused(True): wanted True, got False` at `_wait_for_paused` (daemon log 01:19:54, 01:23:08, 01:24:07); with the poller interval parked at 86400 the same task ran past that point (and then failed on the no-PlantSeeds-job state). The poller's read-safety restore uses its entry pause state, so a task that pauses after the poller's entry read can be unpaused by the restore. Candidate fix to scope later: pause-state ownership between poller and task (mutual exclusion, or a paused-generation check verified after the restore), with live proof. |
+| Post-load announcement age freezes while paused, so the Space guard refuses forever (from the farm-wait investigation) | **QUEUED — recorded, not started**. Evidence (2026-12-06 scratch): after `load-save`, `space_recovery_guard` read `{allowed:false, blocked:'fresh-announcement', newest_age:5, now:(336,136768)}` while the game was paused; the age is in game ticks, which freeze while paused, so `unpause_with_guard` re-raised `wanted False, got True` (01:38:09) on every attempt. One manual Space unpause moved the clock and the guard then read `newest_age:36, allowed:true`. Candidate fix to scope later: age the announcement by paused wall time (or exempt the load announcement) and verify no modal is up, with live proof. **2026-12-06 check:** not the same root cause as the textviewer gate (`14fa81d`); in that track's live scratch run the guard read `newest age 4124` (stale) and fired, so this frozen-fresh case was not reproduced. The tick-end caller already recovers a fresh-announcement block via `_resolve_announcement_popup` (LP-17 capture+dismiss); the gap is the action wait's `unpause_with_guard`, which re-raises. **2026-12-05 ~21:00 PT: action-wait half CLOSED by `69657e1` (`b79964f`)** — the wait now recovers a fresh-announcement block through the LP-17 resolver instead of re-raising; the wall-time-ageing candidate is superseded by that route. Deployed 2026-12-05 ~20:48 PT (daemon 2175799); S2 live proof of a fresh-announcement recovery still owed. |
 | _check_task_farm honest failure (from farm-plant-guard finding 3) | Unbriefed candidate. `_check_task_farm` (postcondition.py) still passes on seeds-consumed — it can't see plants (states carry no plants section). If the eval layer should fail honestly too, that's a follow-up |
 | Diary-brew-completion-feed (investigation) | **DONE** — merged as `bc6351a` (see Implemented). The break was a day-attribution mismatch, not a missing feed: brew completions DO reach the feed under the right kind; the ledger spans into the next day while completions are day-exact |
 | Diary stock-interval errors will shrink, not vanish (from diary-brew-feed finding) | Watch item. Catch-up observation can bleed a move up to a full planner tick past the ledger's next-day reach, and those will still fail honestly. The 336-05-12/05-13 GAP markers stay — the daemon does not backfill failed days |
 | Scratch bus carries no job_completed rows (from diary-brew-feed finding) | Unbriefed candidate. At proof time the scratch bus (`state/events.jsonl`) carried NO `job_completed` rows at all — the watch log is the feed's source here; the bus drain lags or only carries rows the daemon processed. Not investigated further; the feed reads both |
 | Reaction drink exists ~15 ticks before JOB_COMPLETED (from diary-brew-feed finding) | Note, no action. Trend sample at 155999 already read 105; event at 156014 — inside the fix's window either way |
 | _stock_change_pairs only matches integer endpoints (from diary-brew-feed finding) | Trap for future repro authors. Claims built from float trend values ("87.0") pass vacuously. Use ints |
-| Paused loop leaves the game running (from snapshot-endpoint finding 1) | **DONE** — merged as `f695948` (fix `8130e74`, branch `track/paused-loop-unpause`, see Implemented). The race is closed under the tick-end lock; live scratch proof on the real 336-04-13 fort. Not deployed (wind-down). |
+| Paused loop leaves the game running (from snapshot-endpoint finding 1) | **DONE** — merged as `f695948` (fix `8130e74`, branch `track/paused-loop-unpause`, see Implemented). The race is closed under the tick-end lock; live scratch proof on the real 336-04-13 fort. Deployed 2026-12-05 ~20:48 PT as part of `69657e1`. |
 | POST /v1/control/quicksave timeout shape (from snapshot-endpoint finding 2) | **DONE** — merged as `d8a0b50` (see Implemented; track `f2effed`). Live: ack 0.001 s while the save ran 14.4 s; health busy during, clean after |
 | Diary wound date-attribution (from diary-dwarf-form finding, d13ee23f) | Unbriefed candidate. The dwarf-form claims match dwarves first recorded wounded YESTERDAY (337-03-09 claimed 1 = Edëm Ulzesttulon first recorded 03-08; 337-03-21 claimed 2 = Etur Koloddom + Dodók Edëmathel first recorded 03-20) — the model counts the freshest `(first recorded DATE)` thread lines and drops the date. Open question: why, and whether the bare-count validator should require a date or names alongside a wound total. Do NOT build a "newly wounded today" feed count — it would not have accepted either verifiable entry (newly-wounded-today is 0 on both dates) |
 | Rejected diary entry texts are never logged (from diary-dwarf-form finding, d13ee23f) | Unbriefed candidate. diary_error detail is only `diary write failed: <exc>` + traceback; GAP markers carry the error message only; `write_ai_entry` keeps the rejected text in memory only. No retained text exists anywhere to investigate a rejected entry. Fix: log the rejected text (or at least the failing sentence) in the diary_error detail so future investigations can read it. Small, well-scoped |
@@ -364,11 +376,11 @@ the reason logged).
 | Watcher-install + supervisor repoint to S2 | `supervisor-s2-repoint-brief.md`. recover.sh re-installed urist-stack.target with the OLD region2 config; the S2 loop is MANUAL and a VM reboot would start the wrong fort |
 | Phase 4 M3+M4 scoping | `error-surfacing-m3m4-brief.md` (also m5/m6, m8/m9/m10, phase1-m2, phase2-m7, phase3-m1 briefs exist). After the M1 proof |
 | Typed IDs + semantic macros | **DONE — merged `6e81e9c`** (branch `track/typed-ids-macros`, HEAD `432f3ad`): prefixed IDs + `lock_door`; the branch tip is an ancestor of `origin/main`. |
-| Logs cleanup | `logs-cleanup-brief.md`. 54 eval log files tracked under logs/ despite .gitignore; untrack, verify with git ls-files |
+| Logs cleanup | **DONE** — merged as `7406932`. `logs-cleanup-brief.md`. 54 eval log files tracked under logs/ despite .gitignore; untrack, verify with git ls-files |
 | README architecture diagram | **DONE — already on main, no work needed.** Track 309d18d4 (spawned during wind-down, closed at the STOP) verified the README on origin/main `66f0d11` already contains the exact diagram in `## How it does it` (lines 43–61), landed as `9f383dc` ("README: add architecture diagram to How it does it", 2026-12-03, re-commit of `cec2bf0`). Shape re-verified against current code: MCP = 6 tools (`observe, act, query, catalog, wiki_search, journal`), driver↔daemon over HTTP (`GET /v1/snapshot`, actions posted), daemon↔DF over DFHack RPC, rule fallback = planner rule engine. ASCII, no render check needed. No worktree remains (created then removed by the track). Housekeeping: stale remote branch `track/readme-diagram` (`cec2bf0`, Dec 3) is now redundant — deletion needs Mikey's say-so, left in place |
 | Affordance farm family absent in paused snapshots | **CLOSED** — fixed on `track/affordance-farm` (merge recorded at close): the farm family now derives the fallow plots' light from their z vs the surface (`ground_building_z`, no areas cache), renders on the paused-loop/HTTP path, and treats an empty plan as no plan content. Live before/after on 337-04-08 in the merge entry |
 | designate_dig missing-box transport failure | **CLOSED — fixed on main `8effe74`** (`Dig: honour the snapshot's no-box designate_dig on the HTTP route`): the route maps the daemon's derived site into the box when the model omits it, and refuses a malformed derived site as a precondition. Found by affordance Arm A; not re-observed in the fixed-baseline arms (A2d/B2 passed boxes) |
-| labor_toggle stale citizen names | Finding from affordance Arm A (STATE.md): `labor_toggle` 3/4 ok=0 on stale citizen names. Investigate why the names go stale / whether the toggle should resolve fresh |
+| labor_toggle stale citizen names | **IN PROGRESS — track spawned 2026-12-05 ~21:00 PT** (brief `labor-toggle-stale-names-brief.md`, worktree `/home/mikey/urist-worktrees/labor-toggle-stale-names`). Finding from affordance Arm A (STATE.md): `labor_toggle` 3/4 ok=0 on stale citizen names. Investigate why the names go stale / whether the toggle should resolve fresh |
 | _completed_ids cross-type 20-poll mis-bucket residual | Finding from daemon-cumulative-row (STATE.md, deliberately not fixed): `_completed_ids` is keyed by bare id — a stale entry + a different-type job reusing the id and vanishing within 20 polls would be mis-bucketed as "completed" instead of vanished/cancelled (wrong bucket, not absent outcome). Re-keying would change pinned untyped-corroboration behavior (`note_completed([7])` must still corroborate a typed FellTree job). Same id-only shape on `unit_death:{uid}` — noted, out of scope |
 
 ### Explicitly NOT queued (do not pick up)
@@ -392,8 +404,9 @@ live machine; out of scope). Both declined by Mikey.
   decision 1528 cites "only 2 more brews are possible").
 - Daemon cumulative row: next live batch where a job id is reused and
   the second job's outcome is recorded in the daemon's accounting
-  (fix merged `33639b1`, not yet deployed — live proof can only land
-  after a deploy; Phase A scratch proof already passed).
+  (fix merged `33639b1`, **deployed 2026-12-05 ~20:48 PT as part of
+  `69657e1`** — live proof can now land; Phase A scratch proof already
+  passed).
 - Audit #1+#10: an insane death diagnosed as insanity, not supply
   failure.
 - Breaking-dwarf response on S2 (scratch CLOSED).
@@ -904,7 +917,7 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 177 merges, from git log)
+## Appendix — full merge inventory (all 244 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the

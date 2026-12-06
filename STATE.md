@@ -1,119 +1,132 @@
-# STATE.md — hal-decider-bridge
+# STATE.md — planner-first-tick-deadlock
 
-Branch `track/hal-decider-bridge`, worktree
-`/home/mikey/urist-worktrees/hal-decider-bridge`, base
-`origin/main` @ `4394e60`. Scratch only; the live daemon (8766)
-and live fort S2 were never touched.
+Branch `track/planner-first-tick-deadlock`, worktree
+`/home/mikey/urist-worktrees/planner-first-tick-deadlock`, base
+`origin/main` @ `5405278` (year-run-resume-story merge; branch is
+18 commits behind origin/main at push time — fetch first, rebase
+decision is the coordinator's at merge time). Scratch only; the live
+daemon (8766) and live fort S2 were never touched and are never
+touched by this track.
 
 ## What this is
 
-Shape B only (async inbox, decider never waits). Mikey
-2026-12-06 ~08:34 PT: HAL drives the live loop himself instead
-of FreeInference / Free Pi. TEMPORARY trial — 2026-12-06 ~08:45
-PT, "just for a while", not a permanent switch. The bridge is
-PURELY ADDITIVE: `freeinference.py`, `freepi.py`, and the
-provider chain in `decision_llm.py` stay in the tree, tested,
-and working; the trial ends by flipping config `decider` back
-to `"llm"` with no code restoration. No changes to the `llm`
-path except the config-value addition and the `_model_decider`
-branch.
+After the live DF crash 2026-12-06 11:24:46 PT (#18, SIGABRT),
+the live daemon's planner never completed its first tick — twice
+(daemons 2998898, 3024653: planner thread 0 CPU, `futex_wait`,
+no decisions since 2941, `/v1/decider/prompt` 503 NO_SNAPSHOT,
+`/v1/snapshot` hangs). A third restart with the decider cron
+DISABLED and no snapshot fetches landed 12 decisions in ~5 min.
+Coordinator hypothesis: AB-BA deadlock between the planner's
+first cold collect and a concurrent `/v1/snapshot` fetch.
 
-## Status (2026-12-06 ~09:45 PT) — DONE, awaiting coordinator merge
+## Status (2026-12-06 ~14:05 PT) — DONE, awaiting coordinator merge
 
-- Code written in the worktree; new tests pass (30 passed,
-  11 subtests); ruff clean on all changed files.
-- Full offline suite, exact AGENTS.md invocation, after the
-  `loop_tick` fixes: **7072 passed, 2 skipped, 13 deselected,
-  1532 subtests passed**; ruff all checks passed.
-- Scratch live verification DONE — proof in
-  `proof/hal-decider-bridge/PROOF.md`. Own scratch DF tree
-  (:109 / RPC 5009 / HTTP 8795), pristine 337-04-08 fort,
-  8 ticks: 2 HAL ticks (25% share, 5 hal rows), empty /
-  stale / invalid / restart-drop fallbacks all proven live
-  with the distinct reasons in the journal; zero provider
-  traffic (HOME scrubbed, 0 provider markers in the daemon
-  log, no auth-failure events); prompt parity byte-identical
-  on the real fort. Scratch rig stopped and cleaned up.
-- NOT committed yet — commit + push are the last step.
-  NOT merged, NOT deployed. No live config flip, no cron
-  created.
+- **The hypothesis was WRONG: starvation, not AB-BA deadlock.**
+  Proven from `/v1/debug/threads` stacks during repro2. One lock
+  the planner starves on: `Daemon.lock`, which IS the server's
+  `rpc_lock` (`daemon.py:1836`, `server/factory.py:43`). Second
+  serialization point: `DFHackClient._lock`
+  (`dfhack_rpc/client.py:120`), held across each `call_raw`
+  round-trip — stretches every holder's turn, but no circular
+  wait (observed orders consistent, rpc_lock → client._lock;
+  planner's unguarded trading reads take client._lock alone).
+  Mechanism: the snapshot route's fresh path takes rpc_lock for a
+  whole cold collect on every fetch while the cache is empty
+  (cache only warmed by the tick's `_record_snapshot`, never by
+  the route); CPython's RLock is unfair, so fresh fetchers barge
+  ahead of the waiting planner indefinitely.
+- **Repro v1 did NOT reproduce** (first agent, `repro.py`): fetches
+  45 s apart, fetch#1 in 4.5 s, planner ticked at +40 s, 12
+  decisions. Too sparse.
+- **Repro v2 reproduced** (`repro2.py`, 6 concurrent fetchers,
+  tight loop, 300 s, old code): planner 0 CPU +5 s → +115 s,
+  parked at `daemon.py:3923 _planner_tick: with self.lock:`,
+  decisions 0, prompt 503, first decision +120 s; fetcher
+  collects 21–27 s each under contention (4.2 s uncontended);
+  250,843 fetches, all 200.
+- **Fix:** snapshot fresh path fails fast — 503
+  `COLLECT_IN_PROGRESS` when the planner's first tick is in
+  flight (new `_first_tick_in_flight` flag, set/cleared by
+  `_planner_loop` around cache-warming ticks) or when rpc_lock
+  is busy (non-blocking try-acquire; `acquire()` + `release()`
+  in `finally`, NOT `with`). `_derive_sites` / `get_placement`
+  re-acquisitions also try-acquire and degrade to no-sites.
+  Cached path untouched; never a stale snapshot labelled fresh.
+  `/v1/debug/threads` (`routes_debug.py`, token-auth, no lock)
+  ships as the diagnostic.
+- **Fix proof, live on scratch** (`fixproof.py`, `fixproof2.py`,
+  same rig): cache warm +45 s / +50 s vs +120 s before; first
+  decision +60 s / +105 s vs +120 s; flag path proven —
+  29,612 × 503 `first_tick_in_flight: true` in the +30 s →
+  +46 s first-tick window (run 2); 51,944 / 53,439 ×
+  try-acquire 503s; only 6 fresh 200s in the cold window.
+  First-decision time varies (+60 s vs +105 s) — the act
+  phase's `_wait_for_paused` wall time dominates; the
+  lock-bound metric (cache-warm) is consistent.
+- **Regression tests** `tests/test_snapshot_first_tick_deadlock.py`:
+  7 tests, 7 passed on the fix, **4 fail / 3 pass on old code**
+  (verified by git stash).
+- **Full offline suite**, exact AGENTS.md invocation, 2026-12-06:
+  **7147 passed, 2 skipped, 13 deselected, 1544 subtests passed
+  in 240.31 s**. Ruff check passes on `src scripts tests`.
+- **Scratch stack torn down and verified down**
+  (`scripts/teardown_scratch.py`, stack recorded as
+  `stack-teardown.json`; `check` exit 0, all pids gone, ports
+  8791/5006 free, `:106` socket gone). Scratch DF had already
+  aborted SIGABRT at "Resetting textures" after fixproof2 — the
+  known map-load double-free, not this track's problem.
+- Proof in `proof/planner-first-tick-deadlock/PROOF.md`;
+  pre-push gate in `SELF-REVIEW.md`.
 
 ## Files changed
 
-- `src/dfagent_harness/decision_llm.py` — `ExternalDecisionInbox`
-  + module singleton `EXTERNAL_DECIDER_INBOX`,
-  `validate_decision_body`, `ExternalDecider` (subclasses
-  `ModelDecider`, reuses `_validate`/`_prompt`/`_catalog`,
-  never calls the transport), `HAL_MAX_STALE_LOOP_TICKS = 2`,
-  distinct fallback reasons `no_hal_decision` /
-  `hal_decision_stale` / `hal_decision_invalid`. `__all__` +
-  `threading` import. `ModelAttempt` docstring mentions `hal`.
-- `src/dfagent_harness/daemon.py` — config accepts
-  `"external"`; `_model_decider()` constructs `ExternalDecider`
-  for it; `_record_snapshot` stashes `loop_tick`
-  (planner loop tick) in `_last_http_snapshot`.
-- `src/dfagent_harness/server/routes_decider.py` (new) —
-  `POST /v1/decider/decision` (Bearer, one slot, newer
-  overwrites, malformed → 400) and `GET /v1/decider/prompt`
-  (exact model prompt, pure assembly, no API call; 503
-  `NO_DAEMON` / `NO_SNAPSHOT` / `CATALOG_INCOMPLETE`).
-- `src/dfagent_harness/server/handler.py` — both routes
-  registered.
-- `src/dfagent_harness/server/routes_observe.py` — `loop_tick`
-  added to the cached and fresh `GET /v1/snapshot` responses.
-- `src/dfagent_harness/planner.py` — `Journal.log_decision`
-  accepts `"hal"` (fallback_reason must be None, like `llm:`);
-  module helper `_is_model_decider` (`hal` or `llm:*`) used at
-  the four survival-ladder / landed-counting sites that
-  previously tested `startswith("llm:")`, so a HAL tick cannot
-  silently reset model-built escalation. Planner logic
-  otherwise untouched.
-- `scripts/hal_decider.py` (new) — worker CLI: `fetch`
-  (snapshot + prompt + recent journal decisions as JSON) and
-  `post` (local validation, then POST). Stdlib only, never
-  calls FreeInference / Free Pi, never prints the token.
-- `docs/HAL_DECIDER_WORKER.md` (new) — runner brief: 5-min
-  cadence to start, per-visit steps, must-nevers, HAL-share
-  reporting, rollback = flip config back to `"llm"`.
-- `tests/test_hal_decider.py` (new) — 30 tests: inbox
-  (consume-once / overwrite / loop counter), body-validation
-  malformed table, decider (empty / fresh / idle / stale /
-  invalid / malformed-entry-never-raises / no-loop-tick),
-  `_is_model_decider`, config + `_model_decider`, journal
-  `hal` rows, HTTP routes (auth, overwrite, 400s, prompt
-  parity vs `ModelDecider._prompt`, waiting flag), worker CLI
-  (post invalid exits 2 without a daemon; fetch against a
-  test server, token never printed).
+- `src/dfagent_harness/daemon.py` — flag init +
+  `_planner_loop` set/clear
+- `src/dfagent_harness/server/routes_observe.py` — fresh-path
+  fail-fast (flag check + try-acquire)
+- `src/dfagent_harness/server/handler.py` — debug route (2 lines)
+- `src/dfagent_harness/server/routes_debug.py` (new) —
+  `GET /v1/debug/threads`
+- `tests/test_snapshot_first_tick_deadlock.py` (new) — 7 tests
+- `proof/planner-first-tick-deadlock/` — `bringup.py`,
+  `repro.py`, `repro2.py`, `fixproof.py`, `fixproof2.py`,
+  `*.summary.log` (trimmed evidence; raw 12–25 MB fetcher
+  logs retained in the worktree, uncommitted),
+  `*-threads.log`, `stack.json`, `stack-teardown.json`,
+  `PROOF.md`, `SELF-REVIEW.md`
 
-## Two documented deviations from the brief's first draft
+## Honest gaps / flags for the coordinator
 
-1. `ExternalDecider.decide()` RETURNS a fallback attempt
-   instead of raising. The planner collapses a raising decider
-   to the single reason `"decider_error"`, which would destroy
-   the distinct `no_hal_decision` / `hal_decision_stale` /
-   `hal_decision_invalid` reasons. Returning the attempt is the
-   `ModelDecider` contract ("never raises for a model-side
-   failure") and preserves the distinct reasons in the journal.
-2. Staleness is measured in loop ticks via `base_loop_tick`,
-   not inbox-arrival time. A pop-on-read inbox can never be
-   >1 tick old by arrival time; the real risk is a worker that
-   read a snapshot, decided slowly, and posted after the loop
-   ticked on. `base_loop_tick` is optional in the body (absent
-   = staleness skipped, documented); the worker always sends
-   it. Planner `log_decision` + survival-ladder seams were the
-   minimal required planner changes despite the brief's "no
-   planner changes" line — without them HAL ticks crash at
-   journal write and silently reset escalation.
+- Flag lifecycle (`_planner_loop` set/clear) has no offline
+  test — proven live on scratch (29,612 flag-path 503s).
+- New error code `COLLECT_IN_PROGRESS` (503) on the snapshot
+  route; `?fresh=1` with a warm cache also fails fast under
+  contention instead of hanging. Clients already handle 503.
+- Scratch collect is ~4 s uncontended; live S2's is minutes —
+  same mechanism, different scale.
+- Branch 18 behind origin/main; main touched `daemon.py`,
+  `routes_observe.py`, `handler.py` since the base. No rebase
+  attempted — coordinator owns the merge/rebase.
 
-## Remaining
+## Scratch stack
 
-1. Commit as nordicnode, push `track/hal-decider-bridge`.
-   Do NOT merge, deploy, flip live config, or create a cron.
-   (Coordinator gates the merge; note Mikey's 2026-12-06
-   ~09:38 PT "pause merges until CI is green" — that pauses
-   MERGES, not this branch push.)
-2. Live-loop observation for the coordinator (not this
-   track's doing, no action taken): the live DF crashed
-   ~09:36 PT (RPC 5000 refused), the live daemon stopped
-   gracefully and restarted ~09:41:40 PT (pid 2869324, still
-   booting at end of run). See PROOF.md §8.
+- Bringup: `proof/planner-first-tick-deadlock/bringup.py`
+  (Xvfb :106, RPC 5006, daemon 8791, state dir
+  `~/urist/scratch/planner-first-tick-deadlock/state`, save
+  `region2-00125-04-01`, `--mature` = year-run save, tick
+  ~117741 at load, date 125-04-15).
+- Teardown: `scripts/teardown_scratch.py` with the stack file
+  in `proof/planner-first-tick-deadlock/stack-teardown.json`
+  (bringup's `stack.json` uses a different schema). DONE —
+  verified down 2026-12-06 ~14:03 PT.
+
+## Rules (standing)
+
+Scratch verification only — never the live daemon/fort (S2,
++:99/5000/8766). Never touch the VM main checkout except to read.
+Never delete anything, never spend, never send anything as Mikey.
+Fish shell on his machine (no bash for-loops, no heredocs).
+SSH only via `~/workspace/tools/ssh-via-proxy.sh
+mikey@100.73.234.47`. Commit as nordicnode. Fetch first, never
+force-push. Always `.venv/bin/python`. No 50.x port, no dig-now,
+no UI keystrokes for game actions. DF 0.47.05 only.

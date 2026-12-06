@@ -1,0 +1,13 @@
+{
+  "track": "planner-first-tick-deadlock",
+  "df_dir": "/home/mikey/urist/scratch/planner-first-tick-deadlock/df",
+  "state_dir": "/home/mikey/urist/scratch/planner-first-tick-deadlock/state",
+  "display": ":106",
+  "http_port": 8791,
+  "df_port": 5006,
+  "pids": {
+    "daemon": 3473888,
+    "df": 3415597,
+    "xvfb": 3415595
+  }
+}

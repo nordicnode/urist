@@ -1962,6 +1962,22 @@ class Daemon:
         # it, HTTP threads read it, and a torn read cannot
         # happen on a single assignment.
         self._last_http_snapshot: Optional[dict[str, Any]] = None
+        # Planner-first-tick priority (2026-12-06): True while a
+        # planner tick that started with no cached snapshot is in
+        # flight. The snapshot route's fresh path reads it (via
+        # getattr, so an older daemon or a test stub without it
+        # reads False) and 503s instead of taking rpc_lock for
+        # its own collect — the tick is the one that warms the
+        # cache, and a fresh fetch that wins the race holds the
+        # lock for the whole cold collect while the tick starves
+        # behind it (live 2026-12-06: 0 decisions in 9+ min
+        # across two restarts; scratch repro2: first decision
+        # +120 s under dense fetches vs +50 s uncontended).
+        # Managed by _planner_loop only. A plain bool read/write
+        # is atomic under the GIL, and the route consults it only
+        # on the fresh path (cache empty), so a stale True with a
+        # warm cache is never read.
+        self._first_tick_in_flight = False
         # The derived dig site (digging.derive_dig_site), cached by
         # _derive_dig_site on each planner tick: the planned
         # entrance, for the §7.2 new-surface gate. The HTTP route
@@ -2857,17 +2873,39 @@ class Daemon:
         while not self._stop.is_set():
             try:
                 self._pause_guard()
-                # The existing LP-17 capture/dismiss resolver is
-                # available to every action wait this tick runs: a
-                # fresh announcement that blocks SetPauseState(False)
-                # is captured and dismissed by the same resolver the
-                # tick-end unpause uses, instead of failing the
-                # action's wait. Scoped here, not global — concurrent
-                # HTTP task/action threads install their own.
-                with popup_resolver(self._resolve_announcement_popup), \
-                        pause_owner("tick"), \
-                        pause_rpc_lock(self.lock):
-                    self._planner_tick()
+                # Planner-first-tick priority (2026-12-06): a tick
+                # that starts with no cached snapshot is the one
+                # that warms it — while it runs, the snapshot
+                # route's fresh path 503s instead of taking
+                # rpc_lock for its own collect (see
+                # routes_observe.snapshot). Without this, dense
+                # fetches barge ahead of the waiting first tick
+                # on the unfair RLock and the planner starves.
+                # Only when the loop is running: a paused loop
+                # never ticks, so its fetches must still proceed
+                # (they take the try-acquire path in the route).
+                # Cleared in the finally — a tick that fails
+                # before recording a snapshot leaves the next
+                # tick to warm it instead.
+                warming = (not self._loop_paused
+                           and self._last_http_snapshot is None)
+                if warming:
+                    self._first_tick_in_flight = True
+                try:
+                    # The existing LP-17 capture/dismiss resolver is
+                    # available to every action wait this tick runs: a
+                    # fresh announcement that blocks SetPauseState(False)
+                    # is captured and dismissed by the same resolver the
+                    # tick-end unpause uses, instead of failing the
+                    # action's wait. Scoped here, not global — concurrent
+                    # HTTP task/action threads install their own.
+                    with popup_resolver(self._resolve_announcement_popup), \
+                            pause_owner("tick"), \
+                            pause_rpc_lock(self.lock):
+                        self._planner_tick()
+                finally:
+                    if warming:
+                        self._first_tick_in_flight = False
             except Exception as exc:  # noqa: BLE001 - loop must not die
                 # LP-20 (2026-11-29): the bare "{exc}" hid the
                 # failing site — every tick died with "'NoneType'

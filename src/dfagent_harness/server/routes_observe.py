@@ -168,10 +168,47 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             _json(handler, 200, snap)
             return
     t0 = time.monotonic()
+    # Planner-first-tick priority (2026-12-06): when the planner's
+    # first tick is in flight the route must not take rpc_lock for
+    # its own collect — the tick is the one that warms the cache
+    # this fetch would wait on, and a fresh fetch that wins the
+    # race holds the lock for the whole cold collect while the
+    # tick starves behind it (live 2026-12-06: 0 decisions in 9+
+    # min across two restarts; scratch repro2: first decision
+    # +120 s under dense fetches vs +50 s uncontended). Fail fast
+    # with a retryable 503; the caller retries after the first
+    # tick lands and the cached path above answers. A daemon
+    # without the flag (older code, test stubs) reads False.
+    if (ctx.daemon is not None
+            and getattr(ctx.daemon, "_first_tick_in_flight", False)):
+        _error(handler, 503, "COLLECT_IN_PROGRESS",
+               "the planner's first tick is warming the snapshot "
+               "cache; retry after the first tick lands",
+               {"first_tick_in_flight": True})
+        return
+    # Never queue behind a collect already in flight: the fresh
+    # collect holds rpc_lock for its whole duration (minutes cold
+    # on a mature fort), so a blocking acquire here hangs the
+    # fetch for that long and — worse — lets a fresh fetch barge
+    # ahead of the planner thread already waiting on the same
+    # lock (CPython's RLock is unfair). A busy lock reads as a
+    # collect in flight: 503, never a hang. On a free lock the
+    # fetch proceeds exactly as before. NOTE: acquire() then
+    # release() — NOT `with ctx.rpc_lock:` — a successful
+    # non-blocking acquire owns one level, and a `with` would
+    # take a second level and leak one on exit.
+    if not ctx.rpc_lock.acquire(blocking=False):
+        _error(handler, 503, "COLLECT_IN_PROGRESS",
+               "a snapshot collect is already in flight; retry "
+               "shortly",
+               {"first_tick_in_flight": False})
+        return
     try:
-        with ctx.rpc_lock:
+        try:
             state = paused_read(
                 ctx.client, lambda: observe.collect(ctx.client))
+        finally:
+            ctx.rpc_lock.release()
     except ReadRefused as exc:
         _error(handler, 503, "READ_REFUSED", str(exc),
                {"error": str(exc)})
@@ -211,12 +248,23 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                 or time.monotonic() - cache_at > 120):
             if _needs_still_site(state):
                 try:
-                    with ctx.rpc_lock:
-                        sites = ctx.daemon._derive_sites(state)
-                    ctx.daemon._sites_cache = sites
-                    ctx.daemon._sites_cache_at = time.monotonic()
-                    placement = getattr(
-                        ctx.daemon, "_placement_cache", None)
+                    if ctx.rpc_lock.acquire(blocking=False):
+                        try:
+                            sites = ctx.daemon._derive_sites(state)
+                        finally:
+                            ctx.rpc_lock.release()
+                        ctx.daemon._sites_cache = sites
+                        ctx.daemon._sites_cache_at = time.monotonic()
+                        placement = getattr(
+                            ctx.daemon, "_placement_cache", None)
+                    # Lock busy: the derivation is best-effort,
+                    # never worth queueing behind the planner's
+                    # tick for. A stale site is not served: like
+                    # a failed derivation this reads as no build,
+                    # and the tick derives sites itself, so the
+                    # next fetch reads the warm cache.
+                    else:
+                        sites = None
                 except Exception:  # noqa: BLE001 - no sites
                     sites = None  # is "no build", not fatal
         if placement is None:
@@ -229,10 +277,16 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # populates the placement cache; later ticks
             # read the cache, never re-derive.
             try:
-                with ctx.rpc_lock:
-                    ctx.daemon.get_placement("workshop", 3, 3)
-                placement = getattr(
-                    ctx.daemon, "_placement_cache", None)
+                if ctx.rpc_lock.acquire(blocking=False):
+                    try:
+                        ctx.daemon.get_placement("workshop", 3, 3)
+                    finally:
+                        ctx.rpc_lock.release()
+                    placement = getattr(
+                        ctx.daemon, "_placement_cache", None)
+                # Lock busy: the warm is best-effort; a contended
+                # re-acquire never queues behind the planner's
+                # tick for it.
             except Exception:  # noqa: BLE001 - no sites
                 pass  # is "no build", not fatal
     try:

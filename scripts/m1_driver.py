@@ -1162,9 +1162,21 @@ class M1Driver:
         # state after the collect — and /v1/status is the poller's
         # cached state, which only updates while paused. Both would
         # lie about a running game.
+        # The timeout must outlast a collect in flight: the read
+        # waits on rpc_lock, and a poller collect holds it ~17 s
+        # while a full snapshot collect holds it 26-63 s (measured
+        # live 2026-12-06, scratch fort, default 10 s paused
+        # interval). The old 15 s timeout starved 5/20 natural
+        # reads and 3/3 reads fired inside a collect, refusing a
+        # healthy fort as "game not paused (paused=None)". 120 s
+        # matches the sibling fresh reads in this function
+        # (stocks, citizens); the read still holds rpc_lock, so
+        # its freshness semantics are unchanged — it only waits
+        # longer for the lock. A genuinely wedged daemon still
+        # reports "pause flag unreadable", on the failure path.
         try:
             paused = self.daemon.get("/v1/pause",
-                                     timeout=15).get("paused")
+                                     timeout=120).get("paused")
         except Exception as exc:
             failures.append(f"pause flag unreadable: {exc}")
             paused = None

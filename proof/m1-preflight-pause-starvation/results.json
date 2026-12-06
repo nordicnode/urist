@@ -1,0 +1,368 @@
+{
+  "daemon_url": "http://127.0.0.1:8787",
+  "state_dir": "/tmp/m1-preflight-state",
+  "started_utc": "2026-12-06T06:20:13Z",
+  "pause_timeout_s": 15,
+  "health": {
+    "ok": true,
+    "daemon": "dfh/phase4",
+    "df_reachable": true,
+    "version": {
+      "dwarf_fortress_version": "0.47.05",
+      "dfhack_version": "0.47.05-r8",
+      "remote_fortress_reader_version": "0.21.0"
+    },
+    "busy": false,
+    "tick_stagnant": false,
+    "tick_stagnant_seconds": null,
+    "tick_stagnant_last_tick": null
+  },
+  "status": {
+    "paused": true,
+    "year": 337,
+    "tick": 109713,
+    "population": 32,
+    "animals": 72,
+    "threats": 0,
+    "threat_list": [],
+    "food": null,
+    "drink": null,
+    "wood": null,
+    "stone": null,
+    "seeds": null,
+    "barrels": null,
+    "jobs": 8,
+    "wounded": 11,
+    "buildings": {},
+    "freshness": {
+      "polled_at": 1796537998.9597948,
+      "age_s": 14.1,
+      "sections": {
+        "status": 14.1,
+        "units": 14.1,
+        "jobs": 14.1,
+        "reports": 14.1,
+        "justice": 14.1,
+        "stocks": 44.8,
+        "mandates": 44.8
+      },
+      "stocks": "fresh"
+    },
+    "meta": {
+      "tick": 109713
+    }
+  },
+  "control": {
+    "poll_count": 2,
+    "last_poll_ms": 8739,
+    "event_seq": 42318,
+    "events_buffered": 1000,
+    "uptime_s": 46.3,
+    "df_reachable": true,
+    "loop_paused": true,
+    "planner": {
+      "ticks": 0,
+      "decisions_made": 0,
+      "actions_ok": 0,
+      "actions_failed": 0,
+      "goals_in_backoff": 0,
+      "eat_suspended_jobs": 0,
+      "construction_suspended_jobs": 0,
+      "game_suspended_constructions": 0,
+      "survival_ignored_needs": {},
+      "survival_escalated_this_tick": [],
+      "survival_pending_families": [],
+      "survival_landed_last_tick": []
+    },
+    "quicksave": {
+      "state": "idle",
+      "started_at": null,
+      "finished_at": null,
+      "error": null
+    },
+    "journal_decisions": {}
+  },
+  "phase_a": {
+    "reads": [
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.017,
+        "error": null,
+        "i": 0
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 3.246,
+        "error": null,
+        "i": 1
+      },
+      {
+        "ok": false,
+        "paused": null,
+        "latency_s": 15.075,
+        "error": "TimeoutError: timed out",
+        "i": 2
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.006,
+        "error": null,
+        "i": 3
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.804,
+        "error": null,
+        "i": 4
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.486,
+        "error": null,
+        "i": 5
+      },
+      {
+        "ok": false,
+        "paused": null,
+        "latency_s": 15.016,
+        "error": "TimeoutError: timed out",
+        "i": 6
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.012,
+        "error": null,
+        "i": 7
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.984,
+        "error": null,
+        "i": 8
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.499,
+        "error": null,
+        "i": 9
+      },
+      {
+        "ok": false,
+        "paused": null,
+        "latency_s": 15.068,
+        "error": "TimeoutError: timed out",
+        "i": 10
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.007,
+        "error": null,
+        "i": 11
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.42,
+        "error": null,
+        "i": 12
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.487,
+        "error": null,
+        "i": 13
+      },
+      {
+        "ok": false,
+        "paused": null,
+        "latency_s": 15.062,
+        "error": "TimeoutError: timed out",
+        "i": 14
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.002,
+        "error": null,
+        "i": 15
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.521,
+        "error": null,
+        "i": 16
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.496,
+        "error": null,
+        "i": 17
+      },
+      {
+        "ok": false,
+        "paused": null,
+        "latency_s": 15.075,
+        "error": "TimeoutError: timed out",
+        "i": 18
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.007,
+        "error": null,
+        "i": 19
+      }
+    ],
+    "starved": 5,
+    "control_before": {
+      "poll_count": 2,
+      "last_poll_ms": 8739,
+      "event_seq": 42318,
+      "events_buffered": 1000,
+      "uptime_s": 46.3,
+      "df_reachable": true,
+      "loop_paused": true,
+      "planner": {
+        "ticks": 0,
+        "decisions_made": 0,
+        "actions_ok": 0,
+        "actions_failed": 0,
+        "goals_in_backoff": 0,
+        "eat_suspended_jobs": 0,
+        "construction_suspended_jobs": 0,
+        "game_suspended_constructions": 0,
+        "survival_ignored_needs": {},
+        "survival_escalated_this_tick": [],
+        "survival_pending_families": [],
+        "survival_landed_last_tick": []
+      },
+      "quicksave": {
+        "state": "idle",
+        "started_at": null,
+        "finished_at": null,
+        "error": null
+      },
+      "journal_decisions": {}
+    },
+    "control_after": {
+      "poll_count": 16,
+      "last_poll_ms": 17017,
+      "event_seq": 42318,
+      "events_buffered": 1000,
+      "uptime_s": 351.6,
+      "df_reachable": true,
+      "loop_paused": true,
+      "planner": {
+        "ticks": 0,
+        "decisions_made": 0,
+        "actions_ok": 0,
+        "actions_failed": 0,
+        "goals_in_backoff": 0,
+        "eat_suspended_jobs": 0,
+        "construction_suspended_jobs": 0,
+        "game_suspended_constructions": 0,
+        "survival_ignored_needs": {},
+        "survival_escalated_this_tick": [],
+        "survival_pending_families": [],
+        "survival_landed_last_tick": []
+      },
+      "quicksave": {
+        "state": "idle",
+        "started_at": null,
+        "finished_at": null,
+        "error": null
+      },
+      "journal_decisions": {}
+    }
+  },
+  "phase_b": {
+    "rounds": [
+      {
+        "round": 0,
+        "collect_busy_seen": true,
+        "pause_read_in_collect": {
+          "ok": false,
+          "paused": null,
+          "latency_s": 15.075,
+          "error": "TimeoutError: timed out"
+        },
+        "preflight_in_collect": {
+          "failures": [
+            "pause flag unreadable: timed out",
+            "game not paused (paused=None)"
+          ],
+          "duration_s": 82.549
+        },
+        "snapshot": {
+          "ok": true,
+          "error": null,
+          "duration_s": 63.146
+        },
+        "snapshot_thread_alive_after": false
+      },
+      {
+        "round": 1,
+        "collect_busy_seen": true,
+        "pause_read_in_collect": {
+          "ok": false,
+          "paused": null,
+          "latency_s": 15.075,
+          "error": "TimeoutError: timed out"
+        },
+        "preflight_in_collect": {
+          "failures": [
+            "pause flag unreadable: timed out",
+            "game not paused (paused=None)"
+          ],
+          "duration_s": 37.423
+        },
+        "snapshot": {
+          "ok": true,
+          "error": null,
+          "duration_s": 26.285
+        },
+        "snapshot_thread_alive_after": false
+      },
+      {
+        "round": 2,
+        "collect_busy_seen": true,
+        "pause_read_in_collect": {
+          "ok": false,
+          "paused": null,
+          "latency_s": 15.075,
+          "error": "TimeoutError: timed out"
+        },
+        "preflight_in_collect": {
+          "failures": [
+            "pause flag unreadable: timed out",
+            "game not paused (paused=None)"
+          ],
+          "duration_s": 54.794
+        },
+        "snapshot": {
+          "ok": true,
+          "error": null,
+          "duration_s": 43.395
+        },
+        "snapshot_thread_alive_after": false
+      }
+    ]
+  },
+  "verdict": {
+    "phase_a_starved": 5,
+    "phase_b_starved_rounds": 3,
+    "starvation_reproduced": true
+  }
+}

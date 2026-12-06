@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import scoring  # noqa: E402
 from dfagent_harness.scoring import (  # noqa: E402
-    Leaderboard, classify_death, competence_score, composite,
+    Leaderboard, classify_death, classify_model_failure,
+    competence_score, composite,
     growth_score, lives_score, milestone_bonus, milestones_from_log,
     needs_score, parse_run_log, repeated_failures, suggestion_job,
     suggestion_matches, survival_score, threats_score, wealth_score,
@@ -946,6 +947,36 @@ class TestWealthSectionRegistered(unittest.TestCase):
         lua = (Path(__file__).resolve().parent.parent / "src"
                / "dfagent_harness" / "lua" / "wealth.lua")
         self.assertTrue(lua.exists())
+
+
+class TestClassifyModelFailure(unittest.TestCase):
+    """classify_model_failure: a wrong-model serve is its own
+    class (freepi-model-id-flake, 2026-12-06), never
+    'unclassified' and never mistaken for another class."""
+
+    def test_model_mismatch_class(self):
+        self.assertEqual(
+            classify_model_failure(
+                "model_mismatch: requested deepseek-v4.1-flash-1017, "
+                "served deepseek-v4-flash-0731 (response "
+                "gen-1796548983-fLLXqwiXVx04ee6nIs0n, "
+                "completion_tokens 8192)"),
+            "model_mismatch")
+
+    def test_existing_classes_unchanged(self):
+        self.assertEqual(
+            classify_model_failure("action timed out"), "timeout")
+        self.assertEqual(
+            classify_model_failure("Free Pi chat -> HTTP 429"),
+            "provider")
+        self.assertEqual(
+            classify_model_failure("model reply is not JSON"),
+            "parse")
+
+    def test_unmatched_stays_unclassified(self):
+        self.assertEqual(
+            classify_model_failure("something else entirely"),
+            "unclassified")
 
 
 if __name__ == "__main__":

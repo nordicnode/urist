@@ -54,7 +54,9 @@ from typing import Any, Callable
 from .actions import ACTIONS
 from .catalog import catalog
 from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
-from .freepi import FREEPI_BASE, JWT_PATH, MAX_COMPLETION_TOKENS
+from .freepi import (FREEPI_BASE, JWT_PATH,
+                   MAX_COMPLETION_TOKENS,
+                   served_model_acceptable)
 from .planner import Decision
 from .typed_ids import validate_kwargs
 
@@ -689,7 +691,8 @@ class ModelCallError(Exception):
     ``http_429_concurrent``, ``http_401``, ``http_4xx``,
     ``no_content``, ``parse_failure``, ``all_actions_invalid``,
     ``no_snapshot``, ``catalog_incomplete``, ``decider_error``,
-    ``circuit_breaker_open``). ``breaker`` is which contract rule
+    ``circuit_breaker_open``, ``model_mismatch``). ``breaker`` is
+    which contract rule
     applies: ``transport`` (counts toward the 3-strike breaker),
     ``rate_limited`` (FreeInference allowance — switch providers),
     ``auth`` (hard error, no retry), ``model`` (the provider is up
@@ -941,6 +944,28 @@ def _chat_once(provider: _Provider, messages: list[dict],
     except (ValueError, UnicodeDecodeError) as exc:
         raise ModelCallError("no_content", "model",
                              f"reply is not JSON: {exc}") from exc
+    # Wrong-model serve (2026-12-06: Free Pi serving
+    # deepseek-v4-flash-0731 for deepseek-v4.1-flash-1017): the
+    # response body is already fully read, so this cannot fail
+    # fast the way the driver's streamed call does — but the
+    # tick still fails with a distinct ``model_mismatch``
+    # fallback_reason (breaker "model": no breaker, no retry)
+    # instead of a generic ``no_content``, and the journal's
+    # model_failure event carries requested-vs-served in its
+    # detail. Free Pi leg only: the FreeInference leg's served
+    # id shape is unverified (scratch must not use the live
+    # key), so it is never failed on a mismatch here.
+    served_model = (payload.get("model")
+                    if isinstance(payload, dict) else None)
+    if (provider.name == "freepi"
+            and not served_model_acceptable(provider.model,
+                                           served_model)):
+        response_id = (payload.get("id")
+                       if isinstance(payload, dict) else None)
+        raise ModelCallError(
+            "model_mismatch", "model",
+            f"requested {provider.model}, served {served_model} "
+            f"(response {response_id})")
     choices = payload.get("choices") \
         if isinstance(payload, dict) else None
     if not isinstance(choices, list) or not choices:

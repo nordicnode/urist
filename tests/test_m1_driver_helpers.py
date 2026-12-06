@@ -799,7 +799,7 @@ class _ScriptedModel:
         self.replies = list(replies)
         self.calls = []
 
-    def chat_full(self, messages):
+    def chat_full(self, messages, **kwargs):
         self.calls.append(messages)
         idx = min(len(self.calls) - 1, len(self.replies) - 1)
         return {"content": self.replies[idx], "model": "x",

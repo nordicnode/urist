@@ -422,7 +422,8 @@ def clock_moved(decision_tick: Any, fresh: Any) -> int | None:
 
 # FreePiClient lives in the package now (dfagent_harness.freepi)
 # so the daemon's diary writer can use the same model.
-from dfagent_harness.freepi import FreePiClient  # noqa: E402
+from dfagent_harness.freepi import (  # noqa: E402
+    FreePiClient, ModelMismatchError)
 from dfagent_harness.freeinference import (  # noqa: E402
     API_KEY_PATH, FreeInferenceClient, cost_usd as fi_cost_usd)
 # The evaluation manifest reads these off the run log; the driver
@@ -1252,7 +1253,8 @@ class M1Driver:
         """One model call attempt, timed and logged as a
         ``model_call`` record (EVALUATION.md driver emission spec):
         prompt/completion/cached tokens from the API's usage
-        field, latency, model, temperature, response id. The
+        field, latency, model, requested model, temperature,
+        response id. The
         record is per ATTEMPT — a parse retry is a second call
         with its own record. The usage counts are the API's
         (verified live 2026-11-27); when the API omits usage the
@@ -1263,9 +1265,34 @@ class M1Driver:
         is accrued into ``self._fi_cost_usd`` (Mikey, 2026-11-28:
         per-run cost, FreeInference only). A transport error
         raises (the caller's model-failure path) and no record
-        is logged for it."""
+        is logged for it. A ModelMismatchError from chat_full is
+        logged as a distinct ``model_mismatch`` record and
+        re-raised, so run() ends the tick through the existing
+        model-failure path (the ``model_failure`` record's error
+        string starts with ``model_mismatch:``, which scoring
+        classifies distinctly)."""
         started = time.monotonic()
-        res = self.model.chat_full(messages)
+        # The Free Pi route streams (freepi.chat_full stream=True)
+        # so a wrong-model serve aborts on the first chunk instead
+        # of burning the full completion budget (2026-12-06: a
+        # mismatched tick-1 call burned 8192 tokens over 157 s
+        # before returning no text). FreeInference keeps the
+        # non-streaming call — its client has no streaming path.
+        try:
+            if (getattr(self.args, "provider", "freepi")
+                    == "freeinference"):
+                res = self.model.chat_full(messages)
+            else:
+                res = self.model.chat_full(messages, stream=True)
+        except ModelMismatchError as exc:
+            latency = time.monotonic() - started
+            self._log("model_mismatch",
+                      requested_model=self.args.model,
+                      served_model=exc.served,
+                      response_id=exc.response_id,
+                      completion_tokens=exc.completion_tokens,
+                      latency_s=round(latency, 3))
+            raise
         latency = time.monotonic() - started
         usage = res.get("usage") if isinstance(res, dict) else None
         prompt_tokens = completion_tokens = cached_tokens = None
@@ -1302,7 +1329,8 @@ class M1Driver:
         if isinstance(res, dict):
             response_id = res.get("id")
         self._log("model_call",
-                  model=model_id, temperature=temperature,
+                  model=model_id, requested_model=self.args.model,
+                  temperature=temperature,
                   response_id=response_id,
                   prompt_tokens=prompt_tokens,
                   completion_tokens=completion_tokens,

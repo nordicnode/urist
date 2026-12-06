@@ -309,13 +309,19 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
 #: labor-toggle-catalog-plant re-measured 2026-12-06 at 43,388
 #: (PLANT note added, its prose tightened; live 37,433, omitted []);
 #: the cap moves 43300 -> 43400.
+#: build-farm-plot-plant re-measured 2026-12-06 at 43,516
+#: (same PLANT note added to build_farm_plot; live 37,561,
+#: omitted []); the note is 123 chars but 128 serialized (the
+#: em dash escapes as \u2014 in JSON), so one +100 step to
+#: 43,500 still breaches by 16 — the cap moves two +100 steps,
+#: 43400 -> 43600.
 #: The live catalog (no tasks, no query routes) measures
 #: 36,772. The live decider refuses to play on a truncated
 #: catalog — see ModelDecider.decide — and the offline
 #: completeness test pins the measurement, so a catalog that
 #: outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 43400
+CATALOG_MAX_CHARS = 43600
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,

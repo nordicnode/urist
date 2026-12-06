@@ -2112,20 +2112,23 @@ def decide(state: dict[str, Any],
     # PickupEquipment — the job persisted, the material and site
     # were fine, the labor was held; he simply never went idle.
     # This rule suspends the current suspendable job of any sane
-    # citizen (priority 2, needs domain — below the eat suspend
-    # at 1, so hunger still wins the tick, above the relief steps
-    # at 4, so the workshop gets built before the craft is
-    # queued) while a workshop construction is pending and no
-    # sane citizen is idle, and resumes it (priority 2) once no
-    # workshop construction is pending. VG-55 scoped: no MATERIAL
-    # labor gates ConstructBuilding uptake (a labor-less dwarf
-    # built workshops #21-#24 live on Udibendok), so the rule
-    # suspends whoever is on the long job and abstains whenever
-    # any dwarf is idle — but a workshop's OWN labor does gate
-    # its build (clothier needs CLOTHESMAKER, forge needs a forge
-    # labor), so for those kinds "able" is the own-labor holder
-    # and the rule reaches his job within a few ticks (one
-    # suspend per citizen per tick). VG-35: the resume map is
+    # citizen ABLE to take the pending construction (priority 2,
+    # needs domain — below the eat suspend at 1, so hunger still
+    # wins the tick, above the relief steps at 4, so the workshop
+    # gets built before the craft is queued) while a workshop
+    # construction is pending and no able sane citizen is idle,
+    # and resumes it (priority 2) once no workshop construction
+    # is pending. VG-55 scoped: no MATERIAL labor gates
+    # ConstructBuilding uptake (a labor-less dwarf built
+    # workshops #21-#24 live on Udibendok), so for the unmapped
+    # kinds the rule suspends whoever is on the long job and
+    # abstains whenever any dwarf is idle — but a workshop's OWN
+    # labor does gate its build (clothier needs CLOTHESMAKER,
+    # forge needs a forge labor), so for those kinds "able" is
+    # the own-labor holder and the rule suspends the holder's
+    # job only: non-holders are never suspended for a mapped
+    # construction, and an idle non-holder does not count as an
+    # idle boundary. VG-35: the resume map is
     # unit ->
     # SET of job ids, because the dwarf can take a NEW long job
     # at the boundary the first suspend creates (live 2026-11-30:

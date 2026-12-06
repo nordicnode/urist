@@ -1,0 +1,8 @@
+{
+ "polls": 5,
+ "agree": 5,
+ "disagree": [],
+ "build_ok": true,
+ "build_error": null,
+ "build_reason": "craftsdwarf workshop #43 built at [110, 89, 65] (construction_stage 3)"
+}

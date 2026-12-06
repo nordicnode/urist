@@ -167,7 +167,7 @@ queueing → 30 s timeouts → stale replies).
    still unpauses at the end of the tick — the hold never skips the
    tail (the old early return froze S1 for ~1h on 2026-12-02).
 
-## Tick-watch / hang detector (H10, alert only)
+## Tick-watch / hang detector (H10) + frozen-tick guard
 
 The planner loop notes the game tick of every completed full
 collect, timestamped at the tick end (after the tick-end unpause —
@@ -178,18 +178,33 @@ tick has not advanced for > 10 minutes while the game is unpaused,
 the loop is resumed, and no save is in flight, it journals one
 `tick_stagnant` event (stagnant seconds + last tick) and the
 `/v1/health` `tick_stagnant` field goes true. One event per
-episode — a tick completing re-arms it. It never kills DF and
-never pauses the game; a human decides. The clock only runs while
-all three gates hold, so a paused game, a paused loop, a long
-save, map load, and the LP-9 backfill can never fire it. The
-check lives on its own thread, not only in the planner loop: live
-2026-12-03 a planner tick wedged in `_derive_sites` RPC retries
-for 12+ min while the game was frozen, starving the loop-only
-check, so no event fired despite 677 s of stagnation. When the
-pause flag cannot be read (dead RPC, contended lock) the event
-falls back to the last known value and says so in its detail
-("pause flag unreadable; last known unpaused (read Ns ago)")
-instead of overclaiming a live read.
+episode — a tick completing re-arms it. The same firing engages
+the frozen-tick guard (same threshold, so alert and guard can
+never drift apart): while engaged, the planner tick skips its
+decide+act step, so no rule, model, or HAL decision is made on
+the frozen tick — the 2026-12-05/06 live loop made 222 decisions
+on frozen tick 222241 for 6h36m while the alert only watched.
+The tick itself keeps running (probe, dialog advance, collect,
+unpause), so a stalled screen can still clear; a waiting HAL
+decision is dropped on engage and again on thaw, since it was
+based on the frozen tick. The first tick that completes on a
+different game tick (forward, or back after a reload/rewind)
+disengages the guard and deciding resumes on the next tick.
+The guard never kills DF, never touches the save, and never
+pauses the game — a paused game could never advance its tick,
+so a guard that paused it could never disengage on its own.
+`/v1/health` also carries `tick_guard_engaged`,
+`tick_guard_frozen_tick`, and `tick_guard_engaged_seconds`.
+The clock only runs while all three gates hold, so a paused game,
+a paused loop, a long save, map load, and the LP-9 backfill can
+never fire it. The check lives on its own thread, not only in the
+planner loop: live 2026-12-03 a planner tick wedged in
+`_derive_sites` RPC retries for 12+ min while the game was frozen,
+starving the loop-only check, so no event fired despite 677 s of
+stagnation. When the pause flag cannot be read (dead RPC,
+contended lock) the event falls back to the last known value and
+says so in its detail ("pause flag unreadable; last known unpaused
+(read Ns ago)") instead of overclaiming a live read.
 
 ## Backup pruning (H9)
 

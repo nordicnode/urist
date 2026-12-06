@@ -1913,6 +1913,19 @@ class ExternalDecisionInbox:
             entry, self._slot = self._slot, None
             return entry
 
+    def clear(self) -> bool:
+        """Drop the waiting decision, if any; True when one was
+        dropped. The frozen-tick guard calls this on engage and
+        on thaw: a decision whose base snapshot is a frozen tick
+        is stale by definition and must never be consumed, and
+        HAL re-posts on its next poll — dropping one decision
+        costs a poll cycle, consuming a frozen one can queue
+        futile actions on thawed state."""
+        with self._lock:
+            dropped = self._slot is not None
+            self._slot = None
+            return dropped
+
     def waiting(self) -> bool:
         """True when a decision is waiting unconsumed."""
         with self._lock:

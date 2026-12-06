@@ -2290,6 +2290,21 @@ class Daemon:
         # only the cache — see _tick_watch_check).
         # _tw_save_in_flight is set around _quicksave_if_due's
         # unpause window so a long save never reads as a hang.
+        # _tw_guard_engaged is the frozen-tick guard (run-review
+        # 2026-12-06 item 5: 222 decisions on frozen tick 222241
+        # for 6h36m while tick_stagnant only alerted): when the
+        # check fires it engages as well as alerting — the
+        # planner tick then skips its decide+act step until a
+        # tick completes on a different game tick (the thaw),
+        # which disengages it in _tick_watch_note_tick.
+        # _tw_guard_frozen_tick is the tick it engaged on and
+        # _tw_guard_engaged_at the monotonic time, so the health
+        # endpoint can report both. The guard never kills DF,
+        # never touches the save, and never pauses the game: a
+        # paused game could never advance its tick, so a guard
+        # that paused the game could never disengage on its own.
+        # It is in-memory only — a daemon restart clears it and
+        # it re-engages within one threshold if still frozen.
         # All three gates live here, not in the health handler:
         # /v1/health must never make an RPC read (see the
         # quicksave test in tests/test_daemon.py), so it reports
@@ -2300,6 +2315,9 @@ class Daemon:
         self._tw_last_paused: Optional[bool] = None
         self._tw_last_paused_at: float = 0.0
         self._tw_save_in_flight: bool = False
+        self._tw_guard_engaged: bool = False
+        self._tw_guard_frozen_tick: Optional[int] = None
+        self._tw_guard_engaged_at: float = 0.0
         # H10: the fire decision is guarded so the watch thread
         # and the planner loop's backstop check can never both
         # fire one episode. The watch thread itself (started in
@@ -2957,7 +2975,7 @@ class Daemon:
                 break
             self._stop.wait(self.config.planner_interval)
 
-    # -- H10 tick-watch / hang detector (alert only) ----------------
+    # -- H10 tick-watch / hang detector (alert + frozen-tick guard) ----
     def _tick_watch_note_tick(self, tick: Optional[int], *,
                               now: Optional[float] = None) -> None:
         """Record the game tick of a completed planner tick.
@@ -2970,7 +2988,10 @@ class Daemon:
         back after a reload/rewind) is an advancing tick: it
         resets the stagnation clock and re-arms the detector for
         the next episode. A tick equal to the last one, or an
-        unreadable tick (None), changes nothing. Never raises.
+        unreadable tick (None), changes nothing. A differing tick
+        also disengages the frozen-tick guard (the thaw — see
+        _tick_watch_check): deciding resumes on the next tick.
+        Never raises.
         """
         if tick is None or isinstance(tick, bool) \
                 or not isinstance(tick, int):
@@ -2981,22 +3002,50 @@ class Daemon:
         self._tw_last_advance_at = (time.monotonic()
                                     if now is None else now)
         self._tw_fired = False
+        if self._tw_guard_engaged \
+                and tick != self._tw_guard_frozen_tick:
+            frozen = self._tw_guard_frozen_tick
+            self._tw_guard_engaged = False
+            self._tw_guard_frozen_tick = None
+            try:
+                dropped = self._drop_waiting_external_decision()
+                self.journal.log_event(
+                    "tick_stagnant_guard_resumed",
+                    f"game tick advanced {frozen} -> {tick}; "
+                    "frozen-tick guard disengaged, deciding resumes"
+                    + ("; dropped 1 waiting HAL decision (based on "
+                       "the frozen tick)" if dropped
+                       else "; no HAL decision waiting"),
+                    tick=tick)
+                print(f"dfh tick-watch: frozen-tick guard "
+                      f"disengaged (tick {frozen} -> {tick})",
+                      flush=True)
+            except Exception as exc:  # noqa: BLE001 - never raises
+                # The guard is already disengaged (the state
+                # change above is the disengage); only the record
+                # of it is lost. Never fail the tick on that.
+                print(f"dfh tick-watch: guard disengage journal "
+                      f"failed: {exc}", flush=True)
 
     def _tick_watch_check(self, *,
                           now: Optional[float] = None) -> None:
         """H10: fire one ``tick_stagnant`` event when the game tick
         has not advanced for > ``TICK_STAGNANT_AFTER_S`` while the
         gates hold (game unpaused, loop resumed, no save in
-        flight). Called by the tick-watch thread every
-        ``TICK_WATCH_INTERVAL_S`` and, as a backstop, once per
-        planner-loop iteration after the planner tick — so it
-        still runs when the tick itself failed early (focus probe
-        timeout, failed collect), which is exactly what a hung
-        game looks like from the daemon. The thread is the primary
-        path: a tick wedged mid-body starves the loop call (live
-        2026-12-03: 12+ min wedged in _derive_sites RPC retries,
-        no event despite 677 s stagnant), so the check must not
-        depend on the tick it watches.
+        flight), and engage the frozen-tick guard alongside it:
+        while the guard is engaged the planner tick skips its
+        decide+act step, so no decision is ever made on the
+        frozen tick (run-review 2026-12-06 item 5). Called by the
+        tick-watch thread every ``TICK_WATCH_INTERVAL_S`` and, as
+        a backstop, once per planner-loop iteration after the
+        planner tick — so it still runs when the tick itself
+        failed early (focus probe timeout, failed collect), which
+        is exactly what a hung game looks like from the daemon.
+        The thread is the primary path: a tick wedged mid-body
+        starves the loop call (live 2026-12-03: 12+ min wedged in
+        _derive_sites RPC retries, no event despite 677 s
+        stagnant), so the check must not depend on the tick it
+        watches.
 
         The stagnation clock only runs while the gates hold: a
         paused game, a paused loop, or a save in flight refreshes
@@ -3068,13 +3117,73 @@ class Daemon:
                 f"game tick {self._tw_last_tick} has not advanced "
                 f"for {int(stagnant)}s ({pause_note}; loop resumed, "
                 "no save in flight) — alert only: DF was NOT killed "
-                "and the game was NOT paused; a human decides (H10)",
+                "and the game was NOT paused; the frozen-tick guard "
+                "engages alongside this alert (H10)",
                 tick=self._tw_last_tick)
             print(f"dfh tick-watch: tick {self._tw_last_tick} "
                   f"stagnant {int(stagnant)}s (alert only)",
                   flush=True)
+            self._engage_frozen_tick_guard(stagnant, now)
         except Exception as exc:  # noqa: BLE001 - detector never kills loop
             print(f"dfh tick-watch: check failed: {exc}", flush=True)
+
+    def _engage_frozen_tick_guard(self, stagnant: float,
+                                  now: float) -> None:
+        """Engage the frozen-tick guard for the current episode.
+
+        Called from _tick_watch_check the once per episode it
+        fires, under the same gates and the same threshold
+        (``TICK_STAGNANT_AFTER_S``) as the alert, so the two can
+        never drift apart. While engaged, _planner_tick skips
+        its decide+act step — no rule, model, or HAL decision is
+        made on the frozen tick — while the tick itself keeps
+        running its probe/dialog/collect/unpause cycle, so a
+        stalled screen can still clear and the thaw is observed.
+        A waiting HAL decision is dropped here (and again on
+        thaw): it was based on the frozen tick and must never be
+        consumed. Never raises: a guard failure must not kill
+        the planner loop or the watch thread.
+        """
+        if self._tw_guard_engaged:
+            return
+        try:
+            self._tw_guard_engaged = True
+            self._tw_guard_frozen_tick = self._tw_last_tick
+            self._tw_guard_engaged_at = now
+            dropped = self._drop_waiting_external_decision()
+            self.journal.log_event(
+                "tick_stagnant_guard",
+                f"game tick {self._tw_last_tick} has not advanced "
+                f"for {int(stagnant)}s — frozen-tick guard "
+                "engaged: no decisions will be made until the "
+                "tick advances (the planner tick still runs its "
+                "probe/dialog/collect so a stalled screen can "
+                "clear); DF was NOT killed and the save was NOT "
+                "touched"
+                + ("; dropped 1 waiting HAL decision (based on "
+                   "the frozen tick)" if dropped
+                   else "; no HAL decision waiting"),
+                tick=self._tw_last_tick)
+            print(f"dfh tick-watch: frozen-tick guard engaged at "
+                  f"tick {self._tw_last_tick} "
+                  f"(stagnant {int(stagnant)}s)", flush=True)
+        except Exception as exc:  # noqa: BLE001 - guard never kills loop
+            print(f"dfh tick-watch: guard engage failed: {exc}",
+                  flush=True)
+
+    def _drop_waiting_external_decision(self) -> bool:
+        """Drop the waiting HAL decision, if any; True when one
+        was dropped. The daemon's external decider always reads
+        the module-level inbox (see _model_decider — it
+        constructs ExternalDecider with the default inbox, and
+        the POST route writes the same one), so clearing it is
+        clearing the daemon's inbox. Never raises: the guard
+        paths that call this must not die on it."""
+        try:
+            from .decision_llm import EXTERNAL_DECIDER_INBOX
+            return EXTERNAL_DECIDER_INBOX.clear()
+        except Exception:  # noqa: BLE001 - never kill the guard
+            return False
 
     def tick_watch_status(self) -> dict[str, Any]:
         """H10: the cached tick-watch state for ``/v1/health``.
@@ -3086,12 +3195,19 @@ class Daemon:
         the gates), not just "the event fired": it clears the
         moment a tick completes, the game pauses, the loop pauses,
         or a save starts. ``stagnant_seconds`` is None until the
-        first tick has been observed.
+        first tick has been observed. ``guard_engaged`` is the
+        frozen-tick guard (engaged with the alert, disengaged on
+        the first tick that completes on a different game tick);
+        ``guard_frozen_tick`` is the tick it engaged on and
+        ``guard_engaged_seconds`` how long it has held, both
+        None while it is disengaged.
         """
         now = time.monotonic()
         if self._tw_last_tick is None:
             return {"tick_stagnant": False, "stagnant_seconds": None,
-                    "last_tick": None}
+                    "last_tick": None, "guard_engaged": False,
+                    "guard_frozen_tick": None,
+                    "guard_engaged_seconds": None}
         stagnant = now - self._tw_last_advance_at
         currently = (
             not self._loop_paused
@@ -3100,7 +3216,12 @@ class Daemon:
             and stagnant > TICK_STAGNANT_AFTER_S)
         return {"tick_stagnant": currently,
                 "stagnant_seconds": int(stagnant),
-                "last_tick": self._tw_last_tick}
+                "last_tick": self._tw_last_tick,
+                "guard_engaged": self._tw_guard_engaged,
+                "guard_frozen_tick": self._tw_guard_frozen_tick,
+                "guard_engaged_seconds": (
+                    int(now - self._tw_guard_engaged_at)
+                    if self._tw_guard_engaged else None)}
 
     def _tick_watch_loop(self, interval: float = TICK_WATCH_INTERVAL_S
                          ) -> None:
@@ -4496,30 +4617,48 @@ class Daemon:
             self.journal.log_event(
                 "farm_plan_error", f"farm plan failed: {exc}")
             _farm_plan = None
-        records = self.planner.tick(
-            state, list(self._recent_events),
-            # Skipped when the cold-cache warm-up above already
-            # derived this tick: the warm-up IS the derivation.
-            manager=manager,
-            dig_site=(self._dig_site if _dig_warmed_this_tick
-                      else self._derive_dig_site(state)),
-            sites=sites,
-            gather_box=self._gather_box,
-            placement=self._placement_cache,
-            from_pos=tuple(_from) if _from else None,
-            trends=_trends, readiness=_readiness,
-            blocked=self._blocked_sites,
-            picked_out=self._picked_out_areas,
-            ghost_name=_ghost_name,
-            engraved_slabs=_engraved, slab_site=_slab_site,
-            depot_plan=(self._trading_cache or {}).get("depot_plan"),
-            farm_plan=_farm_plan,
-            suspended_reachable=suspended_reachable,
-            snapshot_text=snapshot_text,
-            deaths=_deaths, refuted_deaths=_refuted_deaths,
-            hospital_step=_hospital_step,
-            hospital_zone_site=_hospital_zone_site,
-            fort_save_dir=self._vg36c_save_dir or "")
+        # Frozen-tick guard (run-review 2026-12-06 item 5): while
+        # the game tick has not advanced for > TICK_STAGNANT_AFTER_S
+        # the loop decides nothing — not the rule engine, not the
+        # model, not HAL. The tick itself still runs (probe, dialog
+        # advance, collect, unpause, tick note) so a stalled screen
+        # can clear and the thaw is observed; only the decide+act
+        # step is skipped. The thaw tick itself still skips — the
+        # guard disengages at the tick-end note, after this call —
+        # and deciding resumes on the next tick. Records stay []
+        # so the tail (goals, quicksave, tick-done print, post-tick
+        # sample) runs exactly as on a no-decision tick.
+        if self._tw_guard_engaged:
+            print(f"dfh planner: frozen-tick guard engaged "
+                  f"(tick {self._tw_last_tick}) — no decisions "
+                  f"this tick", flush=True)
+            records = []
+        else:
+            records = self.planner.tick(
+                state, list(self._recent_events),
+                # Skipped when the cold-cache warm-up above already
+                # derived this tick: the warm-up IS the derivation.
+                manager=manager,
+                dig_site=(self._dig_site if _dig_warmed_this_tick
+                          else self._derive_dig_site(state)),
+                sites=sites,
+                gather_box=self._gather_box,
+                placement=self._placement_cache,
+                from_pos=tuple(_from) if _from else None,
+                trends=_trends, readiness=_readiness,
+                blocked=self._blocked_sites,
+                picked_out=self._picked_out_areas,
+                ghost_name=_ghost_name,
+                engraved_slabs=_engraved, slab_site=_slab_site,
+                depot_plan=(self._trading_cache or {}).get(
+                    "depot_plan"),
+                farm_plan=_farm_plan,
+                suspended_reachable=suspended_reachable,
+                snapshot_text=snapshot_text,
+                deaths=_deaths, refuted_deaths=_refuted_deaths,
+                hospital_step=_hospital_step,
+                hospital_zone_site=_hospital_zone_site,
+                fort_save_dir=self._vg36c_save_dir or "")
         # R2-14: a dig warning named water this tick ("aquifer rock
         # at z{z} — digging here floods the fort" / "water at z{z}
         # — digging here floods the fort") — force the water scan

@@ -25,6 +25,7 @@ from dfagent_harness.daemon import Daemon, DaemonConfig  # noqa: E402
 from dfagent_harness.decision_llm import (  # noqa: E402
     SYSTEM_PROMPT,
     SYSTEM_PROMPT_KNOWLEDGE,
+    ExternalDecisionInbox,
     ModelAttempt,
     ModelCallError,
     ModelDecider,
@@ -2003,6 +2004,35 @@ class TestRecordSnapshotReturnsText(unittest.TestCase):
                 daemon.journal.close()
                 daemon.store.close()
             self.assertIsNone(text)
+
+
+class TestExternalDecisionInboxClear(unittest.TestCase):
+    """Frozen-tick guard: ExternalDecisionInbox.clear() drops the
+    waiting decision exactly once, and the inbox stays usable
+    after."""
+
+    def _entry(self):
+        return {"base_snapshot_tick": 100, "base_loop_tick": 5,
+                "actions": [], "reasoning": "test"}
+
+    def test_clear_empty_is_noop(self):
+        inbox = ExternalDecisionInbox()
+        self.assertFalse(inbox.clear())
+        self.assertIsNone(inbox.pop())
+
+    def test_clear_drops_waiting_and_second_clear_is_noop(self):
+        inbox = ExternalDecisionInbox()
+        inbox.submit(self._entry())
+        self.assertTrue(inbox.clear())
+        self.assertIsNone(inbox.pop())
+        self.assertFalse(inbox.clear())
+
+    def test_submit_after_clear_works(self):
+        inbox = ExternalDecisionInbox()
+        inbox.submit(self._entry())
+        inbox.clear()
+        inbox.submit(self._entry())
+        self.assertIsNotNone(inbox.pop())
 
 
 if __name__ == "__main__":

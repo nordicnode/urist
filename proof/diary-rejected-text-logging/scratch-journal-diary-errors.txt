@@ -1,0 +1,123 @@
+drt-watch: daemon_events cols: ['id', 'at', 'tick', 'year', 'kind', 'detail']
+drt-watch: 7 diary_error rows (id > 0)
+--- diary_error id=92 at=1796536999.6477332 tick=None detail_len=128
+diary write skipped: feed too thin or stale: no fresh per-dwarf record, no usable lite record, no decisions, and no fresh stocks
+--- diary_error id=97 at=1796537146.1397667 tick=None detail_len=1677
+diary write failed: diary AI entry says food 1 (end) but the feed says food 56
+Traceback (most recent call last):
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 6053, in _record_snapshot
+    self._write_diary_entry(feed)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5561, in _write_diary_entry
+    raise result["error"]
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5546, in _run
+    result["path"] = write_ai_entry(
+                     ~~~~~~~~~~~~~~^
+        FreeInferenceClient("deepseek-v4-flash"),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        feed, self.state_dir)
+        ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 4919, in write_ai_entry
+    raise last_exc  # type: ignore[misc]
+    ^^^^^^^^^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 4903, in write_ai_entry
+    body = _validate_ai_entry(text, feed)
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 4868, in _validate_ai_entry
+    _check_numbers(body, feed)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 4169, in _check_numbers
+    raise ValueError(
+        f"diary AI entry says {metric} {value} ({which}) "
+        f"but the feed says {metric} {actual}")
+ValueError: diary AI entry says food 1 (end) but the feed says food 56
+
+--- diary_error id=139 at=1796537709.2321393 tick=None detail_len=128
+diary write skipped: feed too thin or stale: no fresh per-dwarf record, no usable lite record, no decisions, and no fresh stocks
+--- diary_error id=140 at=1796537731.9482288 tick=None detail_len=1782
+diary write failed: diary AI entry claims 1 wounded but the feed says 8 of 32 are
+Rejected diary entry x3 (diary AI entry claims 1 wounded but the feed says 8 of 32 are) — failing sentence: The wounded list is unchanged from the 16th — Aban Godensat with her nine, Obok Sholididen with five, Zuntîr with four, Bëmbul with three, Tekkud Udilùst with two, and Athel Telingtobul, Tirist Rigòthnóton, and the child Lòr Zanegimsal with one each
+Traceback (most recent call last):
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 6053, in _record_snapshot
+    self._write_diary_entry(feed)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5561, in _write_diary_entry
+    raise result["error"]
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5546, in _run
+    result["path"] = write_ai_entry(
+                     ~~~~~~~~~~~~~~^
+        FreeInferenceClient("deepseek-v4-flash"),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        feed, self.state_dir)
+        ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 5038, in write_ai_entry
+    raise _rejected_entry_error(last_exc, rejected)
+ValueError: diary AI entry claims 1 wounded but the feed says 8 of 32 are
+Rejected diary entry x3 (diary AI entry claims 1 wounded but the feed says 8 of 32 are) — failing sentence: The wounded list is unchanged from the 16th — Aban Godensat with her nine, Obok Sholididen with five, Zuntîr with four, Bëmbul with three, Tekkud Udilùst with two, and Athel Telingtobul, Tirist Rigòthnóton, and the child Lòr Zanegimsal with one each
+
+--- diary_error id=141 at=1796537738.157686 tick=None detail_len=2040
+diary write failed: diary AI entry claims 32 idle but the feed says 26 of 32 are
+Rejected diary entry (diary AI entry restates the ledger line ('Drink: 807'): the ledger is appended by the writer, not written in the prose — mention a stock only in a sentence about a change, with the numbers as words) — failing sentence: The drink stands at 807, food at 16, and one wild creature died outside the walls, which is not our story
+Rejected diary entry x2 (diary AI entry claims 32 idle but the feed says 26 of 32 are) — failing sentence: Twenty-six of thirty-two are idle
+Traceback (most recent call last):
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 6053, in _record_snapshot
+    self._write_diary_entry(feed)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5561, in _write_diary_entry
+    raise result["error"]
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5546, in _run
+    result["path"] = write_ai_entry(
+                     ~~~~~~~~~~~~~~^
+        FreeInferenceClient("deepseek-v4-flash"),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        feed, self.state_dir)
+        ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 5038, in write_ai_entry
+    raise _rejected_entry_error(last_exc, rejected)
+ValueError: diary AI entry claims 32 idle but the feed says 26 of 32 are
+Rejected diary entry (diary AI entry restates the ledger line ('Drink: 807'): the ledger is appended by the writer, not written in the prose — mention a stock only in a sentence about a change, with the numbers as words) — failing sentence: The drink stands at 807, food at 16, and one wild creature died outside the walls, which is not our story
+Rejected diary entry x2 (diary AI entry claims 32 idle but the feed says 26 of 32 are) — failing sentence: Twenty-six of thirty-two are idle
+
+--- diary_error id=142 at=1796537745.2680857 tick=None detail_len=1482
+diary write failed: diary AI entry says food 1 (end) but the feed says food 16
+Rejected diary entry x3 (diary AI entry says food 1 (end) but the feed says food 16) — failing sentence: The drink stands at 807, food at 16, and one wild creature died outside the walls, which is not our story
+Traceback (most recent call last):
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 6053, in _record_snapshot
+    self._write_diary_entry(feed)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5561, in _write_diary_entry
+    raise result["error"]
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5546, in _run
+    result["path"] = write_ai_entry(
+                     ~~~~~~~~~~~~~~^
+        FreeInferenceClient("deepseek-v4-flash"),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        feed, self.state_dir)
+        ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 5038, in write_ai_entry
+    raise _rejected_entry_error(last_exc, rejected)
+ValueError: diary AI entry says food 1 (end) but the feed says food 16
+Rejected diary entry x3 (diary AI entry says food 1 (end) but the feed says food 16) — failing sentence: The drink stands at 807, food at 16, and one wild creature died outside the walls, which is not our story
+
+--- diary_error id=149 at=1796537994.6334612 tick=None detail_len=1348
+diary write failed: diary AI entry claims 32 idle but the feed says 24 of 32 are
+Rejected diary entry x3 (diary AI entry claims 32 idle but the feed says 24 of 32 are) — failing sentence: Twenty-four of thirty-two are idle
+Traceback (most recent call last):
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 6053, in _record_snapshot
+    self._write_diary_entry(feed)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5561, in _write_diary_entry
+    raise result["error"]
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/daemon.py", line 5546, in _run
+    result["path"] = write_ai_entry(
+                     ~~~~~~~~~~~~~~^
+        FreeInferenceClient("deepseek-v4-flash"),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        feed, self.state_dir)
+        ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikey/urist-worktrees/diary-rejected-text-logging/src/dfagent_harness/diary.py", line 5038, in write_ai_entry
+    raise _rejected_entry_error(last_exc, rejected)
+ValueError: diary AI entry claims 32 idle but the feed says 24 of 32 are
+Rejected diary entry x3 (diary AI entry claims 32 idle but the feed says 24 of 32 are) — failing sentence: Twenty-four of thirty-two are idle
+
+drt-watch: event kinds: [('new_arrival', 87), ('diary_error', 7), ('death_refuted', 6), ('snapshot', 5), ('hospital', 5), ('gather_box_diag', 5), ('watcher_gap', 2), ('watcher_continuity', 2), ('save_dir_baseline', 2), ('job_suppressed_reset', 2), ('job_stuck', 2), ('flood_watch', 2), ('deaths_backfilled', 2), ('daemon_stopping', 2), ('daemon_started', 2), ('daemon_loop_resumed', 2), ('d_init_settings', 2), ('autosave_request_initial', 2), ('arrivals_seeded', 2), ('areas_warmed', 2), ('watcher_verify_failed', 1), ('watcher_reinstall_failed', 1), ('tick_stagnant', 1), ('history_written', 1), ('history_season', 1), ('deaths_skipped', 1), ('deaths_refuted', 1), ('daemon_stopped', 1), ('daemon_paused', 1), ('daemon_loop_paused', 1), ('daemon_error', 1), ('accounting_unseeded', 1), ('accounting_seeded', 1)]
+drt-watch: diary.md entries: 14; GAP markers: 7

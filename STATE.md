@@ -1,107 +1,115 @@
-# STATE.md — H9 pruner enablement (`track/h9-pruner-enablement`)
+# STATE — diary-rejected-text-logging
 
-## Verify-first result (the pruner was already built)
+Branch: `track/diary-rejected-text-logging`
+Base: origin/main `b80f357`
+Worktree: `/home/mikey/urist-worktrees/diary-rejected-text-logging`
+Date: 2026-12-06
 
-The brief said verify before building anything. Verified 2026-12-06:
+## Brief
 
-- **Pruner BUILT** (commit `f4b6f66`, 2026-12-03, in `origin/main`
-  and in the live checkout `/home/mikey/urist` at HEAD): 
-  `scripts/prune_backups.py` (dry-run default, `--delete` flag,
-  guards in code: never pinned save, never newest, never < 7
-  days old, never `dead-*`/`crash*`/`damaged`, 20-char
-  truncated-stem matching via `fort_watch._dated_backups`) +
-  `tests/test_prune_backups.py` (24 tests).
-- **Disk guard BUILT and LIVE**: `DaemonConfig.min_free_disk_bytes
-  = 10 GiB` (`daemon.py:585`, enforced in `_quicksave_if_due`,
-  journals `daemon_error` "DISK SPACE LOW..." and skips the
-  quicksave, never fails the game). The running S2 daemon (pid
-  2243545, started 2026-12-05 21:58 UTC from this repo) carries
-  `min_free_disk_bytes: 10737418240` in its live `config.json`.
-  Journal check: 0 `DISK SPACE LOW` events, 0 `prune` mentions
-  in 8,107 `daemon_events` rows — never tripped (116 GiB free).
-- **Enablement MISSING — that was the whole job.** Nothing ran
-  the pruner: no cron (`crontab` not installed), no systemd
-  timer, no daemon/fort-watch hook; the only in-repo reference
-  was the disk-guard log message naming the script path.
+Log the rejected diary entry text (or the failing sentence,
+bounded) in the `diary_error` detail, so a future investigation
+can read what the model wrote without rebuilding feeds.
+Observability only — do not change what the validator accepts,
+and do NOT build a "newly wounded today" feed count.
 
-## What this track did (enablement only — no pruner code changed)
+## Step 1 — confirmed the gap on current main
 
-- `systemd/urist-prune-backups.service` + `.timer` (new):
-  USER units, weekly Sun 04:00, **dry-run only** (no `--delete`).
-  Paths are the live machine's (`/home/mikey/urist`) — they do
-  not run on the VM mirror; documented in the file headers.
-- Installed on Mikey's machine as user units
-  (`~/.config/systemd/user/`, `systemctl --user enable --now
-  urist-prune-backups.timer`; Linger is on so it fires
-  logged-out too). No sudo involved — there is no passwordless
-  sudo on his machine. Test-fired once: service exited
-  0/SUCCESS, journal shows the dry-run report
-  ("89 dated backups, 89 kept, 0 to delete, would free 0
-  bytes; disk free 124596985856 bytes (OK)"). Next elapse Sun
-  2026-12-06 04:00 PST. Live backup count still 89 afterwards
-  — nothing deleted.
-- `docs/DAEMON.md`: `min_free_disk_bytes` config row + a
-  "Backup pruning (H9)" section (pruner, disk guard, enablement,
-  arming procedure, live dry-run numbers).
-- `proof/h9-pruner-enablement/`: `dry-run-report.md` +
-  `dry-run-report.json` (live dry-run, worktree code),
-  `scratch-verify.py` + `scratch-verification.txt` (scratch
-  verification, see below).
+- `write_ai_entry` (`src/dfagent_harness/diary.py`) kept the
+  rejected text in memory only: on the final rejection it raised
+  `last_exc` alone. The daemon's per-day except path logs
+  `diary write failed: {exc}` + traceback, and the gap marker
+  carries only `failure_reason(exc, "write")` (first line of the
+  error). The M1 diary route (`routes_journal.py`) returns
+  `diary write failed: {exc}`. No retained text exists anywhere
+  — the finding's premise holds; nothing already retained was
+  found.
 
-## Live dry-run report (approved policy)
+## The change (2 files, +243/-1)
 
-2026-12-06 ~06:15 UTC, live save dir: **89 dated S2 backups,
-89 kept, 0 to delete, would free 0 bytes; disk 116.1 GiB free
-(OK)**. Zero because every backup is < 7 days old (oldest
-1.54 d — the population dates from the 2026-12-04 move to this
-machine). Projection (`--min-age-days 0`): once aged past 7
-days the same policy deletes **12 backups / 557.6 MiB** (list
-in the report). By the time the first live deletion run
-happens the set will differ — re-run the dry-run first.
+- `src/dfagent_harness/diary.py`:
+  - `_rejected_excerpt(text, exc)` — (kind, text): "sentence"
+    when the validator's error names the failing sentence
+    (a quoted fragment of it, or one of its numbers plus a
+    shared topical word — a bare number alone is not enough),
+    else "excerpt" (first 500 chars, whitespace-collapsed).
+    Every retained sentence/excerpt is capped at 500 chars
+    (`_REJECTED_TEXT_MAX_CHARS`), with the cut named.
+  - `_rejected_entry_error(last_exc, rejected)` — the raised
+    error keeps the last validator error as its first line
+    (unchanged, so `failure_reason` and every existing message
+    check keep working), then one line per distinct rejected
+    text; identical repeats collapse to one line with a count
+    (`x3`). At most max_attempts lines of ~500 chars each.
+  - `write_ai_entry` collects (error, kind, excerpt) per
+    rejected attempt and raises the enriched error. The
+    validator, the retry prompt, and the retry count are
+    untouched. A model failure (`client.chat` raising) carries
+    no text and re-raises unchanged.
+- `tests/test_diary_feed.py` — 6 new tests in `TestAIWriter`:
+  give-up error carries the failing sentence (first line still
+  the validator error; `failure_reason` unchanged); excerpt
+  fallback for a bland entry; distinct rejections all retained
+  (2 lines for [wrong, echo, wrong]); model failure carries no
+  rejected text; `_rejected_excerpt` names the wound-count
+  sentence (digits in the error, words in the entry); long
+  entry capped at 500 chars with the cut named.
 
 ## Gates
 
-- Scratch verification (worktree code, `/tmp` scratch dirs
-  built from the real live population): **123 PASS, 0 FAIL** —
-  dry-run proposes exactly the 12 projection backups; `--delete`
-  on the scratch copy removes exactly those 12; pinned, newest,
-  young, weekly keeps, `dead`/`crash`/`damaged`, sibling save
-  and non-dated folders all survive; all six direct guard
-  probes refuse; post-delete dry-run proposes 0.
-- Offline suite, exact AGENTS.md invocation:
-  **6889 passed, 2 skipped, 13 deselected, 1506 subtests
-  passed** (223.98 s).
-- `ruff check src scripts tests`: **All checks passed!**
-- Pre-push self-review: see `SELF-REVIEW.md` (2 nits found
-  and fixed: proof log renamed `.log` → `.txt` because `*.log`
-  is gitignored; "no sudo" → "no passwordless sudo" in DAEMON.md).
+- Offline suite (exact AGENTS.md invocation):
+  **6880 passed, 2 skipped, 13 deselected, 1506 subtests
+  passed** — on the local b80f357 tree (twice: before and
+  after the /tmp wipe reconstruction) AND on the remote
+  worktree (223.6 s).
+- Ruff: `ruff check` clean on both touched files, local and
+  remote. `ruff format --check` reports both files "would be
+  reformatted" — but it says the same for the BASE versions
+  (pre-existing format drift in import blocks etc., not in
+  this change's regions), so no whole-file reformat was done;
+  the diff stays minimal.
+- Live proof (scratch, before/after on the same scratch fort):
+  DONE — see `proof/diary-rejected-text-logging/PROOF.md`.
+  BEFORE (base code): diary_error id=97, food 1 vs 56, error
+  only, no text. AFTER (this branch): diary_error id=140
+  (wound class, 1 vs 8 of 32) plus id=141/142/149, all
+  carrying `Rejected diary entry` lines with failing
+  sentences. Full transcript in
+  `proof/diary-rejected-text-logging/scratch-journal-diary-errors.txt`.
+- Self-review: DONE — `SELF-REVIEW.md` (one nit found and
+  fixed during development: overlap computed once, not in
+  two branches).
 
-## Live state touched
+## Scratch run (BEFORE phase, base code)
 
-Read-only probes + the dry-run timer install + one dry-run
-test-fire. The live daemon (pid 2243545) and live fort S2 were
-never touched, stopped, or reloaded; no deletion ran against
-the live save dir. The systemd stack units are all `inactive`
-on this machine (manual stack) — noted, not changed.
+- Scratch DF copy
+  `scratch/diary-rejected-text-logging/df` (144M, data/save
+  excluded), pristine save `gen2-region7-00332-0-00337-04-08`
+  restored, RPC 5003, Xvfb :103, daemon HTTP 8798, state dir
+  `~/.config/df-agent-harness-scratch-diary-rejected`,
+  diary enabled, rule decider, loop resumed ~22:01 UTC.
+- Scratch DF pid 2243891, loaded 337-04-08, 32 citizens,
+  drink 828, food 59, paused (GUARD 1 OK). Scratch daemon pid
+  2245938, healthy, df_reachable.
+- Live S2 observed, not touched: live DF pid 2132383; live
+  daemon restarted at 21:58 (new pid 2243545, was 2229841) and
+  its port 8766 REFUSED connections at 22:00–22:01 while the
+  process was alive — a live-stack anomaly for the
+  coordinator; this track did not touch it and does not own
+  the fix. Systemd stack units report inactive (manual run).
 
-## Follow-ups (coordinator-owned)
+## Notes
 
-1. **First live deletion run** — after reviewing
-   `proof/h9-pruner-enablement/dry-run-report.md`: re-run the
-   dry-run, review the exact `to_delete` list, run once with
-   `--delete`, verify pinned/newest/crash-evidence folders
-   survive. The 12 names in the report are a projection, not
-   a delete list.
-2. **Arming the timer** — only after (1): add `--delete` to
-   `urist-prune-backups.service`'s `ExecStart` (installed copy
-   in `~/.config/systemd/user/` AND the repo copy in
-   `systemd/`), `systemctl --user daemon-reload`. Or leave the
-   timer dry-run-only and delete by hand.
-3. `origin/main` advanced during this track (worktree branched
-   at `c9af8c4`, now `c85f0f9` — a HANDOVER commit; does not
-   touch this track's files). Branch rebased onto `c85f0f9`
-   before push; tip in the handoff.
-4. Trivia, not a finding: this track's docs say "~2.4 GB/day"
-   backup growth (48 × ~50 MB dirs as measured by `du`); the
-   `daemon.py` code comment says "~2.2 GB/day" (~47 MB). Both
-   are approximations; no change made.
+- A VM service restart mid-run wiped the first local staging
+  worktree (/tmp/drt-b80f357) and the local copies of the
+  scratch helper scripts. The remote worktree, the scratch
+  stack, and the shipped scripts on Mikey's machine were
+  unaffected. The change was reconstructed verbatim from the
+  edit record (same diff stats: diary.py +121, tests +123)
+  into a durable worktree at `~/workspace/drt-b80f357`, and
+  the diary tests + ruff re-verified there (316 passed).
+  Lesson: stage track work under ~/workspace, never /tmp.
+
+## Follow-ups
+
+- None yet.

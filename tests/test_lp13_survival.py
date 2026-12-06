@@ -1100,6 +1100,129 @@ class TestConstructionBoundary(unittest.TestCase):
         self.assertTrue(all("holder-first" not in d["reason"]
                             for d in got))
 
+    def test_two_mapped_kinds_idle_other_holder_does_not_block(
+            self):
+        # Per-kind idle gate (rule-1e2-per-kind-able-check): with
+        # a clothier AND a mason's workshop pending, an idle
+        # MASON holder covers only the mason's job — he cannot
+        # take the clothier, so he does not count as an idle
+        # boundary for it, and the busy CLOTHESMAKER holder is
+        # still suspended for the clothier. The old union read
+        # the idle mason holder as able for the whole tick and
+        # stayed silent for both jobs.
+        holder = _bembul(job=_pickup(5754))
+        idle_mason = _construction_citizen(
+            uid=5074, name="Mason Idle", labors=("MASON",),
+            job=None)
+        jobs = [_pickup_job(5754),
+                _construction_job(job_id=6001, pos=(101, 97, 65)),
+                _construction_job(job_id=6002,
+                                  pos=(120, 120, 175))]
+        got = construction_boundary_actions(
+            [holder, idle_mason], jobs,
+            [_clothier_workshop(), _mason_workshop()])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "suspend_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5754, "unit": 13525})
+        # The reason names only the uncovered job the holder is
+        # able for (the clothier, 6001) — not the mason's 6002.
+        self.assertIn("6001", got[0]["reason"])
+        self.assertNotIn("6002", got[0]["reason"])
+
+    def test_two_mapped_kinds_cross_holder_never_suspended(
+            self):
+        # Per-kind suspend, the mirror: the mason's holder is
+        # busy on a long job while the clothier's holder
+        # (Bembul) is idle, so only the mason's holder is
+        # suspended — for the mason's job only. Bembul holds no
+        # mason labor, so he is never suspended for the mason's
+        # construction, and the idle clothier holder covers the
+        # clothier's job.
+        mason = _construction_citizen(
+            uid=5074, name="Mason Busy", labors=("MASON",),
+            job=_pickup(5755))
+        idle_clothier = _bembul(job=None)
+        jobs = [_pickup_job(5755),
+                _construction_job(job_id=6001, pos=(101, 97, 65)),
+                _construction_job(job_id=6002,
+                                  pos=(120, 120, 175))]
+        got = construction_boundary_actions(
+            [mason, idle_clothier], jobs,
+            [_clothier_workshop(), _mason_workshop()])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "suspend_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5755, "unit": 5074})
+        self.assertIn("6002", got[0]["reason"])
+        self.assertNotIn("6001", got[0]["reason"])
+
+    def test_two_mapped_kinds_both_holders_busy_both_suspended(
+            self):
+        # Per-kind does not lose the both-busy case: with no
+        # idle holder for either pending kind, each holder's
+        # long job is suspended — one per citizen, each reason
+        # naming only its own construction job.
+        holder = _bembul(job=_pickup(5754))
+        mason = _construction_citizen(
+            uid=5074, name="Mason Busy", labors=("MASON",),
+            job=_pickup(5755))
+        jobs = [_pickup_job(5754), _pickup_job(5755),
+                _construction_job(job_id=6001, pos=(101, 97, 65)),
+                _construction_job(job_id=6002,
+                                  pos=(120, 120, 175))]
+        got = construction_boundary_actions(
+            [holder, mason], jobs,
+            [_clothier_workshop(), _mason_workshop()])
+        self.assertEqual(len(got), 2)
+        self.assertEqual({d["kwargs"]["unit"] for d in got},
+                         {13525, 5074})
+        by_unit = {d["kwargs"]["unit"]: d for d in got}
+        self.assertIn("6001", by_unit[13525]["reason"])
+        self.assertNotIn("6002", by_unit[13525]["reason"])
+        self.assertIn("6002", by_unit[5074]["reason"])
+        self.assertNotIn("6001", by_unit[5074]["reason"])
+
+    def test_two_mapped_kinds_both_holders_idle_no_suspend(self):
+        # Each pending kind has its own idle holder, so each
+        # job is covered and nothing is suspended.
+        holder = _bembul(job=None)
+        mason = _construction_citizen(
+            uid=5074, name="Mason Idle", labors=("MASON",),
+            job=None)
+        jobs = [_construction_job(job_id=6001, pos=(101, 97, 65)),
+                _construction_job(job_id=6002,
+                                  pos=(120, 120, 175))]
+        got = construction_boundary_actions(
+            [holder, mason], jobs,
+            [_clothier_workshop(), _mason_workshop()])
+        self.assertEqual(got, [])
+
+    def test_two_mapped_kinds_re_suspension_is_per_kind(self):
+        # VG-35 re-suspension respects the per-kind gate too:
+        # the clothier holder's NEW long job is suspended even
+        # though the mason's job is covered by its idle holder
+        # — the idle mason holder does not block the
+        # re-suspension for the clothier.
+        holder = _bembul(job=_pickup(5756))
+        idle_mason = _construction_citizen(
+            uid=5074, name="Mason Idle", labors=("MASON",),
+            job=None)
+        jobs = [_pickup_job(5754, suspend=True),
+                _pickup_job(5756),
+                _construction_job(job_id=6001, pos=(101, 97, 65)),
+                _construction_job(job_id=6002,
+                                  pos=(120, 120, 175))]
+        got = construction_boundary_actions(
+            [holder, idle_mason], jobs,
+            [_clothier_workshop(), _mason_workshop()],
+            construction_suspended={13525: {5754}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5756, "unit": 13525})
+        self.assertIn("6001", got[0]["reason"])
+        self.assertNotIn("6002", got[0]["reason"])
+
     def test_unknown_subtype_keeps_old_behaviour(self):
         # A workshop whose subtype maps to no kind fails open:
         # the rule cannot scope to a holder, so it suspends

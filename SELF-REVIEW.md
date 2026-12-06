@@ -1,101 +1,49 @@
-# SELF-REVIEW.md — events-journal-parked-poller (pre-push gate)
+# SELF-REVIEW — rule-1e2-per-kind-able-check (pre-push)
 
-Gate run 2026-12-06, before the second push (PROOF.md, STATE.md,
-driver logs, suite.log). Re-read the full diff `4394e60..9e52637`
-plus the new proof files as a critic, per the standing pre-push
-self-review rule. The first push (9e52637) was made before this
-gate was written up — the review below covers that diff in full
-before the second push, and the gate's verdict applies to both.
+## Scope
 
-## What the diff does
+- In scope: `src/dfagent_harness/survival.py` construction-boundary code
+  and its tests, plus the proof scripts under
+  `proof/rule-1e2-per-kind-able-check/`. No change to the map, suspend/resume
+  mechanics, VG-34 guard, or timeouts. Verified by `git status` / `git diff`
+  before commit: the code commit touches exactly `survival.py` and
+  `tests/test_lp13_survival.py`; the proof commit adds only the proof dir,
+  `PROOF.md`, `STATE.md`, `SELF-REVIEW.md`.
+- No live daemon (8766) or live fort S2 touched at any point; all live work
+  on the own scratch DF (:107 / RPC 5007 / daemon 8792). No merge, no deploy.
+- No credential touched, rotated, or re-issued. Scratch LLM work: none
+  (rule-only decider; no LLM calls in the proof).
 
-- `server/routes_events.py`: new `_sample_events_after_advance`
-  helper + one call in `advance_clock` after the re-pause and the
-  `tick_after` read, inside `with ctx.rpc_lock:`.
-- `events.py`: `_log_file_identity`, `_saved_offset_record`,
-  `saved_drain_offset_for_log`, `drain_replay_expected`,
-  `drain_start_offset`; `WatcherDrainer` takes `initial_offset`
-  and `_save_offset` writes the log identity.
-- `daemon.py`: drainer constructed with
-  `initial_offset=drain_start_offset(...)`;
-  `_accounting_restart_seed` keys off `drain_replay_expected`.
-- `tests/test_daemon.py`: one test renamed/rewritten to pin the
-  new fresh-dir behaviour (seeds empty instead of unseeded).
-- New `tests/test_events_journal_parked_poller.py` (24 tests).
+## Correctness
 
-## Checks
+- The per-kind resolution reuses the existing pending-job → workshop-center
+  → subtype → kind path; unmapped kinds still fail open (any sane citizen
+  able for THAT job), preserving `test_mapped_plus_unmapped_keeps_old_behaviour`.
+- The suspend branch suspends a citizen only for uncovered pending jobs he
+  is able for; the reason's `pending_ids` names only those jobs.
+- No existing test pinned the union behaviour — checked by reading the
+  two-kinds tests before changing anything. The 5 new tests encode the
+  per-kind contract directly (cross-holder cases in both directions).
+- Fixtures use live-observed values: Bembul #13525 sole CLOTHESMAKER,
+  Kib #13524 sole CARPENTER, workshop sites from the daemon's verified list,
+  willow wood (probe_material WOOD 199, BOULDER 0).
 
-- **Untrusted input / type validation.** The only new parser is
-  the drain-offset JSON file (`_saved_offset_record` /
-  `saved_drain_offset_for_log`): never raises (OSError /
-  ValueError caught, non-dict rejected); non-int offset returns
-  None; malformed identity (non-int or half-present dev/ino) is
-  treated as unbound, not a mismatch; missing log file returns
-  None. Malformed-input cases are covered by tests
-  (missing/corrupt/non-int offset, malformed identity, bound
-  mismatch, bound offset + missing log). One leniency noted, not
-  a bug: `int(record.get("offset", 0))` accepts a numeric string
-  or float (truncates) — the file is written by the daemon
-  itself as an int, and any accepted value is a valid byte
-  offset. No model-reply, HTTP-body, or Lua-JSON parsing was
-  touched; no new public endpoint was added.
-- **Error paths end the right thing.** `_sample_events_after_
-  advance` swallows poller failure (journal is advisory; the
-  advance is not) and cannot raise out of the handler — a failed
-  sample never fails the advance, and the game was already
-  re-paused before the call. `advance_clock`'s 400 path for bad
-  `sleep_s` is untouched (sample not called there — verified in
-  test). `drain_start_offset` / `drain_replay_expected` never
-  raise (OSError caught). The daemon still starts on a corrupt
-  offset file.
-- **Pause ownership (the load-bearing property).** The sample
-  call sits inside the existing `with ctx.rpc_lock:` block, after
-  the re-pause; `poll_once` never writes the pause flag and
-  collects only while paused; the poller's lock IS the daemon
-  lock, so no lock-order hazard and no re-entry of the `c9af8c4`
-  race. Verified live: the verification and continuation runs
-  exited with the game verified PAUSED, and the driver never
-  reported a pause conflict.
-- **No duplicated blocks.** The offset-record parsing is shared
-  by `saved_drain_offset_for_log` and (via it)
-  `drain_replay_expected` / `drain_start_offset`; the two
-  callers do not re-implement the file read. `drain_start_offset`
-  calls `saved_drain_offset_for_log` twice (once directly, once
-  inside `drain_replay_expected`) — two file reads at daemon
-  start only; trivial, left as-is.
-- **No stale comments or docs.** The `WatcherDrainer` class
-  docstring and the `_accounting_restart_seed` comment were
-  updated to the new behaviour; the old "no saved drain offset:
-  first drain replays" comment is replaced, not left. The
-  `test_fresh_state_dir_no_offset_is_unseeded` rename carries a
-  comment explaining the behaviour change. `STATE.md` and
-  `PROOF.md` record the control and verification numbers.
-- **Dead code.** `read_saved_drain_offset` is no longer imported
-  by `daemon.py` but still exists in `events.py` (other callers
-  use it); grep confirms no remaining reference in `daemon.py`.
-  No dead imports in the changed files (ruff clean).
-- **Tests hit the changed code offline.** 24 new tests cover the
-  offset binding, drain-start decisions, drainer initial offset,
-  the sample helper, and the advance-clock handler (mocked
-  `set_paused` / `paused_read`, fake handler capturing `_json`).
-  No new endpoint, so the "every new endpoint has an offline
-  test" rule does not apply.
-- **Live verification.** Real game, real mechanics, scratch only:
-  pre-fix control (base code, --days 2) reproduced the starvation
-  and the replay; post-fix verification (--days 7 + continuation,
-  12.6 game days) shows the journal growing 31 -> 194 with six
-  classes captured end to end and a clean negative control. The
-  year-milestone classes (`citizen_new`, `invasion`/`threat`,
-  `season_change`) did not fire naturally and are reported as
-  unproven, not claimed. No `dig-now`, no UI keystrokes, no live
-  daemon/fort touched, Free Pi only for scratch LLM work.
+## Verification (honest numbers)
 
-## Findings
+- Live run 5 exit 0; both phases: BASE silent, FIXED one own-kind suspend,
+  busy holder took his construction, idle holder took his own, both cleared.
+  Firing ticks: phase 1 120596 (clothier 13672 / carpenter 13673), phase 2
+  114271 (carpenter 13459 / clothier 13460).
+- Offline suite exact invocation: 7045 passed, 2 skipped, 13 deselected,
+  1521 subtests, 232.52s. TestConstructionBoundary 42 passed, 54 subtests.
+- Ruff check clean. `ruff format` not used (not the repo style).
+- Mutation check via `git stash` of `survival.py` only: 4/5 new tests fail
+  on BASE; the 2 "both holders" tests pass on BASE too (regression pins).
+- Gaps recorded in PROOF.md, not hidden: resume leg never fired live;
+  mason not covered live; runs 2–4 failed for documented reasons with
+  fixes applied (conjunction wait, stale-skip, site fallback).
 
-- None blocking. The `int()` leniency and the double
-  `saved_drain_offset_for_log` read are noted above and accepted.
+## Push plan
 
-## Gate verdict
-
-Pre-push review done, no blocking issues. Second push (proof +
-STATE.md + logs) approved.
+- Fetch first, never force-push. Push branch
+  `track/rule-1e2-per-kind-able-check` to origin. Coordinator merges.

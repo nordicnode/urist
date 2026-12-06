@@ -1,0 +1,74 @@
+{
+  "tag": "C-SLOWPOLL",
+  "kind": "clothier",
+  "site": [
+    100,
+    96,
+    65
+  ],
+  "pin_box": [
+    85,
+    85,
+    65,
+    115,
+    115,
+    65
+  ],
+  "poll_sleep_s": 90.0,
+  "census": {
+    "citizens": 32,
+    "tick": 109713,
+    "holders": [
+      [
+        "B\u00ebmbul Ustuthv\u00fash",
+        13525,
+        -1,
+        [
+          2,
+          16,
+          66
+        ]
+      ]
+    ],
+    "holder_id": 13525,
+    "holder_name": "B\u00ebmbul Ustuthv\u00fash"
+  },
+  "holder_state_at_place": "busy",
+  "holder_job": "GatherPlants",
+  "site_used": [
+    100,
+    96,
+    65
+  ],
+  "tick_place": 119716,
+  "holder_pos_at_place": [
+    68,
+    46,
+    65
+  ],
+  "holder_job_at_place": "GatherPlants",
+  "build_thread_started": true,
+  "polls": 3,
+  "tick_claim": null,
+  "tick_arrive": null,
+  "tick_done": 134661,
+  "claimed": null,
+  "arrived": null,
+  "done": {
+    "tick": 134661,
+    "stage": 3,
+    "holder_pos": [
+      102,
+      124,
+      66
+    ]
+  },
+  "total_ticks": 14945,
+  "build_thread": {
+    "ok": true,
+    "error_kind": null,
+    "reason": "clothier workshop #43 built at [101, 97, 65] (construction_stage 3)",
+    "ticks_elapsed": null,
+    "tick_budget": 15000.0
+  }
+}

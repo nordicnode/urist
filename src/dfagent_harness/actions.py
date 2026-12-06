@@ -803,21 +803,36 @@ _PLANT_JOBS = {"tree": "FellTree", "shrub": "GatherPlants"}
 DEFAULT_BUILD_TIMEOUT = 120.0
 #: Game ticks a workshop construction wait is allowed to span
 #: (build_workshop only — the bound is the game's actual build
-#: pace, not wall clock). Live 2026-12-06, build-workshop-timeout
-#: track, pristine 337-04-08 state: a clothier's shop takes
-#: ~9.5k ticks for its sole CLOTHESMAKER holder to claim the job
-#: plus ~4k ticks to walk over and build (~13.7k ticks total),
-#: while a 120 s wall wait advances the game only ~10k ticks at
-#: best on this fort (M1: 9,973) — so the wall bound timed out
-#: on a build that was proceeding normally. 15,000 ticks covers
-#: the measured pace with ~9% margin. The wall backstop below is
-#: only a dead-game guard; the tick budget is the bound.
-DEFAULT_BUILD_TICK_BUDGET = 15000.0
+#: pace, not wall clock). Live 2026-12-06, pristine 337-04-08
+#: state. The build-workshop-timeout track set this at 15,000
+#: from one clothier: ~9.5k ticks for its sole CLOTHESMAKER
+#: holder to claim the job plus ~4k ticks to walk over and build
+#: (~13.7k ticks total). The build-workshop-tick-budget track
+#: re-measured across holder positions (same fort, holder
+#: gather-pinned, holder-first suspends live): claim 4.2-9.7k
+#: ticks, walk only ~1.2-1.5k even from the far map corner
+#: (distance does NOT drive the total), and the build phase
+#: 5.0-25.5k — the holder drops the same construction job to
+#: Drink/Eat, wanders idle, and re-claims it, each interruption
+#: costing ~2-8k ticks. Finished totals: 10,688 / 13,767 /
+#: 14,945 / 17,862 / 23,420 / 34,405; one run was still at stage
+#: 0 past 40,000 ticks (the residual tail — no flat bound that
+#: stays inside the wall backstop covers it; see PROOF.md).
+#: 38,000 ticks covers the worst finished build (34,405) with
+#: ~10% margin, the same shape as the original 15,000 over
+#: 13,767. A 120 s wall wait advances the game only ~10k ticks
+#: at best on this fort (M1: 9,973) — so a wall bound times out
+#: on a build that is proceeding normally. The wall backstop
+#: below is only a dead-game guard; the tick budget is the bound.
+#: At the measured live pace (~77 ticks/s wall, daemon route)
+#: 38,000 ticks is ~490 s wall, inside the 600 s backstop — the
+#: backstop and the M1 driver timeout (660 s) do not move.
+DEFAULT_BUILD_TICK_BUDGET = 38000.0
 #: Wall-clock backstop (seconds) for a workshop construction
 #: wait: the wait ends at whichever comes first, the tick budget
 #: or this wall time. 600 s is a dead-game guard, not a timeout
 #: extension — on a healthy fort the tick budget fires first
-#: (~3 min wall at the measured burst pace).
+#: (~8 min wall at the measured daemon pace).
 DEFAULT_BUILD_WALL_BACKSTOP_S = 600.0
 #: Mark tier-2 (job spawn) and gather-unmark (job removal): the game's
 #: designation sweep is slow and variable (a FellTree job took ~2s once,
@@ -3162,9 +3177,11 @@ def build_workshop(client: DFHackClient, kind: str,
     the job); rule 1e2 addresses that by suspending. The wait
     below is bounded by GAME TICKS (DEFAULT_BUILD_TICK_BUDGET),
     not wall clock: a 120 s wall wait advances the game only
-    ~10k ticks at best on a mature fort (M1: 9,973) while the
-    clothier's claim+build costs ~13.7k ticks, so the wall bound
-    timed out on a build proceeding normally. The building
+    ~10k ticks at best on a mature fort (M1: 9,973) while a
+    clothier's claim+build costs 10.7-34.4k ticks across holder
+    positions (worst finished 34,405; see
+    DEFAULT_BUILD_TICK_BUDGET), so the wall bound timed out on
+    builds proceeding normally. The building
     appears in the buildings list immediately with a ConstructBuilding
     job; the game is then unpaused (if it was paused) and the action
     waits, bounded, for that job to finish. Completion is judged by

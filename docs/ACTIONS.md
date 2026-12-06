@@ -324,7 +324,7 @@ Remove a manager order by id (erase from `world.manager_orders` +
 * **Postcondition:** it is gone on re-read.
 * **Live evidence:** order #1 removed, `manager_order_count` 1→0.
 
-### `build_workshop(kind, pos, build_timeout=600.0, build_tick_budget=15000.0)`
+### `build_workshop(kind, pos, build_timeout=600.0, build_tick_budget=38000.0)`
 
 Place a workshop (`carpenter`, `mason`, `still`, `kitchen`,
 `craftsdwarf`, `loom`, `glassfurnace`, `butcher`, `tanner`,
@@ -379,10 +379,15 @@ unclaimed job) — do not claim it does.
   sole holder took ~9.5k game ticks to claim it while idle, then
   ~4k ticks to walk over and build — with no holder the action
   fails fast naming CLOTHESMAKER. The construction wait is
-  bounded by game ticks (15,000; the 600 s wall is only a
+  bounded by game ticks (38,000; the 600 s wall is only a
   dead-game backstop): a 120 s wall wait advances the game only
   ~10k ticks on a mature fort while the clothier's claim+build
-  costs ~13.7k ticks, so the wall bound timed out on a build
+  costs 10.7–34.4k ticks across holder positions
+  (build-workshop-tick-budget track, live 2026-12-06: claim
+  4.2–9.7k, walk only ~1.2–1.5k even from the far map corner,
+  build phase 5.0–25.5k — the holder drops the job to Drink/Eat
+  and re-claims it; worst finished build 34,405, one run still
+  unfinished past 40k), so the wall bound timed out on builds
   proceeding normally. What can still
   strand a build is no dwarf ever going idle (VG-34/35), which
   rule 1e2 addresses by suspending.

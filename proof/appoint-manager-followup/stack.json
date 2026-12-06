@@ -1,0 +1,13 @@
+{
+  "track": "appoint-manager-followup",
+  "df_dir": "/home/mikey/urist/scratch/m2-embark/df",
+  "state_dir": "/home/mikey/urist/scratch/m2-embark",
+  "display": ":98",
+  "http_port": 8799,
+  "df_port": 5001,
+  "pids": {
+    "daemon": null,
+    "df": 3657233,
+    "xvfb": 2174116
+  }
+}

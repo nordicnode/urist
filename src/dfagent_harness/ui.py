@@ -30,7 +30,7 @@ from typing import Any, Optional
 from dfhack_rpc import DFHackClient
 
 from . import observe
-from .actions import NOBLES_SCREEN_ORDER, nobles as probe_nobles
+from .actions import _run_helper, nobles as probe_nobles
 
 __all__ = ["appoint_noble", "create_stockpile", "set_cursor", "get_cursor",
            "ensure_map_view", "get_focus", "df_window_id", "dismiss_dialog",
@@ -579,6 +579,107 @@ def _chooser_selected_unit(client: DFHackClient,
     return None, f"chooser selection read gave no JSON: {text!r}"
 
 
+#: Harness position -> noble-screen position codes. A fort's
+#: expedition leader becomes its mayor at population 50 and its
+#: sheriff becomes captain of the guard, so the leader/sheriff
+#: rows change code (verified live 2026-12-06: S2's screen lists
+#: MAYOR / CAPTAIN_OF_THE_GUARD where the pre-mayor fort lists
+#: EXPEDITION_LEADER / SHERIFF). The other positions keep their
+#: code on both forts. The rows are read off the live screen by
+#: probe_noble_screen.lua — no order is hardcoded anywhere.
+_NOBLE_POSITION_CODES: dict[str, tuple[str, ...]] = {
+    "expedition_leader": ("EXPEDITION_LEADER", "MAYOR"),
+    "militia_commander": ("MILITIA_COMMANDER",),
+    "sheriff": ("SHERIFF", "CAPTAIN_OF_THE_GUARD"),
+    "hammerer": ("HAMMERER",),
+    "manager": ("MANAGER",),
+    "chief_medical_dwarf": ("CHIEF_MEDICAL_DWARF",),
+    "broker": ("BROKER",),
+    "bookkeeper": ("BOOKKEEPER",),
+}
+
+
+def _noble_screen(client: DFHackClient,
+                  timeout: float = 30.0) -> dict[str, Any]:
+    """Run probe_noble_screen.lua; return its parsed JSON object.
+
+    Transport/parse failures raise (the caller refuses); a helper
+    that ran and reports ok=false returns its dict unchanged.
+    """
+    return _run_helper(client, "probe_noble_screen.lua", {},
+                       timeout=timeout)
+
+
+def _parse_noble_screen(out: dict[str, Any]
+                        ) -> tuple[list[dict[str, Any]], int]:
+    """Validate a probe_noble_screen.lua result.
+
+    The json.lua prelude encodes Lua sequences as objects with
+    1-based string keys ("1", "2", ...), so ``rows`` arrives as a
+    dict, not a list. Every row carries its own 0-based display
+    index (``row``) — that is the navigation target, not the key.
+    Raises ValueError on any malformed shape: the caller refuses
+    rather than navigating on a guessed row.
+    """
+    rows_raw = out.get("rows")
+    if not isinstance(rows_raw, dict) or not rows_raw:
+        raise ValueError(
+            f"nobles rows not a non-empty object: {rows_raw!r:.200}")
+    try:
+        by_index = {int(k): v for k, v in rows_raw.items()}
+    except (TypeError, ValueError):
+        raise ValueError(
+            "nobles row keys not integers: "
+            f"{list(rows_raw)[:8]!r}") from None
+    keys = sorted(by_index)
+    if keys != list(range(1, len(keys) + 1)):
+        raise ValueError(f"nobles row keys not 1..n: {keys!r}")
+    rows: list[dict[str, Any]] = []
+    for i, key in enumerate(keys):
+        row = by_index[key]
+        if not isinstance(row, dict):
+            raise ValueError(
+                f"nobles row {key} not an object: {row!r:.200}")
+        for field in ("row", "position_id", "assignment_id",
+                      "precedence"):
+            value = row.get(field)
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(
+                    f"nobles row {key} field {field!r} not an int: "
+                    f"{value!r}")
+        code = row.get("code")
+        if not isinstance(code, str) or not code:
+            raise ValueError(
+                f"nobles row {key} code not a string: {code!r}")
+        if row["row"] != i:
+            raise ValueError(
+                f"nobles row {key} index {row['row']} != {i}")
+        rows.append(row)
+    cursor = out.get("cursor")
+    if not isinstance(cursor, int) or isinstance(cursor, bool):
+        raise ValueError(f"nobles cursor not an int: {cursor!r}")
+    if not 0 <= cursor < len(rows):
+        raise ValueError(
+            f"nobles cursor {cursor} out of range for "
+            f"{len(rows)} rows")
+    return rows, cursor
+
+
+def _noble_row(rows: list[dict[str, Any]],
+               position: str) -> Optional[int]:
+    """Display row of a harness position, or None when the screen
+    has no row for it. The first code match wins (a position maps
+    to one code per fort — e.g. sheriff is SHERIFF pre-mayor,
+    CAPTAIN_OF_THE_GUARD after)."""
+    codes = _NOBLE_POSITION_CODES.get(position)
+    if codes is None:
+        return None
+    for row in rows:
+        if row["code"] in codes:
+            return row["row"]
+    return None
+
+
 def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                   display: str,
                   screenshot_dir: Optional[Path] = None,
@@ -603,6 +704,22 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
     (``dfhack.gui.getSelectedUnit``) after every Down, and the
     loop stops on the target — no ordering is assumed.
 
+    The position list is navigated the same closed-loop way: the
+    rows are read off the live screen (probe_noble_screen.lua)
+    and the target row is found by position code, never by a
+    hardcoded index — the order changes when the expedition
+    leader becomes mayor (population >= 50): the pre-mayor fort
+    lists expedition leader / militia commander / sheriff /
+    hammerer / manager / ... while S2 lists mayor / captain of
+    the guard / dungeon master / militia commander / hammerer /
+    manager / ... (verified live 2026-12-06). The hardcoded
+    order sent 4 Downs to the hammerer row on S2 and appointed
+    Kib Rakustzim hammerer twice (decisions 2999/3046) while
+    the manager read-back stayed []. The cursor is re-read
+    after every Down/Up and the loop stops on the target row,
+    refusing on a stall; a position with no row on this fort
+    refuses rather than navigating blind.
+
     On an occupied seat Return views the holder (focus 'unit')
     instead of opening the chooser: the call then replaces via
     'r' — Escape back to the nobles list, 'r' to open the
@@ -620,7 +737,7 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
     pos_key = {"manager": "MANAGE_PRODUCTION",
                "broker": "TRADE",
                "bookkeeper": "ACCOUNTING"}.get(position)
-    if position not in NOBLES_SCREEN_ORDER:
+    if position not in _NOBLE_POSITION_CODES:
         return {"ok": False,
                 "reason": f"unknown noble position {position!r}",
                 "appointed": None}
@@ -663,7 +780,6 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                           "never appear in the appoint chooser; "
                           "refusing to open it",
                 "appointed": None}
-    pos_index = NOBLES_SCREEN_ORDER.index(position)
     try:
         _keys(wid, display, "n")
         time.sleep(0.8)
@@ -692,7 +808,96 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                               f"(focus {opened!r}) — refusing to send "
                               f"navigation keys",
                     "appointed": None}
-        _keys(wid, display, *["Down"] * pos_index)
+        # The position row is read off the live screen, never
+        # assumed: the order changes when the expedition leader
+        # becomes mayor (population >= 50) — the hardcoded order
+        # sent 4 Downs to the hammerer row on S2 and appointed
+        # Kib Rakustzim hammerer twice (decisions 2999/3046,
+        # 2026-12-06) while the manager read-back stayed [].
+        # The probe returns the rows in display order plus the
+        # list cursor; navigation is closed-loop like the
+        # chooser below — one Down/Up per cursor read, stopping
+        # on the target row, refusing on a stall.
+        try:
+            screen = _noble_screen(client, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - probe failed
+            return {"ok": False,
+                    "reason": f"nobles screen probe failed: {exc}",
+                    "appointed": None}
+        if not screen.get("ok"):
+            return {"ok": False,
+                    "reason": "nobles screen probe refused: "
+                              f"{screen.get('error')}",
+                    "appointed": None}
+        try:
+            rows, cursor = _parse_noble_screen(screen)
+        except ValueError as exc:
+            return {"ok": False,
+                    "reason": f"nobles screen probe malformed: {exc}",
+                    "appointed": None}
+        target_row = _noble_row(rows, position)
+        if target_row is None:
+            _codes = ", ".join(r["code"] for r in rows)
+            return {"ok": False,
+                    "reason": f"no {position} row on the nobles "
+                              f"screen (rows: {_codes}) — refusing "
+                              "to navigate blind",
+                    "appointed": None}
+        _stalls = 0
+        _steps = 0
+        while cursor != target_row:
+            if _steps >= len(rows) + 2:
+                return {"ok": False,
+                        "reason": "nobles navigation did not reach "
+                                  f"row {target_row} after {_steps} "
+                                  "keys — refusing to press Return "
+                                  "on the wrong row",
+                        "appointed": None}
+            _keys(wid, display,
+                  "Down" if cursor < target_row else "Up")
+            time.sleep(0.35)
+            try:
+                screen = _noble_screen(client, timeout=timeout)
+            except Exception as exc:  # noqa: BLE001 - probe failed
+                return {"ok": False,
+                        "reason": "nobles screen probe failed "
+                                  f"during navigation: {exc}",
+                        "appointed": None}
+            if not screen.get("ok"):
+                return {"ok": False,
+                        "reason": "nobles screen probe refused "
+                                  f"during navigation: "
+                                  f"{screen.get('error')}",
+                        "appointed": None}
+            try:
+                rows, _cursor2 = _parse_noble_screen(screen)
+            except ValueError as exc:
+                return {"ok": False,
+                        "reason": "nobles screen probe malformed "
+                                  f"during navigation: {exc}",
+                        "appointed": None}
+            _target2 = _noble_row(rows, position)
+            if _target2 is None:
+                return {"ok": False,
+                        "reason": f"the {position} row vanished "
+                                  "from the nobles screen during "
+                                  "navigation — refusing to press "
+                                  "Return on the wrong row",
+                        "appointed": None}
+            target_row = _target2
+            if _cursor2 == cursor:
+                _stalls += 1
+                if _stalls >= 3:
+                    return {"ok": False,
+                            "reason": "nobles cursor did not advance "
+                                      f"after {_stalls} keys — "
+                                      "refusing to press Return "
+                                      "blind",
+                            "appointed": None}
+            else:
+                _stalls = 0
+            cursor = _cursor2
+            _steps += 1
         _keys(wid, display, "Return")
         time.sleep(0.8)
         # The chooser must actually be open before any Down goes

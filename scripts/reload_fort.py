@@ -81,6 +81,20 @@ def launch_env() -> dict:
     env = dict(os.environ)
     env["DISPLAY"] = ":99"
     env["TERM"] = "xterm"
+    # Wayland (2026-12-06): DF runs on sdl12-compat (SDL 1.2 over
+    # SDL2), and SDL2 picks the Wayland video driver whenever
+    # WAYLAND_DISPLAY is set, ignoring DISPLAY. The systemd user
+    # units inherit the KDE Plasma desktop session, so a supervised
+    # DF gets WAYLAND_DISPLAY=wayland-1 and never creates a mapped
+    # X window — only the 10x10 unmapped bootstrap appears, so
+    # df_window_id() returns None and every X-keystroke ui action
+    # (appoint_noble included) fails 36/36 on live. Verified on
+    # scratch: WAYLAND_DISPLAY alone reproduces the collapse on an
+    # otherwise manual launch, and SDL_VIDEODRIVER=x11 overrides it
+    # (mapped 640x600 window with key masks). Same pattern as
+    # generate_scenario.py (2026-11-28). setdefault, not a forced
+    # set: an explicitly chosen driver is respected.
+    env.setdefault("SDL_VIDEODRIVER", "x11")
     ld = deblibs_ld_library_path()
     if ld:
         env["LD_LIBRARY_PATH"] = ld
@@ -368,15 +382,18 @@ def wait_title(client: DFHackClient, timeout: float = 120.0,
     """Wait until the game shows the title screen, or False on timeout.
 
     The intro movie reports focus ``"movieplayer"`` and the title
-    screen reports ``"title"``. Skipping the intro or loading a save
-    while the movie is still playing collapses the SDL window to
-    10x10 unmapped with no KeyPress/KeyRelease mask (verified live
-    2026-12-02 on the scratch fort, twice: the supervised reload
-    sends Space ~5 s after RPC-up and loads ~2 s later, and the
-    window came up 10x10 unmapped both times; a manual launch that
-    waited for the title screen before loading came up 640x600
-    mapped with the key masks both times, and X keys then reached
-    the game). DF runs on sdl12-compat here, not real SDL 1.2.
+    screen reports ``"title"``. Waiting for the title before
+    skipping is sequencing hygiene only — it is NOT the window
+    fix. The 2026-12-02 theory (skipping during the movie
+    collapses the SDL window to 10x10 unmapped) is disproven:
+    supervised reloads that wait for the title still collapse,
+    and manual launches with WAYLAND_DISPLAY set collapse with an
+    identical focus timeline (movie -> title -> loadgame), while
+    manual launches without it map (verified live on scratch
+    2026-12-06). The real cause is SDL2 picking the Wayland video
+    driver when WAYLAND_DISPLAY is set — see :func:`launch_env`,
+    which pins SDL_VIDEODRIVER=x11. DF runs on sdl12-compat here,
+    not real SDL 1.2.
 
     Any probe failure (RPC hiccup, ``ok`` False) is treated as "not
     yet" and retried — a transient probe error must not fail a
@@ -403,10 +420,9 @@ def wait_title(client: DFHackClient, timeout: float = 120.0,
 def send_space(client: DFHackClient) -> None:
     """Skip the intro movie — but only once the title screen is up.
 
-    Waits for the title screen first (see wait_title): sending
-    Space or loading a save while the intro movie is still playing
-    collapses the SDL window to 10x10 unmapped with no key masks,
-    and no X key then reaches the game (verified live 2026-12-02).
+    Waits for the title screen first (see wait_title): skipping
+    or loading before the title is up races the load screen. The
+    window collapse is not caused here — see wait_title / launch_env.
     """
     wait_title(client)
     for ev_type, state in ((2, 1), (3, 0)):

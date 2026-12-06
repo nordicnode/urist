@@ -1,0 +1,49 @@
+{
+  "wayland_display_in_parent_env": true,
+  "launch_env_sdl_videodriver": "x11",
+  "loaded": {
+    "focus": "dwarfmode/Default",
+    "date": "243-12-18",
+    "citizens": 6
+  },
+  "window_id": "4194358",
+  "xstate": "win 2097153 class=('Dwarf_Fortress', 'Dwarf_Fortress') name='Dwarf_Fortress' geo=10x10+10+10 map_state=0 key_masks=Press:False Release:False all_masks=4423804\nwin 4194349 class=None name=None geo=1x1+-10+-10 map_state=0 key_masks=Press:False Release:False all_masks=4194304\nwin 4194358 class=('Dwarf_Fortress', 'Dwarf_Fortress') name=b'' geo=640x600+192+84 map_state=2 key_masks=Press:True Release:True all_masks=6471731",
+  "appoint_target": {
+    "id": 8172,
+    "name": "Mafol Romektirist"
+  },
+  "appoint": {
+    "ok": true,
+    "reason": "Mafol Romektirist appointed manager (replaced previous holder)",
+    "appointed": {
+      "position_id": 10,
+      "name": "Mafol Romektirist",
+      "histfig_id": 24020,
+      "id": 6,
+      "unit_id": 8172
+    }
+  },
+  "manager_seat_after": [
+    8172
+  ],
+  "manager_order": {
+    "ok": true,
+    "reason": "manager order #0: PrepareMeal x1 (left 1/1)",
+    "detail": {
+      "job_type": "PrepareMeal",
+      "amount": 1,
+      "order_id": 0
+    }
+  },
+  "stocks_before": {
+    "food": 281,
+    "drink": 18
+  },
+  "meal_completed": true,
+  "meal_job_seen": true,
+  "repaused": true,
+  "stocks_after": {
+    "food": 279,
+    "drink": 18
+  }
+}

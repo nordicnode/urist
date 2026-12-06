@@ -523,13 +523,19 @@ _MODEL_FAILURE_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("parse", ("json", "parse", "malformed", "invalid response",
                "no choices")),
     ("timeout", ("timeout", "timed out")),
+    # A wrong-model serve (2026-12-06: Free Pi serving
+    # deepseek-v4-flash-0731 for deepseek-v4.1-flash-1017).
+    # The error string starts with "model_mismatch:", so the
+    # keyword is the class name itself.
+    ("model_mismatch", ("model_mismatch",)),
 ]
 
 
 def classify_model_failure(error: str) -> str:
     """Classify a model_failure error string: transport | provider |
-    parse | timeout | unclassified. Keyword rules on the log text;
-    an error matching nothing is 'unclassified', never guessed."""
+    parse | timeout | model_mismatch | unclassified. Keyword rules
+    on the log text; an error matching nothing is 'unclassified',
+    never guessed."""
     e = (error or "").lower()
     for kind, keywords in _MODEL_FAILURE_RULES:
         if any(k in e for k in keywords):

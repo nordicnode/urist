@@ -1,130 +1,151 @@
-# SELF-REVIEW — affordance-own-labor-gate
+# SELF-REVIEW — dig-site-loop-paused
 
 Pre-push self-review gate (AGENTS.md, Mikey 2026-11-27). Re-read the
-full diff as a critic, not as the author. Diff: +102 lines in
-`src/dfagent_harness/affordances.py` (one new helper, the `_build`
-split, docstring lines), +147 in `tests/test_affordances.py` (5 new
-TestBuild tests, new TestOwnLabor, fixture labor change), +12 in
-`tests/test_assembler.py` (pin re-measurement). No other files
-changed. The fail-fast gate, the labor map, the build path, and the
-catalog are untouched.
+full diff as a critic, not as the author. Diff: +87 lines in
+`src/dfagent_harness/server/routes_observe.py::snapshot` (one new
+block, fresh-collect path, after the gather block, before
+`assembler.assemble(...)`) plus new
+`tests/test_snapshot_dig_site_cold_cache.py` (9 tests). No other
+files changed.
 
 ## Gate checklist
 
-- **Untrusted input:** the new code takes none. It reads the
-  snapshot state dict (`state["units"]["citizens"]`, each
-  citizen's `labors` list and `mood` int) and a module-level
-  map. No HTTP body, query, model reply, or Lua JSON is parsed.
-  Every read is guarded: non-dict state → None, non-dict units
-  → None, non-list citizens → None, non-dict citizen skipped,
-  `labors` read via `(c.get("labors") or [])`, mood checked with
-  `isinstance(mood, int) and not isinstance(mood, bool)`.
-  A malformed citizen can never raise out of the layer — the
-  worst case is a skipped holder, which fails open (no line),
-  never a wrong BLOCKED.
-- **Error paths end the right thing:** the lazy
-  `from .actions import WORKSHOP_CONSTRUCTION_LABORS` is wrapped
-  in `except Exception: return None` (same pattern as
-  `_free_site`'s lazy import) — no map, no verdict, never a
-  raise. Unknown pool → None (family stays as it was), never a
-  guessed BLOCKED. The `_build` tail preserves the old
-  `if not ready and not groups: return None` shape, extended
-  with `and not labor_blocked` — an all-unknown state still
-  stays out of the layer.
-- **Fail-open parity with the gate:** checked line by line
-  against `actions._construction_labor_holders`: unmapped kind
-  → no verdict; unknown pool → no verdict; insane moods 5/6/7
-  excluded; missing mood → sane; first labor (`labors[0]`) is
-  the one the unblock names. The one deliberate divergence is
-  the input: snapshot state instead of a fresh units read — that
-  IS the point (per-tick truth, no extra RPC), and the live
-  proof shows the snapshot's full collect carries the same
-  labors the gate's read sees (same Bembul, same id 13525).
-- **No duplicated blocks:** the insane-mood tuple is re-declared
-  (`_INSANE_MOODS = (5, 6, 7)`) rather than imported — the
-  gate's is private (`actions._INSANE_MOODS`). Importing a
-  private name across modules would couple the layer to the
-  action's internals; the comment cites the source (planner
-  LP-21, VG-14) so a future mood change has two places to
-  update and a grep for the tuple finds both. The holder scan
-  itself is 10 lines, not a copy of the gate's function — the
-  gate returns names, this returns a verdict tuple; merging
-  them would couple the pure layer to the RPC client.
-- **No stale comments or docs:** the module docstring's build
-  evidence line now records the gate; the FAMILIES comment
-  names the labor clause; `_build`'s docstring states the
-  material-ready-only rule and the unreachable-with-current-map
-  branch. No doc claims a behaviour the code does not have. No
-  docs/ change was needed: no doc describes the Affordances
-  section (grep), and the catalog already names the gate.
-- **New public endpoint:** none. The renderers are unchanged;
-  the clause rides the existing build detail.
-- **Malformed-input rule:** no fixture encodes a game value as
-  true that was not live-observed. The mapped labors come from
-  the real map (imported, not copied). The one stubbed test
-  (`test_only_labor_blocked_is_blocked`) stubs the HELPER's
-  verdict, not any labor mapping, and its comment says so —
-  it asserts wiring, not that any kind is gated. The insane
-  moods 5/6/7 are the live-grounded VG-14 values, already in
-  the codebase.
-- **Catalog pins:** not moved and not breached — full 43570
-  (< 43600), live 37615 (< 37700), measured live, identical to
-  d67d48c. The TokenAccountant pin (1490 → 1569) is a measured
-  total, re-measured with the deliberate-addition comment per
-  the test's own precedent — not a cap that was dodged.
+- **Untrusted input:** the new block takes none. It reads daemon
+  attributes (`_loop_paused`, `_warm_areas`, `_derive_dig_site`),
+  the just-collected state dict's `status.focus`, and the spatial
+  cache's area list. No HTTP body, query, model reply, or Lua JSON
+  is parsed. The derivation's output is consumed by the same guards
+  that already existed: `assembler._dig` still requires a dict site
+  and degrades a malformed one to its reason string, never a raise.
+  A `None` site renders the fail-closed line. No new parser, no
+  new validation surface.
+- **Error paths end the right thing:** warm failure, refresh
+  failure, and derivation failure are all caught by the one bare
+  `except Exception: pass` and the cache stays cold — the snapshot
+  still returns 200 with the fail-closed Dig line, exactly the
+  pre-fix behaviour. The comment on the except ("cold cache
+  stands") says so. No error is swallowed into a wrong success:
+  a failed warm/refresh/derivation never yields a guessed site,
+  and the route never 503s for a dig-probe failure (the collect
+  itself already 503s on its own failures above). One deliberate
+  consequence: a refresh failure skips the derivation behind the
+  same except (deriving without areas would return None anyway) —
+  pinned by `test_refresh_failure_keeps_cold_cache`.
+- **No duplicated blocks:** one guarded block. The 61f55a2 tick-path
+  warm-up is a separate call site with a different owner and
+  cadence (once per planner tick vs once per fetch while paused) —
+  not a copy to dedupe, and merging them would couple the route to
+  the tick loop. The `_warm_areas` call reuses the daemon's own
+  method rather than re-implementing the warm; the refresh reuses
+  `ctx.get_areas`, the same method the `/v1/areas` route uses.
+- **No stale comments or docs:** the block comment states the why
+  for all three layers (tick warm-up, areas warm, poisoned-cache
+  refresh), the ordering reason (warm sits after the gather block),
+  the recorded side effect (Areas section populates), and the
+  guard semantics. STATE.md written fresh for this track; no doc
+  claims a behaviour the code does not have.
+- **New public endpoint:** none. The route already existed; the 9
+  offline tests hit it through `_CaptureHandler`, including two
+  real-`assemble` rendering tests (Dig section present when paused,
+  fail-closed line when running). The live BEFORE/AFTER is the
+  verification; the unit tests are not presented as verification
+  on their own.
+- **Malformed-input rule:** no new parser of untrusted input (see
+  above). The test file's `_failing_derive` / `_failing_warm` /
+  refresh-`_boom` cover the failure paths offline. The
+  `_focus == "dwarfmode/Default"` literal is a read of observed
+  game state (the value `verify_pristine.py` waits for and the
+  fixture carries), not a parse: an unexpected focus value skips
+  the refresh and the snapshot stays fail-closed — the safe
+  direction.
+- **Fixtures grounded:** the site fixture is live-observed
+  (61f55a2 cold-cache proof-before, tick 393642: down-stair
+  (7,87,50), 7x7 room one level below). This track's own live site
+  is a deep site (down-stair at (92,93)) whose full dict is not
+  observable from the snapshot text, so the fixture keeps the
+  shallow shape and the test docstring quotes the live deep line
+  verbatim instead of inventing a deep dict. No assumed live values.
 
 ## Critic's findings (and what was done)
 
-1. **First verify run failed its own census on `/v1/state`.**
-   The poller's lite state carries no `labors` key — I had
-   assumed "citizen labors are in state" without distinguishing
-   lite from full state. The fix was in the PROOF script (census
-   via direct-RPC full collect), not in the product code: the
-   affordance layer reads the full collect, which does carry
-   labors. The diagnosis in STATE.md now records the
-   lite-vs-full distinction explicitly so the next track does
-   not repeat the assumption.
-2. **First verify run's strict before/after comparison failed.**
-   `live_matches_in_process` was False — but only on the
-   verified-site note: the daemon's placement cache was cold
-   while `/v1/sites` scores live. I did not weaken the
-   comparison to a substring check; I identified the differing
-   input (sites), reproduced the daemon's effective input
-   (sites=None), and the lines then matched character for
-   character. `verify.py` was fixed the same way and the
-   standalone `verify_before_after.py` re-proves it (OK). The
-   correction is recorded in PROOF.md, not hidden.
-3. **The forge labor clause never appears on the pristine
-   fort.** Stone 0 means the forge is material-blocked, so by
-   design the labor check (material-ready kinds only) never
-   fires for it live. The forge text is proved offline
-   (`test_forge_labor_blocked`, `test_no_holder`) and the
-   gate-case fort state for it would need stone on hand — the
-   clothier case is the live proof, the forge case is the
-   offline proof, and STATE.md says which is which instead of
-   implying both were live.
-4. **The first daemon start ran the planner loop.**
-   `loop_paused` defaulted to false, so the scratch daemon
-   played the fort for ~4 minutes before I caught it (busy
-   health, `/v1/pause` timeout). I killed it (SIGKILL — SIGTERM
-   did not stop it), set `loop_paused: true` in the state-dir
-   config, re-restored the pristine save, and restarted. The
-   loop's actions in that window touched only the scratch fort,
-   which was re-restored pristine afterwards; the proof ran on
-   the clean restore. Lesson recorded here, not in code: check
-   `loop_paused` in the state-dir config BEFORE starting a
-   scratch daemon.
-5. **The `_state` fixture in `test_assembler.py` has citizens
-   with empty labors.** That is why the pin moved +79 (both
-   mapped kinds labor-blocked on that fixture). I did NOT
-   change that fixture to hide the delta — the pin measures the
-   real cost of the new text on a labor-less fort, which is the
-   honest number, and the comment says so.
-
-## Verdict
-
-Ship it. Affordance text only, gate untouched, live before/after
-on the same pristine fort with the holder-present control, catalog
-pins unmoved, suite green, ruff clean. The two live-proof
-corrections (lite-vs-full state, site-note-only mismatch) are
-documented in the proof rather than smoothed over.
+1. **The first version of the fix failed live, and the offline
+   tests could not see it.** V1 (derive-only, no areas warm)
+   passed 6/6 offline and still rendered the fail-closed line on
+   the rig: the derivation early-returns None on a cold areas
+   cache, and the tests stub the derivation so the missing input
+   never showed. The rig caught it, not the suite. I did not
+   weaken the fix or the tests to get past it: I diagnosed the
+   cold areas (Areas (0) in the snapshot), added the warm, and
+   then diagnosed the poisoned empty cache (`/v1/areas` 0 areas
+   in 1.4 s vs 29 in 19 s on refresh) and added the conditional
+   refresh. Tests grew 6 → 9 (warm/refresh counts, no-refresh
+   without a fort, refresh failure). The lesson is recorded in
+   STATE.md: a stubbed derivation cannot prove its own inputs.
+2. **Ordering dependency, flagged.** The warm sits AFTER the
+   gather block so the gather derivation keeps the exact inputs
+   its proof ran under. If someone later reorders the blocks, the
+   gather derivation would get warm areas and could pick a
+   different box. The comment states the reason; the gather
+   track's AFTER box/count are re-verified live in this track
+   (identical in BEFORE and AFTER: [181,159,65,191,169,65], 501).
+3. **Scope question for the coordinator, not hidden.** The Areas
+   section populating (Areas (0) → (29)) is a visible side effect
+   beyond the Dig line. It is the derivation's prerequisite input
+   warmed through the daemon's own method, and the same data the
+   live decider sees after tick 1 — but it does change what the
+   driver-mode snapshot shows outside the Dig section. The
+   alternative (making the derivation work without areas) would
+   have changed the tick path, which the brief forbids. If the
+   coordinator wants the Areas side effect suppressed, that is a
+   different change; this track ships the warm.
+4. **The poison also affects the tick path — deliberately not
+   fixed here.** The tick's on-demand warms check `if not areas:`
+   on the same truthy empty dict, so a daemon started before its
+   fort loads has the same blind spot in the tick path. The brief
+   forbids changing the tick path; the follow-up is flagged in
+   STATE.md for its own track.
+5. **First-fetch cost.** The AFTER fetch took 125 s vs 99 s BEFORE
+   (~+26 s: the ~19 s refresh scan plus the derivation's column
+   reads on a cold area cache). Acceptable: fetches in driver mode
+   are already 50–125 s, the scan runs once per restart and then
+   the cache rides, and no timeout was lengthened to hide it.
+6. **`ruff format --check` is not the gate.** It fails repo-wide on
+   pre-existing style (ruff.toml: F rules only, CI runs
+   `ruff check src scripts tests`). I ran `ruff check` only, on
+   `src/` + `tests/` repo-wide: clean. I did not reformat anything.
+7. **Scope held otherwise.** No change to which site the
+   derivation picks; the tick path untouched (verified: `git diff`
+   touches one function in one file); the gather derivation
+   untouched (live gather line byte-identical BEFORE/AFTER);
+   `task:dig` behaviour untouched; no timeout lengthened; no guard
+   weakened.
+8. **Live S2 untouched.** Every port/display/path is the scratch
+   stack (:105/5005/8777, `~/urist/scratch/dig-site-loop-paused`,
+   `~/.config/df-agent-harness-scratch-dslp`). DF killed by cwd
+   match only; daemons by exact PID after a cmdline check; Xvfb by
+   display match. The gather rig (:104/5004/8776), the
+   m1-driver rig (:102/5002/8787), and live 8766 were left alone.
+   One genuine footgun, recorded: the first AFTER attempt's
+   `load-save` failed because DF was still in-game
+   (`Can't find title or load game screen`) — the arm was redone
+   as a full rig_down/rig_up instead of forcing the load.
+9. **Secrets:** none embedded, none touched. No LLM legs at all in
+   this track (no model calls); the live FreeInference key was
+   never used.
+10. **Suite:** exact AGENTS.md offline invocation, worktree venv:
+    **6956 passed, 2 skipped, 13 deselected, 1519 subtests passed
+    in 236.27 s** (base `dc0aec9` + this track's 9 new tests; the
+    gather track's 6937 was measured on its older base).
+    `ruff check src/ tests/` clean.
+11. **Known limitation recorded, not hidden.** The freshness
+    stage-advance needed two unpause attempts: the first 10 min
+    was only ~1471 ticks at the game's ~2.5 ticks/s on this box
+    with all 3 miners asleep/eating (job queued, stair undug);
+    the 30-min wait completed the dig (floor → passage) and the
+    re-fetch advanced down-stair → up-stair. Both attempts are in
+    `proof/dig-site-loop-paused/README.md`.
+12. **`.venv` is a symlink, not to be committed.** `git status`
+    shows `?? .venv` (symlink to `/home/mikey/urist/.venv`, the
+    worktree convention). Commit stages only the three intended
+    paths (src file, test file, proof dir, STATE.md,
+    SELF-REVIEW.md) by name.

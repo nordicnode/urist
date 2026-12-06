@@ -476,6 +476,93 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                             ctx.client, lambda: _derive(state))
             except Exception:  # noqa: BLE001 - cold cache stands
                 pass
+        # Dig site (cold-cache, loop-paused -- the gather
+        # family's sibling gap): the daemon's _dig_site is
+        # warmed only inside the planner tick (61f55a2 tick-1
+        # warm-up), so with the loop paused (m1_driver mode)
+        # it stays None for the whole run and the snapshot
+        # renders the fail-closed "Dig: no derived dig site"
+        # line even when a site exists. Derive once here from
+        # the just-collected state when the loop is paused --
+        # the 61f55a2 warm-up, at the route instead of the
+        # tick. One derivation per fetch (each fetch is one
+        # decision tick in driver mode); the derivation reads
+        # only tile classes (column_classes_at probes) and
+        # sets _dig_site itself, designating nothing. Never
+        # derived when the loop is running -- the tick owns
+        # the one derivation per tick. A failure leaves the
+        # cache cold: the fail-closed line, never a guessed
+        # site. paused_read: the column probes are
+        # world-state reads, so they run verified-paused
+        # like the collect.
+        #
+        # The derivation needs the areas cache: it
+        # early-returns None while the areas are not cached,
+        # and the cache is itself warmed only in the tick
+        # path (_warm_areas at daemon start runs before any
+        # fort is loaded, so it finds nothing; the tick-time
+        # warm never runs while paused) -- the first live
+        # AFTER run proved it: Areas (0), derivation a
+        # no-op. So warm the areas first, through the
+        # daemon's own best-effort _warm_areas (no-op when
+        # warm; the ~10-15 s scan runs once per restart,
+        # then the cache rides -- the same on-demand warm
+        # factory.py documents for the placement system).
+        # The warm sits AFTER the gather block on purpose:
+        # the gather derivation degrades gracefully without
+        # areas and its proof ran with cold areas, so its
+        # inputs stay exactly as proven. Side effect,
+        # recorded: the snapshot's Areas section populates
+        # too (the same data the live decider sees after
+        # tick 1). A failed warm still derives -- the
+        # derivation early-returns None on cold areas, so
+        # the cache stays cold, never a guessed site.
+        #
+        # Third layer, found live: the start-time warm can
+        # POISON the cache -- run before any fort is loaded,
+        # get_areas caches the empty derivation (0 areas,
+        # surface_z -1) as a truthy dict, and _warm_areas
+        # treats any truthy dict as warm, so it no-ops
+        # forever while the derivation still finds no
+        # Surface (live: /v1/areas returned the cached 0
+        # areas in 1.4 s; ?refresh=true re-scanned in 19 s
+        # and found 29 areas, surface_z 65). When the
+        # cached area list is empty AND a fort is loaded
+        # (status focus dwarfmode/Default), refresh once
+        # through ctx.get_areas(refresh=True): the scan
+        # runs once per restart, then the cache rides. No
+        # fort loaded means no refresh -- a title-screen
+        # fetch must not pay a futile scan per fetch. A
+        # failed refresh leaves the cache cold, exactly
+        # like a failed derivation.
+        if ctx.daemon is not None and getattr(
+                ctx.daemon, "_loop_paused", False):
+            try:
+                _warm = getattr(ctx.daemon, "_warm_areas",
+                                None)
+                if callable(_warm):
+                    with ctx.rpc_lock:
+                        _warm()
+                _cached = ctx.spatial_cache.get("areas")
+                _listed = (_cached.get("areas")
+                           if isinstance(_cached, dict)
+                           else None)
+                _focus = ((state.get("status") or {})
+                          .get("focus")
+                          if isinstance(state, dict) else None)
+                if not _listed and _focus == "dwarfmode/Default":
+                    _refresh = getattr(ctx, "get_areas", None)
+                    if callable(_refresh):
+                        with ctx.rpc_lock:
+                            _refresh(refresh=True)
+                _derive_dig = getattr(ctx.daemon,
+                                      "_derive_dig_site", None)
+                if callable(_derive_dig):
+                    with ctx.rpc_lock:
+                        ctx.daemon._dig_site = paused_read(
+                            ctx.client, lambda: _derive_dig(state))
+            except Exception:  # noqa: BLE001 - cold cache stands
+                pass
         snap = assembler.assemble(
             state, store=store, detector=detector,
             areas=(ctx.spatial_cache.get("areas") or {}).get("areas"),

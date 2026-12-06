@@ -399,6 +399,32 @@ def _label_region(region: set[int], bbox: dict[str, int],
             "dug-out space, no purpose yet", 0.6)
 
 
+def areas_cache_usable(cached: Any) -> bool:
+    """True when a cached areas derivation counts as warm.
+
+    The cache holds the whole derivation dict, and a dict is
+    truthy even when its areas list is empty — that is the
+    poisoned-empty-areas-cache hole (2026-12-06): a start-time
+    warm run before any fort loads caches the empty derivation
+    (0 areas, surface_z -1) and every later truthiness check
+    reads it as warm forever. An empty list is warm ONLY when
+    the derivation ran with a fort loaded (``fort_loaded``,
+    stamped by ServerContext.get_areas from the collected
+    status focus): a genuinely area-less fort is then a real
+    (empty) answer, cached once, never re-scanned per
+    fetch/tick. A non-empty list is warm whatever the marker
+    says — an empty scan has no regions, so a list can only be
+    non-empty when a fort was loaded. A dict with no marker
+    (a pre-change cache) and an empty list reads as poisoned.
+    """
+    if not isinstance(cached, dict):
+        return False
+    listed = cached.get("areas")
+    if isinstance(listed, list) and listed:
+        return True
+    return cached.get("fort_loaded") is True
+
+
 def derive_areas(state: dict[str, Any],
                  scan: dict[str, Any],
                  embark_z: Optional[int] = None) -> dict[str, Any]:

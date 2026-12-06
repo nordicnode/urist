@@ -99,13 +99,52 @@ class ServerContext:
             from ..store import Store, default_world_db_path
             self.store_holder["store"] = Store(default_world_db_path())
         return self.store_holder["store"]
+
+    def _fort_loaded_now(self) -> bool:
+        """True only when a fort is loaded right now.
+
+        The daemon's stop-time check
+        (Daemon._fort_loaded_now: focus probe, VG-50 world
+        fallback for a DFHack-menu focus), reused as the
+        poisoned-cache gate in get_areas: a re-derive runs
+        only against a loaded fort. False when there is no
+        daemon, no check, or the probe fails or says
+        unknown — a failed probe must never trigger a scan.
+        """
+        if self.daemon is None:
+            return False
+        probe = getattr(self.daemon, "_fort_loaded_now", None)
+        if probe is None:
+            return False
+        try:
+            loaded, _focus = probe()
+        except Exception:  # noqa: BLE001 - unknown, not loaded
+            return False
+        return loaded is True
+
     def get_areas(self, refresh: bool = False) -> dict[str, Any]:
         from .. import observe, spatial
         from ..read_safety import paused_read
+        from ..ui import fort_loaded
         if self.client is None:
             raise ConnectionError("no DFHack client")
-        if self.spatial_cache["areas"] is not None and not refresh:
-            return self.spatial_cache["areas"]
+        cached = self.spatial_cache["areas"]
+        if cached is not None and not refresh:
+            if spatial.areas_cache_usable(cached):
+                return cached
+            # Poisoned cache (2026-12-06): an empty areas list
+            # derived with no fort loaded — the start-time warm
+            # ran before the fort loaded and cached the empty
+            # derivation as a truthy dict. It reads as NOT warm
+            # (see spatial.areas_cache_usable): re-derive, but
+            # only when a fort is loaded NOW. A title-screen
+            # fetch must not pay a futile ~19 s scan per fetch
+            # (the dig-site route's rule, here at the shared
+            # place) — a failed or unknown fort probe reads as
+            # "no fort" and the cached empty derivation is
+            # returned as-is, never scanned.
+            if not self._fort_loaded_now():
+                return cached
         t0 = time.monotonic()
         holder: dict[str, Any] = {}
 
@@ -113,6 +152,13 @@ class ServerContext:
             state = observe.collect(
                 self.client, sections=("buildings", "units", "map",
                                   "status"))
+            # The focus this derivation ran under: the
+            # fort_loaded stamp below. status.lua reports
+            # the live GUI focus, so a derivation run at
+            # the title screen stamps False and never
+            # counts as warm.
+            holder["focus"] = ((state.get("status") or {})
+                               .get("focus"))
             scan = spatial.scan_blocks(self.client)
             holder["scan"] = scan
             # The embark level from the store (2026-11-27, external
@@ -138,9 +184,23 @@ class ServerContext:
             # requests used to both run the ~10 s derivation.
             # The cache is stored before the lock releases, so a
             # second caller waiting here always finds it warm.
-            if self.spatial_cache["areas"] is not None and not refresh:
+            if (self.spatial_cache["areas"] is not None
+                    and not refresh
+                    and spatial.areas_cache_usable(
+                        self.spatial_cache["areas"])):
                 return self.spatial_cache["areas"]
             areas = paused_read(self.client, _derive)
+            # Whether a fort was loaded when this derivation
+            # ran (ui.fort_loaded on the collected focus).
+            # An empty list stamped True is a real (empty)
+            # answer, cached once; stamped False it is
+            # poison, re-derived the next time a fort is
+            # loaded. A DFHack-menu focus stamps False —
+            # the focus can lie about a loaded world
+            # (VG-50) — which costs at most one re-derive
+            # later, never a permanently trusted empty.
+            areas["fort_loaded"] = fort_loaded(
+                holder.get("focus"))
             areas["cost"] = {
                 "tokens": spatial.estimate_tokens(
                     str(areas.get("areas", []))),

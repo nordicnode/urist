@@ -592,8 +592,13 @@ class AreasWarmTests(unittest.TestCase):
     def test_warm_areas_already_warm_is_noop(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
+            # Legit-empty, not poisoned: an empty list counts as
+            # warm ONLY when stamped fort_loaded (2026-12-06) —
+            # an unstamped empty list must re-warm, see
+            # test_poisoned_empty_areas_cache.py.
             daemon.server.spatial_cache = {
-                "areas": {"surface_z": 175, "areas": []}}
+                "areas": {"surface_z": 175, "areas": [],
+                          "fort_loaded": True}}
             daemon.server.get_areas = mock.Mock()
             try:
                 self.assertTrue(daemon._warm_areas())

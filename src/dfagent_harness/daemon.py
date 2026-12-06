@@ -6246,10 +6246,15 @@ class Daemon:
         the modal now rides only as a later _ground_levels
         candidate for the gather probe, never as the dig level."""
         from . import digging
+        from . import spatial as spatial_mod
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
         areas = cache.get("areas") if cache else None
-        if not areas:
+        # An empty areas list is cold, not warm (poisoned
+        # 2026-12-06: the start-time warm cached the empty
+        # derivation as a truthy dict) — return None early
+        # instead of deriving from no areas.
+        if not spatial_mod.areas_cache_usable(areas):
             self._dig_site = None
             return None
         _centre, levels = self._ground_levels(state, areas)
@@ -6632,12 +6637,32 @@ class Daemon:
         first planner tick already has areas. Best-effort: a
         failure journals (kind + error) and the tick-time warm
         still runs. True when the cache holds areas afterwards.
+
+        Warm means a usable derivation (spatial.
+        areas_cache_usable), not a truthy dict: an empty
+        areas list cached before any fort loaded is poison,
+        not warm (2026-12-06) — fall through and re-warm
+        through get_areas, which re-derives once a fort is
+        loaded. And when no fort is loaded at all, do not
+        warm: a start-time warm against a title screen is
+        what writes the poison in the first place (the
+        ~19 s scan buys an empty derivation). A failed or
+        unknown fort probe does not block the warm — the
+        warm's own failure path journals and returns False.
         """
         if self.server is None:
             return False
+        from . import spatial as spatial_mod
         cache = getattr(self.server, "spatial_cache", None)
-        if cache and cache.get("areas"):
+        if cache and spatial_mod.areas_cache_usable(
+                cache.get("areas")):
             return True
+        try:
+            loaded, _focus = self._fort_loaded_now()
+        except Exception:  # noqa: BLE001 - probe failed, warm anyway
+            loaded = None
+        if loaded is False:
+            return False
         warm = getattr(self.server, "get_areas", None)
         if warm is None:
             return False
@@ -6689,10 +6714,15 @@ class Daemon:
         """
         from . import placement as placement_mod
         from . import sites as sites_mod
+        from . import spatial as spatial_mod
         cache = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
         areas = cache.get("areas") if cache else None
-        if not areas:
+        # Cold — or poisoned — cache: an empty areas list
+        # cached before any fort loaded reads as warm to a
+        # truthiness check (2026-12-06), so the warm below
+        # must run on an empty list too, not only on None.
+        if not spatial_mod.areas_cache_usable(areas):
             # Cold cache after a daemon restart (M1 run #11 tick 1):
             # warm the areas on demand instead of returning None —
             # the scan costs ~10-15 s once per restart and only runs
@@ -6931,6 +6961,7 @@ class Daemon:
         /v1/sites route turns it into a 400).
         """
         from . import placement as placement_mod
+        from . import spatial as spatial_mod
         cache_key = kind if subtype is None else f"{kind}:{subtype}"
         cache = self._placement_cache
         if cache and (time.monotonic() - self._placement_cache_at
@@ -6950,7 +6981,11 @@ class Daemon:
         spatial = getattr(self.server, "spatial_cache", None) \
             if self.server is not None else None
         areas = spatial.get("areas") if spatial else None
-        if not areas:
+        # Cold — or poisoned — cache (2026-12-06): an empty
+        # areas list cached before any fort loaded reads as
+        # warm to a truthiness check, so the warm below must
+        # run on an empty list too, not only on None.
+        if not spatial_mod.areas_cache_usable(areas):
             # Cold cache after a daemon restart (M1 run #11 tick 1):
             # warm the areas on demand instead of returning empty —
             # the scan costs ~10-15 s once per restart and only runs

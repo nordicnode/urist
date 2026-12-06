@@ -1,0 +1,11 @@
+[11:14:39] stack stopped
+[11:14:39] copying /home/mikey/urist/third_party/df_47_05 -> /home/mikey/urist/scratch/year-run-save-strategy/df (7 GB, a few minutes)
+[11:15:08] remote-server.json port -> 5011
+[11:15:09] pruned 4 inherited save dirs for region2-00125-04-01: ['region2-00125-04-01', 'region2-00125-04-01-00125-04-02', 'region2-00125-04-01-00125-04-03', 'region2-00125-04-01-00125-04-04']
+[11:15:09] pristine save restored: region2-00125-04-01 from saves-clean
+[11:15:09] scratch DF wrapper pid 2971383
+[11:15:12] loading region2-00125-04-01
+[11:15:19] loaded: focus=dwarfmode/Default date=125-04-01 paused=True tick=101323 citizens=None drink=None
+[11:15:19] daemon pid 2971764 on port 8797
+[11:15:35] daemon healthy: {'ok': True, 'daemon': 'dfh/phase4', 'df_reachable': True, 'version': {'dwarf_fortress_version': '0.47.05', 'dfhack_version': '0.47.05-r8', 'remote_fortress_reader_version': '0.21.0'}, 'busy': True, 'tick_stagnant': False, 'tick_stagnant_seconds': None, 'tick_stagnant_last_tick': None}
+BRINGUP-OK display=:111 rpc=5011 daemon=8797 save=region2-00125-04-01 date=125-04-01 citizens=None drink=None

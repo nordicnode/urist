@@ -11388,6 +11388,18 @@ class TestTickWatch(unittest.TestCase):
             daemon._loop_paused = True
             self.assertFalse(daemon.tick_watch_status()["tick_stagnant"])
 
+    def test_status_carries_save_dir(self):
+        # Year-run-save-strategy: the driver's mid-run quicksave
+        # verification reads the loaded save-dir name from the
+        # daemon's own status, so it never has to guess it
+        # (VG-36e). None until the daemon has read one live.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertIsNone(daemon.status()["save_dir"])
+            daemon._vg36c_save_dir = "region2-00125-04-01"
+            self.assertEqual(daemon.status()["save_dir"],
+                             "region2-00125-04-01")
+
     def test_health_carries_tick_watch_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)

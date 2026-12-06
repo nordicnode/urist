@@ -12244,6 +12244,14 @@ class Daemon:
             "events_buffered": len(self.bus) if self.bus else 0,
             "planner": self.planner.status() if self.planner else None,
             "quicksave": self.quicksave_status(),
+            # The loaded save-dir name (year-run-save-strategy):
+            # the driver's mid-run quicksave verification needs
+            # to name the save dir without guessing it (VG-36e:
+            # a guessed bare "region2" once made failure rows
+            # carry a stale save's mtime). The daemon's own
+            # last-known live dir, refreshed by every quicksave
+            # resolve; None until the first successful read.
+            "save_dir": self._vg36c_save_dir,
             "journal_decisions": self.journal.decision_counts(),
         }
 

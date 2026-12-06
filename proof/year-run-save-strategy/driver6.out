@@ -1,0 +1,38 @@
+m1: cleared 0 snapshot baselines
+[m1 tick 0 run_start] {"days": 7.0, "window": 150, "model": "deepseek-v4.1-flash-1017", "mock": false, "noop": false, "scripted": false, "guidance_off": null, "harness_commit": "b51d0ae6a3e3ea5524833568e2619fb5822f3550", "protocol_version": 1, "quicksave_every_days": 0.25}
+m1: cleared 0 snapshot baselines (post-snap0)
+[m1 tick 0 preflight_fresh] {"drink": 42, "citizens": 7}
+m1: pre-flight OK — game paused, drink >= 10, citizens > 0, daemon loop paused
+[m1 tick 0 regrounding] {"text": "--- WHERE THE LAST RUN LEFT OFF (re-grounding) ---\nWhat the journal and the store say about the fort before this run started. Treat this as prior context, not as today's news: do not re-report it as something that just happened, and check the observation before acting on a problem \u2014 
+[m1 tick 0 wealth] {"when": "start", "fortress_value": 5467, "created_value": 80, "item_count": 185}
+[m1 tick 0 start_tick] {"start_tick": 114862, "end_tick": 123262, "date": "125-04-12"}
+[m1 tick 1 snapshot] {"text": "Erushtathtat, 125-04-12 (tick 114862) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P3] 9 el
+[m1 tick 1 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.272, "tick_before": 114862, "tick_after": 114888, "advanced": 26, "rate": 95.6}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.523, "unpaused_s": 0.575, "tick_before": 114888, "tick_after": 114942, "advanced": 54, "rate": 93.9}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.532, "unpaused_s": 0.558, "tick_before": 114942, "tick_after": 114996, "advanced": 54, "rate": 96.8}
+[m1 tick 1 clock_advance] {"sleep_s": 1.305, "unpaused_s": 1.405, "tick_before": 114862, "tick_after": 114996, "advanced": 134, "rate": 96.8, "slices": 3, "stuck": false}
+[m1 tick 2 snapshot] {"text": "Erushtathtat, 125-04-12 (tick 114996) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P3] 9 el
+[m1 tick 2 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 2 clock_advance_slice] {"sleep_s": 0.517, "unpaused_s": 0.552, "tick_before": 114996, "tick_after": 115051, "advanced": 55, "rate": 99.6}
+[m1 tick 2 clock_advance_slice] {"sleep_s": 0.502, "unpaused_s": 0.514, "tick_before": 115051, "tick_after": 115103, "advanced": 52, "rate": 101.2}
+[m1 tick 2 clock_advance_slice] {"sleep_s": 0.425, "unpaused_s": 0.428, "tick_before": 115103, "tick_after": 115154, "advanced": 51, "rate": 119.2}
+[m1 tick 2 clock_advance] {"sleep_s": 1.444, "unpaused_s": 1.494, "tick_before": 114996, "tick_after": 115154, "advanced": 158, "rate": 119.2, "slices": 3, "stuck": false}
+[m1 tick 3 snapshot] {"text": "Erushtathtat, 125-04-12 (tick 115154) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P3] 9 el
+[m1 tick 3 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 3 clock_advance_slice] {"sleep_s": 0.42, "unpaused_s": 0.452, "tick_before": 115154, "tick_after": 115199, "advanced": 45, "rate": 99.6}
+[m1 tick 3 clock_advance_slice] {"sleep_s": 0.502, "unpaused_s": 0.53, "tick_before": 115199, "tick_after": 115253, "advanced": 54, "rate": 101.9}
+[m1 tick 3 clock_advance_slice] {"sleep_s": 0.491, "unpaused_s": 0.527, "tick_before": 115253, "tick_after": 115305, "advanced": 52, "rate": 98.7}
+[m1 tick 3 clock_advance] {"sleep_s": 1.413, "unpaused_s": 1.509, "tick_before": 115154, "tick_after": 115305, "advanced": 151, "rate": 98.7, "slices": 3, "stuck": false}
+[m1 tick 4 snapshot] {"text": "Erushtathtat, 125-04-13 (tick 115305) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P3] 15 c
+[m1 tick 4 quicksave] {"reason": "periodic", "tick": 115305, "verdict": "ok", "new_backup": "region2-00125-04-01-00125-04-13", "world_sav_advanced": true, "detail": "dated backup region2-00125-04-01-00125-04-13 landed and world.sav advanced", "took_s": 5.0}
+m1: quicksave [periodic] verdict=ok backup=region2-00125-04-01-00125-04-13 took=5.0s dated backup region2-00125-04-01-00125-04-13 landed and world.sav advanced
+[m1 tick 4 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 4 clock_advance_slice] {"sleep_s": 0.507, "unpaused_s": 0.545, "tick_before": 115905, "tick_after": 115959, "advanced": 54, "rate": 99.1}
+[m1 tick 4 clock_advance] {"sleep_s": 0.507, "unpaused_s": 0.545, "tick_before": 115905, "tick_after": 115959, "advanced": 54, "rate": 99.1, "slices": 1, "stuck": false}
+[m1 tick 5 snapshot] {"text": "Erushtathtat, 125-04-13 (tick 115959) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P3] 15 c
+[m1 tick 5 quicksave] {"reason": "periodic", "tick": 115959, "verdict": "skipped_already_saved", "new_backup": "region2-00125-04-01-00125-04-13", "world_sav_advanced": false, "detail": "dated backup region2-00125-04-01-00125-04-13 already exists for this in-game date; quicksave skipped \u2014 the existing backup is the r
+m1: quicksave [periodic] verdict=skipped_already_saved backup=region2-00125-04-01-00125-04-13 took=5.0s dated backup region2-00125-04-01-00125-04-13 already exists for this in-game date; quicksave skipped — the existing backup is the restore point
+[m1 tick 5 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 5 run_end] {"reason": "model failed 5 ticks in a row"}
+m1: exit — game verified PAUSED

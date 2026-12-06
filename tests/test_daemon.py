@@ -9905,6 +9905,43 @@ class TestFortEnded(unittest.TestCase):
             self.assertIn("SetPauseState", client.calls)
             self._close(daemon)
 
+    def test_tick_end_unpause_rechecks_pause_under_lock(self):
+        # The early check alone is racy: set_loop_paused(True)
+        # sets the flag and THEN waits for daemon.lock to pause
+        # the game. A tick that read the flag just before that
+        # can take the lock first and unpause the game after the
+        # pause request has already paused it — the paused loop
+        # never runs again to re-pause it (the 2026-12-05 scratch
+        # fort stayed unpaused ~40 min). Model the interleaving:
+        # the flag becomes true at the moment the tick takes the
+        # lock, i.e. after the early check and before get_paused.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+            client = _StopPauseClient(paused=True)
+            daemon.client = client
+            daemon._loop_paused = False
+            lock = daemon.lock
+            interleaved = []
+
+            class _PauseArrivesBeforeLock:
+                def __enter__(inner):
+                    if not interleaved:
+                        # set_loop_paused(True) has set the flag
+                        # and is waiting for this lock.
+                        interleaved.append(True)
+                        daemon._loop_paused = True
+                    return lock.__enter__()
+
+                def __exit__(inner, *exc):
+                    return lock.__exit__(*exc)
+
+            daemon.lock = _PauseArrivesBeforeLock()
+            daemon._unpause_at_tick_end()
+            self.assertTrue(interleaved)
+            self.assertTrue(client.paused)
+            self.assertNotIn("SetPauseState", client.calls)
+            self._close(daemon)
+
     def test_format_fort_ended_detail_malformed_inputs(self):
         # Malformed-input table for the fort_ended detail
         # builder: every row degrades to a string, never raises.

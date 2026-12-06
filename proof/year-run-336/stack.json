@@ -1,0 +1,14 @@
+{
+  "xvfb_pid": 3754069,
+  "df_wrapper_pid": 3754071,
+  "daemon_pid": 3754188,
+  "display": ":105",
+  "df_port": 5005,
+  "daemon_port": 8790,
+  "state_dir": "/home/mikey/urist/scratch/year-run-336/state",
+  "save": "region2-00125-04-01",
+  "date_at_load": "125-04-01",
+  "citizens_at_load": null,
+  "drink_at_load": null,
+  "tick_at_load": "101323"
+}

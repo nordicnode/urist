@@ -14,8 +14,8 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~08:45 UTC (2026-12-06 ~00:45 PT). HEAD = origin/main = `c6d96b4` (stuck-job-suppress-reconcile closed as superseded, already merged; farm-fix-biome backfill spawned).
-- Sources: git history (`git log --merges`, 256 merges, 1018 commits),
+- Last updated: 2026-12-06 ~09:10 UTC (2026-12-06 ~01:10 PT). HEAD = origin/main = `d67d48c` (build-workshop-timeout merged d67d48c and deployed; m1-driver-action-timeout backfill spawned).
+- Sources: git history (`git log --merges`, 257 merges, 1021 commits),
   the coordinator log (15,298 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-06 ~00:45 PT / 2026-12-06 ~08:45 UTC)
+## Current state (2026-12-06 ~01:10 PT / 2026-12-06 ~09:10 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -31,13 +31,13 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid **2362075** (deployed `43866e6` 2026-12-06
-  ~00:10 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
+- **Daemon:** healthy, pid **2410079** (deployed `d67d48c` 2026-12-06
+  ~01:00 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
   reverted 2026-12-03 — too slow: median 42s vs DeepSeek 1.3–2.9s).
   Diary writing ON, DeepSeek writer. Thinking ON on decision calls;
   max_tokens cap 8192, budget 90/75/15. FreeInference $2/day
   allowance reset 16:00 PT; LLM decisions flowing again this evening
-  (latest 2314, tick 339217, llm ok=1 at 08:35:30 UTC; 2313 was rule
+  (latest 2323, tick 349718, rule ok=1 at 09:03:58 UTC; 2322 was llm
   ok=1) after the daytime quota exhaustion (last-30 was 9 LLM / 21
   rule at ~20:40 PT). The year rolled 337 → 338 during the evening
   — ticks are year-relative, so the pre-deploy MAX(tick) 403168 was
@@ -333,6 +333,62 @@ numbers); this file is the internal record and may carry them.
   `/home/mikey/urist/scratch/stuck-job-suppress-reconcile/`
   (`u1-proof.log`). Running tracks: 3 (build-workshop-timeout,
   gather-family-cold-cache, farm-fix-biome).
+- **Build-workshop-timeout MERGED `d67d48c` and deployed ~01:00 PT**
+  (daemon 2410079, fresh decisions 2322–2323, tick 349718; 2322 llm
+  ok=1, 2323 rule ok=1). Diagnosis (pinned, live): a Clothier's
+  shop takes ~13.7k game ticks to build — ~9.5k ticks for its sole
+  CLOTHESMAKER holder (Bembul, id 13525) to claim the job while idle
+  and available, plus ~4k ticks to walk over and build — while the
+  120 s wall wait advances the game only ~10k ticks at best (M1:
+  9,973), so it timed out on a build proceeding normally. The
+  craftsdwarf control built in <15 s with 20+ eligible dwarves.
+  The blanket VG-55 claim ("no construction labor gates
+  ConstructBuilding uptake") is refuted for the clothier (and the
+  forge): only the workshop's own-labor holder can claim its job.
+  Fix: fail fast when no sane citizen holds the workshop's own
+  construction labor (new live-grounded-only map
+  `WORKSHOP_CONSTRUCTION_LABORS`: clothier→CLOTHESMAKER,
+  forge→FORGE_WEAPON/FORGE_ARMOR/FORGE_FURNITURE/METAL_CRAFT;
+  unmapped kinds fail open; insane holders don't count; unknown
+  pool fails open), and a tick-bounded wait for `build_workshop`
+  only (15,000 game ticks, 600 s wall backstop;
+  `DEFAULT_BUILD_TIMEOUT` stays 120.0 for every other builder;
+  stale-plan guard untouched). Timeout reasons name the bound that
+  fired. `planner._FORGE_LABORS` is now an alias into the map
+  (single source of truth). Catalog pins re-measured: full 43,570
+  (< 43,600 cap, omitted `[]`; headroom now 30 — the next prose
+  addition needs another +100 step), live 37,615 (pin moved one
+  +100 step, 37600→37700). Gate: suite **6938 passed, 2 skipped,
+  13 deselected, 1519 subtests** on the test-merge tree (242 s),
+  ruff clean; `TestBuild` 23 passed (7 new). Live proof on
+  scratch (same pristine 337-04-08 state, real daemon route):
+  clothier ok=True #43 stage 3, 178.8 s wall, 13,767 ticks;
+  craftsdwarf control 15.9 s; fail-fast names CLOTHESMAKER in
+  11.2 s with nothing placed. Deploy notes: the first pause
+  attempt used 127.0.0.1 and failed silently (curl -s, http=000)
+  — the daemon binds 100.73.234.47:8766 only (procedure step 2
+  tightened); decisions 2319–2321 (tick 349112) landed 08:53–08:54
+  from the OLD daemon — a tick in flight when the pause landed
+  still completes and records decisions after the pause (procedure
+  step 6 note: verify the fresh decision's timestamp is AFTER the
+  resume, not merely above the pause max). Fresh decisions 2322–
+  2323 landed 09:03:58 on the new code (~7 min after resume —
+  cold start + full collect; the loop was ticking throughout,
+  `gather_box_diag` 08:59:06). Decision 2322's decider reads
+  `llm:deepseek-v4.1-flash-1017`: that is the DESIGNED Free Pi
+  fallback leg (`model_call_timing` 09:02:26, kind fallback, leg
+  fallback, 34,854 ms) after the FreeInference primary leg
+  failed — the decider is unchanged (primary still
+  deepseek-v4-flash), not a switch. Follow-ups (not built): M1
+  driver 120 s HTTP timeout (now the running
+  m1-driver-action-timeout track); affordance surfacing of the
+  own-labor gate; rule 1e2 targeting the holder first; other
+  workshops unmapped (fail open); VG-34 guard + tick budget.
+  The track's "live daemon PID changed (2324169 → 2362075,
+  likely supervisor recovery)" is the coordinator's own diary
+  deploy (~00:10 PT), not a supervisor recovery. Running tracks:
+  3 (gather-family-cold-cache, farm-fix-biome,
+  m1-driver-action-timeout).
 - **DeepSeek's day (2026-12-05, d4aba1b → 69657e1, 55 commits):**
   affordance layer MERGED `4fa80ba` (A/B verdict inconclusive on
   futility at n=1 — 2 decisions vs 1; equal-decision re-run owed,
@@ -453,6 +509,7 @@ Dec 3–5 in detail.
 | `42078bb` (branch `track/farm-plan-fallow-why-biome`, rebased as `track/farm-plan-fallow-why-biome-rebased`, **merged `8231629`**) | **Farm plan's fallow why names the biome (2026-12-06).** Diagnosis (pinned): the biome reason was known at exactly one place — `_ranked_candidates`, where the plot's `want_biomes` are matched against each crop's `biome_flags` — and the `continue` there dropped it silently, so the fallow `why` (which only saw `ranked == []`) could never name it. Fix (reason text only): `_ranked_candidates` now returns `(ranked, biome_biomes)`; `biome_biomes` is the plot's BIOME_* names (sorted) only when a seeded in-season crop exists and none of the seeded in-season crops grows in the plot's biome (a seeded crop that passes the biome but fails workshop/days is not a biome failure); `compute_season_plan` appends ". This plot's biome (...) grows none of the seeds on hand" only from that tuple, never by re-deriving the gate. The seed-count read moved above the biome check inside the loop (same pure computation, same value the ranking uses below it); ranking unchanged. 4 new tests (biome named; omitted with no seeds; omitted when a seeded crop passes the biome but fails the workshop gate; omitted underground). | **Live before/after on scratch** (real game, same pristine 337-04-08 fort both arms, `task:farm` building_id=3, plot #3 the A/B re-run's MOUNTAIN plot): BEFORE (main @50baac6) fails with the generic why, no biome; AFTER names `(BIOME_MOUNTAIN, BIOME_SWAMP_TEMPERATE_SALTWATER)` — plot #3 genuinely spans two biomes, and the gate requires a crop to grow in all of them. Fort state re-verified identical between arms (337-04-08, paused, 32 citizens, drink 828, food 59, wood 199). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6919 passed, 2 skipped, 13 deselected, 1510 subtests** (233 s); ruff clean; `proof/farm-plan-fallow-why-biome/` + SELF-REVIEW.md. **Merged `8231629`, deployed 2026-12-05 ~23:29 PT (daemon 2324169, fresh decisions 2290–2291, tick 308742; 2290 llm ok=1, 2291 rule ok=1).** Follow-up (not built): the `task:farm` failure's generic `fix` string still doesn't mention the biome — candidate follow-up track. |
 | `ca33bb8` (branch `track/diary-wound-date-attribution`, rebased as `track/diary-wound-date-attribution-rebased`, **merged `43866e6`**) | **Diary wound-date attribution: day-scoped dwarf counts (2026-12-06).** Diagnosis (pinned): the prompt and the validator had no day-scoped DWARF truth — not a feed off-by-one, not diff/display lag, not validator misattribution. Rebuilt from read-only copies of the live S2 state: 337-03-09 `wounds_new_today=0`, wounded 7 of 26, total 22, only Edëm's thread first recorded the previous day; 337-03-21 the same shape (0, 10 of 26, total 30, exactly two threads first recorded 03-20: Etur + Dodók); 337-03-10 the decisive counterexample — 12 new wounds across 3 dwarves, so a dwarf-form day claim cannot be checked against the wound total. The model counted the previous day's first-recorded threads because the feed offered no day-scoped dwarf number — and on a zero day, no day-scoped number at all. Pattern, not anecdote: 10 `claims 1 wounded` + 3 `claims 2 wounded` diary_error rows in the live journal. Fix: G0 the bare-count regex's citizen-noun group `dwarves?` never matched singular "dwarf", so "one dwarf was wounded" was entirely unchecked — fixed to `dwarfs?|dwarves` (a tightening); helper `_newly_wounded_dwarf_count` counts distinct dwarves with a `wound_new` change (None on a lite day, never a guessed 0); the prompt always renders the day fact on fresh days ("; no new wounds today" at 0, "; N new wounds today across D dwarves" above 0); day-marked dwarf-form claims checked against the day dwarf count with the all-time count as the other true reading, totality wins, wrong-under-both rejects naming both; "two new wounded dwarves" now matches instead of staying unverified; day-marked none/zero claims checked against the day truth; bare claims keep the exact all-time check. Open question answered: no, the bare-count validator should not require a date or names — true all-time phrasings must keep passing bare. Judgment call (coordinator ruling): no new feed key/diff/sample was added — the helper is a different aggregation of the same existing feed data, and 03-10 proves the wound total cannot serve as the dwarf count (using it would reject the true "three dwarves" and accept the false "twelve dwarves", i.e. weaken the validator, which the same brief forbids). In scope. 13 new tests (`TestNewlyWoundedDwarvesToday`), fixtures from the rebuilt live feeds. | **Live before/after on scratch** (real game, feeds rebuilt from read-only copies of the live S2 world.db/journal.db/events.jsonl, one script, same feed/stub/call; BEFORE throwaway worktree at 9c0a376): BEFORE both exact live errors reproduce (`claims 1 wounded but the feed says 7 of 26 are`, journal id=7102; `claims 2 wounded but the feed says 10 of 26 are`, journal id=7147) and the singular stub WROTE (the G0 hole); AFTER the wrong day claims reject naming the day truth (`0 newly wounded today (7/10 wounded in total)`), the true none/day sentences write, 03-10 "three dwarves" writes while "twelve dwarves" rejects naming 3, and a real DeepSeek leg (FreeInference) wrote the 03-09 entry first attempt, dating Kib's wound correctly to its first recording (03-07). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6931 passed, 2 skipped, 13 deselected, 1519 subtests** (232 s); ruff clean; `proof/diary-wound-date-attribution/` + SELF-REVIEW.md. **Merged `43866e6`, deployed 2026-12-06 ~00:10 PT (daemon 2362075, fresh decisions 2306–2307, tick 329539; 2306 llm ok=1, 2307 rule ok=1).** Follow-ups (not built): fronted-today zero claims ("Today, no wounds were taken") still fall through to the all-time check — the second zero site searches only after the match, unlike the first none site which searches the whole sentence; the day-dwarf rule (0 → pass, > 0 → raise, None → skip) now appears in three places (bare-count dwarf block, none-branch, bare-zero dwarf form) — considered, left inline, reconsider if a fourth site appears. |
 | `7b2c8cd` + gate fix `e5b7c08` (branch `track/year-tier-scoping`, rebased as `track/year-tier-scoping-rebased`, **merged `c6d96b4`**) | **Year-tier scoping: anchor-only proof, pilot-measured pace, quicksave fix (2026-12-06).** No production code changed (proof docs + scripts only). Scope: "year-tier proven" = ONE full 336-day run on anchor S0, M1 driver, Free Pi `deepseek-v4.1-flash-1017`, scored by `score_year_run`, valid per `year_validity`; full 6-scenario matrix OUT (S1–S5 `blocked-no-start-save`, no registered start save; 6 runs serial ~4 days). Pilot (7 days, S0 clean base, scratch :105/5005/8790): 1158.6 s wall, 7.59 game days, 152.7 s/day → 336-day run ≈ 14–16 h; 97 s/day estimate stale (~60% slow); 17 decision ticks (~2.2/day, not 8), 16 model calls mean 58.2 s, 1 failure recovered, drink 38→102. Quicksave gap found + fixed in setup (`df_dir: ""` → scratch DF copy; verified 9.7 s quicksave + dated backup; status-endpoint `done`-while-failed residual named). Load-bearing gaps for the full run: no driver resume / log-merge, no periodic quicksave, events journal starved by the parked poller (siege undetectable), `run_end` reason hardcoded "day complete". Docstring staleness noted (day-tier mean 89.9 pre-correction vs 87.4 post-correction, verified against LEADERBOARD.md: the 9 scored S0 runs average 87.42). | **Pilot live on scratch** (real game, Free Pi; live FreeInference key never touched): `proof/year-tier-scoping/PROOF.md` + `SCOPE.md`, run logs gitignored in `logs/`. Coordinator gate on the test-merge tree: suite **6931 passed, 2 skipped, 13 deselected, 1519 subtests** (232 s); ruff clean after a coordinator gate fix (`e5b7c08`, one dead line, F841 — the track's ruff run missed it). **Merged `c6d96b4`, NO DEPLOY** (no daemon code). Follow-up: the full 336-day S0 run as its own track, after (1) a resume story, (2) a save strategy, (3) the events-journal question — all built and live-verified on scratch first. |
+| `096b701` (branch `track/build-workshop-timeout`, rebased as `track/build-workshop-timeout-rebased`, **merged `d67d48c`**) | **build_workshop timeout: own-labor fail-fast + tick-bounded wait (2026-12-06).** Diagnosis (pinned, live): a Clothier's shop takes ~13.7k game ticks to build (~9.5k for its sole CLOTHESMAKER holder to claim the job while idle, ~4k to walk and build) while the 120 s wall wait advances the game only ~10k ticks at best (M1: 9,973) — the timeout fired on a build proceeding normally. The blanket VG-55 claim is refuted for the clothier (and the forge): only the workshop's own-labor holder can claim its ConstructBuilding job. Fix: fail fast when no sane citizen holds the kind's own labor (new live-grounded-only `WORKSHOP_CONSTRUCTION_LABORS`: clothier→CLOTHESMAKER, forge→4 forge labors; unmapped kinds fail open; insane holders don't count; unknown pool fails open; refusal names the labor and `labor_toggle`); tick-bounded wait for `build_workshop` only (15,000 game ticks, 600 s wall backstop; `DEFAULT_BUILD_TIMEOUT` stays 120.0 for every other builder; stale-plan guard untouched); timeout reasons name the bound that fired (`tick_budget`/`ticks_elapsed` in detail). VG-55 blanket corrected everywhere it taught the refuted claim (actions/catalog/planner/survival/daemon/idle + docs); material-labor claims stand where correctly scoped. `planner._FORGE_LABORS` is now an alias into the map. Catalog pins re-measured: full 43,570 (< 43,600, omitted `[]`), live 37,615 (pin 37600→37700). | **Live before/after on scratch** (real game, same pristine 337-04-08 state, real daemon route): BEFORE clothier → 120 s timeout, 3/3; AFTER clothier ok=True #43 stage 3, 178.8 s wall, 13,767 ticks; craftsdwarf control 15.9 s; fail-fast names CLOTHESMAKER in 11.2 s with nothing placed. Coordinator gate on the test-merge tree (identical to the merged tree): suite **6938 passed, 2 skipped, 13 deselected, 1519 subtests** (242 s); ruff clean; `proof/build-workshop-timeout/` + SELF-REVIEW.md. **Merged `d67d48c`, deployed 2026-12-06 ~01:00 PT (daemon 2410079, fresh decisions 2322–2323, tick 349718; 2322 llm ok=1 via the designed Free Pi fallback leg, 2323 rule ok=1).** Follow-ups (not built): M1 driver 120 s HTTP timeout (running track); affordance surfacing of the own-labor gate; rule 1e2 targeting; other workshops unmapped; VG-34 guard + tick budget. |
 | `b79964f` (branch `track/action-wait-fresh-announcement`; base `09310f3`) | **Action wait recovers a fresh-announcement block through the existing LP-17 resolver (2026-12-06).** `unpause_with_guard` re-raised whenever `space_recovery_guard` returned `fresh-announcement`: the verdict's age is measured in game ticks, which freeze while paused, so a report fresh at the pause stayed fresh for the whole wait (the farm-wait BLOCKED record: `newest_age: 5` then `wanted False, got True`). New `actions.popup_resolver` ContextVar; `Daemon.run_task`, `Daemon._planner_loop` around `_planner_tick`, and the raw action route install `Daemon._resolve_announcement_popup` — the same capture-then-dismiss resolver the daemon's tick-end unpause already uses. A fresh block delegates to it, the text is recorded BEFORE Enter, the popup clears, and the wait retries the plain `set_paused(False, send_space=False)` once; a refused/raising resolver still re-raises the original failure. No second mechanism, no wall-clock age change, no `set_paused` semantics change; outside a resolver scope the old loud failure stands. Tests: resolver success/refusal/error/absent/non-fresh, wait recovery, scope reset, task-scope install/reset. | **Live before/after on the same scratch force-paused state** (05-02, 336-05-11, tick 146775; raw `SetPauseState(False)` refused; a real `showAnnouncement` at the paused tick → guard `{blocked: fresh-announcement, newest_age: 0}`; daemon 8791/8792, RPC 5002, :102): pre-fix (main) `POST /v1/tasks/gather` → `ok:false`, `error_kind: verification`, `"pause flag did not stick: wanted False, got True (Space fallback disabled on this path)"`, **journal empty**, still paused, no job; post-fix (this worktree) the same state → `ok:true`, 3 shrubs marked in `[15,19,65,25,29,65]`, **2 GatherPlants jobs (11368/11369)**, journal `world_announcement` (text first, tick 146776) then `dialog_dismissed` (`attempts=1`), guard after `allowed:true`, clock **146776→146881**. Proof: [proof/action-wait-fresh-announcement/PROOF.md](proof/action-wait-fresh-announcement/PROOF.md). | Gate (worktree): suite **6873 passed, 2 skipped, 13 deselected, 1506 subtests passed** (227 s); ruff clean; SELF-REVIEW.md in the proof; live S2 untouched. |
 | `14fa81d` (branch `track/textviewer-recovery`; base `eb7d10e`) | **Textviewer-held fort recovers without a human keypress (2026-12-06).** Root cause: `dialogs.textviewer_gate_decision` ignored a positively identified report textviewer whenever the dialog-tick baseline was absent, treating `baseline=none` as proof of advancement. The baseline's wall-clock max age (`_DIALOG_TICK_MAX_AGE_S`) expires in seconds while a real planner tick takes minutes, so every sighting was a first sighting; the live S2 fort sat at tick 222241 behind a liaison textviewer for ~30 min (journal gate rows 7536/7547/7552, all `baseline=none`, `ignore`). Fix: the gate ignores ONLY with a valid integer baseline and `game_tick > baseline` (observed advancement); a first sighting or malformed baseline engages the existing `dialogs.advance` path, and the existing VG-46 tick-end unpause/Space guard clears the post-dismiss pause. Tests updated (`test_textviewer_gate_decision_table`, `TestVG51ReportTextviewer`); `docs/DIALOGS.md` and the VG-51 integration records corrected. | **Live before/after on the same scratch save (337-04-08, real `viewscreen_textviewerst`, 0 actions):** main code/daemon 8788 logged `gate: ignore — baseline=none`, tick done at 114120, focus `textviewer`, paused, year_tick unchanged; fixed code/daemon 8787 logged `gate: engage — first sighting`, `dialog_dismissed` (`removed=True`), VG-46 `Space retry fired` (`newest age 4124`), focus `dwarfmode/Default`, paused False, **year_tick 113100 → 113359**; DF alive. Proof: [proof/textviewer-recovery/PROOF.md](proof/textviewer-recovery/PROOF.md). The first attempt used a missing page filename and DF aborted (`Text generation failed`), disclosed in the proof; the proof run uses an empty page. **Deployed live by the supervisor restart (see Known gaps):** the live DF aborted at 19:49:37 PT (SIGABRT in libruby); the **user** systemd supervisor relaunched the pinned save at 19:50:32 and the daemon at 19:51:47, after the fix merge (`e7e5d74`, 19:49:34), so the live daemon runs the fixed gate. Live state: 337-07-18, paused on load, 46 citizens, drink 849, food 93; health ok, busy false. No live textviewer event yet; the live post-load unpause did recover through the shared guard at 19:57:30 PT (`vg46_guard`: Space retry fired, newest age 1802, clock 337/222222, focus `dwarfmode/Default`), so the live loop is healthy after the supervisor restart (that is the guard branch, not the textviewer engage branch). Announcement-age check: the guard read stale age 4124 and fired; the frozen-fresh case was not reproduced, and it is not the same root cause (gate baseline is wall-clock; announcement age is game ticks) — the announcement-age row stays queued. | Gate (worktree): suite **6865 passed, 2 skipped, 13 deselected, 1506 subtests**; ruff clean; catalog untouched; self-review logged in the proof. |
 | `62d07be` (branch `track/brew-false-block`; base `f022559`) | **Brew "false block" on 337-04-08 — REFUTED, and the real cause fixed (2026-12-06).** The M1 side finding 3 was a misread: on the pristine 337-04-08 state the same route accepts `queue_job brew x2` (jobs 13284/13285; need 3 vs 6 stacks / 8 plants / 4 barrels, 1 held). The M1 refusal was truthful at action time: the 120 s `build_workshop` (Clothiers bldg_43) wait ran the fort from tick 109773 to 119746 (M1 journal: `pause_guard` re-paused at 119746, newcomers arriving then), and the brew at 02:28:50 ran against 337-04-16 with 0 brewable. The real defect was the driver executing the tick's remaining actions after the clock moved. Fix in `scripts/m1_driver.py`: `STALE_ACTION_S = 45.0`; `clock_moved()` (fail-open on an unreadable tick); after any action that ran ≥ 45 s the driver fetches a fresh snapshot and, if the tick moved, logs `stale_tick` plus one `action_skipped` per remaining action and breaks; `_advance_clock` now logs the server's `tick_before`, so the record is consistent. Tests: `TestClockMoved` (moved/backward, same, and the fail-open table). | **Live before/after on the same reloaded pristine 337-04-08 state** (real game, daemon, routes; only the model reply is scripted): Arm A (pre-fix `f022559`): the real `task:brew` ran 120 s, then the stale `queue_job brew x2` **executed** (jobs 13300/13301); Arm B (fixed): the same `task:brew` completed in 119.9 s, then `stale_tick {"decision_tick": 109713, "moved_tick": 113058, "elapsed_s": 119.9, "skipped": ["queue_job"]}` and one `action_skipped` — **no queue_job record**; `clock_advance` 113058→113100 (advanced 42) consistent. Proof: [proof/brew-false-block/PROOF.md](proof/brew-false-block/PROOF.md). Gate: offline suite + ruff on this worktree (see the commit); catalog untouched; scratch DF/Xvfb/daemon torn down; live S2 untouched. |
@@ -596,14 +653,14 @@ Findings:
 
 Disposition: the section earns its keep on farm — the biome line plus the farm-task pointer eliminated guessed-crop proposals in this sample. Keep the mechanism, the section, and the switch (it is the control-arm construction for any future A/B). Proof: `proof/affordance-ab-rerun/` (armA/B.jsonl, analysis txts, snap0s). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6890 passed, 2 skipped, 13 deselected, 1506 subtests** (235 s); ruff clean; SELF-REVIEW.md on the branch. **Merged `e40a3a3`, deployed 2026-12-05 ~22:35 PT (daemon 2263345, fresh decision 2247).** Follow-ups (not fixed): the farm plan's fallow `why` doesn't name biome; the gather family is absent on a cold cache (B re-gathered the same dead shrubs 3×); the token pin doesn't cover the new sentence (fixture has no fallow plot; pin stays 1490) — a test-improvement candidate. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-06 ~00:45 PT)
+## In progress — running tracks (2026-12-06 ~01:10 PT)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
 
 | Track | Brief | Worktree | Spawned |
 |-------|-------|----------|---------|
-| build-workshop-timeout | `build-workshop-timeout-brief.md` | `/home/mikey/urist-worktrees/build-workshop-timeout` | 2026-12-05 ~23:02 PT |
+| m1-driver-action-timeout | `m1-driver-action-timeout-brief.md` | `/home/mikey/urist-worktrees/m1-driver-action-timeout` | 2026-12-06 ~00:57 PT |
 | gather-family-cold-cache | `gather-family-cold-cache-brief.md` | `/home/mikey/urist-worktrees/gather-family-cold-cache` | 2026-12-06 ~00:30 PT |
 | farm-fix-biome | `farm-fix-biome-brief.md` | `/home/mikey/urist-worktrees/farm-fix-biome` | 2026-12-06 ~00:45 PT |
 
@@ -656,6 +713,7 @@ the reason logged).
 | POST /v1/control/quicksave timeout shape (from snapshot-endpoint finding 2) | **DONE** — merged as `d8a0b50` (see Implemented; track `f2effed`). Live: ack 0.001 s while the save ran 14.4 s; health busy during, clean after |
 | Diary wound date-attribution (from diary-dwarf-form finding, d13ee23f) | **DONE — merged as `43866e6` (see Implemented)**. Track `diary-wound-date-attribution`, brief `diary-wound-date-attribution-brief.md`, spawned 2026-12-05 ~23:18 PT (backfill for the merged M1 end-diary track). The dwarf-form claims match dwarves first recorded wounded YESTERDAY (337-03-09 claimed 1 = Edëm Ulzesttulon first recorded 03-08; 337-03-21 claimed 2 = Etur Koloddom + Dodók Edëmathel first recorded 03-20) — the model counts the freshest `(first recorded DATE)` thread lines and drops the date. Open question: why, and whether the bare-count validator should require a date or names alongside a wound total. Update 2026-12-05 ~23:17 PT: `wounds_new_today` now EXISTS (M1 end-diary track, `9c0a376` — it sums wound_new diff counts); on the two checkable dates it is 0, so the d13ee23f conclusion stands (the claims still would not have been accepted as day totals). The track must use it, not duplicate it |
 | Gather family absent on a cold cache (affordance A/B follow-up, `e40a3a3`) | **RUNNING — track `gather-family-cold-cache`, brief `gather-family-cold-cache-brief.md`, spawned 2026-12-06 ~00:30 PT** (backfill for the merged year-tier-scoping track). Diagnose first: was the A/B snap0 absence simply pre-`fc19146` (the tick-1 warm-up may already feed both affordance inputs), or is the family still absent on tick 1 on current main for another reason? Separate the dead-shrub symptom (B re-gathered the same dead shrubs 3x — check whether `ef5dcb6` was in the A/B arms' code). If tick 1 already carries the family, close as already-fixed with evidence, no invented fix |
+| M1 driver 120 s HTTP timeout (build-workshop-timeout follow-up) | **RUNNING — track `m1-driver-action-timeout`, brief `m1-driver-action-timeout-brief.md`, spawned 2026-12-06 ~00:57 PT** (backfill for the merged build-workshop-timeout track). The driver posts actions with a 120 s client timeout (`DaemonClient._req` default) while the daemon completes a clothier at ~180 s — the run log records a failed action for a build that succeeded. Fix: raise the action-post timeout (grounded in measured waits) or poll for the outcome; the run log must record the TRUE outcome. Driver script only — no deploy after merge |
 | Rejected diary entry texts are never logged (from diary-dwarf-form finding, d13ee23f) | **IN PROGRESS — track spawned 2026-12-05 ~22:00 PT** (brief `diary-rejected-text-logging-brief.md`, worktree `/home/mikey/urist-worktrees/diary-rejected-text-logging`). diary_error detail is only `diary write failed: <exc>` + traceback; GAP markers carry the error message only; `write_ai_entry` keeps the rejected text in memory only. No retained text exists anywhere to investigate a rejected entry. Fix: log the rejected text (or at least the failing sentence) in the diary_error detail so future investigations can read it. Small, well-scoped |
 | Clothing-weave-reachability | **DONE** — merged as `714f06a` (see Implemented). Caveat: the proof moved forts mid-track (244 died, 243-12-18 backup used); the UpStair mechanism failed on the dying 244 fort (designations consumed, no job — miners depressed/dead) but works on the healthy 243 fort; documented in the commit message, not fixed in code |
 | verify_dig false-positive for down-stair on an existing stair tile (from clothing-weave finding) | **DONE** — merged as `d569d81` (see Implemented) |
@@ -1035,9 +1093,13 @@ SSH (the VM cannot reach the daemon's HTTP port at all).
    is NOT installed on his machine).
 2. Pause: `POST /v1/control/daemon/pause` with
    `Authorization: Bearer <token from ~/.config/df-agent-harness-scratch-s2/token>`
-   (query-param token is rejected). Health is checked against
-   `http://100.73.234.47:8766`, not `127.0.0.1` (the daemon binds
-   the Tailscale IP only).
+   (query-param token is rejected). ALL daemon HTTP calls
+   (pause, health, resume, `/v1/pause`) go to
+   `http://100.73.234.47:8766`, never `127.0.0.1` — the daemon
+   binds the Tailscale IP only, and a 127.0.0.1 curl fails
+   silently (`-s`, http=000), which cost the 2026-12-06 ~01:00 PT
+   deploy one wasted pause attempt (nothing landed; the loop was
+   never paused by it).
 3. On his machine: `git pull --ff-only origin main` (his local
    `main` has no upstream), verify HEAD is the merge commit.
 4. `systemctl --user restart urist-daemon.service` (user unit —
@@ -1058,7 +1120,17 @@ SSH (the VM cannot reach the daemon's HTTP port at all).
    ~23:17 PT deploy's first resume attempt went to the wrong
    endpoint and left loop_paused true until the correct one was
    used. Verify a fresh decision landed on the new code (id
-   above the pause max, ok=1) and zero new daemon errors
+   above the pause max, ok=1) and zero new daemon errors.
+   A tick in flight when the pause lands still completes and
+   records decisions AFTER the pause (2026-12-06 ~01:00 PT:
+   decisions 2319–2321 landed 08:53–08:54 from the old daemon's
+   in-flight tick, 4–6 min after the pause) — so a fresh
+   decision's TIMESTAMP must be after the resume
+   (`daemon_loop_resumed`), not merely its id above the pause
+   max. First post-restart decisions take ~4–5 min (cold start +
+   full collect); a 90 s check showing nothing new is not a
+   stalled loop (this deploy: fresh decisions 2322–2323 at
+   09:03:58, ~7 min after resume, loop ticking throughout).
    (`daemon_events` kind `daemon_error` — 46 total, all pre-move,
    none since the move to his machine; quote it that way, never
    bare "46").
@@ -1251,7 +1323,7 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 256 merges, from git log)
+## Appendix — full merge inventory (all 257 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
@@ -1259,6 +1331,7 @@ curated Implemented section above where established; anything not
 there has its status in the coordinator log, not here.
 - `43866e6` (2026-12-06) Merge track/diary-wound-date-attribution-rebased: diary wound-date attribution, day-scoped dwarf counts
 - `c6d96b4` (2026-12-06) Merge track/year-tier-scoping-rebased: year-tier scoping, anchor-only proof, pilot-measured pace, quicksave fix
+- `d67d48c` (2026-12-06) Merge track/build-workshop-timeout-rebased: build_workshop timeout, own-labor fail-fast + tick-bounded wait
 - `8231629` (2026-12-06) Merge track/farm-plan-fallow-why-biome-rebased: farm plan fallow why names the biome
 - `9c0a376` (2026-12-06) Merge track/m1-end-diary-wound-mismatch-rebased: M1 end diary checks per-dwarf wound counts in lists and day-scoped new-wound totals
 - `50baac6` (2026-12-06) Merge track/m1-preflight-pause-starvation-rebased: M1 pre-flight pause read waits out a collect (timeout 15 -> 120s)

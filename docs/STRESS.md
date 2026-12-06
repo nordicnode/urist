@@ -368,9 +368,11 @@ below for these labors only.
   unbuilt ~16,000 ticks with the labor held). Planner rule 1e2
   (the construction boundary, `survival.py`) creates the idle
   boundary by suspending any sane citizen's current suspendable
-  job while a workshop construction is pending (VG-55: "able"
-  is any sane citizen — no labor gates uptake), and resumes it
-  once the construction clears; `build_workshop` waits on a
+  job while a workshop construction is pending (VG-55 scoped:
+  no MATERIAL labor gates uptake — but a workshop's OWN labor
+  does gate its build, so "able" is the own-labor holder for
+  those kinds), and resumes it once the construction clears;
+  `build_workshop` waits on a
   workshop already under construction instead of placing a
   second one, and the craft rule does not queue on a stage-0
   workshop. This is not a labor exception (no new labor is

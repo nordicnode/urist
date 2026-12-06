@@ -1,76 +1,122 @@
-# SELF-REVIEW.md — m1-clock-advance-overshoot (pre-push gate)
+# SELF-REVIEW.md — build-workshop-timeout (pre-push gate)
 
 Re-read the full diff as a critic (2026-12-06). Branch
-`track/m1-clock-advance-overshoot`, base `origin/main` @ `15b5ab3`.
+`track/build-workshop-timeout`, base `origin/main` @ `313b0d2`.
+Files: `src/dfagent_harness/actions.py`, `planner.py`,
+`catalog.py`, `survival.py`, `daemon.py`, `idle.py`,
+`scripts/dfh-act.py`, `docs/ACTIONS.md`, `docs/PLANNER.md`,
+`docs/STRESS.md`, `tests/test_actions.py`,
+`tests/test_decision_llm.py`.
 
 ## Findings (all fixed before commit)
 
-1. **Duplicated comment block in `test_malformed_response_table`.**
-   The method's opening comment and the comment before `cases`
-   said the same thing. Removed the second block.
-2. **Duplicated fake `post()` simulation.** `_ScriptedAdvanceDaemon`
-   copy-pasted `_AdvanceClockDaemon.post`'s whole simulation
-   fallback. Refactored: it now subclasses `_AdvanceClockDaemon`
-   and overrides only the scripted-first-response branch,
-   delegating everything else to `super().post()`.
-3. **"Never over" overstatement.** The constants comment and the
-   `_advance_clock` docstring said the tail "is landed short, never
-   over". A slice can still overshoot its own chunk by a few ticks
-   when the rate jitters (live post-fix worst window is +4.0%).
-   Reworded in both places: the tail is landed short when the
-   remainder is within one minimum slice; a slice can still
-   overshoot its chunk by a few ticks, but the re-read bounds the
-   total.
-4. **Tolerance comment precision.** The comment claimed the
-   tolerance is `ceil(rate / 4)`; the code computes it on the
-   truncated rate (`(int(rate) + 3) // 4`), which can differ by 1
-   tick. Comment corrected to say so. The 1-tick difference is
-   immaterial (the tolerance is a heuristic bound), but the
-   comment must not claim more than the code does.
+1. **`WORKSHOP_CONSTRUCTION_LABORS` missing from `actions.__all__`.**
+   The sibling map `CONSTRUCTION_LABOR_BY_ITEM_TYPE` is listed;
+   the new map (imported by `planner.py`, referenced by
+   `idle.py`'s comment) was not. Added. The two new
+   `DEFAULT_*` constants follow `DEFAULT_BUILD_TIMEOUT`'s
+   precedent (not in `__all__`) and stay out.
+2. **Catalog cap breach.** The first catalog-constraint draft
+   pushed the full compact catalog to 43,741 pre-loop (> 43,600
+   cap, `unlock_door` omitted) and the live catalog to 37,786
+   (> 37,600 pin), failing 4 completeness tests. Fixed by
+   tightening the constraint prose twice (final: full 43,570,
+   live 37,615, omitted `[]`) and moving the live pin one +100
+   step, 37600 -> 37700, per the established precedent in the
+   test comments.
+3. **Still/Kitchen merge broke a materials pin.**
+   `test_build_workshop_names_per_kind_material` pins the
+   literal "Still: 1 stone or 1 wood"; merging the line to
+   "Still/Kitchen:" broke it. Restored the separate listing and
+   recovered the chars with "an idle dwarf to build it".
+4. **Verify-script snapshot-shape bug.** The first
+   `verify_fix.py` assumed `/v1/snapshot` returns raw sections;
+   it returns rendered text sections (top-level `tick` is the
+   live year_tick). Fixed to read tick/paused/sites from
+   `/v1/snapshot` (tick), `/v1/pause`, `/v1/status`, `/v1/sites`.
+5. **Fail-fast site selection.** `/v1/sites` candidates are not
+   guaranteed free (shrub at 98,93 sat inside both (97,92,65)
+   and (97,91,65); the action's named alternatives ping-pong
+   between them). Fixed by filtering candidates (shrub tile +
+   built footprints) and trying them in score order until one
+   passes the site check.
+6. **`ruff format --check` is NOT the repo's gate.** HEAD itself
+   is not format-clean (a format check would rewrite thousands
+   of lines the track never touched). The gate is `ruff check`,
+   which passes on every changed file.
 
-## Checks
+## Untrusted-input validation
 
-- **Untrusted input:** the only new untrusted-input surface is the
-  advance-clock HTTP response body. Every coercion is pinned by
-  the malformed-response table: non-int/bool `advanced` → 0
-  (stuck path), non-int/bool `tick_after` → slice not counted,
-  advance stops (a lying response can never drive the loop through
-  all 40 slices while the game runs), non-int/bool `tick_before`
-  → chained-tick fallback, non-numeric/<=0 `unpaused_s` → sleep_s
-  fallback. No new endpoint, no new public surface.
-- **Error paths:** a `post()` transport exception still propagates
-  (callers end the tick/run as before — verified: all three
-  call sites ignore the return value and day-complete is decided
-  from the next snapshot's tick). A zero-advance slice runs the
-  advance check once and stops (was: once per call; now once per
-  stuck slice, then break — same once, earlier). A bad `tick_after`
-  stops the advance without the check (the old code also did not
-  run the check for a bad tick_after).
-- **Loop bounds:** `CLOCK_MAX_SLICES` (40) bounds a frozen or
-  lying clock; the tolerance bounds the tail; the summary record
-  always logs (`slices`, `stuck`, totals) even when the loop never
-  runs.
-- **No duplicated blocks** remain (findings 1–2 fixed).
-- **No stale comments or docs:** the old single-window docstring
-  is replaced, not left alongside; the CLOCK_* comment records the
-  live numbers (M1 run +45%, scratch re-measurement +17.3%).
-  `docs/` untouched: the `clock_advance` log kind keeps its fields
-  (plus additive `slices`/`stuck`); the new `clock_advance_slice`
-  kind is additive and no code consumer reads either kind (only
-  docs list them and a fixture contains old-format records).
-- **Guards/semantics:** pre-flight guards untouched; day-window
-  semantics untouched (window still 150, end_tick unchanged);
-  pause-state ownership untouched (same endpoint, same RPC-lock
-  hold per unpause — the c9af8c4 scopes are not crossed).
-- **Tests:** 5 new tests, all deterministic (simulated game, no
-  live dependency); the two exact-value assertions (109847,
-  109876) are pinned to the simulation's arithmetic, and the range
-  assertions ([-25, +10]) pin the property. The earlier test
-  failures during development were test bugs (fake start tick
-  mismatch; wrong expectation for bad-`advanced` with valid
-  `tick_after`; shared log file across cases) — all fixed in the
-  tests, not by weakening the fix.
+- `build_workshop` params: `kind` is stripped/lowered and
+  looked up in `WORKSHOP_CATALOG` (unknown -> precondition);
+  `pos` must be 3 ints; `build_tick_budget` is a float bound —
+  a negative/zero budget expires immediately as a truthful
+  timeout, never a crash; `build_timeout` is the wall backstop.
+- `_construction_labor_holders`: citizens validated
+  `isinstance dict`; `labors` read defensively (`.get` + `or
+  []`); `mood` validated int-not-bool, missing reads as sane
+  (fail open); the units read catches `_Fail`/`TransportError`
+  and fails open (unknown pool), never refusing a build on a
+  read that never happened.
+- `_year_tick`: validates int-not-bool; catches `_Fail` /
+  `TransportError` -> `None` (wall-only wait).
+- The route passes `kind`/`pos` through `_req_seq` (3 ints)
+  as before; no new route, no new HTTP body field.
+- Malformed-input coverage (new tests): no-holder clothier /
+  forge fail fast; insane sole holder fails fast; tick-budget
+  expiry and wall-backstop expiry both name their bound.
 
-## Gate result
+## Duplication / scope
 
-Pre-push review done, 4 findings, all fixed. No open issues.
+- No duplicated blocks: the fresh path's `_construction_done`
+  closure (identical to `_wait_construction`'s predicate) is
+  deleted — both paths now share `_wait_construction_ticks`.
+  `_FORGE_LABORS` is now an alias into
+  `WORKSHOP_CONSTRUCTION_LABORS` (single source of truth);
+  `planner.py` uses unchanged.
+- `build_depot` / `build_furniture` / other builders are
+  untouched and keep the 120 s wall `DEFAULT_BUILD_TIMEOUT`.
+  `DEFAULT_BUILD_TIMEOUT` itself is unchanged.
+- The stale-plan guard (`STALE_ACTION_S`) is untouched.
+- No new public endpoint; the `build` route forwards no new
+  kwargs (defaults apply).
+
+## Error paths
+
+- Timeout -> `error_kind="timeout"` with the bound that fired
+  named ("within 15000 game ticks (game advanced …)" or
+  "within the 600s wall backstop (…)") plus `tick_budget` /
+  `ticks_elapsed` in the detail. Tick ends, not run.
+- Never-claimable -> `_Fail("precondition")` naming the labor
+  and the fix (`labor_toggle` first). Nothing placed.
+- Transport failure -> `_Fail("transport")` via `_read_section`
+  (outcome unknown), except the tick read, which degrades to
+  the wall backstop by design.
+- Cancellation -> `error_kind="verification"` with the newest
+  matching announcement, as before.
+
+## Stale comments / docs
+
+- VG-55 blanket corrected everywhere it taught the refuted
+  claim: `actions.py` (docstring, VG-55 block,
+  `CONSTRUCTION_LABOR_BY_ITEM_TYPE` comment), `catalog.py`
+  (constraint), `survival.py` (rule 1e2), `planner.py` (the
+  two "able" comments), `daemon.py` (probe-origin comment),
+  `idle.py` (`JOB_LABORS` comment), `docs/ACTIONS.md`
+  (heading signature + own-labor sentence + tick-bound wait),
+  `docs/PLANNER.md` + `docs/STRESS.md` (rule-1e2 mirrors).
+- Material-labor claims (no MASON/CARPENTER gate) stand and
+  were left alone wherever they were correctly scoped
+  (`planner.py` relief toggles, `slab.py`, `STRESS.md` material
+  toggles, `ADVANCED_MECHANICS.md` forge note).
+
+## Gate results
+
+- Offline suite (exact AGENTS.md invocation): final full run
+  on the committed tree — see PROOF.md for the numbers.
+- `ruff check` on all changed files: clean.
+- `TestBuild`: 23 passed.
+- Live proof (scratch, same pristine state): see PROOF.md —
+  clothier completes (13,767 ticks), craftsdwarf control fast,
+  fail-fast names CLOTHESMAKER in 11.2 s with nothing placed.
+- Pre-push review done, no open findings.

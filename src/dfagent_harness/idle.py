@@ -67,8 +67,11 @@ __all__ = [
 #: falls inside a Still rect (see waiting_work); a
 #: CustomReaction anywhere else (e.g. a soap reaction at a
 #: Soap Maker's) is not a brew and maps to nothing here.
-#: ConstructBuilding has no single labor (VG-55: no labor
-#: gates ConstructBuilding uptake), so it never appears.
+#: ConstructBuilding has no single labor: its labor depends on
+#: the building it constructs (clothier -> CLOTHESMAKER, forge
+#: -> a forge labor, craftsdwarf's -> none proven — see
+#: actions.WORKSHOP_CONSTRUCTION_LABORS), so no one token fits
+#: this map and it never appears.
 JOB_LABORS: dict[str, str] = {
     "GatherPlants": "HERBALIST",
     "PlantSeeds": "PLANT",

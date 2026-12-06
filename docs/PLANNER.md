@@ -162,12 +162,14 @@ that could unblock it.
   1, so hunger still wins the tick, above the relief steps at 4)
   while a workshop construction is pending and no sane citizen
   is idle, and resumes it (priority 2, `resume_job`) once no
-  workshop construction is pending. VG-55 (2026-12-02): "able"
-  is any sane citizen, not a construction-labor holder — no
-  labor gates ConstructBuilding uptake (a labor-less dwarf
-  built workshops #21-#24 live on Udibendok), so the rule
-  suspends whoever is on the long job and abstains whenever any
-  dwarf is idle. Same guards as 1e: only the
+  workshop construction is pending. VG-55 scoped (2026-12-02):
+  no MATERIAL labor gates ConstructBuilding uptake (a
+  labor-less dwarf built workshops #21-#24 live on Udibendok),
+  so the rule suspends whoever is on the long job and abstains
+  whenever any dwarf is idle — but a workshop's OWN labor does
+  gate its build (clothier needs CLOTHESMAKER, forge needs a
+  forge labor), so for those kinds "able" is the own-labor
+  holder. Same guards as 1e: only the
   VG-29 allowlist (PickupEquipment, GatherPlants, the hauling
   family, StoreItemInStockpile) is suspendable; need jobs and
   hospital jobs are never suspended; a suspended construction

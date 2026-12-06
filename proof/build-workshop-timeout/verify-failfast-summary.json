@@ -1,0 +1,13 @@
+{
+  "fail_fast_site": [
+    110,
+    82,
+    65
+  ],
+  "fail_fast_ok": false,
+  "fail_fast_error_kind": "precondition",
+  "fail_fast_reason": "no citizen holds CLOTHESMAKER \u2014 a clothier workshop's construction job can only be claimed by a dwarf with one of those labors; enable CLOTHESMAKER on a dwarf first (labor_toggle) and retry",
+  "fail_fast_wall_s": 11.2,
+  "fail_fast_nothing_placed": true,
+  "final_paused": true
+}

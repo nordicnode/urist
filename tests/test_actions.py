@@ -231,6 +231,11 @@ class FakeGame:
         self.kitchen = set()
         self.complete_builds = True  # buildings finish construction
         self.build_polls = 0
+        # Game clock (status section): advances 46 ticks per unpause
+        # burst — the ~46 ticks/s measured burst pace the wait's
+        # docstring states — the stand-in for game time the tick
+        # budget reads.
+        self.year_tick = 0
         # When a trap's material is assigned (VG-30: the live game
         # places a trap with mat NONE even though act_build passed
         # an explicit material filter — the mechanism is assigned
@@ -290,10 +295,13 @@ class FakeGame:
         if name == "buildings":
             return {"list": [dict(b) for b in self.buildings],
                     "count": len(self.buildings), "summary": []}
+        if name == "status":
+            return {"year_tick": self.year_tick, "paused": self.paused}
         if name == "units":
             return {"citizens": [
                 {"id": c["id"], "name": c["name"],
                  "labors": list(c["labors"]),
+                 "mood": c.get("mood", -1),
                  "job": (dict(c["job"]) if c.get("job") else None)}
                 for c in self.citizens],
                 "citizen_count": len(self.citizens)}
@@ -1009,6 +1017,7 @@ class FakeClient:
         if method == "SetPauseState":
             self.game.paused = bool(msg.Value)
             if not self.game.paused:
+                self.game.year_tick += 46
                 if self.game.process_cancels:
                     # Ticks process pending cancellations: the jobs vanish.
                     self.game.jobs = [
@@ -2654,6 +2663,101 @@ class TestBuild(unittest.TestCase):
                         pos=(85, 85, 42), build_timeout=30.0)
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.after["building"]["construction_stage"], 2)
+
+    def test_build_clothier_no_clothesmaker_fails_fast(self):
+        # build-workshop-timeout track, live 2026-12-06: a
+        # clothier's shop construction job is claimable only by a
+        # CLOTHESMAKER holder. The fake fort has none, so the
+        # build refuses fast with the labor named — it never
+        # places, never burns the wait.
+        r = actions.act(self.client, "build_workshop", kind="clothier",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("CLOTHESMAKER", r.reason)
+        self.assertIn("labor_toggle", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+        self.assertNotIn("act_build.lua",
+                         [c[0] for c in self.game.calls])
+
+    def test_build_clothier_with_clothesmaker_builds(self):
+        self.game.citizens[0]["labors"] = ["MINE", "CLOTHESMAKER"]
+        r = actions.act(self.client, "build_workshop", kind="clothier",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+
+    def test_build_clothier_insane_sole_holder_fails_fast(self):
+        # VG-14: an insane dwarf will not construct, so a sole
+        # CLOTHESMAKER holder in a raving mood is no holder at all.
+        self.game.citizens[0]["labors"] = ["MINE", "CLOTHESMAKER"]
+        self.game.citizens[0]["mood"] = 6
+        r = actions.act(self.client, "build_workshop", kind="clothier",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("CLOTHESMAKER", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_forge_no_forge_labor_fails_fast(self):
+        # forge-anvil track, live 2026-12-04: a forge's job is
+        # claimable only by a forge-labor holder. The fake fort
+        # has none, so the build refuses fast naming FORGE_WEAPON.
+        # A forge builds from stone: seed it so the material
+        # check passes and the labor gate is what fires.
+        self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
+                                         "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_workshop", kind="forge",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("FORGE_WEAPON", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_forge_with_forge_weapon_builds(self):
+        self.game.citizens[0]["labors"] = ["MINE", "FORGE_WEAPON"]
+        self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
+                                         "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_workshop", kind="forge",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+
+    def test_build_tick_budget_expires_with_truthful_reason(self):
+        # The wait is bounded by game ticks, not wall clock: the
+        # fake never completes builds and its clock advances 46
+        # ticks per burst, so a 150-tick budget expires in ~4
+        # bursts while the 600 s wall backstop never fires — and
+        # the reason names the tick budget and the ticks elapsed.
+        self.game.complete_builds = False
+        r = actions.act(self.client, "build_workshop", kind="carpenter",
+                        pos=(85, 85, 42), build_timeout=600.0,
+                        build_tick_budget=150.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "timeout")
+        self.assertIn("150 game ticks", r.reason)
+        self.assertIn("game advanced", r.reason)
+        self.assertEqual(r.detail["tick_budget"], 150.0)
+        self.assertIsNotNone(r.detail["ticks_elapsed"])
+        self.assertTrue(self.game.paused)
+
+    def test_build_pending_workshop_tick_budget_expires(self):
+        # VG-34 guard path, tick bound: the pending craftsdwarf
+        # build never finishes; the 150-tick budget expires and
+        # the reason names it, with no second workshop placed.
+        self.game.complete_builds = False
+        self._seed_pending()
+        r = actions.act(self.client, "build_workshop",
+                        kind="craftsdwarf", pos=(85, 85, 42),
+                        build_timeout=600.0, build_tick_budget=150.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "timeout")
+        self.assertIn("150 game ticks", r.reason)
+        self.assertEqual(r.detail["tick_budget"], 150.0)
+        self.assertTrue(r.detail["already_under_construction"])
+        self.assertNotIn("act_build.lua",
+                         [c[0] for c in self.game.calls])
+        self.assertEqual(len(self.game.buildings), 2)  # nothing placed
 
     def test_build_waits_on_pending_workshop_instead_of_placing(self):
         # VG-34: a craftsdwarf's workshop is already under

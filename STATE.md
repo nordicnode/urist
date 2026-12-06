@@ -1,93 +1,115 @@
-# STATE — catalog: name PLANT as the farming labor in labor_toggle
+# STATE — diary-rejected-text-logging
 
-Branch `track/labor-toggle-catalog-plant`, from origin/main `5355be9`
-(the brief said 48cc76c; origin/main had moved by the time the
-worktree was cut — 5355be9 is the proof commit for the refutation
-this track builds on, and includes 48cc76c).
+Branch: `track/diary-rejected-text-logging`
+Base: origin/main `b80f357`
+Worktree: `/home/mikey/urist-worktrees/diary-rejected-text-logging`
+Date: 2026-12-06
 
-## The fix (one line)
+## Brief
 
-`src/dfagent_harness/catalog.py`, `labor_toggle` entry, labor param
-— in the same form as the existing HERBALIST-vs-PLANT_GATHERER
-warning:
+Log the rejected diary entry text (or the failing sentence,
+bounded) in the `diary_error` detail, so a future investigation
+can read what the model wrote without rebuilding feeds.
+Observability only — do not change what the validator accepts,
+and do NOT build a "newly wounded today" feed count.
 
-> (The farming labor is PLANT, not FARMING or FARMER — the UI
-> calls it 'Farming'; FARMING/FARMER fail with 'unknown labor'.)
+## Step 1 — confirmed the gap on current main
 
-This is the actual fix for the affordance Arm A `labor_toggle`
-3/4 ok=0: the model guessed FARMING/FARMER (the in-game UI calls
-the labor "Farming"), which are not `df.unit_labor` names — the
-farming labor is PLANT. Provenance:
-`proof/labor-toggle-stale-names/` on main (all 5 A/B failures are
-`(lua command):426: unknown labor: FARMING/FARMER`; zero name
-failures; neither snapshot contains FARMING/FARMER). No other
-UI-name trap in the `labor_toggle` entry: the example labors
-(MINER, CARPENTER, MASON, BREWER, CUTWOOD, HERBALIST) are all
-real `df.unit_labor` tokens (83-entry fixture). No full labor
-audit — out of scope per the brief.
+- `write_ai_entry` (`src/dfagent_harness/diary.py`) kept the
+  rejected text in memory only: on the final rejection it raised
+  `last_exc` alone. The daemon's per-day except path logs
+  `diary write failed: {exc}` + traceback, and the gap marker
+  carries only `failure_reason(exc, "write")` (first line of the
+  error). The M1 diary route (`routes_journal.py`) returns
+  `diary write failed: {exc}`. No retained text exists anywhere
+  — the finding's premise holds; nothing already retained was
+  found.
 
-## The cap (the part that bit)
+## The change (2 files, +243/-1)
 
-The tree sat at driver 43,260 / cap 43,300 at base — 40 chars of
-headroom. The first full-note draft (+218 chars, with the
-2026-12-06 affordance-run citation) breached the cap: the
-compactor dropped `unlock_door` and 4 suite tests failed
-(`test_decision_llm` completeness + size + live-scope, and
-`test_m1_driver_helpers` completeness). Fix, per the repo's own
-documented procedure ("the cap choice must be re-measured, not
-silently kept"): tightened the note to 123 chars (kept every
-teaching bit — token, wrong tokens, UI trap, failure mode; dropped
-only the date citation) and moved `CATALOG_MAX_CHARS` one +100
-step, 43300 -> 43400, with the re-measurement recorded in the
-cap history comment (`decision_llm.py`) and the size test
-(`test_decision_llm.py`). Re-measured: driver 43,388, live 37,433,
-omitted [] both. Live pin (37,500) needed no move.
-
-## Offline pin test
-
-`tests/test_catalog.py::test_labor_toggle_names_plant_as_farming_labor`
-asserts the entry names "farming labor is PLANT", "not FARMING or
-FARMER", and keeps the HERBALIST note.
+- `src/dfagent_harness/diary.py`:
+  - `_rejected_excerpt(text, exc)` — (kind, text): "sentence"
+    when the validator's error names the failing sentence
+    (a quoted fragment of it, or one of its numbers plus a
+    shared topical word — a bare number alone is not enough),
+    else "excerpt" (first 500 chars, whitespace-collapsed).
+    Every retained sentence/excerpt is capped at 500 chars
+    (`_REJECTED_TEXT_MAX_CHARS`), with the cut named.
+  - `_rejected_entry_error(last_exc, rejected)` — the raised
+    error keeps the last validator error as its first line
+    (unchanged, so `failure_reason` and every existing message
+    check keep working), then one line per distinct rejected
+    text; identical repeats collapse to one line with a count
+    (`x3`). At most max_attempts lines of ~500 chars each.
+  - `write_ai_entry` collects (error, kind, excerpt) per
+    rejected attempt and raises the enriched error. The
+    validator, the retry prompt, and the retry count are
+    untouched. A model failure (`client.chat` raising) carries
+    no text and re-raises unchanged.
+- `tests/test_diary_feed.py` — 6 new tests in `TestAIWriter`:
+  give-up error carries the failing sentence (first line still
+  the validator error; `failure_reason` unchanged); excerpt
+  fallback for a bland entry; distinct rejections all retained
+  (2 lines for [wrong, echo, wrong]); model failure carries no
+  rejected text; `_rejected_excerpt` names the wound-count
+  sentence (digits in the error, words in the entry); long
+  entry capped at 500 chars with the cut named.
 
 ## Gates
 
-- Offline suite (exact AGENTS.md invocation): 6874 passed,
-  2 skipped, 13 deselected, 1506 subtests passed.
-- The 4 catalog-cap tests that failed on the first draft pass
-  after the tightening + cap move (8 passed in their classes).
-- Ruff: clean (`ruff check` on all 4 touched files).
-- Pre-push self-review done and logged in SELF-REVIEW.md.
-- Scratch live check: the served catalog path the model reads
-  (GET /v1/catalog/labor_toggle and GET /v1/catalog on a scratch
-  daemon running this worktree's code) names PLANT — full record
-  in proof/labor-toggle-catalog-plant/live-proof.md, responses in
-  catalog-labor-toggle.json / catalog-full.json.
-- Scratch `labor_toggle` PLANT call: not re-run (action path
-  untouched); cited from proof/labor-toggle-stale-names/.
+- Offline suite (exact AGENTS.md invocation):
+  **6880 passed, 2 skipped, 13 deselected, 1506 subtests
+  passed** — on the local b80f357 tree (twice: before and
+  after the /tmp wipe reconstruction) AND on the remote
+  worktree (223.6 s).
+- Ruff: `ruff check` clean on both touched files, local and
+  remote. `ruff format --check` reports both files "would be
+  reformatted" — but it says the same for the BASE versions
+  (pre-existing format drift in import blocks etc., not in
+  this change's regions), so no whole-file reformat was done;
+  the diff stays minimal.
+- Live proof (scratch, before/after on the same scratch fort):
+  DONE — see `proof/diary-rejected-text-logging/PROOF.md`.
+  BEFORE (base code): diary_error id=97, food 1 vs 56, error
+  only, no text. AFTER (this branch): diary_error id=140
+  (wound class, 1 vs 8 of 32) plus id=141/142/149, all
+  carrying `Rejected diary entry` lines with failing
+  sentences. Full transcript in
+  `proof/diary-rejected-text-logging/scratch-journal-diary-errors.txt`.
+- Self-review: DONE — `SELF-REVIEW.md` (one nit found and
+  fixed during development: overlap computed once, not in
+  two branches).
 
-## Scratch
+## Scratch run (BEFORE phase, base code)
 
-Display :97, RPC 5007, HTTP 8799, state dir
-/tmp/labor-toggle-catalog-plant/state, DF copy
-scratch/labor-toggle-catalog-plant/df (copied from the
-labor-toggle-stale-names farm; data/ + dfhack-config/ real dirs,
-pristine A/B save gen2-region7-00332-0-00337-04-08 restored).
-Loaded paused, 32 citizens, drink 828. Cleaned up: daemon stopped,
-DF killed by PID after cwd check, Xvfb :97 stopped. Live S2
-(DF pid 2132383, daemon 8766) verified healthy afterwards.
+- Scratch DF copy
+  `scratch/diary-rejected-text-logging/df` (144M, data/save
+  excluded), pristine save `gen2-region7-00332-0-00337-04-08`
+  restored, RPC 5003, Xvfb :103, daemon HTTP 8798, state dir
+  `~/.config/df-agent-harness-scratch-diary-rejected`,
+  diary enabled, rule decider, loop resumed ~22:01 UTC.
+- Scratch DF pid 2243891, loaded 337-04-08, 32 citizens,
+  drink 828, food 59, paused (GUARD 1 OK). Scratch daemon pid
+  2245938, healthy, df_reachable.
+- Live S2 observed, not touched: live DF pid 2132383; live
+  daemon restarted at 21:58 (new pid 2243545, was 2229841) and
+  its port 8766 REFUSED connections at 22:00–22:01 while the
+  process was alive — a live-stack anomaly for the
+  coordinator; this track did not touch it and does not own
+  the fix. Systemd stack units report inactive (manual run).
 
-## Follow-ups (for the coordinator — NOT built here, per the brief)
+## Notes
 
-1. **build_farm_plot says "a dwarf with the Farming labor"**
-   (`catalog.py`, build_farm_plot constraints) — the same UI-name
-   trap class in a different entry: a model reading it could guess
-   FARMING there too. One-line fix, left out because the brief
-   scopes this track to the `labor_toggle` entry.
-2. **Driver catalog headroom is 12 chars** (43,388 / 43,400).
-   The next catalog prose addition will breach the cap again and
-   need another +100 re-measurement (or prose tightening
-   elsewhere). Nothing to do now; the tests fail loudly if it
-   happens.
-3. **Affordance-ab-rerun** should now expect the FARMING
-   failures to stop recurring once this lands (its brief's
-   follow-ups note the opposite until then).
+- A VM service restart mid-run wiped the first local staging
+  worktree (/tmp/drt-b80f357) and the local copies of the
+  scratch helper scripts. The remote worktree, the scratch
+  stack, and the shipped scripts on Mikey's machine were
+  unaffected. The change was reconstructed verbatim from the
+  edit record (same diff stats: diary.py +121, tests +123)
+  into a durable worktree at `~/workspace/drt-b80f357`, and
+  the diary tests + ruff re-verified there (316 passed).
+  Lesson: stage track work under ~/workspace, never /tmp.
+
+## Follow-ups
+
+- None yet.

@@ -2021,6 +2021,129 @@ class TestAIWriter(unittest.TestCase):
             self.assertEqual(len(client.calls), 3)
             self.assertFalse((state / "diary.md").exists())
 
+    def test_give_up_error_carries_the_rejected_text(self):
+        # The diary-dwarf-form finding (d13ee23f): a rejected
+        # entry's text was kept in memory only, so the
+        # diary_error detail carried just the validator's
+        # message. After three rejections the raised error
+        # carries the failing sentence, so the detail retains
+        # what the model wrote. The first line stays the
+        # validator error, so the gap marker's failure_reason
+        # (first line only) is unchanged.
+        wrong = (self.GOOD + " Drink holds at ninety-nine.")
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            feed = diary.build_diary_feed(
+                _olons(), FakeJournal(), 100800, "Erushtathtat",
+                125, state_dir=state)
+            with self.assertRaises(ValueError) as ctx:
+                diary.write_ai_entry(StubClient(wrong), feed, state)
+            msg = str(ctx.exception)
+            first, rest = msg.split("\n", 1)
+            self.assertEqual(
+                first,
+                "diary AI entry says drink 99 (end) but the "
+                "feed says drink 35")
+            self.assertIn("Rejected diary entry x3", rest)
+            self.assertIn("failing sentence: "
+                          "Drink holds at ninety-nine", rest)
+            self.assertEqual(
+                diary.failure_reason(ctx.exception, "write"),
+                "the diary writer failed: diary AI entry says "
+                "drink 99 (end) but the feed says drink 35")
+
+    def test_give_up_error_falls_back_to_bounded_excerpt(self):
+        # No single sentence is the failure for a bland entry
+        # (names none of the featured dwarves): the error
+        # carries a bounded excerpt of the entry instead, and
+        # the excerpt never exceeds 500 chars of entry text.
+        bland = ("It was a quiet day in the fort. The dwarves "
+                 "went about their business and nothing much "
+                 "happened. The stocks held steady and everyone "
+                 "seemed content enough with how things were.")
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            feed = diary.build_diary_feed(
+                _olons(), FakeJournal(), 100800, "Erushtathtat",
+                125, state_dir=state)
+            with self.assertRaises(ValueError) as ctx:
+                diary.write_ai_entry(StubClient(bland), feed, state)
+            msg = str(ctx.exception)
+            self.assertIn("Rejected diary entry x3", msg)
+            self.assertIn("first 500 chars: "
+                          "It was a quiet day in the fort", msg)
+
+    def test_distinct_rejections_are_all_retained(self):
+        # Each attempt can fail differently (a wrong number,
+        # then a ledger echo): the error retains one line per
+        # distinct rejection, not just the last attempt's.
+        class SequencedClient:
+            def __init__(self, texts):
+                self.texts = list(texts)
+
+            def chat(self, messages):
+                return self.texts.pop(0)
+
+        wrong = (self.GOOD + " Drink holds at ninety-nine.")
+        echo = (self.GOOD + " Drink: 38 -> 35 Food: 32 Wood: 124 "
+                "Stone: 0 Citizens: 7.")
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            feed = diary.build_diary_feed(
+                _olons(), FakeJournal(), 100800, "Erushtathtat",
+                125, state_dir=state)
+            client = SequencedClient([wrong, echo, wrong])
+            with self.assertRaises(ValueError) as ctx:
+                diary.write_ai_entry(client, feed, state)
+            msg = str(ctx.exception)
+            self.assertIn("Drink holds at ninety-nine", msg)
+            self.assertIn("Drink: 38 -> 35", msg)
+            self.assertEqual(msg.count("Rejected diary entry"), 2)
+
+    def test_model_failure_carries_no_rejected_text(self):
+        # A model call that raises has no text to retain: the
+        # original error re-raises unchanged, with no
+        # "Rejected diary entry" line attached.
+        class FailingClient:
+            def chat(self, messages):
+                raise RuntimeError("model unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            feed = diary.build_diary_feed(
+                _olons(), FakeJournal(), 100800, "Erushtathtat",
+                125, state_dir=state)
+            with self.assertRaises(RuntimeError) as ctx:
+                diary.write_ai_entry(FailingClient(), feed, state)
+            self.assertEqual(str(ctx.exception),
+                             "model unavailable")
+            self.assertFalse((state / "diary.md").exists())
+
+    def test_rejected_excerpt_names_the_wound_sentence(self):
+        # The live class that still GAPs (diary AI entry claims
+        # 4 wounds but the feed says 34): the error names the
+        # count in digits, the entry writes it as a word — the
+        # failing sentence is still found.
+        kind, excerpt = diary._rejected_excerpt(
+            "Olon spent the day at the still. Four dwarves "
+            "carried wounds today, and the barrels stood empty.",
+            ValueError("diary AI entry claims 4 wounds but the "
+                       "feed says 34"))
+        self.assertEqual(kind, "sentence")
+        self.assertIn("Four dwarves carried wounds", excerpt)
+
+    def test_rejected_excerpt_caps_a_long_entry(self):
+        # A long rejected entry is capped at 500 chars of text,
+        # with the cut named — never logged unbounded.
+        kind, excerpt = diary._rejected_excerpt(
+            "Olon was thirsty. " + "The fort was quiet. " * 100,
+            ValueError("diary AI entry names none of the "
+                       "featured dwarves"))
+        self.assertEqual(kind, "excerpt")
+        self.assertLessEqual(len(excerpt), 500 + len(" ... "
+                                                    "(truncated)"))
+        self.assertTrue(excerpt.endswith("... (truncated)"))
+
     def test_echoed_ledger_is_rejected_and_retried_stored_once(self):
         # The 129-07-18 class, end to end: the model echoes the
         # prompt's Ledger line into its prose; the validator

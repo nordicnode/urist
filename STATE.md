@@ -1,130 +1,107 @@
-# STATE — affordance A/B re-run (equal decisions) + farm biome detail (2026-12-05)
+# STATE.md — H9 pruner enablement (`track/h9-pruner-enablement`)
 
-Branch `track/affordance-ab-rerun`, base origin/main `69657e1`.
-(origin/main has since moved to `7723de6` — catalog PLANT labor +
-HANDOVER; NOT rebased, coordinator decides. The A/B evidence below
-was gathered on this branch's code at the `69657e1` base.)
+## Verify-first result (the pruner was already built)
 
-## The change
+The brief said verify before building anything. Verified 2026-12-06:
 
-1. **Farm biome detail** (`src/dfagent_harness/affordances.py`,
-   `_farm` no-plan path): the all-above-ground and mixed-split
-   details now name the biome constraint — an above-ground crop
-   must also grow in its plot's biome, plots in one fort can sit
-   in different biomes (live-observed on the 337-04-08 fort: plot
-   #3 is BIOME_MOUNTAIN while plots #8/#14 take prickle berries),
-   so do not guess a crop: run the farm task (POST /v1/tasks/farm),
-   which probes each plot's light and biome and plants a crop that
-   grows there. The all-below branch is unchanged (underground
-   crops skip the biome check); the plan path is unchanged (the
-   plan already enforces biome). The verdict itself stays with the
-   action's probe — the line names the constraint, never a verdict.
-2. **`DFH_NO_AFFORDANCES=1` switch** (`src/dfagent_harness/
-   assembler.py`, `assemble()`): omits the Affordances section
-   entirely — the control-arm construction. Read in `assemble()`
-   so every call site (tick path, HTTP peek, routes) honors it the
-   same way; filtered after the sections list is built, before
-   diffing, so no baseline is recorded while disabled and
-   re-enabling renders the section in full. Any value but `"1"`
-   leaves the section on. The `_affordances` computation still
-   runs (pure, discarded) — no probe, no store write.
+- **Pruner BUILT** (commit `f4b6f66`, 2026-12-03, in `origin/main`
+  and in the live checkout `/home/mikey/urist` at HEAD): 
+  `scripts/prune_backups.py` (dry-run default, `--delete` flag,
+  guards in code: never pinned save, never newest, never < 7
+  days old, never `dead-*`/`crash*`/`damaged`, 20-char
+  truncated-stem matching via `fort_watch._dated_backups`) +
+  `tests/test_prune_backups.py` (24 tests).
+- **Disk guard BUILT and LIVE**: `DaemonConfig.min_free_disk_bytes
+  = 10 GiB` (`daemon.py:585`, enforced in `_quicksave_if_due`,
+  journals `daemon_error` "DISK SPACE LOW..." and skips the
+  quicksave, never fails the game). The running S2 daemon (pid
+  2243545, started 2026-12-05 21:58 UTC from this repo) carries
+  `min_free_disk_bytes: 10737418240` in its live `config.json`.
+  Journal check: 0 `DISK SPACE LOW` events, 0 `prune` mentions
+  in 8,107 `daemon_events` rows — never tripped (116 GiB free).
+- **Enablement MISSING — that was the whole job.** Nothing ran
+  the pruner: no cron (`crontab` not installed), no systemd
+  timer, no daemon/fort-watch hook; the only in-repo reference
+  was the disk-guard log message naming the script path.
 
-## The arms (both on this branch's code)
+## What this track did (enablement only — no pruner code changed)
 
-Same pristine save (`scratch/snapshot-affordance-layer/pristine-save/
-gen2-region7-00332-0-00337-04-08`, 337-04-08, drink 828, 32
-citizens, start tick 109713 both arms), same model
-(`deepseek-v4.1-flash` via Free Pi), same driver flags
-(`--days 60 --window 150 --max-ticks 5`), same scratch DF (`:102`,
-RPC 5002), fresh state dirs per arm. The ONLY rendered difference
-is the section: Arm A runs the daemon with `DFH_NO_AFFORDANCES=1`,
-Arm B without it. Arm A daemon HTTP 8773, state dir
-`~/.config/df-agent-harness-scratch-ab-a`; Arm B HTTP 8774,
-`~/.config/df-agent-harness-scratch-ab-b`. Restore between arms:
-kill scratch DF by PID (cwd-confirmed), `rm -rf` the save dir,
-`cp -r` the pristine copy back, restart `./dfhack` under :102,
-load with `load-save`, verify 337-04-08 / paused / drink 828 /
-32 citizens before the arm.
+- `systemd/urist-prune-backups.service` + `.timer` (new):
+  USER units, weekly Sun 04:00, **dry-run only** (no `--delete`).
+  Paths are the live machine's (`/home/mikey/urist`) — they do
+  not run on the VM mirror; documented in the file headers.
+- Installed on Mikey's machine as user units
+  (`~/.config/systemd/user/`, `systemctl --user enable --now
+  urist-prune-backups.timer`; Linger is on so it fires
+  logged-out too). No sudo involved — there is no passwordless
+  sudo on his machine. Test-fired once: service exited
+  0/SUCCESS, journal shows the dry-run report
+  ("89 dated backups, 89 kept, 0 to delete, would free 0
+  bytes; disk free 124596985856 bytes (OK)"). Next elapse Sun
+  2026-12-06 04:00 PST. Live backup count still 89 afterwards
+  — nothing deleted.
+- `docs/DAEMON.md`: `min_free_disk_bytes` config row + a
+  "Backup pruning (H9)" section (pruner, disk guard, enablement,
+  arming procedure, live dry-run numbers).
+- `proof/h9-pruner-enablement/`: `dry-run-report.md` +
+  `dry-run-report.json` (live dry-run, worktree code),
+  `scratch-verify.py` + `scratch-verification.txt` (scratch
+  verification, see below).
 
-## Verdict
+## Live dry-run report (approved policy)
 
-| Arm | Code | Decision ticks | Attempt records | Futile (ok=0) | Rate |
-|---|---|---|---|---|---|
-| A (control, section OFF) | branch + switch on | 5 | 11 | 6 | **54.5%** |
-| B (treatment, section ON) | branch + biome line | 5 | 7 | 1 | **14.3%** |
+2026-12-06 ~06:15 UTC, live save dir: **89 dated S2 backups,
+89 kept, 0 to delete, would free 0 bytes; disk 116.1 GiB free
+(OK)**. Zero because every backup is < 7 days old (oldest
+1.54 d — the population dates from the 2026-12-04 move to this
+machine). Projection (`--min-age-days 0`): once aged past 7
+days the same policy deletes **12 backups / 557.6 MiB** (list
+in the report). By the time the first live deletion run
+happens the set will differ — re-run the dry-run first.
 
-Both arms: 5 decision ticks, `run_end` = `max_ticks reached`
-(the 60-day cap never bound; final ticks 121557 / 120256).
+## Gates
 
-Per family: **farm A 6/3 (50.0%) → B 0 proposals** — all three
-A failures are biome (MOUNTAIN ×2, SWAMP_TROPICAL ×1); B proposed
-no `set_farm_crop` at all and used `task:farm` twice, citing
-light/biome in its reasoning ("Plant the 5 fallow above-ground
-plots with a crop that grows in their light/biome"). **Dig A 4/3
-→ B 5/1 — NOT attributed to the section** (n=5/arm; the dig line
-only says ready). Prompt cost: first-call **+637 tokens**
-(25,596 → 26,233, same start tick, same code, section on/off) —
-the controlled measure; the old +120 was across different ticks
-and is superseded.
+- Scratch verification (worktree code, `/tmp` scratch dirs
+  built from the real live population): **123 PASS, 0 FAIL** —
+  dry-run proposes exactly the 12 projection backups; `--delete`
+  on the scratch copy removes exactly those 12; pinned, newest,
+  young, weekly keeps, `dead`/`crash`/`damaged`, sibling save
+  and non-dated folders all survive; all six direct guard
+  probes refuse; post-delete dry-run proposes 0.
+- Offline suite, exact AGENTS.md invocation:
+  **6889 passed, 2 skipped, 13 deselected, 1506 subtests
+  passed** (223.98 s).
+- `ruff check src scripts tests`: **All checks passed!**
+- Pre-push self-review: see `SELF-REVIEW.md` (2 nits found
+  and fixed: proof log renamed `.log` → `.txt` because `*.log`
+  is gitignored; "no sudo" → "no passwordless sudo" in DAEMON.md).
 
-What the pre-registered metric does NOT count (reported, not
-hidden): B's `task:farm` ×2 ok=0 (the plan truthfully finds no
-plantable crop on plot #3/MOUNTAIN — the plan's why doesn't name
-biome), `task:gather` ×3 ok=0 (same dead-shrub box re-gathered;
-the gather family is absent from snap0 — cold cache, no
-gather_box), `task:cook` ×1 ok=0 (no manager). B's overall ok=0
-is 7/14 vs A's 9/17 — the failures shifted to tasks. The section
-earns its keep on farm; it does not fix the task layer.
+## Live state touched
 
-## Live proof
+Read-only probes + the dry-run timer install + one dry-run
+test-fire. The live daemon (pid 2243545) and live fort S2 were
+never touched, stopped, or reloaded; no deletion ran against
+the live save dir. The systemd stack units are all `inactive`
+on this machine (manual stack) — noted, not changed.
 
-- Arm A `/v1/snapshot` (tick 109713, `proof/affordance-ab-rerun/
-  armA_snap0.json`): **no Affordances section** — the switch works
-  on the real game.
-- Arm B `/v1/snapshot` (tick 109713, `proof/affordance-ab-rerun/
-  armB_snap0.json`): section renders 5 ready families + BLOCKED
-  garments/slab/smelt/forge/charcoal with exact blockers, and the
-  farm line carries the new biome sentence in full.
-- Gate (worktree): suite **6874 passed, 2 skipped, 13 deselected,
-  1506 subtests** (exact AGENTS.md offline invocation), ruff
-  clean, SELF-REVIEW.md on the branch. Token pin unchanged (1490)
-  — the fixture has no fallow plot, so the pin does not cover the
-  new sentence; the live +637 stands in its place (see
-  SELF-REVIEW.md finding).
+## Follow-ups (coordinator-owned)
 
-## Teardown
-
-Scratch DF (both arms), both scratch daemons, and Xvfb :102 all
-stopped; scratch ports (8773/8774/5002) free. Live untouched (DF
-2132383; live daemon pid moved 2175799 → 2229841 mid-run — the
-user supervisor restarted it, not mine). Other tracks' scratch
-setups observed coming and going (:103/:104 poller DF + Xvfb) —
-never touched. State dirs left on disk (run records, not in the
-repo): `~/.config/df-agent-harness-scratch-ab-a`,
-`~/.config/df-agent-harness-scratch-ab-b`.
-
-## Process notes (for the next track on this rig)
-
-- Fish: no `VAR=value`, no `$?` (use `$status`), no bare
-  `pgrep -f <pattern>` (it matches the fish command itself —
-  use the `grep "[X]vfb"` bracket trick or a `ps | grep` form).
-- `load_pristine.py`'s first collect hits the `loadgame` screen
-  (date 0-01-01, 0 citizens) — that is not the loaded state.
-  `verify_pristine.py` polls until `dwarfmode/Default` at
-  337-04-08; run it after every load.
-- SSH proxy hiccup: one exec (writing the analysis txts) died
-  with ssh exit 255 after ~17 min with no output; the files were
-  already written and a re-check showed SSH fine. A hung ssh is
-  not a failed run — check the files before re-running.
-- `/v1/wiki` returns 503 in both arms (wiki query tool path
-  `/home/mikey/workspace/df-wiki-export/` not found on this
-  machine) — same both arms, out of scope.
-
-## Files
-
-`proof/affordance-ab-rerun/`: `armA.jsonl`, `armB.jsonl`,
-`armA_analysis.txt`, `armB_analysis.txt`, `armA_snap0.json`,
-`armB_snap0.json`, `analyze.py` (same family mapping as the
-fixed-baseline A/B's `/tmp/sa_analyze.py`, plus decision-tick
-count and run_end reason), `load_pristine.py`,
-`verify_pristine.py`, `check_snapshot.py`.
+1. **First live deletion run** — after reviewing
+   `proof/h9-pruner-enablement/dry-run-report.md`: re-run the
+   dry-run, review the exact `to_delete` list, run once with
+   `--delete`, verify pinned/newest/crash-evidence folders
+   survive. The 12 names in the report are a projection, not
+   a delete list.
+2. **Arming the timer** — only after (1): add `--delete` to
+   `urist-prune-backups.service`'s `ExecStart` (installed copy
+   in `~/.config/systemd/user/` AND the repo copy in
+   `systemd/`), `systemctl --user daemon-reload`. Or leave the
+   timer dry-run-only and delete by hand.
+3. `origin/main` advanced during this track (worktree branched
+   at `c9af8c4`, now `c85f0f9` — a HANDOVER commit; does not
+   touch this track's files). Branch rebased onto `c85f0f9`
+   before push; tip in the handoff.
+4. Trivia, not a finding: this track's docs say "~2.4 GB/day"
+   backup growth (48 × ~50 MB dirs as measured by `du`); the
+   `daemon.py` code comment says "~2.2 GB/day" (~47 MB). Both
+   are approximations; no change made.

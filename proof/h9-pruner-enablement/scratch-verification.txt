@@ -1,0 +1,134 @@
+H9 scratch verification — worktree code at /home/mikey/urist-worktrees/h9-pruner-enablement (HEAD c9af8c4)
+live save dir read (names only): /home/mikey/urist/third_party/df_47_05/data/save
+live S2 dated backups listed (read-only): 89
+newest 3 set young (1 h): ['gen2-region7-00332-0-00337-09-01', 'gen2-region7-00332-0-00337-09-07', 'gen2-region7-00332-0-00337-09-09']; rest old (30 d)
+dry-run: 89 backups, 77 kept, 12 to delete, would free 629145600 bytes
+dry-run to_delete: ['gen2-region7-00332-0-00335-06-25', 'gen2-region7-00332-0-00335-09-01', 'gen2-region7-00332-0-00336-03-09', 'gen2-region7-00332-0-00336-06-10', 'gen2-region7-00332-0-00336-07-10', 'gen2-region7-00332-0-00336-07-12', 'gen2-region7-00332-0-00336-07-16', 'gen2-region7-00332-0-00336-07-25', 'gen2-region7-00332-0-00336-09-01', 'gen2-region7-00332-0-00336-09-15', 'gen2-region7-00332-0-00336-11-11', 'gen2-region7-00332-0-00336-11-17']
+PASS  dry-run proposes exactly the 12 projection backups
+PASS  dry-run lists all 89 backups
+PASS  dry-run keeps 77
+PASS  would_free == 12 x 50 MiB (629145600)
+PASS  no crash-evidence folder appears in the plan
+PASS  no sibling-save backup appears in the S2 plan
+delete run: deleted ['gen2-region7-00332-0-00335-06-25', 'gen2-region7-00332-0-00335-09-01', 'gen2-region7-00332-0-00336-03-09', 'gen2-region7-00332-0-00336-06-10', 'gen2-region7-00332-0-00336-07-10', 'gen2-region7-00332-0-00336-07-12', 'gen2-region7-00332-0-00336-07-16', 'gen2-region7-00332-0-00336-07-25', 'gen2-region7-00332-0-00336-09-01', 'gen2-region7-00332-0-00336-09-15', 'gen2-region7-00332-0-00336-11-11', 'gen2-region7-00332-0-00336-11-17'], freed 629145600 bytes
+PASS  delete run removed exactly the planned 12
+PASS  delete run freed 12 x 50 MiB
+PASS  deleted gen2-region7-00332-0-00335-06-25 is gone
+PASS  deleted gen2-region7-00332-0-00335-09-01 is gone
+PASS  deleted gen2-region7-00332-0-00336-03-09 is gone
+PASS  deleted gen2-region7-00332-0-00336-06-10 is gone
+PASS  deleted gen2-region7-00332-0-00336-07-10 is gone
+PASS  deleted gen2-region7-00332-0-00336-07-12 is gone
+PASS  deleted gen2-region7-00332-0-00336-07-16 is gone
+PASS  deleted gen2-region7-00332-0-00336-07-25 is gone
+PASS  deleted gen2-region7-00332-0-00336-09-01 is gone
+PASS  deleted gen2-region7-00332-0-00336-09-15 is gone
+PASS  deleted gen2-region7-00332-0-00336-11-11 is gone
+PASS  deleted gen2-region7-00332-0-00336-11-17 is gone
+PASS  kept gen2-region7-00332-0-00334-08-15 survives
+PASS  kept gen2-region7-00332-0-00334-10-02 survives
+PASS  kept gen2-region7-00332-0-00334-10-10 survives
+PASS  kept gen2-region7-00332-0-00334-10-24 survives
+PASS  kept gen2-region7-00332-0-00334-12-03 survives
+PASS  kept gen2-region7-00332-0-00334-12-27 survives
+PASS  kept gen2-region7-00332-0-00335-02-04 survives
+PASS  kept gen2-region7-00332-0-00335-03-12 survives
+PASS  kept gen2-region7-00332-0-00335-04-17 survives
+PASS  kept gen2-region7-00332-0-00335-05-22 survives
+PASS  kept gen2-region7-00332-0-00335-06-27 survives
+PASS  kept gen2-region7-00332-0-00335-07-06 survives
+PASS  kept gen2-region7-00332-0-00335-07-15 survives
+PASS  kept gen2-region7-00332-0-00335-08-02 survives
+PASS  kept gen2-region7-00332-0-00335-08-13 survives
+PASS  kept gen2-region7-00332-0-00335-08-21 survives
+PASS  kept gen2-region7-00332-0-00335-09-07 survives
+PASS  kept gen2-region7-00332-0-00335-09-20 survives
+PASS  kept gen2-region7-00332-0-00335-10-17 survives
+PASS  kept gen2-region7-00332-0-00335-11-10 survives
+PASS  kept gen2-region7-00332-0-00335-11-15 survives
+PASS  kept gen2-region7-00332-0-00335-12-05 survives
+PASS  kept gen2-region7-00332-0-00335-12-26 survives
+PASS  kept gen2-region7-00332-0-00336-01-19 survives
+PASS  kept gen2-region7-00332-0-00336-02-12 survives
+PASS  kept gen2-region7-00332-0-00336-02-18 survives
+PASS  kept gen2-region7-00332-0-00336-03-12 survives
+PASS  kept gen2-region7-00332-0-00336-03-28 survives
+PASS  kept gen2-region7-00332-0-00336-04-18 survives
+PASS  kept gen2-region7-00332-0-00336-05-09 survives
+PASS  kept gen2-region7-00332-0-00336-05-22 survives
+PASS  kept gen2-region7-00332-0-00336-06-04 survives
+PASS  kept gen2-region7-00332-0-00336-06-13 survives
+PASS  kept gen2-region7-00332-0-00336-06-16 survives
+PASS  kept gen2-region7-00332-0-00336-06-25 survives
+PASS  kept gen2-region7-00332-0-00336-07-02 survives
+PASS  kept gen2-region7-00332-0-00336-07-14 survives
+PASS  kept gen2-region7-00332-0-00336-07-19 survives
+PASS  kept gen2-region7-00332-0-00336-07-28 survives
+PASS  kept gen2-region7-00332-0-00336-08-05 survives
+PASS  kept gen2-region7-00332-0-00336-08-11 survives
+PASS  kept gen2-region7-00332-0-00336-08-15 survives
+PASS  kept gen2-region7-00332-0-00336-08-24 survives
+PASS  kept gen2-region7-00332-0-00336-09-04 survives
+PASS  kept gen2-region7-00332-0-00336-09-09 survives
+PASS  kept gen2-region7-00332-0-00336-09-17 survives
+PASS  kept gen2-region7-00332-0-00336-10-03 survives
+PASS  kept gen2-region7-00332-0-00336-10-14 survives
+PASS  kept gen2-region7-00332-0-00336-10-28 survives
+PASS  kept gen2-region7-00332-0-00336-11-14 survives
+PASS  kept gen2-region7-00332-0-00336-11-20 survives
+PASS  kept gen2-region7-00332-0-00336-12-03 survives
+PASS  kept gen2-region7-00332-0-00336-12-13 survives
+PASS  kept gen2-region7-00332-0-00337-01-01 survives
+PASS  kept gen2-region7-00332-0-00337-01-11 survives
+PASS  kept gen2-region7-00332-0-00337-01-21 survives
+PASS  kept gen2-region7-00332-0-00337-02-12 survives
+PASS  kept gen2-region7-00332-0-00337-02-15 survives
+PASS  kept gen2-region7-00332-0-00337-02-23 survives
+PASS  kept gen2-region7-00332-0-00337-03-06 survives
+PASS  kept gen2-region7-00332-0-00337-03-16 survives
+PASS  kept gen2-region7-00332-0-00337-03-27 survives
+PASS  kept gen2-region7-00332-0-00337-04-08 survives
+PASS  kept gen2-region7-00332-0-00337-04-16 survives
+PASS  kept gen2-region7-00332-0-00337-05-04 survives
+PASS  kept gen2-region7-00332-0-00337-05-19 survives
+PASS  kept gen2-region7-00332-0-00337-06-08 survives
+PASS  kept gen2-region7-00332-0-00337-06-24 survives
+PASS  kept gen2-region7-00332-0-00337-07-09 survives
+PASS  kept gen2-region7-00332-0-00337-07-18 survives
+PASS  kept gen2-region7-00332-0-00337-07-26 survives
+PASS  kept gen2-region7-00332-0-00337-08-10 survives
+PASS  kept gen2-region7-00332-0-00337-08-20 survives
+PASS  kept gen2-region7-00332-0-00337-08-26 survives
+PASS  kept gen2-region7-00332-0-00337-09-01 survives
+PASS  kept gen2-region7-00332-0-00337-09-07 survives
+PASS  kept gen2-region7-00332-0-00337-09-09 survives
+PASS  pinned save folder survives
+PASS  protected gen2-region7-00332-01-15-dead-20261130-001821 survives
+PASS  protected gen2-region7-00332-01-15-crash-00129-05-24 survives
+PASS  protected gen2-region7-00332-01-15-damaged-20261130 survives
+PASS  sibling region2-00125-04-12 survives
+PASS  sibling region2-00125-04-12-00129-01-01 survives
+PASS  sibling region2-00125-04-12-00129-02-01 survives
+PASS  non-dated random-folder survives
+PASS  guard refuses pinned save (gen2-region7-00332-01-15): refusing to delete the pinned save gen2-region7-00332-01-15
+PASS  pinned save folder intact after refusal
+PASS  guard refuses newest backup (gen2-region7-00332-0-00337-09-09): refusing to delete the newest backup gen2-region7-00332-0-00337-09-09
+PASS  newest backup folder intact after refusal
+PASS  guard refuses dead folder (gen2-region7-00332-01-15-dead-20261130-001821): refusing to delete protected folder gen2-region7-00332-01-15-dead-20261130-001821 (crash evidence — Mikey's direct call only)
+PASS  dead folder folder intact after refusal
+PASS  guard refuses crash folder (gen2-region7-00332-01-15-crash-00129-05-24): refusing to delete protected folder gen2-region7-00332-01-15-crash-00129-05-24 (crash evidence — Mikey's direct call only)
+PASS  crash folder folder intact after refusal
+PASS  guard refuses damaged folder (gen2-region7-00332-01-15-damaged-20261130): refusing to delete protected folder gen2-region7-00332-01-15-damaged-20261130 (crash evidence — Mikey's direct call only)
+PASS  damaged folder folder intact after refusal
+PASS  guard refuses non-dated name (random-folder): refusing to delete random-folder: not a dated backup name
+PASS  non-dated name folder intact after refusal
+PASS  guard refuses newly-young gen2-region7-00332-0-00334-08-15: refusing to delete gen2-region7-00332-0-00334-08-15: younger than 7.0 days (age 0.00d)
+PASS  newly-young victim intact
+post-delete dry-run: 0 to delete
+PASS  post-delete dry-run proposes 0 deletions
+live dry-run (worktree code): 89 backups, 89 kept, 0 to delete, would free 0 bytes; disk free 124640964608 bytes (OK)
+PASS  live dry-run under approved policy: 0 deletions
+PASS  live dry-run lists >= 89 backups (got 89 — population grows as the fort plays)
+live report written: /home/mikey/urist-worktrees/h9-pruner-enablement/proof/h9-pruner-enablement/dry-run-report.json
+projection (min-age 0): 12 would delete once aged past 7 days, freeing 584647171 bytes
+PASS  projection matches the pre-recorded 12

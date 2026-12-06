@@ -1,0 +1,42 @@
+# urist-prune-backups — weekly S2 backup-prune REPORT (H9).
+#
+# USER unit, not a system unit: install to
+# ~/.config/systemd/user/urist-prune-backups.service (and the
+# matching .timer), then `systemctl --user daemon-reload` +
+# `systemctl --user enable --now urist-prune-backups.timer`.
+# No sudo is involved — the pruner needs no root, and Mikey's
+# machine has no passwordless sudo. Linger is enabled for mikey,
+# so the user timer fires even when nobody is logged in.
+#
+# Paths are the LIVE machine's (/home/mikey/urist) — this unit
+# does NOT run on the VM mirror (different repo path). It is
+# deliberately NOT PartOf urist-stack.target: the pruner is
+# independent of the stack (which is manual on this machine as
+# of 2026-12-05), and it must never be pulled up or down with
+# the game.
+#
+# DRY-RUN ONLY: ExecStart has no --delete, so this service only
+# prints what the pruner WOULD delete under the approved policy
+# (keep newest 24, never anything younger than 7 days, one keep
+# per in-game week, 10 GiB disk threshold) to the journal. It
+# deletes nothing.
+#
+# ARMING DELETION (coordinator-owned — the first live deletion
+# run, after the dry-run report is reviewed): add --delete to
+# ExecStart, `systemctl --user daemon-reload`, and run once with
+# `systemctl --user start urist-prune-backups.service`. Never
+# add --delete blindly, and never point --save-dir at anything
+# but the live save dir. The guards live in the script itself
+# (scripts/prune_backups.py): never the pinned save folder
+# gen2-region7-00332-01-15, never the newest backup, never
+# anything younger than 7 days, never dead-*/crash*/damaged
+# folders (crash evidence — Mikey's direct call only).
+[Unit]
+Description=Urist S2 backup-prune report (H9, dry-run only)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/mikey/urist
+ExecStart=/home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/prune_backups.py --save gen2-region7-00332-01-15 --save-dir /home/mikey/urist/third_party/df_47_05/data/save
+StandardOutput=journal
+StandardError=journal

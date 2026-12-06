@@ -1,102 +1,97 @@
-# Self-review — affordance A/B re-run (pre-push gate, 2026-12-05)
+# SELF-REVIEW.md — H9 pruner enablement (pre-push self-review gate)
 
-Change: the farm biome detail (`src/dfagent_harness/affordances.py`,
-`_farm` no-plan path — all-above and mixed-split details name the
-biome constraint and point at the farm task), the
-`DFH_NO_AFFORDANCES=1` switch (`src/dfagent_harness/assembler.py`,
-`assemble()` — the section is omitted entirely), and tests
-(`TestFarmLight` asserts the biome sentence + farm-task pointer in
-both branches and its absence below ground; `TestAccountant`
-asserts the switch omits the section and the default keeps it).
-No catalog prose changed; no daemon change; no new game reads.
+Authoring agent re-read the full branch diff as a critic before
+push. No Python code was changed in this track (the pruner is
+`f4b6f66`, untouched), so there is no new untrusted-input
+surface, no new endpoint, and no new error path to audit — the
+review covers the new unit files, the DAEMON.md additions, and
+the proof files.
 
-Why: the fixed-baseline A/B's treatment arm still proposed the
-exact futile crop twice (MUSHROOM_HELMET_PLUMP on sunlit plots,
-BERRIES_PRICKLE wrong biome) because the farm line named light but
-not biome — and the re-run needs a control arm on current main,
-which needs a way to turn the section off without reverting it.
+## Diff reviewed
 
-## Critic pass (not author)
+- `systemd/urist-prune-backups.service` (new, 12 lines +
+  header comment)
+- `systemd/urist-prune-backups.timer` (new, 8 lines + header)
+- `docs/DAEMON.md` (+41 lines: config-table row + "Backup
+  pruning (H9)" section)
+- `proof/h9-pruner-enablement/` (new: `dry-run-report.md`,
+  `dry-run-report.json`, `scratch-verify.py`,
+  `scratch-verification.txt`)
 
-1. **One mechanism.** The biome sentence lives inside the existing
-   `_farm` no-plan detail — no new decision path, no new family.
-   The switch filters one entry from the `sections` list in
-   `assemble()` — the section's builder, renderer, and cut form
-   are untouched.
-2. **Untrusted inputs.** `_farm_light` still trusts only ints
-   (plot z, crop_index, surface_z); a non-int anywhere returns
-   None and the family omits. The biome sentence names a
-   constraint, never a per-plot verdict — no crop is named, no
-   biome is named, so nothing in the line can be wrong about a
-   plot the collect never saw. The switch reads one env var with
-   an exact `== "1"` match; anything else leaves the section on.
-3. **Error paths.** The filter runs after the sections list is
-   built and before diffing, so a disabled section records no
-   baseline (re-enabling renders in full, never a stale
-   "unchanged" one-liner). The `_affordances` computation still
-   runs when disabled — it is pure (state in, text out; no probes,
-   no store writes), so computing and dropping it costs nothing
-   and cannot fail a tick (it is still behind `_guard`).
-4. **No extra probe.** No new game reads anywhere. The farm-task
-   pointer reuses the existing route name (`POST /v1/tasks/farm`)
-   already in the catalog/suggestion text.
-5. **No stale docs.** `_farm` and `_farm_light` docstrings record
-   the biome rule and its live-observed grounding (plot #3
-   BIOME_MOUNTAIN vs plots #8/#14 taking prickle berries);
-   the assembler comment at the filter records why the switch
-   exists and why it is read in `assemble()`; the `TestFarmLight`
-   class docstring records the follow-up.
-6. **Budget.** No catalog prose added. The token pin is unchanged
-   (1490) — but see the finding below: the fixture has no fallow
-   plot, so the pin does not cover the new sentence. The live
-   first-call delta is +637 tokens (25,596 → 26,233, same start
-   tick 109713, same code, section on/off) and is reported in
-   HANDOVER, not hidden.
-7. **Fixed in review:** nothing in the code needed changing. Two
-   process traps were caught during the run and are recorded in
-   STATE.md instead: fish rejects `VAR=value` / `$?` and bare
-   `pgrep -f` matches its own command line; `load_pristine.py`'s
-   first collect hits the `loadgame` screen, so verification
-   polls until `dwarfmode/Default`.
+## Checks
 
-## Findings the review records (not merged as fixed)
+- **No `--delete` anywhere in the shipped units.** The service
+  ExecStart is the bare dry-run invocation; the timer triggers
+  only that service. Verified by reading both files and by the
+  live test-fire (exit 0, journal shows KEEP lines only, live
+  backup count unchanged at 89).
+- **Paths.** All absolute paths in the units are the live
+  machine's (`/home/mikey/urist`, `/home/mikey/.config/...`).
+  The header comments say so explicitly and that the units do
+  not run on the VM mirror. The installed copies in
+  `~/.config/systemd/user/` are byte-identical to the repo
+  copies (copied, not retyped).
+- **Timer semantics.** `OnCalendar=Sun 04:00`,
+  `Persistent=true`, `WantedBy=timers.target`, `Unit=` names
+  the service. `systemctl --user list-timers` confirms next
+  elapse Sun 2026-12-06 04:00 PST; `is-enabled` returns
+  `enabled`. No `PartOf` the stack target (deliberate — the
+  stack is manual on this machine and the pruner must not be
+  pulled up/down with the game).
+- **DAEMON.md claims, each grounded:**
+  - "keep newest 24 / 7 days / weekly keep / 10 GiB" — the
+    approved policy (HANDOVER.md) and the script defaults
+    (`DEFAULT_KEEP_NEWEST = 24`, `DEFAULT_MIN_AGE_DAYS = 7.0`,
+    `DEFAULT_MIN_FREE_GB = 10.0`).
+  - "never the pinned save / newest / < 7 days /
+    dead-*/crash*/damaged" — `scripts/prune_backups.py`
+    (`_is_protected`, `_guarded_delete`, `plan_prune`).
+  - "20-char truncated-stem rule matches the restore path" —
+    `fort_watch._dated_backups`, proven by the live dry-run
+    listing all 89 `gen2-region7-00332-0-*` backups.
+  - "below 10 GiB the daemon skips the quicksave and journals
+    a `daemon_error`" — `daemon.py:585` + `~7901`.
+  - "Linger is on" — `loginctl show-user mikey` → `Linger=yes`
+    (verified 2026-12-06).
+  - "88 backups ... 89 within the hour ... 0 to delete, 116
+    GiB free ... 12 / ~558 MB" — probe 2 (88, 06:07 UTC),
+    probe 3 projection (12, 584,647,171 bytes), scratch-run
+    live regen (89, 06:15 UTC). The 558 MB figure is
+    584,647,171 bytes = 557.6 MiB. Correct.
+  - "~50 MB per quicksave (1800 s → ~2.4 GB/day)" — measured
+    `du` 49–51 MB per live backup dir; 48/day → ~2.4 GB/day.
+    (The `daemon.py` comment says ~2.2 GB/day on a ~47 MB
+    figure; both approximate — noted in STATE.md, not changed.)
+- **Proof files.** `dry-run-report.json` was generated by the
+  worktree code against the live dir (not hand-written);
+  `dry-run-report.md` numbers match it (89/89/0, 116.1 GiB
+  free, oldest 1.54 d, projection 12 / 584,647,171 bytes).
+  `scratch-verification.txt` is the complete output of the
+  scratch run: 123 PASS, 0 FAIL.
+- **No stale comments / docs.** The unit headers describe the
+  installed state as it is (user units, dry-run only, arming
+  procedure). No TODOs left in the diff.
+- **No live state harmed.** The only machine-state change is
+  the two user-unit files + the enabled timer; both are
+  reversible (`systemctl --user disable --now
+  urist-prune-backups.timer`, remove the files). No deletion
+  ran against the live save dir; the live daemon and fort
+  were never touched.
 
-- **The token pin does not cover the new sentence.** The pin
-  fixture (`_state()` in `test_assembler.py`) has no FarmPlot, so
-  the farm line there is "no farm plot built" and the pin stays
-  1490 with the change. The sentence's cost is measured live
-  (+637 for the whole section, first call) instead. A pin that
-  covered a fallow-plot fixture would catch silent wording drift
-  in this line; that is a test-improvement candidate, not a
-  correctness gap.
-- **The plan's fallow why doesn't name biome.** `task:farm` failed
-  twice in the treatment arm on plot #3 (MOUNTAIN) with the generic
-  "no seeds on hand for a crop that grows in this season and
-  light, or no workshop..., or too few days left" — the model did
-  the sanctioned thing and the plan told the truth, but without
-  the biome reason. The `_ranked_candidates` biome exclusion is
-  silent. Candidate follow-up: name the biome in the plan's why.
-- **Gather family absent on a cold cache.** The treatment arm
-  re-gathered the same dead-shrub box three times; snap0 carries
-  no gather line (no `gather_box` derived yet). Known cold-cache
-  gap, separate track — not an affordance failure, but it is why
-  the treatment arm's overall ok=0 (7/14) barely moved.
-- **Dig improvement unattributed.** Dig went 4/3 → 5/1, but with
-  n=5 decisions per arm and the dig line only saying "ready", the
-  review does not attribute it to the section. The verdict table
-  reports it; the claim does not use it.
+## Findings (fixed before commit)
 
-## Verification
+1. `proof/h9-pruner-enablement/scratch-verification.log` was
+   invisible to git: `*.log` is in `.gitignore`. Renamed to
+   `scratch-verification.txt` and updated the generating
+   script to write `.txt` going forward.
+2. DAEMON.md said "no sudo on Mikey's machine" — imprecise.
+   Corrected to "no passwordless sudo on Mikey's machine"
+   (verified: `sudo -n id` → "a password is required").
 
-- Offline suite (exact AGENTS.md invocation, worktree):
-  **6874 passed, 2 skipped, 13 deselected, 1506 subtests**;
-  ruff clean (`All checks passed!`).
-- Live before/after on the same pristine 337-04-08 fort (tick
-  109713): Arm A daemon (`DFH_NO_AFFORDANCES=1`) serves a snapshot
-  with **no Affordances section** (`proof/affordance-ab-rerun/
-  armA_snap0.json`); Arm B daemon renders the section with the new
-  farm biome sentence in full (`armB_snap0.json`).
-- Live A/B, equal decisions: Arm A 5 ticks, 11 covered proposals,
-  6 futile (54.5%); Arm B 5 ticks, 7 covered, 1 futile (14.3%);
-  both `max_ticks reached`. Farm 6/3 → 0 proposals. Full table,
-  limits, and files in HANDOVER and STATE.md.
+## Verdict
+
+Pre-push review done, no open issues. Gates: offline suite
+6889 passed / 2 skipped / 13 deselected / 1506 subtests;
+`ruff check src scripts tests` clean; scratch verification
+123 PASS / 0 FAIL. Ready to push the branch for the
+coordinator to merge.

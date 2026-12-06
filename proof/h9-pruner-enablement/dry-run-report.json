@@ -1,0 +1,1451 @@
+{
+  "save": "gen2-region7-00332-01-15",
+  "save_dir": "/home/mikey/urist/third_party/df_47_05/data/save",
+  "backups": [
+    {
+      "name": "gen2-region7-00332-0-00334-08-15",
+      "date": [
+        334,
+        8,
+        15
+      ],
+      "size": 33997733,
+      "age_days": 1.5389392418138408,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00334-10-02",
+      "date": [
+        334,
+        10,
+        2
+      ],
+      "size": 34032895,
+      "age_days": 1.5176877393794281,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00334-10-10",
+      "date": [
+        334,
+        10,
+        10
+      ],
+      "size": 34045833,
+      "age_days": 1.5130710699574814,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00334-10-24",
+      "date": [
+        334,
+        10,
+        24
+      ],
+      "size": 34151715,
+      "age_days": 1.5046919699040828,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00334-12-03",
+      "date": [
+        334,
+        12,
+        3
+      ],
+      "size": 34226031,
+      "age_days": 1.4836024022267924,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00334-12-27",
+      "date": [
+        334,
+        12,
+        27
+      ],
+      "size": 34224686,
+      "age_days": 1.4695076363257789,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-02-04",
+      "date": [
+        335,
+        2,
+        4
+      ],
+      "size": 34217519,
+      "age_days": 1.4470241679085625,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-03-12",
+      "date": [
+        335,
+        3,
+        12
+      ],
+      "size": 34289879,
+      "age_days": 1.4248018519138848,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-04-17",
+      "date": [
+        335,
+        4,
+        17
+      ],
+      "size": 34389190,
+      "age_days": 1.4025503799898758,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-05-22",
+      "date": [
+        335,
+        5,
+        22
+      ],
+      "size": 34506323,
+      "age_days": 1.3799729427170975,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-06-25",
+      "date": [
+        335,
+        6,
+        25
+      ],
+      "size": 34545717,
+      "age_days": 1.3590177143254765,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-06-27",
+      "date": [
+        335,
+        6,
+        27
+      ],
+      "size": 34572956,
+      "age_days": 1.3562998760905531,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-07-06",
+      "date": [
+        335,
+        7,
+        6
+      ],
+      "size": 34590214,
+      "age_days": 1.3485164500027895,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-07-15",
+      "date": [
+        335,
+        7,
+        15
+      ],
+      "size": 34627213,
+      "age_days": 1.3262500020696057,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-08-02",
+      "date": [
+        335,
+        8,
+        2
+      ],
+      "size": 34650159,
+      "age_days": 1.3044859033602256,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-08-13",
+      "date": [
+        335,
+        8,
+        13
+      ],
+      "size": 34669755,
+      "age_days": 1.2965162391408727,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-08-21",
+      "date": [
+        335,
+        8,
+        21
+      ],
+      "size": 34675437,
+      "age_days": 1.2888609541787042,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-09-01",
+      "date": [
+        335,
+        9,
+        1
+      ],
+      "size": 34741971,
+      "age_days": 1.2794130040870773,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-09-07",
+      "date": [
+        335,
+        9,
+        7
+      ],
+      "size": 34764563,
+      "age_days": 1.2730480012628766,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-09-20",
+      "date": [
+        335,
+        9,
+        20
+      ],
+      "size": 34750691,
+      "age_days": 1.2590827683966468,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-10-17",
+      "date": [
+        335,
+        10,
+        17
+      ],
+      "size": 34882110,
+      "age_days": 1.235630618604245,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-11-10",
+      "date": [
+        335,
+        11,
+        10
+      ],
+      "size": 34869752,
+      "age_days": 1.2155955165762593,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-11-15",
+      "date": [
+        335,
+        11,
+        15
+      ],
+      "size": 34950462,
+      "age_days": 1.2068917697033397,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-12-05",
+      "date": [
+        335,
+        12,
+        5
+      ],
+      "size": 34975005,
+      "age_days": 1.1855521907905737,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00335-12-26",
+      "date": [
+        335,
+        12,
+        26
+      ],
+      "size": 35045302,
+      "age_days": 1.1618785337413902,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-01-19",
+      "date": [
+        336,
+        1,
+        19
+      ],
+      "size": 34961663,
+      "age_days": 1.1397626469918976,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-02-12",
+      "date": [
+        336,
+        2,
+        12
+      ],
+      "size": 35147966,
+      "age_days": 1.1168086483964215,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-02-18",
+      "date": [
+        336,
+        2,
+        18
+      ],
+      "size": 35218862,
+      "age_days": 1.1096041166920352,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-03-09",
+      "date": [
+        336,
+        3,
+        9
+      ],
+      "size": 35311109,
+      "age_days": 1.0863932787185466,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-03-12",
+      "date": [
+        336,
+        3,
+        12
+      ],
+      "size": 35110741,
+      "age_days": 1.0834070629985244,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-03-28",
+      "date": [
+        336,
+        3,
+        28
+      ],
+      "size": 35325518,
+      "age_days": 1.060204901383431,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-04-18",
+      "date": [
+        336,
+        4,
+        18
+      ],
+      "size": 35187292,
+      "age_days": 1.0404396492767114,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-05-09",
+      "date": [
+        336,
+        5,
+        9
+      ],
+      "size": 35303921,
+      "age_days": 1.0184254812421623,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-05-22",
+      "date": [
+        336,
+        5,
+        22
+      ],
+      "size": 35339306,
+      "age_days": 1.0053316215066999,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-06-04",
+      "date": [
+        336,
+        6,
+        4
+      ],
+      "size": 35353435,
+      "age_days": 0.9904328727832546,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-06-10",
+      "date": [
+        336,
+        6,
+        10
+      ],
+      "size": 35398739,
+      "age_days": 0.9780752197956597,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-06-13",
+      "date": [
+        336,
+        6,
+        13
+      ],
+      "size": 35334146,
+      "age_days": 0.9703353909099544,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-06-16",
+      "date": [
+        336,
+        6,
+        16
+      ],
+      "size": 35318869,
+      "age_days": 0.9636793415883073,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-06-25",
+      "date": [
+        336,
+        6,
+        25
+      ],
+      "size": 35356224,
+      "age_days": 0.9505540140055948,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-02",
+      "date": [
+        336,
+        7,
+        2
+      ],
+      "size": 35340531,
+      "age_days": 0.9432052035491776,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-10",
+      "date": [
+        336,
+        7,
+        10
+      ],
+      "size": 35331435,
+      "age_days": 0.9332529077623729,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-12",
+      "date": [
+        336,
+        7,
+        12
+      ],
+      "size": 35371611,
+      "age_days": 0.9275342903451788,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-14",
+      "date": [
+        336,
+        7,
+        14
+      ],
+      "size": 35370583,
+      "age_days": 0.9237429371558957,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-16",
+      "date": [
+        336,
+        7,
+        16
+      ],
+      "size": 35377372,
+      "age_days": 0.9159605359037717,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-19",
+      "date": [
+        336,
+        7,
+        19
+      ],
+      "size": 35390504,
+      "age_days": 0.9058050304320123,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-25",
+      "date": [
+        336,
+        7,
+        25
+      ],
+      "size": 35468098,
+      "age_days": 0.8969848513327263,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-07-28",
+      "date": [
+        336,
+        7,
+        28
+      ],
+      "size": 35486624,
+      "age_days": 0.8904644251449241,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-08-05",
+      "date": [
+        336,
+        8,
+        5
+      ],
+      "size": 35487032,
+      "age_days": 0.8817359293583367,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-08-11",
+      "date": [
+        336,
+        8,
+        11
+      ],
+      "size": 35413304,
+      "age_days": 0.8729677873684301,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-08-15",
+      "date": [
+        336,
+        8,
+        15
+      ],
+      "size": 35428324,
+      "age_days": 0.8646707816808312,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-08-24",
+      "date": [
+        336,
+        8,
+        24
+      ],
+      "size": 35425235,
+      "age_days": 0.8538600419903243,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-09-01",
+      "date": [
+        336,
+        9,
+        1
+      ],
+      "size": 35432348,
+      "age_days": 0.8442215366578765,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-09-04",
+      "date": [
+        336,
+        9,
+        4
+      ],
+      "size": 35437234,
+      "age_days": 0.8386905451367299,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-09-09",
+      "date": [
+        336,
+        9,
+        9
+      ],
+      "size": 35504009,
+      "age_days": 0.8308941834557939,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-09-15",
+      "date": [
+        336,
+        9,
+        15
+      ],
+      "size": 35468033,
+      "age_days": 0.8219693178297193,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-09-17",
+      "date": [
+        336,
+        9,
+        17
+      ],
+      "size": 35461225,
+      "age_days": 0.8151676395866606,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-10-03",
+      "date": [
+        336,
+        10,
+        3
+      ],
+      "size": 35531483,
+      "age_days": 0.7914870538893674,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-10-14",
+      "date": [
+        336,
+        10,
+        14
+      ],
+      "size": 35524567,
+      "age_days": 0.7748007215283536,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-10-28",
+      "date": [
+        336,
+        10,
+        28
+      ],
+      "size": 35548385,
+      "age_days": 0.7534940885283329,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-11-11",
+      "date": [
+        336,
+        11,
+        11
+      ],
+      "size": 35586315,
+      "age_days": 0.7382735441238791,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-11-14",
+      "date": [
+        336,
+        11,
+        14
+      ],
+      "size": 35581006,
+      "age_days": 0.7315185548089169,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-11-17",
+      "date": [
+        336,
+        11,
+        17
+      ],
+      "size": 35577979,
+      "age_days": 0.7244043236694954,
+      "keep_reasons": [
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-11-20",
+      "date": [
+        336,
+        11,
+        20
+      ],
+      "size": 35583062,
+      "age_days": 0.7182478533050528,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-12-03",
+      "date": [
+        336,
+        12,
+        3
+      ],
+      "size": 35632396,
+      "age_days": 0.701962404270415,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00336-12-13",
+      "date": [
+        336,
+        12,
+        13
+      ],
+      "size": 35627465,
+      "age_days": 0.6864177631090085,
+      "keep_reasons": [
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-01-01",
+      "date": [
+        337,
+        1,
+        1
+      ],
+      "size": 35715375,
+      "age_days": 0.6629254789264114,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-01-11",
+      "date": [
+        337,
+        1,
+        11
+      ],
+      "size": 35688695,
+      "age_days": 0.6502994732834675,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-01-21",
+      "date": [
+        337,
+        1,
+        21
+      ],
+      "size": 35728948,
+      "age_days": 0.6361662008420185,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-02-12",
+      "date": [
+        337,
+        2,
+        12
+      ],
+      "size": 35768442,
+      "age_days": 0.6117350883864694,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-02-15",
+      "date": [
+        337,
+        2,
+        15
+      ],
+      "size": 35785881,
+      "age_days": 0.6097614634588913,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-02-23",
+      "date": [
+        337,
+        2,
+        23
+      ],
+      "size": 35706931,
+      "age_days": 0.5971540036300819,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-03-06",
+      "date": [
+        337,
+        3,
+        6
+      ],
+      "size": 35839256,
+      "age_days": 0.5786836842199167,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-03-16",
+      "date": [
+        337,
+        3,
+        16
+      ],
+      "size": 35830131,
+      "age_days": 0.5621855676588084,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-03-27",
+      "date": [
+        337,
+        3,
+        27
+      ],
+      "size": 35873920,
+      "age_days": 0.5443185664851357,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-04-08",
+      "date": [
+        337,
+        4,
+        8
+      ],
+      "size": 35838695,
+      "age_days": 0.528376620075217,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-04-16",
+      "date": [
+        337,
+        4,
+        16
+      ],
+      "size": 35860939,
+      "age_days": 0.5145814649650344,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-05-04",
+      "date": [
+        337,
+        5,
+        4
+      ],
+      "size": 35895803,
+      "age_days": 0.491534458713399,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-05-19",
+      "date": [
+        337,
+        5,
+        19
+      ],
+      "size": 35989335,
+      "age_days": 0.47061314444850993,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-06-08",
+      "date": [
+        337,
+        6,
+        8
+      ],
+      "size": 36049872,
+      "age_days": 0.4481926887372026,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-06-24",
+      "date": [
+        337,
+        6,
+        24
+      ],
+      "size": 36029841,
+      "age_days": 0.42422719577948254,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-07-09",
+      "date": [
+        337,
+        7,
+        9
+      ],
+      "size": 35965291,
+      "age_days": 0.4030307983275917,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-07-18",
+      "date": [
+        337,
+        7,
+        18
+      ],
+      "size": 36008650,
+      "age_days": 0.37482087743227127,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-07-26",
+      "date": [
+        337,
+        7,
+        26
+      ],
+      "size": 35967057,
+      "age_days": 0.07447375279885751,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-08-10",
+      "date": [
+        337,
+        8,
+        10
+      ],
+      "size": 35972318,
+      "age_days": 0.05655043356672481,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-08-20",
+      "date": [
+        337,
+        8,
+        20
+      ],
+      "size": 36004318,
+      "age_days": 0.035303343214370585,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-08-26",
+      "date": [
+        337,
+        8,
+        26
+      ],
+      "size": 36082086,
+      "age_days": 0.026418935899381286,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-09-01",
+      "date": [
+        337,
+        9,
+        1
+      ],
+      "size": 36108415,
+      "age_days": 0.02036050451574502,
+      "keep_reasons": [
+        "newest-N",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-09-07",
+      "date": [
+        337,
+        9,
+        7
+      ],
+      "size": 36103059,
+      "age_days": 0.007981656883601789,
+      "keep_reasons": [
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    },
+    {
+      "name": "gen2-region7-00332-0-00337-09-09",
+      "date": [
+        337,
+        9,
+        9
+      ],
+      "size": 36112732,
+      "age_days": 0.0006711855558333573,
+      "keep_reasons": [
+        "newest",
+        "newest-N",
+        "weekly",
+        "young"
+      ],
+      "delete": false
+    }
+  ],
+  "kept": [
+    "gen2-region7-00332-0-00334-08-15",
+    "gen2-region7-00332-0-00334-10-02",
+    "gen2-region7-00332-0-00334-10-10",
+    "gen2-region7-00332-0-00334-10-24",
+    "gen2-region7-00332-0-00334-12-03",
+    "gen2-region7-00332-0-00334-12-27",
+    "gen2-region7-00332-0-00335-02-04",
+    "gen2-region7-00332-0-00335-03-12",
+    "gen2-region7-00332-0-00335-04-17",
+    "gen2-region7-00332-0-00335-05-22",
+    "gen2-region7-00332-0-00335-06-25",
+    "gen2-region7-00332-0-00335-06-27",
+    "gen2-region7-00332-0-00335-07-06",
+    "gen2-region7-00332-0-00335-07-15",
+    "gen2-region7-00332-0-00335-08-02",
+    "gen2-region7-00332-0-00335-08-13",
+    "gen2-region7-00332-0-00335-08-21",
+    "gen2-region7-00332-0-00335-09-01",
+    "gen2-region7-00332-0-00335-09-07",
+    "gen2-region7-00332-0-00335-09-20",
+    "gen2-region7-00332-0-00335-10-17",
+    "gen2-region7-00332-0-00335-11-10",
+    "gen2-region7-00332-0-00335-11-15",
+    "gen2-region7-00332-0-00335-12-05",
+    "gen2-region7-00332-0-00335-12-26",
+    "gen2-region7-00332-0-00336-01-19",
+    "gen2-region7-00332-0-00336-02-12",
+    "gen2-region7-00332-0-00336-02-18",
+    "gen2-region7-00332-0-00336-03-09",
+    "gen2-region7-00332-0-00336-03-12",
+    "gen2-region7-00332-0-00336-03-28",
+    "gen2-region7-00332-0-00336-04-18",
+    "gen2-region7-00332-0-00336-05-09",
+    "gen2-region7-00332-0-00336-05-22",
+    "gen2-region7-00332-0-00336-06-04",
+    "gen2-region7-00332-0-00336-06-10",
+    "gen2-region7-00332-0-00336-06-13",
+    "gen2-region7-00332-0-00336-06-16",
+    "gen2-region7-00332-0-00336-06-25",
+    "gen2-region7-00332-0-00336-07-02",
+    "gen2-region7-00332-0-00336-07-10",
+    "gen2-region7-00332-0-00336-07-12",
+    "gen2-region7-00332-0-00336-07-14",
+    "gen2-region7-00332-0-00336-07-16",
+    "gen2-region7-00332-0-00336-07-19",
+    "gen2-region7-00332-0-00336-07-25",
+    "gen2-region7-00332-0-00336-07-28",
+    "gen2-region7-00332-0-00336-08-05",
+    "gen2-region7-00332-0-00336-08-11",
+    "gen2-region7-00332-0-00336-08-15",
+    "gen2-region7-00332-0-00336-08-24",
+    "gen2-region7-00332-0-00336-09-01",
+    "gen2-region7-00332-0-00336-09-04",
+    "gen2-region7-00332-0-00336-09-09",
+    "gen2-region7-00332-0-00336-09-15",
+    "gen2-region7-00332-0-00336-09-17",
+    "gen2-region7-00332-0-00336-10-03",
+    "gen2-region7-00332-0-00336-10-14",
+    "gen2-region7-00332-0-00336-10-28",
+    "gen2-region7-00332-0-00336-11-11",
+    "gen2-region7-00332-0-00336-11-14",
+    "gen2-region7-00332-0-00336-11-17",
+    "gen2-region7-00332-0-00336-11-20",
+    "gen2-region7-00332-0-00336-12-03",
+    "gen2-region7-00332-0-00336-12-13",
+    "gen2-region7-00332-0-00337-01-01",
+    "gen2-region7-00332-0-00337-01-11",
+    "gen2-region7-00332-0-00337-01-21",
+    "gen2-region7-00332-0-00337-02-12",
+    "gen2-region7-00332-0-00337-02-15",
+    "gen2-region7-00332-0-00337-02-23",
+    "gen2-region7-00332-0-00337-03-06",
+    "gen2-region7-00332-0-00337-03-16",
+    "gen2-region7-00332-0-00337-03-27",
+    "gen2-region7-00332-0-00337-04-08",
+    "gen2-region7-00332-0-00337-04-16",
+    "gen2-region7-00332-0-00337-05-04",
+    "gen2-region7-00332-0-00337-05-19",
+    "gen2-region7-00332-0-00337-06-08",
+    "gen2-region7-00332-0-00337-06-24",
+    "gen2-region7-00332-0-00337-07-09",
+    "gen2-region7-00332-0-00337-07-18",
+    "gen2-region7-00332-0-00337-07-26",
+    "gen2-region7-00332-0-00337-08-10",
+    "gen2-region7-00332-0-00337-08-20",
+    "gen2-region7-00332-0-00337-08-26",
+    "gen2-region7-00332-0-00337-09-01",
+    "gen2-region7-00332-0-00337-09-07",
+    "gen2-region7-00332-0-00337-09-09"
+  ],
+  "to_delete": [],
+  "would_free_bytes": 0,
+  "free_bytes": 124640964608,
+  "min_free_bytes": 10737418240,
+  "disk_ok": true,
+  "deleted": [],
+  "freed_bytes": 0
+}

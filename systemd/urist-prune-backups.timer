@@ -1,0 +1,26 @@
+# urist-prune-backups.timer — weekly S2 backup-prune report (H9).
+#
+# USER timer: install to ~/.config/systemd/user/ alongside
+# urist-prune-backups.service, then
+# `systemctl --user enable --now urist-prune-backups.timer`.
+# Fires Sundays 04:00 (Persistent: a missed run fires on the
+# next boot/login). Weekly is plenty: at the 1800 s quicksave
+# interval the fort grows ~2.4 GB/day of ~50 MB backups, and
+# the disk guard (10 GiB) is ~4 days of runway — the timer's
+# job is the report, not emergency relief; the daemon's own
+# disk guard stops quicksaves and journals daemon_error when
+# free disk actually falls below 10 GiB.
+#
+# The service it triggers is DRY-RUN ONLY (no --delete): it
+# reports what would be pruned, it deletes nothing. See the
+# service file for the arming procedure (coordinator-owned).
+[Unit]
+Description=Weekly Urist S2 backup-prune report (H9, dry-run only)
+
+[Timer]
+OnCalendar=Sun 04:00
+Persistent=true
+Unit=urist-prune-backups.service
+
+[Install]
+WantedBy=timers.target

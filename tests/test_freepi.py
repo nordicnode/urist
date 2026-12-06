@@ -272,7 +272,11 @@ class TestChatFull(unittest.TestCase):
     """chat_full returns the reply plus the usage counts the
     driver logs per model call (EVALUATION.md driver emission
     spec). The API returns usage (verified live 2026-11-27);
-    when it does not, usage is None, never invented."""
+    when it does not, usage is None, never invented. The served
+    ``model`` must name the requested model (or its resolved form):
+    a wrong-model serve raises ModelMismatchError
+    (freepi-model-id-flake, 2026-12-06), so the fixtures below use
+    the requested id, never an arbitrary string."""
 
     def setUp(self):
         import tempfile
@@ -319,14 +323,14 @@ class TestChatFull(unittest.TestCase):
         self.assertIsNone(res["usage"])
 
     def test_non_dict_usage_is_none(self):
-        payload = {"model": "m",
+        payload = {"model": "deepseek-v4.1-flash",
                    "choices": [{"message": {"content": "hello"}}],
                    "usage": "not-a-dict"}
         _conn, res = self._chat_full(payload)
         self.assertIsNone(res["usage"])
 
     def test_chat_still_returns_text_only(self):
-        payload = {"model": "m",
+        payload = {"model": "deepseek-v4.1-flash",
                    "choices": [{"message": {"content": "hello"}}],
                    "usage": {"prompt_tokens": 1,
                              "completion_tokens": 1}}

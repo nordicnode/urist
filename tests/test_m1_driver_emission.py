@@ -42,9 +42,11 @@ class _FakeModel:
     def __init__(self, replies):
         self.replies = list(replies)
         self.calls = 0
+        self.kwargs: dict = {}
 
-    def chat_full(self, messages):
+    def chat_full(self, messages, **kwargs):
         self.calls += 1
+        self.kwargs = kwargs
         return self.replies.pop(0)
 
 
@@ -437,6 +439,99 @@ class TestRunStartAndNoop(unittest.TestCase):
             self.assertIsNone(starts[0]["guidance_off"])
             self.assertEqual(starts[0]["protocol_version"], 1)
             self.assertTrue(starts[0]["mock"])
+
+
+class TestModelMismatchRecord(unittest.TestCase):
+    """A wrong-model serve is a distinct ``model_mismatch``
+    record, not a generic ``model_failure`` (freepi-model-id-flake,
+    2026-12-06: Free Pi serving deepseek-v4-flash-0731 for
+    deepseek-v4.1-flash-1017). Every ``model_call`` record also
+    carries the requested model id, so the run log shows
+    served-vs-requested on every call."""
+
+    def _raising_model(self):
+        from dfagent_harness.freepi import ModelMismatchError
+        model = _FakeModel([])
+        err = ModelMismatchError(
+            "deepseek-v4.1-flash-1017", "deepseek-v4-flash-0731",
+            response_id="gen-1796548983-fLLXqwiXVx04ee6nIs0n",
+            completion_tokens=8192)
+
+        def _raise(messages, **kwargs):
+            model.calls += 1
+            model.kwargs = kwargs
+            raise err
+
+        model.chat_full = _raise
+        return model
+
+    def test_mismatch_logs_distinct_record_and_reraises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = _driver(tmp)
+            driver.args.mock = False
+            driver.args.model = "deepseek-v4.1-flash-1017"
+            driver.model = self._raising_model()
+            driver.tick_no = 1
+            with self.assertRaisesRegex(
+                    Exception, "model_mismatch:"):
+                driver._model_call(
+                    [{"role": "user", "content": "hi"}])
+            recs = _log_records(tmp)
+            mismatch = [r for r in recs
+                        if r.get("kind") == "model_mismatch"]
+            self.assertEqual(len(mismatch), 1)
+            rec = mismatch[0]
+            self.assertEqual(rec["requested_model"],
+                             "deepseek-v4.1-flash-1017")
+            self.assertEqual(rec["served_model"],
+                             "deepseek-v4-flash-0731")
+            self.assertEqual(
+                rec["response_id"],
+                "gen-1796548983-fLLXqwiXVx04ee6nIs0n")
+            self.assertEqual(rec["completion_tokens"], 8192)
+            self.assertIsInstance(rec["latency_s"], float)
+            # No model_call record for the failed attempt: the
+            # mismatch record is the attempt's record.
+            self.assertEqual(
+                [r for r in recs
+                 if r.get("kind") == "model_call"], [])
+
+    def test_correct_call_logs_requested_model_and_streams(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = _driver(tmp)
+            driver.args.mock = False
+            driver.args.model = "deepseek-v4.1-flash-1017"
+            driver.model = _FakeModel([_valid_reply()])
+            driver.tick_no = 1
+            driver._model_decide(_snap())
+            recs = [r for r in _log_records(tmp)
+                    if r.get("kind") == "model_call"]
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["requested_model"],
+                             "deepseek-v4.1-flash-1017")
+            self.assertEqual(recs[0]["model"],
+                             "deepseek-v4.1-flash-1017")
+            # The Free Pi route streams so a mismatch aborts on
+            # the first chunk.
+            self.assertEqual(driver.model.kwargs,
+                             {"stream": True})
+
+    def test_freeinference_call_does_not_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = _driver(tmp)
+            driver.args.mock = False
+            driver.args.provider = "freeinference"
+            driver.args.model = "deepseek-v4-flash"
+            driver.model = _FakeModel([_valid_reply()])
+            driver.tick_no = 1
+            driver._model_decide(_snap())
+            recs = [r for r in _log_records(tmp)
+                    if r.get("kind") == "model_call"]
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["requested_model"],
+                             "deepseek-v4-flash")
+            # FreeInference's client has no streaming path.
+            self.assertEqual(driver.model.kwargs, {})
 
 
 if __name__ == "__main__":

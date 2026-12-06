@@ -62,6 +62,118 @@ RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 #: FreeInference: same).
 MAX_COMPLETION_TOKENS = 8192
 
+#: Resolved model ids, verified live via chat completions
+#: 2026-11-26 (the response 'model' field is authoritative;
+#: mirrors evaluation.FREEPI_RESOLVED_IDS, the manifest's
+#: copy): the route name a caller asks for, and the backend id
+#: Free Pi serves for it. A served id is acceptable when it is
+#: the requested id itself or the requested id's resolved form
+#: (either direction: the alias may be served back for a dated
+#: request) — anything else is a wrong-model serve.
+FREEPI_RESOLVED_IDS = {
+    "deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
+    "deepseek-v4-flash": "deepseek-v4-flash-0731",
+}
+
+
+def normalize_served_model(model: object) -> str | None:
+    """The served model id without its routing prefix, or None
+    when the response carries no usable id. Free Pi serves the
+    same backend id with and without a ``vendor/`` prefix
+    (``deepseek/deepseek-v4-flash-0731`` on the driver's big
+    prompts, ``deepseek-v4-flash-0731`` on small ones, both
+    live 2026-12-06); the prefix is routing, not a different
+    model, so it is stripped for comparison. Anything that is
+    not a non-empty string is unverifiable, never a mismatch."""
+    if not isinstance(model, str) or not model:
+        return None
+    if "/" in model:
+        model = model.rsplit("/", 1)[-1]
+    return model or None
+
+
+def _acceptable_served_ids(requested: str) -> set[str]:
+    """Every served id naming the requested model: the id
+    itself, plus either side of its resolved pair when the
+    requested id is a known route name or a known backend id
+    (``deepseek-v4.1-flash`` <-> ``deepseek-v4.1-flash-1017``).
+    An unknown requested id accepts only itself, exactly."""
+    requested_id = normalize_served_model(requested)
+    ids = {requested_id} if requested_id else set()
+    resolved = FREEPI_RESOLVED_IDS.get(requested_id or "")
+    if resolved:
+        ids.add(resolved)
+    for alias, resolved_id in FREEPI_RESOLVED_IDS.items():
+        if resolved_id == requested_id:
+            ids.add(alias)
+    return ids
+
+
+def served_model_acceptable(requested: str,
+                            served: object) -> bool:
+    """True when the served model id names the requested model
+    (see :func:`_acceptable_served_ids`). A response that omits
+    the model field is unverifiable, never a mismatch: the call
+    cannot be failed on evidence the provider did not send."""
+    served_id = normalize_served_model(served)
+    if served_id is None:
+        return True
+    return served_id in _acceptable_served_ids(requested)
+
+
+class ModelMismatchError(RuntimeError):
+    """Free Pi served a different model than the one requested
+    (2026-12-06: ``deepseek-v4.1-flash-1017`` asked,
+    ``deepseek/deepseek-v4-flash-0731`` served — 4 of 8 driver
+    calls in the m1-driver track, 17 of 17 probe calls later
+    the same day). Raised AFTER the retry loop, never retried:
+    a wrong-model serve is not transient, and retrying it would
+    hammer the provider for another full-budget burn. The
+    caller fails the tick with this as a distinct
+    ``model_mismatch`` error, never a generic ``model_failure``.
+    """
+
+    def __init__(self, requested: str, served: str | None,
+                 response_id: str | None = None,
+                 completion_tokens: int | None = None) -> None:
+        self.requested = requested
+        self.served = served
+        self.response_id = response_id
+        self.completion_tokens = completion_tokens
+        super().__init__(
+            f"model_mismatch: requested {requested}, "
+            f"served {served} (response {response_id}, "
+            f"completion_tokens {completion_tokens})")
+
+
+def check_served_model(requested: str, served: object,
+                       response_id: str | None = None,
+                       completion_tokens: int | None = None
+                       ) -> None:
+    """Raise :class:`ModelMismatchError` unless the served id
+    names the requested model (see
+    :func:`served_model_acceptable`)."""
+    if not served_model_acceptable(requested, served):
+        raise ModelMismatchError(
+            requested, normalize_served_model(served),
+            response_id=response_id,
+            completion_tokens=completion_tokens)
+
+
+class _StreamRetryable(Exception):
+    """Internal: one streaming attempt got a retryable HTTP
+    status (429/5xx). Carries the status, the response headers
+    (for Retry-After) and the error detail, so the caller's
+    retry loop treats it exactly like the non-streaming
+    retryable status."""
+
+    def __init__(self, status: int, headers: object,
+                 detail: str) -> None:
+        super().__init__(f"Free Pi chat -> HTTP {status}")
+        self.status = status
+        self.headers = headers
+        self.detail = detail
+
 
 def _retry_wait(exc: object, attempt: int) -> float:
     """Seconds to wait before the next attempt: the server's
@@ -227,7 +339,8 @@ class FreePiClient:
 
     def chat_full(self, messages: list[dict],
                   timeout: int = 180,
-                  max_tokens: int = MAX_COMPLETION_TOKENS) -> dict:
+                  max_tokens: int = MAX_COMPLETION_TOKENS,
+                  stream: bool = False) -> dict:
         """The full completion: reply text plus the response
         metadata the driver logs per model call. Returns
         {"content": str, "model": str | None, "id": str | None,
@@ -240,7 +353,23 @@ class FreePiClient:
         is the response id (the provider-log key: a later
         provider-log anomaly matches an exact local call by
         this id instead of by duration) or None when the API
-        omits it, never invented."""
+        omits it, never invented. ``finish_reason`` is the
+        completion's finish reason (``"length"`` when the
+        completion cap truncated it) or None.
+
+        A served model that is not the requested one (or its
+        documented resolved form — see
+        :data:`FREEPI_RESOLVED_IDS`) raises
+        :class:`ModelMismatchError` after the retry loop,
+        never retried. With ``stream=True`` the reply is read
+        as SSE and the served model is checked on the first
+        chunk carrying one, so a mismatch aborts the call at
+        once instead of burning the full completion budget; a
+        correct streamed call returns the same shape as a
+        non-streamed one."""
+        if stream:
+            return self._chat_full_streaming(
+                messages, timeout=timeout, max_tokens=max_tokens)
         body = {"model": self.model, "messages": messages,
                 "temperature": self.TEMPERATURE,
                 "max_tokens": max_tokens}
@@ -304,12 +433,183 @@ class FreePiClient:
             raise RuntimeError(f"Free Pi chat: no choices in {data}")
         usage = data.get("usage")
         response_id = data.get("id")
+        served = data.get("model")
+        completion_tokens = None
+        if isinstance(usage, dict):
+            try:
+                completion_tokens = int(usage["completion_tokens"])
+            except (KeyError, TypeError, ValueError):
+                completion_tokens = None
+        check_served_model(
+            self.model, served,
+            response_id=(response_id
+                         if isinstance(response_id, str) else None),
+            completion_tokens=completion_tokens)
+        first = choices[0] if isinstance(choices[0], dict) else {}
         return {"content": choices[0]["message"]["content"],
-                "model": data.get("model"),
+                "model": served,
                 "id": response_id if isinstance(response_id, str)
                 else None,
                 "usage": usage if isinstance(usage, dict) else None,
-                "temperature": self.TEMPERATURE}
+                "temperature": self.TEMPERATURE,
+                "finish_reason": first.get("finish_reason")}
+
+    def _stream_once(self, headers: dict[str, str], data: bytes,
+                     timeout: float) -> dict:
+        """One streaming attempt: POST, then read SSE lines until
+        ``[DONE]``. The connection setup mirrors
+        :func:`_post_json` (same proxy handling, same no
+        ``Connection`` header) because the response object itself
+        is needed — ``_post_json`` reads the whole body, which
+        would wait out the full generation and defeat the
+        fast-fail. The served model is checked on the first
+        chunk carrying one: a mismatch closes the connection at
+        once (raising :class:`ModelMismatchError`) instead of
+        reading the rest of the stream. A retryable HTTP status
+        raises :class:`_StreamRetryable`; any other non-200
+        raises RuntimeError at once, like the non-streaming
+        path. Network errors mid-stream raise bare, for the
+        caller's retry loop."""
+        parts = urllib.parse.urlsplit(self.base)
+        host = parts.hostname or ""
+        port = parts.port or 443
+        if not host:
+            raise RuntimeError(
+                "Free Pi chat -> network error: "
+                f"provider base has no host: {self.base!r}")
+        try:
+            proxy = _proxy_for(host)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Free Pi chat -> network error: {exc}") from exc
+        context = ssl.create_default_context()
+        if proxy is None:
+            conn = http.client.HTTPSConnection(
+                host, port, timeout=timeout, context=context)
+        else:
+            proxy_host, proxy_port, proxy_auth = proxy
+            conn = http.client.HTTPSConnection(
+                proxy_host, proxy_port, timeout=timeout,
+                context=context)
+            tunnel_headers: dict[str, str] = {}
+            if proxy_auth is not None:
+                tunnel_headers["Proxy-Authorization"] = proxy_auth
+            conn.set_tunnel(host, port, headers=tunnel_headers)
+        try:
+            conn.putrequest("POST", "/v1/chat/completions")
+            for name, value in headers.items():
+                conn.putheader(name, value)
+            conn.putheader("content-length", str(len(data)))
+            conn.endheaders(data)
+            resp = conn.getresponse()
+            status = resp.status
+            if status in RETRYABLE_STATUS:
+                detail = resp.read().decode(errors="replace")[:500]
+                raise _StreamRetryable(
+                    status, getattr(resp, "msg", None) or {},
+                    detail)
+            if status != 200:
+                detail = resp.read().decode(errors="replace")[:500]
+                raise RuntimeError(
+                    f"Free Pi chat -> HTTP {status}: {detail}")
+            content_parts: list[str] = []
+            usage = None
+            response_id = None
+            served = None
+            finish_reason = None
+            saw_content = False
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    break
+                try:
+                    event = json.loads(payload.decode())
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if (response_id is None
+                        and isinstance(event.get("id"), str)):
+                    response_id = event["id"]
+                if "model" in event:
+                    # First chunk carrying a model: fail fast.
+                    check_served_model(
+                        self.model, event.get("model"),
+                        response_id=response_id)
+                if served is None:
+                    served = event.get("model")
+                event_usage = event.get("usage")
+                if isinstance(event_usage, dict):
+                    usage = event_usage
+                for choice in event.get("choices") or []:
+                    if not isinstance(choice, dict):
+                        continue
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = choice["finish_reason"]
+                    delta = choice.get("delta") or {}
+                    if not isinstance(delta, dict):
+                        continue
+                    piece = delta.get("content")
+                    if isinstance(piece, str):
+                        saw_content = True
+                        content_parts.append(piece)
+            return {"content": ("".join(content_parts)
+                                if saw_content else None),
+                    "model": served,
+                    "id": response_id,
+                    "usage": usage,
+                    "temperature": self.TEMPERATURE,
+                    "finish_reason": finish_reason}
+        finally:
+            conn.close()
+
+    def _chat_full_streaming(
+            self, messages: list[dict], timeout: int,
+            max_tokens: int) -> dict:
+        """The streamed ``chat_full``: same request (plus
+        ``stream`` + ``stream_options.include_usage``), same
+        retry policy for transient failures (429/5xx, network)
+        as the non-streaming path, same return shape. A
+        mismatch aborts inside :meth:`_stream_once` and is
+        never retried — it propagates straight out."""
+        body = {"model": self.model, "messages": messages,
+                "temperature": self.TEMPERATURE,
+                "max_tokens": max_tokens, "stream": True,
+                "stream_options": {"include_usage": True}}
+        data = json.dumps(body).encode()
+        headers = {"content-type": "application/json",
+                   "authorization": f"Bearer {self.token}"}
+        last_exc: Exception | None = None
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                return self._stream_once(headers, data, timeout)
+            except _StreamRetryable as exc:
+                if attempt == MAX_ATTEMPTS:
+                    raise RuntimeError(
+                        f"Free Pi chat -> HTTP {exc.status}: "
+                        f"{exc.detail}") from exc
+                last_exc = exc
+                wait = _retry_wait(exc.headers, attempt)
+                time.sleep(wait)
+                continue
+            except (http.client.HTTPException, TimeoutError,
+                    OSError) as exc:
+                if attempt == MAX_ATTEMPTS:
+                    raise RuntimeError(
+                        f"Free Pi chat -> network error: {exc}"
+                        ) from exc
+                last_exc = exc
+                wait = _retry_wait(None, attempt)
+                time.sleep(wait)
+                continue
+        else:  # pragma: no cover - the loop always returns/raises
+            raise RuntimeError(f"Free Pi chat failed: {last_exc}")
 
     def list_models(self) -> list[str]:
         # Free Pi exposes no /models endpoint (404 on /models,

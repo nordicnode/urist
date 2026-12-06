@@ -105,6 +105,17 @@ MODEL_PARSE_RETRIES = 2  # bad JSON -> re-prompt in-tick, then fail
 # the tick (Mikey, 2026-11-27: an invalid model reply must not burn
 # the turn). Total model calls per tick: 1 + MODEL_PARSE_RETRIES.
 
+#: A single action that ran this long may have advanced the game
+#: clock itself: build/task waits unpause the fort while they wait
+#: (live 2026-12-06: a build_workshop timeout ran the fort 9,973
+#: ticks — 8 game days — and the tick's remaining actions then ran
+#: against a world the model never saw; the brew fail-fast was
+#: right, the plan was stale). Before running the rest of the
+#: tick's plan the driver re-reads the clock and skips the
+#: remainder when it moved. Routine actions (a section read plus a
+#: queue) take 10-30 s on a mature fort; a wait is 60 s+.
+STALE_ACTION_S = 45.0
+
 # The parse-retry prompt, the system prompts, and
 # parse_model_reply live in the harness package now
 # (dfagent_harness.decision_llm): the live-loop decider shares
@@ -251,8 +262,9 @@ class DaemonClient:
     def post(self, path: str, body: dict | None = None) -> dict:
         return self._req("POST", path, body=body or {})
 
-    def snapshot(self) -> dict:
-        return self.get("/v1/snapshot", timeout=180)
+    def snapshot(self, fresh: bool = False) -> dict:
+        path = "/v1/snapshot?fresh=1" if fresh else "/v1/snapshot"
+        return self.get(path, timeout=180)
 
     def catalog(self) -> dict:
         return self.get("/v1/catalog", timeout=30)
@@ -326,6 +338,30 @@ class DaemonClient:
             path, _, qs = route.partition("?")
             route = path + "?" + quote(qs, safe="=&%")
         return self.get(route, timeout=120)
+
+
+def clock_moved(decision_tick: Any, fresh: Any) -> int | None:
+    """The fresh tick when it has moved off the decision tick, else None.
+
+    The stale-plan guard's predicate. An action that unpauses the
+    game (a build/task wait) advances the clock past the snapshot
+    the model decided on; the rest of that tick's plan is then
+    planned against a world that no longer exists (live 2026-12-06:
+    build_workshop ran the fort 9,973 ticks; the following brew was
+    then refused on a truthful 0-plant state). A tick this driver
+    cannot read — missing, None, a string, a bool, zero — never
+    reports a move: the guard fails open, so a failed snapshot read
+    can never silently drop a real action.
+    """
+    if not isinstance(fresh, dict):
+        return None
+    now = fresh.get("tick")
+    if not isinstance(now, int) or isinstance(now, bool) or now <= 0:
+        return None
+    if not isinstance(decision_tick, int) \
+            or isinstance(decision_tick, bool) or decision_tick <= 0:
+        return None
+    return now if now != decision_tick else None
 
 
 # FreePiClient lives in the package now (dfagent_harness.freepi)
@@ -1338,9 +1374,19 @@ class M1Driver:
                 and unpaused_s > 0:
             rate = advanced / unpaused_s
             self._tick_rate = max(10.0, min(1000.0, rate))
+        # The server returns its own fresh pre-unpause tick. Logging
+        # the driver's `current_tick` instead mixed a pre-action tick
+        # with a post-action delta: the M1 run's record read
+        # tick_before 109773 + advanced 218 -> tick_after 119964,
+        # because a build wait had already moved the fort to 119746.
+        # The server's tick_before makes the record consistent.
+        raw_before = res.get("tick_before")
+        logged_before = (raw_before if isinstance(raw_before, int)
+                         and not isinstance(raw_before, bool)
+                         else current_tick)
         self._log("clock_advance", sleep_s=round(sleep_s, 3),
                   unpaused_s=round(unpaused_s, 3),
-                  tick_before=current_tick, tick_after=reached,
+                  tick_before=logged_before, tick_after=reached,
                   advanced=advanced if isinstance(advanced, int)
                   else None,
                   rate=round(self._tick_rate, 1))
@@ -1657,7 +1703,8 @@ class M1Driver:
                         self.stall_ticks = 0
             else:
                 self.stall_ticks = 0
-                for a in executed:
+                for done_count, a in enumerate(executed):
+                    action_started = time.monotonic()
                     try:
                         if a["action"].startswith("task:"):
                             res = self.daemon.run_task(
@@ -1717,6 +1764,43 @@ class M1Driver:
                                   error=str(exc)[:300])
                         self.last_action_results.append(
                             f"{a['action']} -> ERROR: {str(exc)[:250]}")
+                    # Stale-plan guard: a long action may itself have
+                    # advanced the clock (build/task waits unpause the
+                    # fort). The remaining actions were planned against
+                    # the snapshot the model saw; run them only if the
+                    # world has not moved. A failed fresh read fails
+                    # open (clock_moved returns None).
+                    if done_count >= len(executed) - 1:
+                        continue
+                    elapsed = time.monotonic() - action_started
+                    if elapsed < STALE_ACTION_S:
+                        continue
+                    moved = None
+                    try:
+                        fresh = self.daemon.snapshot(fresh=True)
+                        moved = clock_moved(tick, fresh)
+                    except Exception as exc:
+                        self._log("stale_check_error",
+                                  error=str(exc)[:300])
+                    if moved is None:
+                        continue
+                    skipped = [x.get("action")
+                               for x in executed[done_count + 1:]]
+                    self._log("stale_tick", decision_tick=tick,
+                              moved_tick=moved, after=a.get("action"),
+                              elapsed_s=round(elapsed, 1),
+                              skipped=skipped)
+                    for x in executed[done_count + 1:]:
+                        self._log(
+                            "action_skipped", name=x.get("action"),
+                            reason=(f"clock moved {tick} -> {moved} "
+                                    f"while {a.get('action')} ran — the "
+                                    "action was planned against the "
+                                    "old state"))
+                    self.last_action_results.append(
+                        f"{len(skipped)} action(s) skipped: clock moved "
+                        f"{tick} -> {moved} during {a.get('action')}")
+                    break
             try:
                 self._advance_clock(tick + self.args.window, tick)
             except Exception as exc:

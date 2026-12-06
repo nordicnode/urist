@@ -103,19 +103,27 @@ brimful one-day run or a raised drink.
    the driver's `/v1/pause` timeout expires. Parking the poller fixed
    it. The poller-unpause race is already row 307; this is the read
    side of the same lock-contention class.
-2. **`clock_advance` overshoot.** The driver's `_advance_clock`
-   requested a 150-tick window but the game ran 10,191 ticks
-   (109773 → 119964) because the unpause window outlived the target
-   (1.803 s at 120.9 tick/s). The run still found the day end and
-   ended, but the day was overshot by ~7.5 game days. This is why
-   the run had only 2 re-marks before `run_end`.
-3. **Brew `queue_job` false block on this state.** The tick-2
-   snapshot said 6 brewable stacks / 8 plants, 4 empty barrels,
-   3 more brews possible; `POST /v1/actions/queue_job {brew x2,
-   bldg_40}` answered `material shortage — need 3 ... have 0`.
-   The dedupe fix's live state (337-07-18) passed; this 337-04-08
-   state exposes a remaining false block. Needs a focused route
-   reproduction before any fix.
+2. **Clock moved during the build wait — CORRECTED 2026-12-06.**
+   The 10,191-tick move was not the driver's 1.8 s advance: the
+   120 s `build_workshop` (Clothiers bldg_43) wait unpauses the
+   fort in bursts and ran it from 109773 to **119746**. The
+   `clock_advance` record was then misleading (tick_before 109773
+   + advanced 218 -> tick_after 119964); the server's fresh
+   pre-unpause tick was 119746. The fix is the driver's
+   stale-plan guard (see the brew-false-block proof): after a
+   long action the driver re-reads the clock and skips the rest
+   of the tick's plan when it moved, and `_advance_clock` logs
+   the server's `tick_before`.
+3. **Brew `queue_job` "false block" on this state — CORRECTED
+   2026-12-06: it was not a false block.** The refusal was
+   truthful at action time: the build wait had run the fort to
+   337-04-16 (tick 119746+), where the tick-3 snapshot reads 0
+   brewable; the brew action at 02:28:50 was after the daemon
+   re-paused that changed state. On the pristine 337-04-08 state
+   the same route accepts `queue_job brew x2` (jobs 13284/13285;
+   need 3 vs 6 stacks/8 plants/4 barrels, 1 held). The real
+   defect was the stale action plan, fixed by the driver guard —
+   see proof/brew-false-block/PROOF.md.
 4. **Diary wound-count mismatch rejects the M1 end diary.** The
    model entry claimed 8 wounds; the feed says 31; the validator
    returns 503, so no diary entry was written for the run.

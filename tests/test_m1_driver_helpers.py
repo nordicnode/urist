@@ -1074,5 +1074,47 @@ class TestCatalogCompleteness(unittest.TestCase):
         self.assertGreater(len(drv._catalog()), 20000)
 
 
+class TestClockMoved(unittest.TestCase):
+    """The stale-plan guard's predicate (live 2026-12-06).
+
+    A long action (build/task wait) unpauses the fort and advances
+    the clock past the snapshot the model decided on. The driver
+    must skip the rest of that tick's actions rather than run them
+    against a world the model never saw: the M1 run's build wait
+    moved the fort 9,973 ticks and the following brew was refused
+    on a truthful 0-plant state. The predicate must fail open on
+    every unreadable tick — a failed snapshot read may never drop
+    a real action.
+    """
+
+    def test_moved_tick_is_reported(self):
+        self.assertEqual(m1_driver.clock_moved(109773, {"tick": 119746}),
+                         119746)
+        self.assertEqual(m1_driver.clock_moved(109773, {"tick": 109713}),
+                         109713)
+
+    def test_same_tick_is_not_a_move(self):
+        self.assertIsNone(m1_driver.clock_moved(109773,
+                                                {"tick": 109773}))
+
+    def test_unreadable_ticks_fail_open(self):
+        for decision, fresh in [
+            (None, {"tick": 119746}),
+            ("109773", {"tick": 119746}),
+            (True, {"tick": 119746}),
+            (0, {"tick": 119746}),
+            (109773, None),
+            (109773, {}),
+            (109773, {"tick": None}),
+            (109773, {"tick": "119746"}),
+            (109773, {"tick": True}),
+            (109773, {"tick": 0}),
+            (109773, [119746]),
+        ]:
+            self.assertIsNone(
+                m1_driver.clock_moved(decision, fresh),
+                f"{decision!r}/{fresh!r} must not report a move")
+
+
 if __name__ == "__main__":
     unittest.main()

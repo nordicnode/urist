@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.ui import (DIALOG_KEYS, _parse_geometry_shell,
+                                _parse_noble_screen,
                                 appoint_noble, create_stockpile,
                                 df_window_id, dismiss_dialog,
                                 ensure_map_view, fort_loaded,
@@ -524,6 +525,53 @@ class TestParseGeometryShell(unittest.TestCase):
                                  expected)
 
 
+# Nobles-screen rows, grounded live 2026-12-06 (the
+# probe_noble_screen.lua output shape: rows as a dict keyed
+# "1".., each row carrying its own 0-based display index).
+# PRE_MAYOR_ROWS is the pre-mayor fort (region5); POST_MAYOR_ROWS
+# is the S2 copy (61 citizens, mayor) — the manager moves from
+# row 4 to row 5, and the expedition leader / sheriff rows become
+# MAYOR / CAPTAIN_OF_THE_GUARD.
+PRE_MAYOR_ROWS = {
+    "1": {"row": 0, "code": "EXPEDITION_LEADER", "position_id": 8,
+          "assignment_id": 8, "precedence": 110},
+    "2": {"row": 1, "code": "MILITIA_COMMANDER", "position_id": 4,
+          "assignment_id": 11, "precedence": 120},
+    "3": {"row": 2, "code": "SHERIFF", "position_id": 6,
+          "assignment_id": 10, "precedence": 130},
+    "4": {"row": 3, "code": "HAMMERER", "position_id": 20,
+          "assignment_id": 1, "precedence": 150},
+    "5": {"row": 4, "code": "MANAGER", "position_id": 10,
+          "assignment_id": 6, "precedence": 160},
+    "6": {"row": 5, "code": "CHIEF_MEDICAL_DWARF", "position_id": 11,
+          "assignment_id": 5, "precedence": 165},
+    "7": {"row": 6, "code": "BROKER", "position_id": 12,
+          "assignment_id": 4, "precedence": 170},
+    "8": {"row": 7, "code": "BOOKKEEPER", "position_id": 13,
+          "assignment_id": 3, "precedence": 180},
+}
+POST_MAYOR_ROWS = {
+    "1": {"row": 0, "code": "MAYOR", "position_id": 9,
+          "assignment_id": 7, "precedence": 60},
+    "2": {"row": 1, "code": "CAPTAIN_OF_THE_GUARD", "position_id": 7,
+          "assignment_id": 9, "precedence": 105},
+    "3": {"row": 2, "code": "DUNGEON_MASTER", "position_id": 21,
+          "assignment_id": 0, "precedence": 108},
+    "4": {"row": 3, "code": "MILITIA_COMMANDER", "position_id": 4,
+          "assignment_id": 11, "precedence": 120},
+    "5": {"row": 4, "code": "HAMMERER", "position_id": 20,
+          "assignment_id": 1, "precedence": 150},
+    "6": {"row": 5, "code": "MANAGER", "position_id": 10,
+          "assignment_id": 6, "precedence": 160},
+    "7": {"row": 6, "code": "CHIEF_MEDICAL_DWARF", "position_id": 11,
+          "assignment_id": 5, "precedence": 165},
+    "8": {"row": 7, "code": "BROKER", "position_id": 12,
+          "assignment_id": 4, "precedence": 170},
+    "9": {"row": 8, "code": "BOOKKEEPER", "position_id": 13,
+          "assignment_id": 3, "precedence": 180},
+}
+
+
 class TestAppointNoble(unittest.TestCase):
     """VG-57: appoint_noble's focus guards, plus the closed-loop
     chooser (2026-12-04: the chooser sorts by relevant skill, so
@@ -562,14 +610,17 @@ class TestAppointNoble(unittest.TestCase):
     "layer_noblelist/List" (daemon event 2013),
     "layer_noblelist/Appoint", "textviewer", "unit". The citizen
     name is the live-observed appointee (decisions 4082/4086);
-    the unit id is arbitrary. Manager is index 4 in
-    NOBLES_SCREEN_ORDER, so the happy path sends 4 Downs to the
-    position, then 1 Down past "Leave Vacant" to the single adult
-    citizen in the chooser.
+    the unit id is arbitrary. The position rows are the
+    live-observed ones (PRE_MAYOR_ROWS / POST_MAYOR_ROWS above):
+    manager is row 4 pre-mayor and row 5 once the fort has a
+    mayor, so the happy path sends 4 Downs to the position, then
+    1 Down past "Leave Vacant" to the single adult citizen in
+    the chooser.
     """
 
     def _run(self, foci, selections=None, citizens=None, target=7,
-             position="manager", nobles=None):
+             position="manager", nobles=None, screens=None,
+             screen_rows=None):
         import unittest.mock as mock
 
         keys_sent = []
@@ -577,6 +628,21 @@ class TestAppointNoble(unittest.TestCase):
         selections_left = list(
             [(None, None), (target, None)] if selections is None
             else selections)
+        rows = screen_rows if screen_rows is not None else PRE_MAYOR_ROWS
+        screens_left = list(screens) if screens is not None else None
+        screen_calls = []
+
+        def fake_screen(client, timeout=None):
+            screen_calls.append(1)
+            if screens_left is not None:
+                if not screens_left:
+                    raise AssertionError("unexpected extra screen probe")
+                entry = screens_left.pop(0)
+                if isinstance(entry, BaseException):
+                    raise entry
+                return entry
+            return {"ok": True, "rows": rows,
+                    "cursor": len(screen_calls) - 1}
 
         def fake_focus(client, timeout=None):
             if not foci_left:
@@ -616,6 +682,8 @@ class TestAppointNoble(unittest.TestCase):
             mock.patch("dfagent_harness.ui.probe_nobles", nobles_mock),
             mock.patch("dfagent_harness.ui._chooser_selected_unit",
                        side_effect=fake_selection),
+            mock.patch("dfagent_harness.ui._noble_screen",
+                       side_effect=fake_screen),
             mock.patch("time.sleep", lambda *a: None),
         ]
         for p in patches:
@@ -629,6 +697,7 @@ class TestAppointNoble(unittest.TestCase):
         flat = [k for keys in keys_sent for k in keys]
         used_selections = (len(selections) if selections is not None
                            else 2) - len(selections_left)
+        self._screen_calls = len(screen_calls)
         return (out, flat, len(foci) - len(foci_left),
                 used_selections, nobles_mock)
 
@@ -946,6 +1015,215 @@ class TestAppointNoble(unittest.TestCase):
         self.assertEqual(probes, 6)
         self.assertEqual(sel_reads, 5)
         nobles_mock.assert_not_called()
+
+
+    def test_manager_on_post_mayor_fort_sends_five_downs(self):
+        # The 2999/3046 regression: on the post-mayor fort the
+        # manager is row 5, not row 4. The probe reads the live
+        # rows, so the call sends 5 Downs and lands on the
+        # manager — the old hardcoded order sent 4 and appointed
+        # the hammerer instead.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint", "layer_noblelist/List",
+             "dwarfmode/Default"],
+            screen_rows=POST_MAYOR_ROWS)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["appointed"]["unit_id"], 7)
+        self.assertEqual(
+            flat, ["n", "Down", "Down", "Down", "Down", "Down",
+                   "Return", "Down", "Return", "Escape"])
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 2)
+        self.assertEqual(self._screen_calls, 6)
+        nobles_mock.assert_called_once()
+
+    def test_sheriff_maps_to_captain_of_the_guard(self):
+        # Post-mayor the sheriff row is CAPTAIN_OF_THE_GUARD
+        # (row 1): the call navigates to it, not to the SHERIFF
+        # row that no longer exists.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint", "layer_noblelist/List",
+             "dwarfmode/Default"],
+            position="sheriff", screen_rows=POST_MAYOR_ROWS)
+        self.assertTrue(out["ok"], out)
+        self.assertIn("no responsibility mapping", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Down", "Return", "Down", "Return",
+                   "Escape"])
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 2)
+        self.assertEqual(self._screen_calls, 2)
+        nobles_mock.assert_called_once()
+
+    def test_expedition_leader_maps_to_mayor(self):
+        # Post-mayor the leader row is MAYOR (row 0): the cursor
+        # already sits on it, so no Down at all — straight Return.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List",
+             "layer_noblelist/Appoint", "layer_noblelist/List",
+             "dwarfmode/Default"],
+            position="expedition_leader",
+            screen_rows=POST_MAYOR_ROWS)
+        self.assertTrue(out["ok"], out)
+        self.assertIn("no responsibility mapping", out["reason"])
+        self.assertEqual(
+            flat, ["n", "Return", "Down", "Return", "Escape"])
+        self.assertEqual(probes, 5)
+        self.assertEqual(sel_reads, 2)
+        self.assertEqual(self._screen_calls, 1)
+        nobles_mock.assert_called_once()
+
+    def test_missing_position_row_refuses(self):
+        # A fort with no manager row (7 rows, renumbered): the
+        # call refuses after 'n' rather than navigating blind —
+        # no Down, no Return, no chooser key.
+        kept = [r for r in PRE_MAYOR_ROWS.values()
+                if r["code"] != "MANAGER"]
+        rows = {str(i + 1): {**r, "row": i}
+                for i, r in enumerate(kept)}
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List"],
+            selections=[],
+            screens=[{"ok": True, "rows": rows, "cursor": 0}])
+        self.assertFalse(out["ok"])
+        self.assertIn("no manager row", out["reason"])
+        self.assertEqual(flat, ["n"])
+        self.assertEqual(probes, 2)
+        self.assertEqual(sel_reads, 0)
+        self.assertEqual(self._screen_calls, 1)
+        nobles_mock.assert_not_called()
+
+    def test_position_cursor_stall_refuses(self):
+        # Three Downs that do not move the cursor mean the list
+        # is stuck: the call refuses rather than keying blind —
+        # and never presses Return on the wrong row.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List"],
+            selections=[],
+            screens=[{"ok": True, "rows": PRE_MAYOR_ROWS,
+                      "cursor": 0}] * 4)
+        self.assertFalse(out["ok"])
+        self.assertIn("did not advance", out["reason"])
+        self.assertEqual(flat, ["n", "Down", "Down", "Down"])
+        self.assertEqual(probes, 2)
+        self.assertEqual(sel_reads, 0)
+        self.assertEqual(self._screen_calls, 4)
+        nobles_mock.assert_not_called()
+
+    def test_screen_probe_failure_refuses(self):
+        # A dead screen probe is a refusal, never a guess: the
+        # caller retries next tick instead of keying blind.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List"],
+            selections=[],
+            screens=[RuntimeError("RPC down")])
+        self.assertFalse(out["ok"])
+        self.assertIn("probe failed", out["reason"])
+        self.assertEqual(flat, ["n"])
+        self.assertEqual(probes, 2)
+        self.assertEqual(sel_reads, 0)
+        self.assertEqual(self._screen_calls, 1)
+        nobles_mock.assert_not_called()
+
+    def test_malformed_screen_probe_refuses(self):
+        # The probe ran but returned rows as a list, not the
+        # keyed object the json.lua prelude produces: the call
+        # refuses rather than navigating on a guessed row.
+        out, flat, probes, sel_reads, nobles_mock = self._run(
+            ["dwarfmode/Default", "layer_noblelist/List"],
+            selections=[],
+            screens=[{"ok": True,
+                      "rows": [{"row": 0, "code": "MANAGER"}],
+                      "cursor": 0}])
+        self.assertFalse(out["ok"])
+        self.assertIn("malformed", out["reason"])
+        self.assertEqual(flat, ["n"])
+        self.assertEqual(probes, 2)
+        self.assertEqual(sel_reads, 0)
+        self.assertEqual(self._screen_calls, 1)
+        nobles_mock.assert_not_called()
+
+
+class TestParseNobleScreen(unittest.TestCase):
+    """Malformed-input table for _parse_noble_screen (AGENTS.md
+    rule: every Lua-JSON consumer validates types). The fixtures
+    are the live-observed rows above."""
+
+    CASES = [
+        # (output, expected message fragment)
+        ({"ok": True, "rows": [{"row": 0}], "cursor": 0},
+         "not a non-empty object"),  # rows as a list
+        ({"ok": True, "rows": {}, "cursor": 0},
+         "not a non-empty object"),  # no rows
+        ({"ok": True, "cursor": 0},
+         "not a non-empty object"),  # rows missing
+        ({"ok": True, "rows": {"a": None}, "cursor": 0},
+         "not integers"),  # non-integer row key
+        ({"ok": True, "rows": {"1": None, "3": None}, "cursor": 0},
+         "not 1..n"),  # gap in the keys
+        ({"ok": True, "rows": {"1": "MANAGER"}, "cursor": 0},
+         "not an object"),  # row not a dict
+        ({"ok": True, "rows": {"1": {"row": "0", "code": "MANAGER",
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": 160}},
+          "cursor": 0}, "not an int"),  # row index a string
+        ({"ok": True, "rows": {"1": {"row": 0, "code": "MANAGER",
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": True}},
+          "cursor": 0}, "not an int"),  # bool is not an int
+        ({"ok": True, "rows": {"1": {"row": 0, "code": 7,
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": 160}},
+          "cursor": 0}, "not a string"),  # code not a string
+        ({"ok": True, "rows": {"1": {"row": 1, "code": "MANAGER",
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": 160}},
+          "cursor": 0}, "!= 0"),  # row index != key position
+        ({"ok": True, "rows": {"1": {"row": 0, "code": "MANAGER",
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": 160}},
+          "cursor": "0"}, "not an int"),  # cursor a string
+        ({"ok": True, "rows": {"1": {"row": 0, "code": "MANAGER",
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": 160}},
+          "cursor": True}, "not an int"),  # cursor a bool
+        ({"ok": True, "rows": {"1": {"row": 0, "code": "MANAGER",
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": 160}},
+          "cursor": 1}, "out of range"),  # cursor past the rows
+        ({"ok": True, "rows": {"1": {"row": 0, "code": "MANAGER",
+                                     "position_id": 10,
+                                     "assignment_id": 6,
+                                     "precedence": 160}},
+          "cursor": -1}, "out of range"),  # negative cursor
+    ]
+
+    def test_table(self):
+        for out, fragment in self.CASES:
+            with self.subTest(out=out):
+                with self.assertRaisesRegex(ValueError, fragment):
+                    _parse_noble_screen(out)
+
+    def test_valid_fixtures_parse(self):
+        rows, cursor = _parse_noble_screen(
+            {"ok": True, "rows": PRE_MAYOR_ROWS, "cursor": 0})
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(cursor, 0)
+        self.assertEqual(rows[4]["code"], "MANAGER")
+        rows, cursor = _parse_noble_screen(
+            {"ok": True, "rows": POST_MAYOR_ROWS, "cursor": 0})
+        self.assertEqual(len(rows), 9)
+        self.assertEqual(cursor, 0)
+        self.assertEqual(rows[5]["code"], "MANAGER")
 
 
 class TestDisplayRequired(unittest.TestCase):

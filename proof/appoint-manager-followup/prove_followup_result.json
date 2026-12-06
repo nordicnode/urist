@@ -1,0 +1,340 @@
+{
+  "wayland_display_in_parent_env": true,
+  "launch_env_sdl_videodriver": "x11",
+  "loaded": {
+    "focus": "dwarfmode/Default",
+    "date": "243-12-18",
+    "citizens": 6
+  },
+  "window_id": "4194358",
+  "xstate": "win 2097153 class=('Dwarf_Fortress', 'Dwarf_Fortress') name='Dwarf_Fortress' geo=10x10+10+10 map_state=0 key_masks=Press:False Release:False all_masks=4423804\nwin 4194349 class=None name=None geo=1x1+-10+-10 map_state=0 key_masks=Press:False Release:False all_masks=4194304\nwin 4194358 class=('Dwarf_Fortress', 'Dwarf_Fortress') name=b'' geo=640x600+192+84 map_state=2 key_masks=Press:True Release:True all_masks=6471731",
+  "d0_probes": [
+    {
+      "MEET_WORKERS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "EXECUTIONS": [],
+      "MANAGE_PRODUCTION": [
+        [
+          8171,
+          "Minkot Seshrakust"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "MILITARY_GOALS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "LAW_ENFORCEMENT": []
+    },
+    {
+      "MEET_WORKERS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "EXECUTIONS": [],
+      "MANAGE_PRODUCTION": [
+        [
+          8171,
+          "Minkot Seshrakust"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "MILITARY_GOALS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "LAW_ENFORCEMENT": []
+    },
+    {
+      "MEET_WORKERS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "EXECUTIONS": [],
+      "MANAGE_PRODUCTION": [
+        [
+          8171,
+          "Minkot Seshrakust"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "MILITARY_GOALS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "LAW_ENFORCEMENT": []
+    }
+  ],
+  "citizens": 6,
+  "sane_adults": 6,
+  "office_holders": {
+    "8174": [
+      "MEET_WORKERS",
+      "MILITARY_GOALS"
+    ],
+    "8171": [
+      "MANAGE_PRODUCTION"
+    ]
+  },
+  "planner_first5": [
+    [
+      8171,
+      "Minkot Seshrakust",
+      "manager",
+      [
+        "MANAGE_PRODUCTION"
+      ]
+    ],
+    [
+      8172,
+      "Mafol Romektirist",
+      "Fish Cleaner",
+      []
+    ],
+    [
+      8174,
+      "Urvad Tak\u00f9thustuth",
+      "expedition leader",
+      [
+        "MEET_WORKERS",
+        "MILITARY_GOALS"
+      ]
+    ],
+    [
+      5074,
+      "Kogan Zimdoren",
+      "Bone Carver",
+      []
+    ],
+    [
+      4931,
+      "Udib Ukerlorbam",
+      "Weaponsmith",
+      []
+    ]
+  ],
+  "targets": {
+    "clean1": {
+      "id": 8172,
+      "name": "Mafol Romektirist",
+      "profession": "Fish Cleaner"
+    },
+    "office_holder": {
+      "id": 8174,
+      "name": "Urvad Tak\u00f9thustuth",
+      "profession": "expedition leader",
+      "offices": [
+        "MEET_WORKERS",
+        "MILITARY_GOALS"
+      ]
+    },
+    "clean2": {
+      "id": 5074,
+      "name": "Kogan Zimdoren",
+      "profession": "Bone Carver"
+    }
+  },
+  "exp_a_clean": {
+    "ok": true,
+    "reason": "Mafol Romektirist appointed manager (replaced previous holder)",
+    "seat_after": [
+      8172
+    ],
+    "holders_after": {
+      "MEET_WORKERS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "EXECUTIONS": [],
+      "MANAGE_PRODUCTION": [
+        [
+          8172,
+          "Mafol Romektirist"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "MILITARY_GOALS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "LAW_ENFORCEMENT": []
+    }
+  },
+  "exp_b_office_holder": {
+    "ok": true,
+    "reason": "Urvad Tak\u00f9thustuth appointed manager (replaced previous holder)",
+    "seat_after": [
+      8174
+    ],
+    "holders_after": {
+      "MEET_WORKERS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "EXECUTIONS": [],
+      "MANAGE_PRODUCTION": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "MILITARY_GOALS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "LAW_ENFORCEMENT": []
+    }
+  },
+  "exp_c_reliability": [
+    {
+      "ok": true,
+      "reason": "Kogan Zimdoren appointed manager (replaced previous holder)",
+      "seat_after": [
+        5074
+      ],
+      "holders_after": {
+        "MEET_WORKERS": [
+          [
+            8174,
+            "Urvad Tak\u00f9thustuth"
+          ]
+        ],
+        "TRADE": [],
+        "ACCOUNTING": [],
+        "EXECUTIONS": [],
+        "MANAGE_PRODUCTION": [
+          [
+            5074,
+            "Kogan Zimdoren"
+          ]
+        ],
+        "MILITARY_STRATEGY": [],
+        "MILITARY_GOALS": [
+          [
+            8174,
+            "Urvad Tak\u00f9thustuth"
+          ]
+        ],
+        "LAW_ENFORCEMENT": []
+      }
+    },
+    {
+      "ok": true,
+      "reason": "Mafol Romektirist appointed manager (replaced previous holder)",
+      "seat_after": [
+        8172
+      ],
+      "holders_after": {
+        "MEET_WORKERS": [
+          [
+            8174,
+            "Urvad Tak\u00f9thustuth"
+          ]
+        ],
+        "TRADE": [],
+        "ACCOUNTING": [],
+        "EXECUTIONS": [],
+        "MANAGE_PRODUCTION": [
+          [
+            8172,
+            "Mafol Romektirist"
+          ]
+        ],
+        "MILITARY_STRATEGY": [],
+        "MILITARY_GOALS": [
+          [
+            8174,
+            "Urvad Tak\u00f9thustuth"
+          ]
+        ],
+        "LAW_ENFORCEMENT": []
+      }
+    },
+    {
+      "ok": true,
+      "reason": "Kogan Zimdoren appointed manager (replaced previous holder)",
+      "seat_after": [
+        5074
+      ],
+      "holders_after": {
+        "MEET_WORKERS": [
+          [
+            8174,
+            "Urvad Tak\u00f9thustuth"
+          ]
+        ],
+        "TRADE": [],
+        "ACCOUNTING": [],
+        "EXECUTIONS": [],
+        "MANAGE_PRODUCTION": [
+          [
+            5074,
+            "Kogan Zimdoren"
+          ]
+        ],
+        "MILITARY_STRATEGY": [],
+        "MILITARY_GOALS": [
+          [
+            8174,
+            "Urvad Tak\u00f9thustuth"
+          ]
+        ],
+        "LAW_ENFORCEMENT": []
+      }
+    }
+  ],
+  "exp_c_ok_count": 3,
+  "manager_order": {
+    "ok": true,
+    "reason": "manager order #0: PrepareMeal x1 (left 1/1)",
+    "detail": {
+      "job_type": "PrepareMeal",
+      "amount": 1,
+      "order_id": 0
+    }
+  },
+  "stocks_before": {
+    "food": 281,
+    "drink": 18
+  },
+  "meal_completed": true,
+  "meal_job_seen": true,
+  "repaused": true,
+  "stocks_after": {
+    "food": 280,
+    "drink": 18
+  }
+}

@@ -21,11 +21,13 @@ from dfagent_harness.planner import (  # noqa: E402
     Decision,
     Journal,
     Planner,
+    SAFETY_NET_REASON,
     _bed_sites,
     _brew_affordable,
     _brew_short_on_plants,
     _cook_affordable,
     _distressed,
+    _safety_net_decisions,
     decide,
     recent_death_needs,
     state_summary,
@@ -7714,6 +7716,155 @@ class SafetyNetTests(unittest.TestCase):
             self.assertEqual(journal_rows, [])
             planner.journal.close()
 
+    def test_net_appoints_manager(self):
+        # Rule 3 in the net: a missing manager on a model tick
+        # appoints the first sane citizen — the same pick
+        # decide() makes (DecideNoblesTests), credited to the
+        # rule engine as a safety-net row.
+        state = load_state()
+        net = _safety_net_decisions(state, None, None, [],
+                                    manager=False)
+        appts = [d for d in net
+                 if d.goal_key == "nobles:manager"]
+        self.assertEqual(len(appts), 1)
+        self.assertEqual(appts[0].action, "ui:appoint_noble")
+        self.assertEqual(appts[0].kwargs["position"], "manager")
+        self.assertEqual(appts[0].kwargs["unit_id"],
+                         state["units"]["citizens"][0]["id"])
+        self.assertEqual(appts[0].priority, 2)
+        self.assertEqual(appts[0].decider, "rule")
+        self.assertEqual(appts[0].fallback_reason,
+                         SAFETY_NET_REASON)
+
+    def test_net_skips_appoint_when_manager_present_or_unknown(self):
+        state = load_state()
+        for manager in (True, None):
+            with self.subTest(manager=manager):
+                net = _safety_net_decisions(state, None, None, [],
+                                            manager=manager)
+                self.assertFalse([d for d in net
+                                  if d.goal_key == "nobles:manager"])
+
+    def test_net_skips_appoint_in_backoff(self):
+        # A failed appointment retries after 180s, like any
+        # act() failure — the net does not re-propose it while
+        # nobles:manager is in the backoff set.
+        state = load_state()
+        net = _safety_net_decisions(
+            state, None, None, [], manager=False,
+            blocked=frozenset({"nobles:manager"}))
+        self.assertFalse([d for d in net
+                          if d.goal_key == "nobles:manager"])
+
+    def test_net_appoint_skips_insane_first_citizen(self):
+        # Same pick as decide(): the insane first citizen is
+        # skipped and the next sane one is appointed.
+        state = load_state()
+        first = state["units"]["citizens"][0]
+        first["mood"] = 5
+        first["mood_name"] = "Melancholy"
+        net = _safety_net_decisions(state, None, None, [],
+                                    manager=False)
+        appts = [d for d in net
+                 if d.goal_key == "nobles:manager"]
+        self.assertEqual(len(appts), 1)
+        self.assertEqual(appts[0].kwargs["unit_id"],
+                         state["units"]["citizens"][1]["id"])
+
+    def test_net_appoint_none_when_all_insane(self):
+        # No sane candidate: the net stays silent (no appoint,
+        # no log row — decide() owns the log on rule ticks).
+        state = load_state()
+        for c in state["units"]["citizens"]:
+            c["mood"] = 6
+            c["mood_name"] = "Raving"
+        net = _safety_net_decisions(state, None, None, [],
+                                    manager=False)
+        self.assertFalse([d for d in net
+                          if d.action == "ui:appoint_noble"])
+        self.assertFalse([d for d in net
+                          if d.goal_key == "nobles:manager"])
+
+    def test_failed_ui_appoint_backs_off_next_tick(self):
+        # End to end: a model tick proposes the appoint via the
+        # net, the ui call fails with a named reason, and the
+        # next tick does NOT re-propose it (180s backoff, like
+        # any act() failure). Before the fix the failure recorded
+        # no backoff, so the net re-proposed it every tick.
+        state = load_state()
+        called = []
+
+        def fake_appoint(c, p, u, display=None):
+            called.append((p, u, display))
+            return {"ok": False,
+                    "reason": "nobles screen did not appoint "
+                              "Minkot Seshrakust as manager "
+                              "(read-back: [])"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(
+                client=object(), journal=journal, backoff_s=60.0,
+                max_actions_per_tick=5, display=":99",
+                model_decider=self._StubDecider([]),
+                ui_appoint=fake_appoint)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ActionResult(
+                                ok=True, action="queue_job",
+                                reason="brew queued")):
+                first = planner.tick(state, manager=False,
+                                     sites=_sites(),
+                                     snapshot_text="SNAPSHOT")
+                second = planner.tick(state, manager=False,
+                                      sites=_sites(),
+                                      snapshot_text="SNAPSHOT")
+            journal.close()
+        first_appts = [r for r in first
+                       if r["goal_key"] == "nobles:manager"]
+        self.assertEqual(len(first_appts), 1)
+        self.assertFalse(first_appts[0]["ok"])
+        self.assertEqual(len(called), 1)
+        self.assertEqual(called[0][0], "manager")
+        self.assertFalse([r for r in second
+                          if r["goal_key"] == "nobles:manager"])
+
+    def test_exception_ui_failure_does_not_back_off(self):
+        # The "ui action ... failed:" shape is an exception
+        # mid-run (unknown outcome — the keys may have landed),
+        # so it never backs off: the next tick re-proposes.
+        state = load_state()
+        called = []
+
+        def fake_appoint(c, p, u, display=None):
+            called.append(1)
+            raise RuntimeError("RPC down")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            planner = Planner(
+                client=object(), journal=journal, backoff_s=60.0,
+                max_actions_per_tick=5, display=":99",
+                model_decider=self._StubDecider([]),
+                ui_appoint=fake_appoint)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ActionResult(
+                                ok=True, action="queue_job",
+                                reason="brew queued")):
+                first = planner.tick(state, manager=False,
+                                     sites=_sites(),
+                                     snapshot_text="SNAPSHOT")
+                second = planner.tick(state, manager=False,
+                                      sites=_sites(),
+                                      snapshot_text="SNAPSHOT")
+            journal.close()
+        self.assertEqual(len([r for r in first
+                              if r["goal_key"] == "nobles:manager"]),
+                         1)
+        self.assertEqual(len([r for r in second
+                              if r["goal_key"] == "nobles:manager"]),
+                         1)
+        self.assertEqual(len(called), 2)
+
     def test_net_fires_when_model_decides_nothing(self):
         # An idle model tick (empty decisions, not a failure)
         # still gets the intervention: the model decided
@@ -8231,7 +8382,7 @@ class TestSurvivalEscalationTick(unittest.TestCase):
         net_cook.fallback_reason = "safety_net"
 
         def _net(state, events, sites, model_decisions,
-                 manager=None):
+                 manager=None, blocked=None):
             return [net_cook]
 
         with tempfile.TemporaryDirectory() as tmp:

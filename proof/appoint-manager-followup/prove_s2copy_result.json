@@ -1,0 +1,182 @@
+{
+  "source_save": "/home/mikey/urist/third_party/df_47_05/data/save/gen2-region7-00332-0-00338-01-19",
+  "copied_bytes": 49640455,
+  "loaded": {
+    "focus": "dwarfmode/Default",
+    "date": "338-01-19",
+    "citizens": 61
+  },
+  "nobles_at_load": {
+    "TRADE": [],
+    "ACCOUNTING": [],
+    "MILITARY_GOALS": [
+      [
+        13525,
+        "B\u00ebmbul Ustuthv\u00fash"
+      ]
+    ],
+    "EXECUTIONS": [],
+    "LAW_ENFORCEMENT": [],
+    "MILITARY_STRATEGY": [],
+    "MEET_WORKERS": [
+      [
+        13525,
+        "B\u00ebmbul Ustuthv\u00fash"
+      ]
+    ],
+    "MANAGE_PRODUCTION": []
+  },
+  "kib_state": {
+    "name": "Kib Rakustzim",
+    "profession": "Carpenter",
+    "mood": -1,
+    "mood_name": "none",
+    "stress": {
+      "level": 99953,
+      "category": 0
+    },
+    "job": null,
+    "pos": [
+      131,
+      81,
+      65
+    ],
+    "offices": [],
+    "hunger": 29980,
+    "thirst": 626
+  },
+  "planner_first5": [
+    [
+      13524,
+      "Kib Rakustzim",
+      "Carpenter",
+      []
+    ],
+    [
+      13525,
+      "B\u00ebmbul Ustuthv\u00fash",
+      "mayor",
+      [
+        "MILITARY_GOALS",
+        "MEET_WORKERS"
+      ]
+    ],
+    [
+      8709,
+      "Catten Titthalnil",
+      "Herbalist",
+      []
+    ],
+    [
+      11419,
+      "Athel Telingtobul",
+      "Bone Carver",
+      []
+    ],
+    [
+      4077,
+      "Obok Sholididen",
+      "Woodcrafter",
+      []
+    ]
+  ],
+  "citizens": 61,
+  "sane_adults": 51,
+  "exp_s1_kib_manager": {
+    "ok": false,
+    "reason": "nobles screen did not appoint Kib Rakustzim as manager (read-back: [])",
+    "took_s": 26.3,
+    "seat_after": [],
+    "holders_after": {
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "MILITARY_GOALS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "EXECUTIONS": [
+        [
+          13524,
+          "Kib Rakustzim"
+        ]
+      ],
+      "LAW_ENFORCEMENT": [],
+      "MILITARY_STRATEGY": [],
+      "MEET_WORKERS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "MANAGE_PRODUCTION": []
+    }
+  },
+  "exp_s2_alt_manager": {
+    "ok": false,
+    "reason": "nobles screen did not appoint Catten Titthalnil as manager (read-back: [])",
+    "took_s": 29.0,
+    "seat_after": [],
+    "holders_after": {
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "MILITARY_GOALS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "EXECUTIONS": [
+        [
+          8709,
+          "Catten Titthalnil"
+        ]
+      ],
+      "LAW_ENFORCEMENT": [],
+      "MILITARY_STRATEGY": [],
+      "MEET_WORKERS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "MANAGE_PRODUCTION": []
+    }
+  },
+  "alt_candidate": {
+    "id": 8709,
+    "name": "Catten Titthalnil"
+  },
+  "exp_s3_kib_broker": {
+    "ok": false,
+    "reason": "nobles screen did not appoint Kib Rakustzim as broker (read-back: [])",
+    "took_s": 27.6,
+    "seat_after": [],
+    "holders_after": {
+      "TRADE": [],
+      "ACCOUNTING": [],
+      "MILITARY_GOALS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "EXECUTIONS": [
+        [
+          8709,
+          "Catten Titthalnil"
+        ]
+      ],
+      "LAW_ENFORCEMENT": [],
+      "MILITARY_STRATEGY": [],
+      "MEET_WORKERS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "MANAGE_PRODUCTION": []
+    }
+  }
+}

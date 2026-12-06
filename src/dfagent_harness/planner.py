@@ -1345,6 +1345,47 @@ def _coerce_budget(value: Any, name: str) -> int:
 # Rules: decide(state, events) -> ordered decisions (pure)
 # ----------------------------------------------------------------------
 
+def _manager_appoint_decision(
+        citizen_list: list) -> Optional[Decision]:
+    """Rule 3's manager-appoint decision, or None.
+
+    Appoint the first sane adult citizen — the daemon resolves
+    the unit id; the decision names the rule. An insane dwarf
+    never appears in the appoint chooser (act_labor.lua is
+    sane-only the same way), so naming one fails after 21
+    advances and leaves the Appoint screen open, blocking the
+    planner loop (live 2026-12-05, Udib Melancholy, first in
+    observe order). The first working citizen is the default
+    pick; when he is insane the pick falls to the next sane one
+    and the reason names the skip. None means no sane candidate
+    exists — decide() logs that case instead; the safety net
+    stays silent (it must not log-spam every model tick).
+    """
+    _working = [c for c in citizen_list
+                if isinstance(c, dict)
+                and c.get("profession")
+                not in _NONWORKING_PROFESSIONS]
+    _first = _working[0] if _working else None
+    leader = next((c for c in _working
+                   if not _is_mood_insane(c)), None)
+    if leader is None:
+        return None
+    _detail = ("no manager appointed — manager orders are "
+               "never worked without one (verified live)")
+    if _first is not None and _first is not leader:
+        _detail += (f". {_first.get('name')} "
+                    f"({_insane_mood_label(_first)}) skipped "
+                    "— insane dwarves never appear in the "
+                    "appoint chooser; appointing "
+                    f"{leader.get('name')} instead")
+    return Decision(
+        2, "nobles", "appoint a manager",
+        _detail,
+        "ui:appoint_noble",
+        {"position": "manager", "unit_id": leader["id"]},
+        goal_key="nobles:manager")
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
@@ -3420,54 +3461,32 @@ def decide(state: dict[str, Any],
 
     # -- 3. Nobles (manager gates all manager orders) -------------------
     if manager is False:
-        # Appoint the first sane adult citizen — the daemon
-        # resolves the unit id; the decision names the rule. An
-        # insane dwarf never appears in the appoint chooser
-        # (act_labor.lua is sane-only the same way), so naming one
-        # fails after 21 advances and leaves the Appoint screen
-        # open, blocking the planner loop (live 2026-12-05, Udib
-        # Melancholy, first in observe order). The first working
-        # citizen is the default pick; when he is insane the pick
-        # falls to the next sane one and the reason names the skip.
-        _working = [c for c in s["citizen_list"]
-                    if isinstance(c, dict)
-                    and c.get("profession")
-                    not in _NONWORKING_PROFESSIONS]
-        _first = _working[0] if _working else None
-        leader = next((c for c in _working
-                       if not _is_mood_insane(c)), None)
-        if leader is not None:
-            _detail = ("no manager appointed — manager orders are "
-                       "never worked without one (verified live)")
-            if _first is not None and _first is not leader:
-                _detail += (f". {_first.get('name')} "
-                            f"({_insane_mood_label(_first)}) skipped "
-                            "— insane dwarves never appear in the "
-                            "appoint chooser; appointing "
-                            f"{leader.get('name')} instead")
-            decisions.append(Decision(
-                2, "nobles", "appoint a manager",
-                _detail,
-                "ui:appoint_noble",
-                {"position": "manager", "unit_id": leader["id"]},
-                goal_key="nobles:manager"))
-        elif _first is not None:
-            # Every working citizen is insane: no sane candidate
-            # exists, so the appointment must NOT open the chooser
-            # at all — fail fast with a named reason instead of
-            # advancing 21 times and leaving the Appoint screen
-            # open.
-            _names = ", ".join(
-                f"{c.get('name')} ({_insane_mood_label(c)})"
-                for c in _working)
-            _detail = ("no manager appointed — no sane candidate: "
-                       f"{_names} — insane dwarves never appear in "
-                       "the appoint chooser, so no appointment is "
-                       "attempted")
-            decisions.append(Decision(
-                2, "nobles", "appoint a manager",
-                _detail, "log", {"message": _detail},
-                goal_key="nobles:manager"))
+        _appoint = _manager_appoint_decision(s["citizen_list"])
+        if _appoint is not None:
+            decisions.append(_appoint)
+        else:
+            # No sane candidate: every working citizen is insane
+            # (or none is working) — the appointment must NOT
+            # open the chooser at all. Fail fast with a named
+            # reason instead of advancing 21 times and leaving
+            # the Appoint screen open (see _manager_appoint_decision).
+            _working = [c for c in s["citizen_list"]
+                        if isinstance(c, dict)
+                        and c.get("profession")
+                        not in _NONWORKING_PROFESSIONS]
+            _first = _working[0] if _working else None
+            if _first is not None:
+                _names = ", ".join(
+                    f"{c.get('name')} ({_insane_mood_label(c)})"
+                    for c in _working)
+                _detail = ("no manager appointed — no sane candidate: "
+                           f"{_names} — insane dwarves never appear in "
+                           "the appoint chooser, so no appointment is "
+                           "attempted")
+                decisions.append(Decision(
+                    2, "nobles", "appoint a manager",
+                    _detail, "log", {"message": _detail},
+                    goal_key="nobles:manager"))
 
     # -- 4. Production: workshops ---------------------------------------
     carpenter = _workshop(s, "Carpenters")
@@ -5270,13 +5289,15 @@ def _safety_net_decisions(state: dict[str, Any],
                           events: Optional[list[dict[str, Any]]],
                           sites: Optional[dict[str, Any]],
                           decisions: list[Decision],
-                          manager: Optional[bool] = None
+                          manager: Optional[bool] = None,
+                          blocked: Optional[frozenset] = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
     The rule engine's breaking-dwarf + idle-hands steps (1f/1g
-    craft/meal relief, 1h meeting area, 1i idle hands), run
-    even when the model decided the tick. The wiring before
+    craft/meal relief, 1h meeting area, 1i idle hands) plus the
+    rule 3 manager appoint, run even when the model decided
+    the tick. The wiring before
     this: _decide_tick returned the model's decisions whenever
     the model answered, so the rule engine — and with it rules
     1h/1i — only ever ran on model-failure ticks. S2 journal
@@ -5314,6 +5335,7 @@ def _safety_net_decisions(state: dict[str, Any],
         len(living) == 1 and _is_mood_insane(living[0]))
     claimed: list[Decision] = list(decisions)
     net: list[Decision] = []
+    _blocked = blocked or frozenset()
 
     def _credit(d: Decision) -> Decision:
         d.decider = "rule"
@@ -5379,6 +5401,20 @@ def _safety_net_decisions(state: dict[str, Any],
             net.append(_credit(_d))
     except Exception:  # noqa: BLE001 - the toggle stays out
         pass
+    # Manager appoint (rule 3): the net runs on model ticks, where
+    # decide() never runs — without this a missing manager waits
+    # for a rule tick, and HAL decides ~70% of ticks, so the
+    # appointment starved for 30+ minutes after decision 2999
+    # (2026-12-06) even though the rule would have re-fired it.
+    # Skipped while nobles:manager is in backoff (a failed
+    # appointment retries after 180s, like any act() failure).
+    if manager is False and "nobles:manager" not in _blocked:
+        try:
+            _appoint = _manager_appoint_decision(s["citizen_list"])
+        except Exception:  # noqa: BLE001 - that step stays out
+            _appoint = None
+        if _appoint is not None:
+            net.append(_credit(_appoint))
     return net
 
 
@@ -5723,10 +5759,11 @@ class Planner:
         """Decide one tick: the model when a decider is attached
         and it returns decisions, else the rule engine. A model
         tick still runs the safety net (_safety_net_decisions:
-        rules 1f/1g/1h/1i) and merges its rows in, so the
-        breaking-dwarf and idle-hands guardrails fire even when
-        the model answers — the rule engine alone only runs on
-        model failure, and S2 shows those rules then never fire.
+        rules 1f/1g/1h/1i plus the rule 3 manager appoint) and
+        merges its rows in, so the breaking-dwarf and idle-hands
+        guardrails fire even when the model answers — the rule
+        engine alone only runs on model failure, and S2 shows
+        those rules then never fire.
 
         Returns (decisions, decider, fallback_reason): decider is
         "llm:<model>" with fallback_reason None when the model
@@ -5765,7 +5802,7 @@ class Planner:
                 # rows credit the rule engine on themselves.
                 _net = _safety_net_decisions(
                     state, events, sites, attempt.decisions,
-                    manager=manager)
+                    manager=manager, blocked=blocked)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)
@@ -6622,6 +6659,10 @@ class Planner:
             if d.action.startswith("ui:"):
                 ok, result = self._run_ui(d)
                 self._record(d, tick, year, ok, result, now, records)
+                if not ok and not result.startswith("ui action "):
+                    self._record_failure(d.goal_key, now, d.action,
+                                         d.kwargs,
+                                         fail_reason=result)
                 self._feed_loop_detector(
                     d, ok, tick, now,
                     fail_reason=result if not ok else None,

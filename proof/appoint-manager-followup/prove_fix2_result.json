@@ -1,0 +1,145 @@
+{
+  "source_save": "/home/mikey/urist/third_party/df_47_05/data/save/gen2-region7-00332-0-00338-01-19",
+  "f1_loaded": {
+    "focus": "dwarfmode/Default",
+    "date": "243-12-18",
+    "citizens": 6
+  },
+  "f1_rows": {
+    "rows": [
+      "EXPEDITION_LEADER",
+      "MILITIA_COMMANDER",
+      "SHERIFF",
+      "HAMMERER",
+      "MANAGER",
+      "CHIEF_MEDICAL_DWARF",
+      "BROKER",
+      "BOOKKEEPER"
+    ],
+    "cursor": 0
+  },
+  "f1_mafol_manager": {
+    "ok": true,
+    "reason": "Mafol Romektirist appointed manager (replaced previous holder)",
+    "took_s": 12.7,
+    "seat_after": [
+      8172
+    ],
+    "holders_after": {
+      "ACCOUNTING": [],
+      "LAW_ENFORCEMENT": [],
+      "MANAGE_PRODUCTION": [
+        [
+          8172,
+          "Mafol Romektirist"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "TRADE": [],
+      "MEET_WORKERS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "MILITARY_GOALS": [
+        [
+          8174,
+          "Urvad Tak\u00f9thustuth"
+        ]
+      ],
+      "EXECUTIONS": []
+    }
+  },
+  "copied_bytes": 49640455,
+  "f2_loaded": {
+    "focus": "dwarfmode/Default",
+    "date": "338-01-19",
+    "citizens": 61
+  },
+  "f2_rows": {
+    "rows": [
+      "MAYOR",
+      "CAPTAIN_OF_THE_GUARD",
+      "DUNGEON_MASTER",
+      "MILITIA_COMMANDER",
+      "HAMMERER",
+      "MANAGER",
+      "CHIEF_MEDICAL_DWARF",
+      "BROKER",
+      "BOOKKEEPER"
+    ],
+    "cursor": 0
+  },
+  "f2_kib_manager": {
+    "ok": true,
+    "reason": "Kib Rakustzim appointed manager",
+    "took_s": 28.2,
+    "seat_after": [
+      13524
+    ],
+    "holders_after": {
+      "EXECUTIONS": [],
+      "ACCOUNTING": [],
+      "TRADE": [],
+      "MILITARY_GOALS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "MEET_WORKERS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "LAW_ENFORCEMENT": [],
+      "MANAGE_PRODUCTION": [
+        [
+          13524,
+          "Kib Rakustzim"
+        ]
+      ]
+    }
+  },
+  "f3_bembul_manager": {
+    "ok": true,
+    "reason": "B\u00ebmbul Ustuthv\u00fash appointed manager (replaced previous holder)",
+    "took_s": 30.4,
+    "seat_after": [
+      13525
+    ],
+    "holders_after": {
+      "EXECUTIONS": [],
+      "ACCOUNTING": [],
+      "TRADE": [],
+      "MILITARY_GOALS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "MILITARY_STRATEGY": [],
+      "MEET_WORKERS": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ],
+      "LAW_ENFORCEMENT": [],
+      "MANAGE_PRODUCTION": [
+        [
+          13525,
+          "B\u00ebmbul Ustuthv\u00fash"
+        ]
+      ]
+    }
+  },
+  "f3_bembul_offices": [
+    "MILITARY_GOALS",
+    "MEET_WORKERS",
+    "MANAGE_PRODUCTION"
+  ]
+}

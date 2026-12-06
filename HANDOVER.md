@@ -96,7 +96,7 @@ numbers); this file is the internal record and may carry them.
   Hunter.) The deaths happened while food was at 9 — do NOT
   claim starvation killed them: Bëmbul's diagnosed cause is
   wounds, Cog's cause is unknown (misattributed).
-- **Catalog:** full 43,300 / live 37,500 pins. Compact 43,212/43,300, headroom 88, omitted [] (measured on the merged GLM tree at the 3c11731 gate) — TIGHT; re-measure on the rebased tree at every gate.
+- **Catalog:** full 43,300 / live 37,500 pins. Compact 43,260/43,300, headroom 40, omitted [] (measured on the merged dedupe tree at the `0900eb6` gate; the older 43,212/88 figure was the GLM-tree `3c11731` measurement and predates the farm merge) — TIGHT; re-measure on the rebased tree at every gate.
 - **Deploys are standing-approved** (Mikey 2026-12-04): deploy every
   merge immediately, no per-deploy approval. Nothing sent/posted as
   him, no spending, no deletions without his explicit say-so. Never

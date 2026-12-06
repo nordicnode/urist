@@ -380,16 +380,26 @@ def main() -> int:
     check(off_b["offset"] == len(marker_bytes),
           f"B1 offset reset to new file length "
           f"({off_b['offset']} == {len(marker_bytes)})")
-    check(len(delta_b) == 3,
-          f"B2 journal gained exactly the 3 marker rows "
+    # The restart also journals daemon_stopped + daemon_started, so
+    # the delta is 5 rows: 2 lifecycle + the 3 markers. The point is
+    # that no row comes from the OLD file.
+    check(len(delta_b) == 5,
+          f"B2 journal gained exactly 2 lifecycle + 3 marker rows "
           f"(gained {len(delta_b)})")
+    check({r.get("type") for r in delta_b} == {
+        "daemon_stopped", "daemon_started", "report",
+        "job_completed", "unit_death"},
+        f"B3 delta types are lifecycle + markers "
+        f"({sorted(r.get('type') for r in delta_b)})")
     blob_b = json.dumps(delta_b)
     check("replacement-marker-alpha" in blob_b
           and "99901" in blob_b and "99902" in blob_b,
-          "B3 delta rows are the marker rows")
+          "B4 delta rows include the 3 marker rows")
+    check(all(r.get("year") in (999, None) for r in delta_b),
+          "B5 no row in the delta comes from the old file")
     check(off_b.get("tail_hash") == hashlib.sha256(
         marker_bytes).hexdigest(),
-        "B4 tail_hash matches the new file")
+        "B6 tail_hash matches the new file")
 
     # Check C: append one line; the offset must resume.
     stop_daemon_only()
@@ -401,13 +411,18 @@ def main() -> int:
     off_c = read_offset()
     delta_c = rows_c[len(rows_b):]
     log(f"check C: journal rows={len(rows_c)} offset={off_c}")
-    check(len(delta_c) == 1,
-          f"C1 journal gained exactly the 1 appended row "
+    # Again 2 lifecycle rows + the 1 appended row.
+    check(len(delta_c) == 3,
+          f"C1 journal gained exactly 2 lifecycle + 1 appended row "
           f"(gained {len(delta_c)})")
+    check({r.get("type") for r in delta_c} == {
+        "daemon_stopped", "daemon_started", "report"},
+        f"C2 delta types are lifecycle + appended report "
+        f"({sorted(r.get('type') for r in delta_c)})")
     check("append-marker-beta" in json.dumps(delta_c),
-          "C2 appended row is the marker")
+          "C3 appended row is the marker")
     check(off_c["offset"] == len(marker_bytes) + len(APPEND_LINE.encode()),
-          f"C3 offset advanced to new EOF ({off_c['offset']})")
+          f"C4 offset advanced to new EOF ({off_c['offset']})")
 
     print(f"VERIFY-OK A journal={len(rows_a)} rows, no replay; "
           f"B offset reset + 3 marker rows; C resume + 1 row")

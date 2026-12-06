@@ -1,0 +1,17 @@
+m1: cleared 0 snapshot baselines
+[m1 tick 0 run_start] {"days": 1.0, "window": 150, "model": "deepseek-v4.1-flash", "mock": true, "noop": false, "scripted": false, "guidance_off": null, "harness_commit": "600b95575003b54ca8ae6a24bd2ef4118bcdf2f8", "protocol_version": 1}
+m1: cleared 0 snapshot baselines (post-snap0)
+[m1 tick 0 preflight_fresh] {"drink": 32, "citizens": 7}
+m1: pre-flight OK — game paused, drink >= 10, citizens > 0, daemon loop paused
+[m1 tick 0 regrounding] {"text": "--- WHERE THE LAST RUN LEFT OFF (re-grounding) ---\nWhat the journal and the store say about the fort before this run started. Treat this as prior context, not as today's news: do not re-report it as something that just happened, and check the observation before acting on a problem \u2014 
+[m1 tick 0 start_tick] {"start_tick": 116949, "end_tick": 118149, "date": "125-04-14"}
+[m1 tick 1 snapshot] {"text": "Erushtathtat, 125-04-14 (tick 116949) paused: True focus: dwarfmode/Default.\n\nSuggested action: gather the brewing materials first \u2014 need 9 in total (1 empty barrel each), have 8 \u2014 queue make_barrel at the carpenter #7 (queue_job job=make_barrel \u2014 1 wood each). Only then r
+[m1 tick 1 model_turn] {"reasoning": "mock: no suggestion", "actions": []}
+[m1 tick 1 idle_tick] {"reasoning": "mock: no suggestion", "stall_ticks": 1}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.279, "tick_before": 116949, "tick_after": 117022, "advanced": 73, "rate": 261.6}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.276, "tick_before": 117022, "tick_after": 117050, "advanced": 28, "rate": 101.4}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.483, "unpaused_s": 0.501, "tick_before": 117050, "tick_after": 117139, "advanced": 89, "rate": 177.6}
+[m1 tick 1 clock_advance] {"sleep_s": 0.983, "unpaused_s": 1.056, "tick_before": 116949, "tick_after": 117139, "advanced": 190, "rate": 177.6, "slices": 3, "stuck": false}
+[m1 tick 2 run_end] {"reason": "max_ticks reached"}
+m1: exit — game verified PAUSED
+m1: exit — quicksave requested (progress persisted)

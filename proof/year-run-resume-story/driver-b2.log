@@ -1,0 +1,17 @@
+m1: resume — game paused after crash, continuing /home/mikey/urist-worktrees/year-run-resume-story/proof/year-run-resume-story/m1-resume-336.jsonl
+m1: cleared 0 snapshot baselines
+[m1 tick 4 run_resume] {"resumed_from": "/home/mikey/urist-worktrees/year-run-resume-story/proof/year-run-resume-story/m1-resume-336.jsonl", "prev_last_tick": 116215, "resume_tick": 116215, "tick_gap": 0, "days_planned": 336.0, "start_tick": 115565, "end_tick": 518765, "model": "deepseek-v4.1-flash-1017"}
+m1: resumed — original start_tick 115565, end_tick 518765, tick continuity 116215 -> 116215 (gap 0)
+m1: cleared 0 snapshot baselines (post-snap0)
+[m1 tick 4 preflight_fresh] {"drink": 32, "citizens": 7}
+m1: pre-flight OK — game paused, drink >= 10, citizens > 0, daemon loop paused
+[m1 tick 4 regrounding] {"text": "--- WHERE THE LAST RUN LEFT OFF (re-grounding) ---\nWhat the journal and the store say about the fort before this run started. Treat this as prior context, not as today's news: do not re-report it as something that just happened, and check the observation before acting on a problem \u2014 
+[m1 tick 5 snapshot] {"text": "Erushtathtat, 125-04-13 (tick 116215) paused: True focus: dwarfmode/Default.\n\nSuggested action: gather the brewing materials first \u2014 need 9 in total (1 empty barrel each), have 8 \u2014 queue make_barrel at the carpenter #7 (queue_job job=make_barrel \u2014 1 wood each). Only then r
+[m1 tick 5 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 5 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.292, "tick_before": 116215, "tick_after": 116244, "advanced": 29, "rate": 99.3}
+[m1 tick 5 clock_advance_slice] {"sleep_s": 0.503, "unpaused_s": 0.524, "tick_before": 116244, "tick_after": 116297, "advanced": 53, "rate": 101.1}
+[m1 tick 5 clock_advance_slice] {"sleep_s": 0.494, "unpaused_s": 0.545, "tick_before": 116297, "tick_after": 116348, "advanced": 51, "rate": 93.6}
+[m1 tick 5 clock_advance] {"sleep_s": 1.248, "unpaused_s": 1.361, "tick_before": 116215, "tick_after": 116348, "advanced": 133, "rate": 93.6, "slices": 3, "stuck": false}
+[m1 tick 6 run_end] {"reason": "max_ticks reached"}
+m1: exit — game verified PAUSED
+m1: exit — quicksave requested (progress persisted)

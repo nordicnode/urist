@@ -1,0 +1,10 @@
+[09:45:38] stack stopped
+[09:45:38] copying /home/mikey/urist/third_party/df_47_05 -> /home/mikey/urist/scratch/year-run-resume-story/df (7 GB, a few minutes)
+[09:46:12] remote-server.json port -> 5005
+[09:46:12] pristine save restored: region2-00125-04-01 from saves-clean
+[09:46:13] scratch DF wrapper pid 2878091
+[09:46:18] loading region2-00125-04-01
+[09:46:25] loaded: focus=dwarfmode/Default date=125-04-01 paused=True tick=101323 citizens=None drink=None
+[09:46:25] daemon pid 2878422 on port 8790
+[09:46:48] daemon healthy: {'ok': True, 'daemon': 'dfh/phase4', 'df_reachable': True, 'version': {'dwarf_fortress_version': '0.47.05', 'dfhack_version': '0.47.05-r8', 'remote_fortress_reader_version': '0.21.0'}, 'busy': True, 'tick_stagnant': False, 'tick_stagnant_seconds': None, 'tick_stagnant_last_tick': None}
+BRINGUP-OK display=:105 rpc=5005 daemon=8790 save=region2-00125-04-01 date=125-04-01 citizens=None drink=None

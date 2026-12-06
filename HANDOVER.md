@@ -1227,6 +1227,7 @@ coordinator merges; scratch verification only, never the live fort.
 
 | Track | Brief | Worktree | Spawned |
 |-------|-------|----------|---------|
+| year-run-resume-story | `year-run-resume-story-brief.md` | `/home/mikey/urist-worktrees/year-run-resume-story` | 2026-12-06 ~09:24 PT |
 | hal-decider-bridge | `hal-decider-bridge-brief.md` | `/home/mikey/urist-worktrees/hal-decider-bridge` | 2026-12-06 ~08:35 PT |
 | events-journal-parked-poller | `events-journal-parked-poller-brief.md` | `/home/mikey/urist-worktrees/events-journal-parked-poller` | 2026-12-06 ~08:00 PT |
 | designate-dig-bad-tile-flake | `designate-dig-bad-tile-flake-brief.md` | `/home/mikey/urist-worktrees/designate-dig-bad-tile-flake` | 2026-12-06 ~07:00 PT |

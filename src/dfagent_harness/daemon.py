@@ -1374,12 +1374,15 @@ def _task_job_names(client: Any, spec: dict[str, Any],
                     job_ids: set[int]) -> set[str]:
     """Lowercased display names for the task's queued jobs.
 
-    Live first: the jobs list's "name" field (jobs.lua,
-    dfhack.job.getName — the same name the game prints in a
-    cancellation announcement). The derived names (see
+    First: the jobs list's "name" field (jobs.lua — a name
+    derived from the job's reaction / type / job_items, equal to
+    the name the game prints in a cancellation announcement for
+    the verified cases; dfhack.job.getName is never called — it
+    segfaults nondeterministically, see
+    proof/live-df-crash-cluster/PROOF.md). The derived names (see
     _task_cancel_names) are always included, so a missing field or
     a failed read can never leave the task with no name to match
-    on — it only ever loses the live confirmation.
+    on — it only ever loses the confirmation.
     """
     names = _task_cancel_names(spec)
     try:

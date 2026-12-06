@@ -262,6 +262,12 @@ class FakeGame:
         # is 189 there, 2 here; the shape is what is tested).
         self.nobles = {}
         self.inorganics = ["LIMONITE", "GARNIERITE", "NATIVE_GOLD"]
+        # resolve_material.lua: token -> (mat_type, mat_index).
+        # Tests set the entries their case needs; an absent token
+        # resolves to ok=false, like the real helper on an unknown
+        # material. (Live pig-tail cloth is 422/173 in the S2 world;
+        # the fake's indices are its own, never the live world's.)
+        self.material_tokens = {}
         # R2-15: burrows + civilian alerts — the fake fort starts
         # like a fresh fort: no burrows, the two default alerts,
         # Inactive active.
@@ -958,6 +964,14 @@ class FakeGame:
                     "civ_alert_idx": self.civ_alert_idx,
                     "burrow_id": burrow["id"],
                     "burrow_name": params["burrow_name"]}
+        if name == "resolve_material.lua":
+            token = params.get("token")
+            pair = self.material_tokens.get(token)
+            if pair is None:
+                return {"ok": False,
+                        "error": f"unknown material token: {token}"}
+            return {"ok": True, "token": token,
+                    "mat_type": pair[0], "mat_index": pair[1]}
         raise AssertionError(f"unexpected helper {name!r}")
 
 
@@ -1003,6 +1017,7 @@ class FakeClient:
                      "act_kitchen.lua",
                      "act_order.lua", "act_build.lua", "act_labor.lua",
                      "act_furniture.lua", "act_job.lua",
+                     "resolve_material.lua",
                      "act_job_suspend.lua", "act_link_lever.lua",
                      "act_item_forbid.lua", "act_burrow.lua",
                      "act_alert.lua", "ore_index.lua", "rooms.lua",
@@ -4363,6 +4378,126 @@ class TestQueueJobMaterials(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertIsNone(
             self._queued("act_job.lua")[0][1]["job_items"])
+
+
+class TestQueueJobResolveMaterial(unittest.TestCase):
+    """queue_job resolves a specific cloth material for garment
+    jobs (live-df-crash-cluster, 2026-12-06): a CLOTH job_item
+    with mat -1/-1 crashes the game — dfhack.job.getName segfaults
+    on it and the viewscreen segfaults on it shortly after
+    unpausing — so the queue path must never send mat -1 for a
+    garment job. The material is the by_material CLOTH entry with
+    the most units, resolved to (mat_type, mat_index) through
+    resolve_material.lua (live matinfo, never a fixture)."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        self.game.buildings += [
+            {"id": 10, "type": "Workshop", "subtype": "Clothiers",
+             "jobs": 0},
+            {"id": 8, "type": "Workshop", "subtype": "Still",
+             "jobs": 0}]
+        self.game.stocks["cloth_units"] = 14
+        self.game.stocks["by_material"] = [
+            {"type": "CLOTH",
+             "material": "PLANT:GRASS_TAIL_PIG:THREAD", "units": 11},
+            {"type": "CLOTH",
+             "material": "CREATURE:SPIDER_CAVE:SILK", "units": 1},
+            {"type": "CLOTH",
+             "material": "CREATURE:LLAMA:HAIR", "units": 1},
+            # Keep the default brewable plant so the non-garment
+            # (brew) control case still passes its fail-fast.
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 33}]
+        # The fake's (mat_type, mat_index) per token — its own
+        # indices, never the live world's (live pig-tail is 422/173
+        # in the S2 world; the shape is what is tested).
+        self.game.material_tokens = {
+            "PLANT:GRASS_TAIL_PIG:THREAD": (422, 173),
+            "CREATURE:SPIDER_CAVE:SILK": (37, 616),
+            "CREATURE:LLAMA:HAIR": (24, 186)}
+
+    def _act_job_params(self):
+        calls = [c for c in self.game.calls if c[0] == "act_job.lua"]
+        self.assertEqual(len(calls), 1)
+        return calls[0][1]
+
+    def test_shoes_resolves_top_cloth_material(self):
+        r = actions.act(self.client, "queue_job", building_id=10,
+                        job="make_shoes")
+        self.assertTrue(r.ok, r.reason)
+        params = self._act_job_params()
+        items = params["job_items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["item_type"], "CLOTH")
+        # Pig-tail has the most units (11 vs 1 vs 1).
+        self.assertEqual(items[0]["mat_type"], 422)
+        self.assertEqual(items[0]["mat_index"], 173)
+        # The resolver ran before act_job.
+        self.assertIn(("resolve_material.lua",
+                       {"token": "PLANT:GRASS_TAIL_PIG:THREAD"}),
+                      self.game.calls)
+
+    def test_shoes_never_sends_mat_minus_one(self):
+        # Even when the top material has exactly 1 unit, the job
+        # carries a real (mat_type, mat_index), never -1/-1.
+        self.game.stocks["by_material"] = [
+            {"type": "CLOTH",
+             "material": "CREATURE:LLAMA:HAIR", "units": 1}]
+        self.game.stocks["cloth_units"] = 1
+        r = actions.act(self.client, "queue_job", building_id=10,
+                        job="make_shoes")
+        self.assertTrue(r.ok, r.reason)
+        items = self._act_job_params()["job_items"]
+        self.assertEqual((items[0]["mat_type"],
+                          items[0]["mat_index"]), (24, 186))
+
+    def test_no_cloth_material_fails_fast(self):
+        self.game.stocks["by_material"] = [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "units": 33}]
+        r = actions.act(self.client, "queue_job", building_id=10,
+                        job="make_shoes")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(
+            [c for c in self.game.calls if c[0] == "act_job.lua"], [])
+
+    def test_unknown_token_fails_fast(self):
+        # The resolver refuses an unresolvable token instead of
+        # falling back to mat -1 (which would crash the game).
+        del self.game.material_tokens["PLANT:GRASS_TAIL_PIG:THREAD"]
+        r = actions.act(self.client, "queue_job", building_id=10,
+                        job="make_shoes")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(
+            [c for c in self.game.calls if c[0] == "act_job.lua"], [])
+
+    def test_spec_fixed_list_is_not_mutated(self):
+        # _resolve_job_items returns the spec's fixed list object;
+        # queueing must copy it before setting the material, or the
+        # second queue would carry the first queue's material (and
+        # a later stocks change could never pick another cloth).
+        from dfagent_harness.actions import JOB_SPECS
+        before = list(JOB_SPECS["make_shoes"]["job_items"])
+        r = actions.act(self.client, "queue_job", building_id=10,
+                        job="make_shoes")
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(JOB_SPECS["make_shoes"]["job_items"], before)
+        self.assertEqual(
+            JOB_SPECS["make_shoes"]["job_items"][0]["mat_type"], -1)
+
+    def test_non_garment_job_skips_resolution(self):
+        r = actions.act(self.client, "queue_job", building_id=8,
+                        job="brew", count=1)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(
+            [c for c in self.game.calls
+             if c[0] == "resolve_material.lua"], [])
 
 
 class TestQueueJobHolderRef(unittest.TestCase):

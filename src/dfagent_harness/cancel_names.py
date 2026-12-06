@@ -96,18 +96,21 @@ def _cancel_names_job(text: str, job_names: set[str]) -> bool:
 def _job_cancel_names(job: Any) -> set[str]:
     """The lowercased display names one job record can cancel under.
 
-    Live first: the jobs list's "name" field (jobs.lua,
-    dfhack.job.getName — the same name the game prints in a
-    cancellation announcement). Derived next: the reaction code
-    (a brew is CustomReaction + BREW_DRINK_FROM_PLANT, named
-    "brew drink from plant") and the job type code
-    ("ConstructBuilding" -> "construct building"). "CustomReaction"
-    itself is never a name: it is generic (a brew and a bed are
-    both CustomReaction) and no announcement prints it. A record
-    with no usable field yields no names, so a cancellation can
-    never be attributed to it — it counts as vanished, never as
-    cancelled on a guess. Never raises: a malformed record
-    degrades to an empty set.
+    First: the jobs list's "name" field (jobs.lua — derived from
+    the job's reaction / type / job_items, equal to the name the
+    game prints in a cancellation announcement for the verified
+    cases; dfhack.job.getName is never called — it segfaults
+    nondeterministically, see
+    proof/live-df-crash-cluster/PROOF.md). Derived next: the
+    reaction code (a brew is CustomReaction +
+    BREW_DRINK_FROM_PLANT, named "brew drink from plant") and
+    the job type code ("ConstructBuilding" -> "construct
+    building"). "CustomReaction" itself is never a name: it is
+    generic (a brew and a bed are both CustomReaction) and no
+    announcement prints it. A record with no usable field yields
+    no names, so a cancellation can never be attributed to it —
+    it counts as vanished, never as cancelled on a guess. Never
+    raises: a malformed record degrades to an empty set.
     """
     names: set[str] = set()
     if not isinstance(job, dict):

@@ -208,6 +208,143 @@ class TestWrapperExitCodes(unittest.TestCase):
         self.assertIn("reload failed (exit 3)", r.stdout)
 
 
+class TestCrashRecord(unittest.TestCase):
+    """Durable crash counting (live-df-crash-cluster): every watched
+    DF death gets one JSON line in logs/df-crashes.jsonl."""
+
+    # Trimmed real `coredumpctl info` for the 04:19 Dec 6 crash
+    # (pid 2586523): the getName abort chain, then the main thread's
+    # block — the parser must take the FIRST block only.
+    SAMPLE_INFO = """\
+           PID: 2586523 (Dwarf_Fortress)
+        Signal: 6 (ABRT) si_code: SI_TKILL
+     Timestamp: Sun 2026-12-06 04:19:25 PST (6h ago)
+                Stack trace of thread 2587697:
+                #0  0x00007ffff62aeb4b pthread_kill (libc.so.6 + 0xaeb4b)
+                #1  0x00007ffff6244d48 raise (libc.so.6 + 0x44d48)
+                #2  0x00007ffff62257c1 abort (libc.so.6 + 0x257c1)
+                #3  0x00007fffb742d297 rb_bug (/home/mikey/urist/third_party/df_47_05/hack/libruby.so + 0x2d297)
+                #4  0x00007fffb7495dcf n/a (/home/mikey/urist/third_party/df_47_05/hack/libruby.so + 0x95dcf)
+                #6  0x00007ffff672e7eb _ZNSs6appendERKSs (libstdc++.so.6 + 0x12e7eb)
+                #7  0x0000000000d29106 n/a (Dwarf_Fortress + 0x929106)
+                #9  0x00007ffff7909e98 _ZN6DFHack3Job7getNameEPN2df3jobE (/home/mikey/urist/third_party/df_47_05/hack/libdfhack.so + 0x709e98)
+
+                Stack trace of thread 2586523:
+                #0  0x00007ffff62b59e2 n/a (libc.so.6 + 0xb59e2)
+                #5  0x00007ffff6a49655 _ZN9enablerst10async_waitEv (libgraphics.so + 0x49655)
+"""
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_parse_signal_and_crashing_thread_only(self):
+        signal, frames = run_df.parse_coredump_info(self.SAMPLE_INFO)
+        self.assertEqual(signal, 6)
+        # First block only: 8 frames, no main-thread frame.
+        self.assertEqual(len(frames), 8)
+        self.assertIn("_ZN6DFHack3Job7getNameEPN2df3jobE", frames[-1])
+        self.assertFalse(any("async_wait" in f for f in frames))
+        # Unnamed frames render by library, not by address.
+        self.assertIn("n/a [/home/mikey/urist/third_party/df_47_05/"
+                      "hack/libruby.so + 0x95dcf]", frames)
+
+    def test_parse_no_stack_block(self):
+        signal, frames = run_df.parse_coredump_info(
+            "Signal: 11 (SEGV)\nno stacks here\n")
+        self.assertEqual(signal, 11)
+        self.assertEqual(frames, [])
+
+    def test_parse_garbage_never_raises(self):
+        self.assertEqual(run_df.parse_coredump_info(""), (None, []))
+        self.assertEqual(run_df.parse_coredump_info("Signal: x\n"),
+                         (None, []))
+
+    def test_stack_hash_stable_and_shape_sensitive(self):
+        _, frames = run_df.parse_coredump_info(self.SAMPLE_INFO)
+        h1 = run_df.crash_stack_hash(frames)
+        h2 = run_df.crash_stack_hash(list(frames))
+        self.assertEqual(h1, h2)
+        self.assertEqual(len(h1), 16)
+        self.assertNotEqual(h1, run_df.crash_stack_hash(frames[1:]))
+        self.assertEqual(run_df.crash_stack_hash([]), "")
+
+    def test_stack_hash_path_independent(self):
+        # The same abort in a scratch checkout (different install
+        # dir) must hash the same as live: the 2026-12-06 scratch
+        # reproduction (pid 2978750) is the identical getName
+        # stack with scratch paths, and it must collapse into
+        # the live cluster, not open a second one.
+        _, frames = run_df.parse_coredump_info(self.SAMPLE_INFO)
+        scratch = [f.replace(
+            "/home/mikey/urist/third_party/df_47_05/",
+            "/home/mikey/urist/scratch/live-df-crash-cluster/")
+            for f in frames]
+        self.assertNotEqual(scratch, frames)
+        self.assertEqual(run_df.crash_stack_hash(scratch),
+                         run_df.crash_stack_hash(frames))
+
+    def _fake_runner(self, stdout, returncode=0):
+        class _Proc:
+            pass
+        proc = _Proc()
+        proc.stdout = stdout
+        proc.returncode = returncode
+
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[:3],
+                             ["coredumpctl", "info", "2586523"])
+            return proc
+        return run
+
+    def test_record_appends_one_json_line(self):
+        import json
+        rec = run_df.record_df_crash(
+            self.tmp, name="main", df_dir="/x/df", pid=2586523,
+            reason="died", runner=self._fake_runner(self.SAMPLE_INFO),
+            now=1796580000.0)
+        self.assertEqual(rec["signal"], 6)
+        self.assertEqual(rec["pid"], 2586523)
+        self.assertEqual(rec["reason"], "died")
+        self.assertEqual(len(rec["stack_hash"]), 16)
+        self.assertTrue(rec["ts"].startswith("2026-12-06T"))
+        lines = (self.tmp / "logs" / "df-crashes.jsonl"
+                 ).read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0]), rec)
+
+    def test_record_survives_missing_coredumpctl(self):
+        # The count must not depend on the coredump store: a
+        # missing coredumpctl still logs the death, signal null.
+        def boom(cmd, **kwargs):
+            raise FileNotFoundError("no coredumpctl")
+        rec = run_df.record_df_crash(
+            self.tmp, name="main", df_dir="/x/df", pid=123,
+            reason="replaced", runner=boom, now=1796580000.0)
+        self.assertIsNone(rec["signal"])
+        self.assertIsNone(rec["stack_hash"])
+        self.assertIn("coredump_error", rec)
+        lines = (self.tmp / "logs" / "df-crashes.jsonl"
+                 ).read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+
+    def test_record_append_failure_returns_none(self):
+        # repo_root is a file, so logs/ cannot be created: the
+        # call returns None instead of raising (the restart must
+        # never be blocked by the logging).
+        blocker = self.tmp / "blocker"
+        blocker.write_text("x")
+        rec = run_df.record_df_crash(
+            blocker, name="main", df_dir="/x/df", pid=123,
+            reason="died", runner=self._fake_runner(self.SAMPLE_INFO),
+            now=1796580000.0)
+        self.assertIsNone(rec)
+
+
 class TestDfUnitPreflightConfig(unittest.TestCase):
     """H3: both DF units must not restart on a missing-save exit 2."""
 

@@ -2385,6 +2385,136 @@ def read_saved_drain_offset(path: Path | str) -> Optional[int]:
         return None
 
 
+def _log_file_identity(path: Path | str) -> Optional[tuple[int, int]]:
+    """(st_dev, st_ino) of the watcher log file, or None when it
+    cannot be statted (missing, deleted). The identity a saved
+    drain offset is bound to: an offset is a byte position in ONE
+    file, and a file replaced since the offset was saved (a fresh
+    DF copy, a new inode) is a different log — resuming into it
+    from the old offset replays another file's history."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _saved_offset_record(path: Path | str) -> Optional[dict[str, Any]]:
+    """The parsed drain-offset file as a dict, or None when it is
+    missing, unreadable, malformed, or not an object. Never raises:
+    the daemon must never fail to start on a corrupt offset file."""
+    try:
+        saved = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(saved, dict):
+        return None
+    return saved
+
+
+def saved_drain_offset_for_log(offset_path: Path | str,
+                               log_path: Path | str) -> Optional[int]:
+    """The saved drain offset when it belongs to THIS watcher log
+    file, or None when there is no trustworthy resume point.
+
+    The offset file holds ``{"offset": N}`` plus, since this
+    change, the log file's identity (``log_dev`` / ``log_ino``,
+    written by :meth:`WatcherDrainer._save_offset`). A bound
+    offset whose identity does not match the current file is not
+    a resume for this file (2026-12-06 year-tier pilot: the
+    daemon saved offset 0 against a nonexistent watcher file
+    — ``df_dir: ""`` defaulted to the worktree's
+    ``third_party/df_47_05`` — and the restart daemon resumed
+    from 0 against the real file, replaying 49,980 records from
+    other forts into the journal). An UNBOUND offset (old format,
+    no identity fields) is trusted — the live daemon's offset
+    file predates the binding, and its value is the resume point
+    for the live log; treating it as untrusted would skip every
+    record appended since the last pre-change drain. A malformed
+    identity (non-int dev/ino, only one present) is unbound, not
+    a mismatch. A missing/corrupt offset file, or an offset that
+    is not an int, is no saved offset — exactly like
+    :func:`read_saved_drain_offset`."""
+    record = _saved_offset_record(offset_path)
+    if record is None:
+        return None
+    try:
+        offset = int(record.get("offset", 0))
+    except (TypeError, ValueError):
+        return None
+    dev = record.get("log_dev")
+    ino = record.get("log_ino")
+    if dev is None and ino is None:
+        return offset  # old format: unbound, trusted
+    if type(dev) is not int or type(ino) is not int:
+        return offset  # malformed identity: unbound, trusted
+    current = _log_file_identity(log_path)
+    if current is None:
+        # The log file is missing right now: there is nothing to
+        # resume into, and the offset cannot be verified — treat
+        # it as no saved offset, so the caller starts at 0 (a
+        # missing log drains nothing either way).
+        return None
+    if (dev, ino) != current:
+        return None
+    return offset
+
+
+def drain_replay_expected(offset_path: Path | str,
+                          log_path: Path | str,
+                          journal_path: Path | str) -> bool:
+    """True when the first drain of this run replays the watcher
+    log from byte 0 with unattributable rows: no saved offset
+    belongs to this log file, and the state dir already holds
+    journal history (a previous run's events). A fresh state dir
+    (empty/absent journal) does NOT replay — see
+    :func:`drain_start_offset`: there is nothing to recover, and
+    the replay's rows would be other forts' history (the log
+    lives in the DF dir, shared across forts, its rows carrying
+    no fort identity). The M7 accounting seed keys off this
+    predicate: replay expected -> unseeded (corroborate-only);
+    otherwise the seeds stand."""
+    if saved_drain_offset_for_log(offset_path, log_path) is not None:
+        return False
+    try:
+        return Path(journal_path).stat().st_size > 0
+    except OSError:
+        return False
+
+
+def drain_start_offset(log_path: Path | str,
+                       offset_path: Path | str,
+                       journal_path: Path | str) -> int:
+    """Byte offset the first drain of this daemon run starts from.
+
+    A saved offset for this log file resumes (including a saved
+    0 — a previous drain saw an empty log). Otherwise: when the
+    state dir already holds journal history, 0 — the M7
+    offset-lost recovery, a full replay whose pre-baseline
+    completions the detector corroborates only (see
+    :func:`drain_replay_expected`); when the state dir is fresh,
+    the log's current end — the first drain journals only what
+    this fort appends from now on. A fresh state dir has nothing
+    to recover (Store and journal are empty, so the replay's
+    completions would be corroborate-only anyway), and replaying
+    a copied DF install's whole watcher history into the journal
+    poisons year scoring: a 336-day run's tick window spans the
+    full 403,200-tick year range, so EVERY stale row falls
+    in-window (measured 2026-12-06: 31,858 in-window rows
+    including 2 `invasion` + 3 `hostile_spawn` from other
+    forts). A missing log file starts at 0 (it drains nothing
+    either way). Never raises."""
+    saved = saved_drain_offset_for_log(offset_path, log_path)
+    if saved is not None:
+        return saved
+    if drain_replay_expected(offset_path, log_path, journal_path):
+        return 0
+    try:
+        return Path(log_path).stat().st_size
+    except OSError:
+        return 0
+
+
 class WatcherDrainer:
     """Stateful drainer over the watcher JSONL file: remembers the byte
     offset so no record is delivered twice.
@@ -2393,27 +2523,41 @@ class WatcherDrainer:
     after every drain and restored on construction — a daemon restart
     resumes where it left off instead of replaying the whole log
     (phase-3 known limitation, fixed in phase 4). The file holds one
-    JSON object: ``{"offset": <int>}``. A missing/corrupt file starts
-    at 0 (see :func:`read_saved_drain_offset`).
+    JSON object: ``{"offset": <int>}`` plus, since the
+    events-journal-parked-poller fix, the log file's identity
+    (``log_dev`` / ``log_ino``) — see
+    :func:`saved_drain_offset_for_log`. A missing/corrupt file starts
+    at 0 (see :func:`read_saved_drain_offset`), unless
+    ``initial_offset`` is given: the daemon passes the log's current
+    end for a fresh state dir (see :func:`drain_start_offset`), so
+    the first drain journals only this fort's events instead of
+    replaying a copied install's whole watcher history.
     """
 
     def __init__(self, path: Path | str = DEFAULT_WATCH_LOG,
-                 offset_path: Optional[Path | str] = None) -> None:
+                 offset_path: Optional[Path | str] = None,
+                 initial_offset: Optional[int] = None) -> None:
         self.path = Path(path)
         self.offset_path = (Path(offset_path) if offset_path else None)
         self.offset = 0
         if self.offset_path is not None:
-            saved = read_saved_drain_offset(self.offset_path)
+            saved = saved_drain_offset_for_log(
+                self.offset_path, self.path)
             if saved is not None:
                 self.offset = saved
+            elif initial_offset is not None:
+                self.offset = initial_offset
 
     def _save_offset(self) -> None:
         if self.offset_path is None:
             return
         try:
             self.offset_path.parent.mkdir(parents=True, exist_ok=True)
-            self.offset_path.write_text(
-                json.dumps({"offset": self.offset}))
+            record: dict[str, Any] = {"offset": self.offset}
+            identity = _log_file_identity(self.path)
+            if identity is not None:
+                record["log_dev"], record["log_ino"] = identity
+            self.offset_path.write_text(json.dumps(record))
         except OSError:
             pass
 

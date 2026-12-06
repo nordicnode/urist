@@ -11065,26 +11065,31 @@ class TestAccountingRestartSeed(unittest.TestCase):
             self.assertIn("accounting seed unavailable", errors[0])
             self._close(daemon)
 
-    def test_fresh_state_dir_no_offset_is_unseeded(self):
-        # The stale-replay case (2026-12-04 scratch retry): a
-        # fresh state dir has no drain offset, so the first drain
-        # replays the whole watcher log — and the log lives in the
-        # DF dir, shared across forts, its rows carrying no fort
-        # identity. Empty seeds would count that replay as
-        # genuinely new; the detector goes in unseeded instead.
+    def test_fresh_state_dir_no_offset_seeds_empty(self):
+        # The stale-replay case (2026-12-04 scratch retry) used to
+        # make a fresh state dir unseeded: no drain offset meant
+        # the first drain replayed the whole watcher log, and the
+        # log lives in the DF dir, shared across forts, its rows
+        # carrying no fort identity — empty seeds would have
+        # counted that replay as genuinely new. Since the
+        # events-journal-parked-poller fix a fresh state dir does
+        # NOT replay (drain_start_offset starts the drain at the
+        # log's end), so there is nothing unattributable to
+        # corroborate: the detector seeds with the empty sets, and
+        # a completion in neither seed is genuinely new (it can
+        # only have been appended after this daemon started).
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             daemon = self._daemon(tmp, ["region2-00125-04-01"])
             daemon._vg36c_save_dir = "region2-00125-04-01"
             fort, live, done = daemon._accounting_restart_seed()
             self.assertEqual(fort, "region2-00125-04-01")
-            self.assertIsNone(live)
-            self.assertIsNone(done)
+            self.assertEqual(live, set())
+            self.assertEqual(done, set())
             self.assertEqual(
-                self._events(daemon, "accounting_seeded"), [])
-            unseeded = self._events(daemon, "accounting_unseeded")
-            self.assertEqual(len(unseeded), 1, unseeded)
-            self.assertIn("no saved drain offset", unseeded[0])
+                self._events(daemon, "accounting_unseeded"), [])
+            seeded = self._events(daemon, "accounting_seeded")
+            self.assertEqual(len(seeded), 1, seeded)
             self._close(daemon)
 
     def test_no_offset_unseeded_even_with_journal_pairs(self):

@@ -128,6 +128,25 @@ def advance(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
                 f"{res.get('reason')}")
     _json(handler, 200, res)
 
+def _sample_events_after_advance(ctx: ServerContext) -> None:
+    """One poller pass after an advance-clock slice: the watcher
+    drain + paused collect + diff that journals what the slice
+    moved. No-op when the daemon (or its poller) is absent — a
+    server started without one — and a failing pass is swallowed:
+    the journal is advisory, the advance is not. See
+    :func:`advance_clock` for why this hook exists and why it
+    cannot reintroduce the c9af8c4 pause-ownership race."""
+    daemon = getattr(ctx, "daemon", None)
+    poller = getattr(daemon, "poller", None) \
+        if daemon is not None else None
+    if poller is None:
+        return
+    try:
+        poller.poll_once()
+    except Exception:  # noqa: BLE001 - never fail the advance
+        pass
+
+
 def advance_clock(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
     """POST /v1/control/advance-clock — advance the game clock
     by running unpaused for ``sleep_s`` wall seconds, as ONE
@@ -203,6 +222,22 @@ def advance_clock(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: di
                 set_paused(ctx.client, True)
             unpaused_s = time.monotonic() - unpaused_start
             tick_after = _tick()
+            # Events journal (parked poller): during driver runs the
+            # poller is parked (86400 s intervals — the m1-day
+            # preflight starvation workaround) and the driver never
+            # runs a planner tick, so nothing drains the watcher or
+            # diffs a snapshot while the driver owns the clock. This
+            # advance is the one place the game moved, and it ends
+            # paused, so one poller pass here journals everything
+            # that happened in the slice (watcher drain +
+            # paused collect + diff). poll_once never writes the
+            # pause flag and collects only while paused — it degrades
+            # to drain-only if the game is somehow running — so this
+            # cannot reintroduce the c9af8c4 pause-ownership race,
+            # and the poller's lock IS the daemon lock this handler
+            # already holds, so there is no lock-order hazard.
+            # Best-effort: a failed sample never fails the advance.
+            _sample_events_after_advance(ctx)
     except Exception as exc:  # noqa: BLE001
         _error(handler, 503, "RPC_ERROR",
                f"advance-clock failed: {exc}")

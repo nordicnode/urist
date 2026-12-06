@@ -466,7 +466,17 @@ class TestSmeltForge(unittest.TestCase):
 
 class TestBuild(unittest.TestCase):
     def test_all_kinds_ready(self):
-        item = _by_family(_items(_state()))["build"]
+        # Every mapped labor held, so no own-labor gate fires
+        # and the ready list is the full material-ready set.
+        state = _state()
+        state["units"]["citizens"] = [
+            _citizen(0, labors=["MINE", "HERBALIST", "CARPENTER",
+                                "COOK", "WOOD_CRAFT", "WEAVER",
+                                "BOWYER", "TANNER", "LEATHER",
+                                "CUT_GEM", "MASON", "MECHANIC",
+                                "CLOTHESMAKER", "FORGE_WEAPON"]),
+            _citizen(1, labors=["MINE", "BREWER"])]
+        item = _by_family(_items(state))["build"]
         self.assertEqual(item["status"], "available")
         self.assertIn("ready: still, kitchen, carpenter, mason, "
                       "craftsdwarf, loom, clothier, smelter, forge",
@@ -482,7 +492,10 @@ class TestBuild(unittest.TestCase):
         state = _state()
         state["units"]["citizens"] = [
             _citizen(0, labors=["MINE", "HERBALIST",
-                                "FORGE_WEAPON"]),
+                                "CARPENTER", "COOK", "WOOD_CRAFT",
+                                "WEAVER", "BOWYER", "TANNER",
+                                "LEATHER", "CUT_GEM", "MASON",
+                                "MECHANIC", "FORGE_WEAPON"]),
             _citizen(1, labors=["MINE", "BREWER"])]
         item = _by_family(_items(state))["build"]
         self.assertEqual(item["status"], "available")
@@ -501,7 +514,10 @@ class TestBuild(unittest.TestCase):
         state = _state()
         state["units"]["citizens"] = [
             _citizen(0, labors=["MINE", "HERBALIST",
-                                "CLOTHESMAKER"]),
+                                "CARPENTER", "COOK", "WOOD_CRAFT",
+                                "WEAVER", "BOWYER", "TANNER",
+                                "LEATHER", "CUT_GEM", "MASON",
+                                "MECHANIC", "CLOTHESMAKER"]),
             _citizen(1, labors=["MINE", "BREWER"])]
         item = _by_family(_items(state))["build"]
         self.assertEqual(item["status"], "available")
@@ -560,8 +576,17 @@ class TestBuild(unittest.TestCase):
 
     def test_stone_kinds_blocked(self):
         # Stone 0, wood on hand: mason / smelter / forge are
-        # blocked, the wood-buildable kinds stay ready.
+        # blocked, the wood-buildable kinds stay ready. Their
+        # own-labor gates are held, so the split is purely
+        # material.
         state = _state()
+        state["units"]["citizens"] = [
+            _citizen(0, labors=["MINE", "HERBALIST", "CARPENTER",
+                                "COOK", "WOOD_CRAFT", "WEAVER",
+                                "BOWYER", "TANNER", "LEATHER",
+                                "CUT_GEM", "MASON", "MECHANIC",
+                                "CLOTHESMAKER", "FORGE_WEAPON"]),
+            _citizen(1, labors=["MINE", "BREWER"])]
         _set_stock(state, "stone_units", 0)
         item = _by_family(_items(state))["build"]
         self.assertEqual(item["status"], "available")
@@ -597,9 +622,12 @@ class TestBuild(unittest.TestCase):
 
 class TestOwnLabor(unittest.TestCase):
     def test_unmapped_kind_has_no_gate(self):
-        self.assertIsNone(aff._own_labor_block(_state(), "mason"))
+        # VG-55 kinds stay unmapped: a labor-less dwarf built
+        # them live, so no gate fires for them.
         self.assertIsNone(aff._own_labor_block(_state(), "still"))
-        self.assertIsNone(aff._own_labor_block(_state(), "loom"))
+        self.assertIsNone(aff._own_labor_block(_state(), "farmers"))
+        self.assertIsNone(aff._own_labor_block(_state(), "butcher"))
+        self.assertIsNone(aff._own_labor_block(_state(), "ashery"))
 
     def test_holder_present(self):
         self.assertIsNone(aff._own_labor_block(_state(), "clothier"))

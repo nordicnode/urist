@@ -1,0 +1,15 @@
+{
+  "box": [
+    91,
+    93,
+    63,
+    91,
+    96,
+    63
+  ],
+  "ok": true,
+  "reason": "dug dig in [91, 93, 63, 91, 96, 63]: Dig job 13284 spawned, box [91, 93, 63, 91, 96, 63] dig: dug (designation gone, terrain changed)",
+  "wall_s": 37.6,
+  "stone_before": 0,
+  "stone_after": 2
+}

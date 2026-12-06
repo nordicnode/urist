@@ -1,98 +1,101 @@
-# SELF-REVIEW — m1-driver-action-timeout
+# SELF-REVIEW.md — workshop-construction-labors-map (pre-push)
 
-Branch `track/m1-driver-action-timeout`, base `origin/main` @
-`d67d48c`. Reviewer: the track agent (pre-push self-review).
-Date: 2026-12-06. Changed files: `scripts/m1_driver.py`,
-`tests/test_m1_driver_target.py`, plus proof scripts under
-`proof/m1-driver-action-timeout/` (new).
+## What changed
 
-## The diff, line by line
+- `src/dfagent_harness/actions.py`: `WORKSHOP_CONSTRUCTION_LABORS`
+  extended from 2 kinds (clothier, forge) to 12: +carpenter
+  (CARPENTER), kitchen (COOK), craftsdwarf (WOOD_CRAFT), loom
+  (WEAVER), bowyer (BOWYER), tanner (TANNER), leatherworks
+  (LEATHER), jeweler (CUT_GEM), mason (MASON), mechanic
+  (MECHANIC). Each entry carries a comment citing the live
+  grounding (claimer, tick offset, building id) and the kinds
+  deliberately left unmapped (VG-55: still, farmers, butcher,
+  ashery; ungroundable: dyer, magmaforge). No other production
+  code changed — the affordance own-labor gate reads this map,
+  so it now covers the 10 new kinds automatically.
+- `tests/test_actions.py`: 14 new TestBuild cases (10 fail-fast,
+  one per newly mapped kind; 4 VG-55 no-gate cases for still,
+  farmers, butcher, ashery). 5 existing tests updated, all
+  consequences of the map extension, none weakening a check:
+  - `test_build_no_construction_labor_builds_anyway` now builds
+    a still (VG-55, unmapped) instead of a carpenter (now
+    mapped — the old premise is false for carpenter).
+  - The 4 VG-34 pending-workshop tests seed a WOOD_CRAFT holder
+    in `_seed_pending` (craftsdwarf is mapped; the guard path
+    fail-fasts with no holder, and those tests are about the
+    guard/wait, not the labor gate).
+- `tests/test_affordances.py`: 5 tests updated to hold the newly
+  mapped labors where the test isolates a different gate
+  (all_kinds_ready, clothier/forge_labor_blocked,
+  stone_kinds_blocked), and `test_unmapped_kind_has_no_gate`
+  now asserts the still-unmapped VG-55 set instead of mason/loom.
+- `tests/test_assembler.py`: `test_fit_applies_cut_order` uncut
+  total 1569 -> 1712 (+143, the five new own-labor gate clauses
+  in the Affordances build line on that fixture state). Snapshot
+  text, not catalog drift; catalog pins untouched.
+- Proof + driver (not shipped as product code):
+  `proof/workshop-construction-labors-map/` — `verify.py`
+  (driver), `verify.jsonl` (raw log), `PROOF.md`, `start_scratch.py`,
+  `census.py`, `scan.py`, `probe_materials.py`, `dig_stone.py`,
+  `dig_more.py`, `dig_big.py`, `dyer_wood.py`.
 
-`git diff` (107 insertions, 6 deletions across the two files):
+## Uniform bar
 
-1. `scripts/m1_driver.py` — new `ACTION_POST_TIMEOUT_S = 660`
-   with a grounding comment (600 s daemon build backstop +
-   60 s / 10% margin; clothier measured ~180 s wall live).
-   - Correct: the value is derived from the daemon-side bound,
-     not guessed. 660 > 600, so every response the daemon can
-     legitimately produce arrives before the client gives up.
-     The next-longest daemon waits (other builders, task waits)
-     are <= 120 s, so 660 covers the whole action/task path.
-2. `post()` gains a `timeout: int = 120` parameter, passed to
-   `_req`. Default unchanged: every existing `post()` caller
-   that does not pass a timeout (daemon pause/resume,
-   quicksave) behaves exactly as before.
-3. `do_action(..., timeout: int = ACTION_POST_TIMEOUT_S)` and
-   `run_task` pass 660. These are the only two callers on the
-   game-action path (tick loop actions, stall-fallback tasks).
-4. `set_paused` passes `timeout=120` explicitly. It goes
-   through `do_action`, so without this it would silently
-   inherit 660 s — and the run's exit path (finally block,
-   two attempts) could then hang 22 minutes on a wedged
-   daemon before warning. The 120 s pin keeps exit fast.
-5. No other driver code touched: `_req`, `get`, `snapshot`,
-   `catalog`, the tick loop, the stale-plan guard, preflight,
-   the clock advance, and the model path are byte-identical
-   (verified in the diff — the only hunks are the constant,
-   `post`, `do_action`/`run_task`, `set_paused`).
+- Live verification: all 16 kinds attempted live on scratch
+  (see PROOF.md). 10 grounded (claim by the enabled citizen +
+  stage 3), 4 VG-55 (claim by a labor-less dwarf + stage 3),
+  2 ungroundable with the cause recorded (dyer mat NONE both
+  materials; magmaforge cancelled, no magma on the fort).
+  Live fail-fast re-verified after the map change on the
+  restarted scratch daemon (worktree code): jeweler and mechanic
+  builds refuse fast naming CUT_GEM / MECHANIC, nothing placed.
+- Offline suite (exact AGENTS.md invocation): 6986 passed,
+  2 skipped, 13 deselected, 1519 subtests passed, 0 failed.
+- Ruff: `ruff check` clean on the changed files. `ruff format
+  --check` fails on these files on the BASE too (pre-existing
+  catalog style drift) — not introduced by this change, and the
+  repo gate is `ruff check`.
+- Catalog pins re-measured: full 43570 / cap 43600 (headroom 30),
+  live 37615 / cap 37700 (headroom 85) — unchanged from the
+  prior track, no cap move needed.
+- Fixtures: no fixture values changed. The new tests use the
+  existing FakeGame (default WOOD material; BOULDER/BLOCKS
+  seeded where the kind needs them, same shape as the forge test).
+- No dig-now, no UI keystrokes, no live daemon/fort touched
+  (scratch :102/5002/8787 only). DF 0.47.05 throughout.
 
-## Scope check (against the brief)
+## Risks and limitations (honest)
 
-- Driver script only: yes. No daemon code, no action, no tick
-  budget, no catalog, no docs.
-- No preflight guard weakened: the preflight function is
-  untouched; its 120 s pause read stands.
-- No decision logic changed: the driver proposes, parses, and
-  scores exactly as before; only how long it waits for an
-  action outcome changed.
-- No timeout raised anywhere else on a guess: snapshot stays
-  180 s, status/catalog/control reads keep their timeouts.
-  `run_task` shares the constant because tasks go through the
-  same POST path and the same class (task:brew) — the daemon
-  task wait is 120 s, so 660 is coverage, not a behavior
-  change for any task that answers.
-- Fixtures: no game values invented. The one numeric fixture
-  in the tests is the daemon's own backstop constant, imported
-  from `dfagent_harness.actions` and pinned at 600.0 — if the
-  daemon's backstop ever grows past the timeout, the test
-  fails instead of silently reintroducing the bug.
+- Multi-candidate kinds stop at the first grounding; the map
+  entry is the proven labor only. Untested: STONE_CRAFT /
+  BONE_CARVE / GLASSMAKER (craftsdwarf), ENCRUST_GEM (jeweler),
+  FORGE_ARMOR / FORGE_FURNITURE / METAL_CRAFT (magmaforge —
+  untestable here). A fort where only an untested labor is held
+  will fail-fast a kind the game might allow. This is the
+  honest-partial tradeoff the brief demands; the untested
+  candidates are named in PROOF.md and the map comment.
+- The bowyer grounding re-enabled the labor on the original
+  holder (Kib) rather than a never-held citizen — valid (same
+  shape as the clothier precedent), but weaker than the fresh-
+  citizen groundings for the other kinds.
+- The mechanic grounding's build took 8689 ticks from claim to
+  done, most of it frozen by the liaison meeting; the claim
+  evidence itself is clean (+329 ticks).
+- The dyer and magmaforge are unmapped, so the affordance gate
+  will not warn for them (fail open, old behaviour). That is
+  correct for the dyer (unbuildable) but the magmaforge would
+  gate on a forge labor on a fort WITH magma — unproven here.
+- One citizen died during the runs (48 -> 47); the dead dwarf
+  was not a unique holder for any remaining kind, and the driver
+  resolves holders live per kind, so no result depends on it.
+- The map comment is long (it carries per-kind evidence). It
+  follows the existing comment style for clothier/forge.
 
-## Tests
+## Not done (by design)
 
-- 6 new tests (`TestActionPostTimeout` in
-  `tests/test_m1_driver_target.py`): the 660 value, the
-  backstop grounding (`ACTION_POST_TIMEOUT_S >
-  DEFAULT_BUILD_WALL_BACKSTOP_S`, backstop == 600.0),
-  do_action posts with 660, run_task posts with 660, control
-  posts (pause/resume/quicksave) keep 120, set_paused keeps
-  120. They stub `_req` with a recorder — no network, no game.
-- Full offline suite (exact AGENTS.md invocation): 6943
-  passed, 2 skipped, 13 deselected, 1519 subtests passed.
-- `ruff check` clean on all changed files including the proof
-  scripts (one unused import caught and fixed during the run).
-
-## Live proof check
-
-- BEFORE/AFTER are the real driver binary + real model +
-  real game on the same pristine fort (see PROOF.md). The
-  BEFORE run reproduces the exact defect (120.1 s timeout,
-  build completed anyway, run log scores a failure); the
-  AFTER run observes the completion (150.8 s wall, ok=true,
-  actions_taken counts it). The site differs by model choice
-  (BEFORE (100,96,65), AFTER [97,92,65]) — recorded honestly
-  in PROOF.md, not hidden.
-- The stuck control uses the real driver binary against a
-  stub that never answers: timeout fires at 660.1 s, tick
-  ends, run ends normally (max_ticks), exit 0. The stub stands
-  in for a wedged daemon — the one case the real game cannot
-  produce deterministically — and the control is labeled as
-  such; it does not claim a real-game stuck build.
-- The invalidated run 3 (`before-run-3.jsonl`, Broken pipe
-  artifact from the runtime restart) is excluded from the
-  proof and explained, not presented as evidence.
-
-## Open findings
-
-None. Two follow-ups belong to the coordinator (STATE.md):
-the Free Pi model-id flake and the 8-commit drift on
-origin/main. Neither blocks this merge.
+- No merge, no deploy. Branch pushed for the coordinator.
+- No cron changes, no coordinator spawned, no live state touched.
+- The scratch daemon was restarted with the worktree code for
+  the live re-verification; it stays on the scratch rig
+  (:102/5002/8787) and must not be confused with the live
+  daemon (8766).

@@ -420,7 +420,10 @@ NOTES: dict[str, dict[str, Any]] = {
                      "gathering labor is HERBALIST, not "
                      "PLANT_GATHERER — the catalog wrongly listed "
                      "PLANT_GATHERER until 2026-11-26, and the "
-                     "model's attempt failed with 'unknown labor'.)",
+                     "model's attempt failed with 'unknown labor'.) "
+                     "(The farming labor is PLANT, not FARMING or "
+                     "FARMER — the UI calls it 'Farming'; "
+                     "FARMING/FARMER fail with 'unknown labor'.)",
         },
         "example": {"unit": "unit_1", "labor": "BREWER", "on": True},
     },

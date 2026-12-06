@@ -1,63 +1,54 @@
-# Self-review — affordance farm light from live state (pre-push gate, 2026-12-05)
+# SELF-REVIEW — labor-toggle-catalog-plant (pre-push gate)
 
-Change: `affordances._farm_light` (new) + `_farm`'s no-plan branch;
-`affordance_items` takes `surface_z`; `assembler._affordances` /
-`_affordances_compact` take it; the assembler falls back to
-`spatial.ground_building_z` over the state's own building list when the
-caller's surface_z is None; 12 new tests; the assembler token pin moves
-1465 → 1490 (+25, documented in place).
+Re-read the full diff as a critic (4 files, +26/-4). Branch
+`track/labor-toggle-catalog-plant` @ origin/main `5355be9`.
 
-Why: the fixed-baseline A/B's dominant failure. With the planner loop
-paused (the arm configuration and the HTTP snapshot route) no season
-plan exists, so the farm family was omitted — and the treatment arm's
-model proposed MUSHROOM_HELMET_PLUMP on sunlit plots twice, both
-refused. The A/B verdict queued this fix with its live proof.
+## What the diff does
 
-## Critic pass (not author)
+- `catalog.py`: one catalog string gains the PLANT parenthetical
+  in the `labor_toggle` labor param. No code, no signature, no
+  action path touched.
+- `decision_llm.py`: `CATALOG_MAX_CHARS` 43300 -> 43400, plus
+  the re-measurement history line. No logic change (the
+  truncation loop is untouched).
+- `tests/test_catalog.py`: one new offline pin test.
+- `tests/test_decision_llm.py`: size pin 43300 -> 43400, plus
+  the re-measurement history line.
 
-1. **Truth, not a guess.** The plot's z against the fort's surface is
-   the one light signal the collect already carries (buildings.lua's
-   FarmPlot z; LP-10/VG-53 define surface as the highest corroborated
-   building z). A plot at or above the surface is sunlit; below it is
-   underground. The biome half of the action's check (which
-   above-ground crops a tile supports) is NOT derivable from the
-   collect, so the family does not claim it: the detail names the
-   constraint and the action's own probe stays the backstop. The
-   family is deliberately NOT marked BLOCKED on an all-above-ground
-   fort — an above-ground crop can still be valid there, and a
-   BLOCKED line promises failure.
-2. **Unknown never becomes a verdict.** No surface_z → omit; unreadable
-   building list → omit (never "no farm plot"); a plot with a missing
-   `crop_index` is skipped, never read as fallow (buildings.lua's
-   contract); a missing z is skipped; planted plots (crop_index >= 0)
-   are skipped; no fallow plot known → omit.
-3. **The paused-loop path is the point.** The route's surface_z comes
-   from the areas cache, which is empty without a planner tick. The
-   fallback derives it from the state's own building list via
-   `ground_building_z` — no probe, no pause, same definition the areas
-   use. A readable list with no FarmPlot yields the build step; an
-   unreadable list yields nothing.
-4. **The daemon's empty plan.** The route passes the cached
-   `_farm_plan`, which can be `{}` (the planner found nothing to
-   plant). `{}` is treated as no plan CONTENT, so the light line still
-   renders — otherwise the fix would vanish on exactly the daemon
-   route it was built for. A non-empty plan still wins unchanged
-   (crop named / plan's own why).
-5. **One mechanism.** One `_farm`, one `_farm_light`; the renderer and
-   the other families are untouched; no new catalog prose.
-6. **Cost is honest.** +25 tokens on the assembler fixture pin
-   (1465 → 1490), explained at the pin. Catalog untouched.
+## Critic checks
 
-## Verification
+- **Untrusted input:** nothing here parses model replies, HTTP
+  bodies, or Lua JSON. The catalog string is a static literal;
+  the cap is an int constant. No validation gap introduced.
+- **Error paths:** none changed. The compactor still drops whole
+  actions from the end and marks `omitted_actions`; the live
+  decider still refuses a truncated catalog. No 400/502 or
+  tick-vs-run surface touched.
+- **Duplication:** none. The PLANT note is one parenthetical;
+  the HERBALIST note is untouched and still adjacent.
+- **Stale comments/docs:** the cap history in both files now
+  records the 2026-12-06 re-measurement with exact sizes
+  (driver 43,388, live 37,433, omitted []). The older
+  "live catalog measures 36,772" line in `decision_llm.py`
+  was already a dated measurement before this change (the test
+  comment had live at 37,257 on 2026-12-05); the living record
+  is the test comment, which this change updates. No other
+  43300 reference remains outside history lines (grepped).
+- **Scope:** no labor audit, no action-path change, no
+  build_farm_plot change (flagged as a follow-up, not snuck in).
+  The tightened note drops only the date citation from the
+  first draft; every behavior-changing teaching bit is kept.
+- **Tests:** the new pin test asserts all three phrases
+  (PLANT, not FARMING/FARMER, HERBALIST note retained). The
+  cap pin is the re-measured value, not a silent keep — the
+  comment says what was measured and why the cap moved, in the
+  repo's established form.
+- **Live proof:** the served catalog was read from a scratch
+  daemon running this worktree's code (cmdline-verified), not
+  from a unit test alone. Proof responses saved under
+  proof/labor-toggle-catalog-plant/.
 
-- Offline suite (AGENTS.md invocation, worktree): see the HANDOVER
-  entry's gate line; ruff clean.
-- Live before/after, same pristine fort (337-04-08, 5 fallow plots at
-  z 65, surface 65), same tick, two daemons:
-  - main (merged layer): the Affordances section has **no farm line**.
-  - this branch: `farm: all 5 fallow plot(s) are above ground (sunlit)
-    — only above-ground crops can be planted there; underground crops
-    (plump helmets, …) need a plot below the surface (build_farm_plot
-    underground)`.
-  Saved at /tmp/farm_before.json, /tmp/farm_fix.json,
-  /tmp/farm_ab.txt.
+## Findings
+
+None. No issues found; nothing changed as a result of the
+review. Pre-push review done.

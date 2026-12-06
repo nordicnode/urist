@@ -1,0 +1,36 @@
+m1: cleared 0 snapshot baselines
+[m1 tick 0 run_start] {"days": 17.0, "window": 150, "model": "deepseek-v4.1-flash", "mock": false, "noop": false, "scripted": false, "guidance_off": null, "harness_commit": "9e52637db8b23de56c3fabac127dc38fb17fae1b", "protocol_version": 1}
+m1: cleared 0 snapshot baselines (post-snap0)
+[m1 tick 0 preflight_fresh] {"drink": 92, "citizens": 7}
+m1: pre-flight OK — game paused, drink >= 10, citizens > 0, daemon loop paused
+[m1 tick 0 regrounding] {"text": "--- WHERE THE LAST RUN LEFT OFF (re-grounding) ---\nWhat the journal and the store say about the fort before this run started. Treat this as prior context, not as today's news: do not re-report it as something that just happened, and check the observation before acting on a problem \u2014 
+[m1 tick 0 wealth] {"when": "start", "fortress_value": 5692, "created_value": 343, "item_count": 234}
+[m1 tick 0 start_tick] {"start_tick": 115853, "end_tick": 136253, "date": "125-04-13"}
+[m1 tick 1 snapshot] {"text": "Erushtathtat, 125-04-13 (tick 115853) paused: True focus: dwarfmode/Default.\n\nAttention (most urgent first):\n  [P3] 2 ravens (wild animals) are on the surface, 9 levels above the fort, at (41, 90, z184). They arrived on 125-04-13.\n    Briefing: A new creature has entered the map \u2014
+[m1 tick 1 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.297, "tick_before": 115853, "tick_after": 115881, "advanced": 28, "rate": 94.3}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.53, "unpaused_s": 0.581, "tick_before": 115881, "tick_after": 115937, "advanced": 56, "rate": 96.4}
+[m1 tick 1 clock_advance_slice] {"sleep_s": 0.519, "unpaused_s": 0.562, "tick_before": 115937, "tick_after": 115990, "advanced": 53, "rate": 94.3}
+[m1 tick 1 clock_advance] {"sleep_s": 1.299, "unpaused_s": 1.44, "tick_before": 115853, "tick_after": 115990, "advanced": 137, "rate": 94.3, "slices": 3, "stuck": false}
+[m1 tick 2 snapshot] {"text": "Erushtathtat, 125-04-13 (tick 115990) paused: True focus: dwarfmode/Default.\n\nAttention (most urgent first):\n  [P3] 2 ravens (wild animals) are on the surface, 9 levels above the fort, at (41, 90, z184). They arrived on 125-04-13.\n    Briefing: A new creature has entered the map \u2014
+[m1 tick 2 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 2 clock_advance_slice] {"sleep_s": 0.53, "unpaused_s": 0.563, "tick_before": 115990, "tick_after": 116044, "advanced": 54, "rate": 95.9}
+[m1 tick 2 clock_advance_slice] {"sleep_s": 0.521, "unpaused_s": 0.556, "tick_before": 116044, "tick_after": 116098, "advanced": 54, "rate": 97.1}
+[m1 tick 2 clock_advance_slice] {"sleep_s": 0.432, "unpaused_s": 0.447, "tick_before": 116098, "tick_after": 116147, "advanced": 49, "rate": 109.6}
+[m1 tick 2 clock_advance] {"sleep_s": 1.484, "unpaused_s": 1.566, "tick_before": 115990, "tick_after": 116147, "advanced": 157, "rate": 109.6, "slices": 3, "stuck": false}
+[m1 tick 3 snapshot] {"text": "Erushtathtat, 125-04-13 (tick 116147) paused: True focus: dwarfmode/Default.\n\nAttention (most urgent first):\n  [P3] 2 ravens (wild animals) are on the surface, 9 levels above the fort, at (41, 90, z184). They arrived on 125-04-13.\n    Briefing: A new creature has entered the map \u2014
+[m1 tick 3 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 3 clock_advance_slice] {"sleep_s": 0.456, "unpaused_s": 0.483, "tick_before": 116147, "tick_after": 116193, "advanced": 46, "rate": 95.2}
+[m1 tick 3 clock_advance_slice] {"sleep_s": 0.525, "unpaused_s": 0.562, "tick_before": 116193, "tick_after": 116247, "advanced": 54, "rate": 96.1}
+[m1 tick 3 clock_advance_slice] {"sleep_s": 0.52, "unpaused_s": 0.549, "tick_before": 116247, "tick_after": 116301, "advanced": 54, "rate": 98.4}
+[m1 tick 3 clock_advance] {"sleep_s": 1.501, "unpaused_s": 1.594, "tick_before": 116147, "tick_after": 116301, "advanced": 154, "rate": 98.4, "slices": 3, "stuck": false}
+[m1 tick 4 snapshot] {"text": "Erushtathtat, 125-04-13 (tick 116301) paused: True focus: dwarfmode/Default.\n\nAttention (most urgent first):\n  [P3] 2 ravens (wild animals) are on the surface, 9 levels above the fort, at (41, 90, z184). They arrived on 125-04-13.\n    Briefing: A new creature has entered the map \u2014
+[m1 tick 4 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 4 clock_advance_slice] {"sleep_s": 0.508, "unpaused_s": 0.557, "tick_before": 116301, "tick_after": 116355, "advanced": 54, "rate": 96.9}
+[m1 tick 4 clock_advance_slice] {"sleep_s": 0.516, "unpaused_s": 0.555, "tick_before": 116355, "tick_after": 116409, "advanced": 54, "rate": 97.3}
+[m1 tick 4 clock_advance_slice] {"sleep_s": 0.432, "unpaused_s": 0.52, "tick_before": 116409, "tick_after": 116450, "advanced": 41, "rate": 78.8}
+[m1 tick 4 clock_advance] {"sleep_s": 1.456, "unpaused_s": 1.632, "tick_before": 116301, "tick_after": 116450, "advanced": 149, "rate": 78.8, "slices": 3, "stuck": false}
+[m1 tick 5 snapshot] {"text": "Erushtathtat, 125-04-14 (tick 116450) paused: True focus: dwarfmode/Default.\n\nAttention (most urgent first):\n  [P3] a spider cave giant (wild animal) is deep underground, in the caverns, 47 levels below the fort, at (0, 63, z128). It just arrived.\n    Briefing: A new creature has enter
+[m1 tick 5 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 5 run_end] {"reason": "model failed 5 ticks in a row"}
+m1: exit — game verified PAUSED

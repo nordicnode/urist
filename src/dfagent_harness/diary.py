@@ -2072,6 +2072,208 @@ def last_entry_date(state_dir: str | Path) -> Optional[str]:
     return f"{best[0]}-{best[1]:02d}-{best[2]:02d}"
 
 
+# The HAL diary writer (hal-diary-writer): the diary entries a
+# Muse-agent worker writes through the daemon's /v1/diary/*
+# routes, with no provider call anywhere in the path. The daemon
+# serves the feed, validates the entry with the SAME validator
+# the DeepSeek writer met, and stores it; the worker only ever
+# posts prose. These helpers are the shared date / pending /
+# shape logic for the routes and the worker CLI — they know
+# nothing about providers.
+def parse_diary_date(date: Any) -> tuple[int, int, int]:
+    """(year, day_start_tick, absolute_day_start) for a diary
+    date string ``YYYY-MM-DD``. Strict: the year, month and day
+    must be ints on the DF calendar (year >= 1, month 1..12,
+    day 1..28 — a month 13 or a day 29 is not a date, and a
+    hand-written or corrupt heading must never become a day
+    the worker writes to). Raises ValueError otherwise. The
+    canonical date is ``f"{year}-{month:02d}-{day:02d}"``."""
+    if not isinstance(date, str):
+        raise ValueError(f"bad diary date {date!r}: want "
+                         "'YYYY-MM-DD'")
+    parts = date.split("-")
+    try:
+        year, month, day = (int(parts[0]), int(parts[1]),
+                            int(parts[2]))
+    except (ValueError, IndexError):
+        raise ValueError(
+            f"bad diary date {date!r}: want 'YYYY-MM-DD'") from None
+    if len(parts) != 3 or year < 1 \
+            or not 1 <= month <= 12 or not 1 <= day <= 28:
+        raise ValueError(
+            f"bad diary date {date!r}: not a DF calendar date")
+    day_start = ((month - 1) * 28 + (day - 1)) * TICKS_PER_DAY
+    return year, day_start, year * TICKS_PER_YEAR + day_start
+
+
+def is_gap_body(body: Any) -> bool:
+    """True when a diary entry body is a GAP marker (see
+    write_gap_marker), not a real entry. A marker is a record
+    of a failure: it may be replaced by a later real entry,
+    while a real entry is never overwritten by a marker or by
+    another entry through the HAL routes."""
+    return isinstance(body, str) \
+        and body.strip().startswith("GAP —")
+
+
+def _diary_entries(state_dir: str | Path) -> list[dict[str, str]]:
+    """Parsed diary.md entries, or [] when the file is missing
+    or unreadable — fail-open, so a fresh diary simply has no
+    entries yet."""
+    md_path = diary_md_path(state_dir)
+    if not md_path.exists():
+        return []
+    try:
+        return parse_entries(md_path.read_text())
+    except OSError:
+        return []
+
+
+def has_real_entry(state_dir: str | Path, date: str) -> bool:
+    """True when diary.md already holds a REAL entry for
+    ``date`` (a GAP marker does not count)."""
+    key = _date_key(date)
+    return any(_date_key(e["date"]) == key
+               and not is_gap_body(e["body"])
+               for e in _diary_entries(state_dir))
+
+
+def has_gap_marker(state_dir: str | Path, date: str) -> bool:
+    """True when diary.md holds only a GAP marker for
+    ``date`` (no real entry)."""
+    key = _date_key(date)
+    return any(_date_key(e["date"]) == key
+               and is_gap_body(e["body"])
+               for e in _diary_entries(state_dir))
+
+
+def last_real_entry_date(state_dir: str | Path) -> Optional[str]:
+    """The latest REAL diary entry date, canonical
+    ``YYYY-MM-DD``, or None when the diary holds no real entry
+    with a calendar-valid date. GAP markers never count: the
+    last real entry is the line the pending days are measured
+    from, and a run of GAPs after it is still owed."""
+    best: Optional[tuple[int, int, int]] = None
+    for entry in _diary_entries(state_dir):
+        if is_gap_body(entry["body"]):
+            continue
+        year, month, day = _date_key(entry["date"])
+        if year < 1 or not 1 <= month <= 12 or not 1 <= day <= 28:
+            continue
+        key = (year, month, day)
+        if best is None or key > best:
+            best = key
+    if best is None:
+        return None
+    return f"{best[0]}-{best[1]:02d}-{best[2]:02d}"
+
+
+def pending_diary_days(store: Any, state_dir: str | Path,
+                       now_tick: int | None) -> list[dict[str, Any]]:
+    """The diary days the HAL worker owes, oldest first. A day
+    is pending when it has ENDED (its absolute day start is
+    before the current day's), it is after the last REAL diary
+    entry, and it falls inside the Store's sampled range (the
+    first sampled day through now). A GAP marker does not
+    clear a day — a later real entry may still replace it —
+    so GAP days stay pending with ``has_gap_marker`` set.
+
+    The bound is deliberate (STATE.md Q3): days before the
+    first sampled day have no feed data — the rebuild is the
+    tool for those — and days before the last real entry are
+    history, already written or GAPped by an earlier attempt
+    and left alone. An empty list means nothing is owed: no
+    samples yet, or the diary is current. ``now_tick`` is the
+    Store's latest sampled tick (absolute); None means the
+    Store has never sampled, so nothing is owed."""
+    if not isinstance(now_tick, int) or isinstance(now_tick, bool):
+        return []
+    current_start = (now_tick // TICKS_PER_DAY) * TICKS_PER_DAY
+    getter = getattr(store, "earliest_unit_tick", None)
+    earliest = getter() if callable(getter) else None
+    if not isinstance(earliest, int) \
+            or isinstance(earliest, bool):
+        return []
+    first_start = (earliest // TICKS_PER_DAY) * TICKS_PER_DAY
+    start = first_start
+    last_real = last_real_entry_date(state_dir)
+    if last_real is not None:
+        _y, _d, last_abs = parse_diary_date(last_real)
+        start = max(start, last_abs + TICKS_PER_DAY)
+    days: list[dict[str, Any]] = []
+    tick = start
+    while tick < current_start:
+        year = tick // TICKS_PER_YEAR
+        day_start = tick % TICKS_PER_YEAR
+        date = date_str(day_start, year)
+        days.append({
+            "date": date,
+            "day_start_tick": day_start,
+            "year": year,
+            "absolute_day_start": tick,
+            "has_gap_marker": has_gap_marker(state_dir, date),
+        })
+        tick += TICKS_PER_DAY
+    return days
+
+
+def validate_hal_entry_body(body: Any) -> tuple[str, str]:
+    """(canonical date, entry text) for a HAL diary entry POST
+    body. Shape only — the daemon's validator is authoritative
+    on the prose. Raises ValueError on a non-dict body, an
+    unparseable date, or a missing/empty body (the malformed-
+    input table in tests/test_hal_diary.py pins the messages)."""
+    if not isinstance(body, dict):
+        raise ValueError(
+            "diary entry body must be a JSON object")
+    raw_date = body.get("date")
+    try:
+        year, month, day = _date_key(raw_date) \
+            if isinstance(raw_date, str) else (0, 0, 0)
+        if year < 1 or not 1 <= month <= 12 or not 1 <= day <= 28:
+            raise ValueError("not a DF calendar date")
+    except ValueError:
+        raise ValueError(
+            f"bad diary entry date {raw_date!r}: want "
+            "'YYYY-MM-DD'") from None
+    date = f"{year}-{month:02d}-{day:02d}"
+    text = body.get("body")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(
+            "bad diary entry body: want non-empty text")
+    return date, text
+
+
+def validate_hal_gap_body(body: Any) -> tuple[str, str]:
+    """(canonical date, reason) for a HAL diary GAP POST body.
+    Shape only: the date must parse and the reason must be
+    non-empty text, capped at 200 chars (the same cap
+    failure_reason applies — a marker names the failure,
+    never a stack trace). Raises ValueError otherwise."""
+    if not isinstance(body, dict):
+        raise ValueError(
+            "diary gap body must be a JSON object")
+    raw_date = body.get("date")
+    try:
+        year, month, day = _date_key(raw_date) \
+            if isinstance(raw_date, str) else (0, 0, 0)
+        if year < 1 or not 1 <= month <= 12 or not 1 <= day <= 28:
+            raise ValueError("not a DF calendar date")
+    except ValueError:
+        raise ValueError(
+            f"bad diary gap date {raw_date!r}: want "
+            "'YYYY-MM-DD'") from None
+    date = f"{year}-{month:02d}-{day:02d}"
+    reason = body.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError(
+            "bad diary gap reason: want non-empty text")
+    reason = " ".join(reason.split())
+    if len(reason) > 200:
+        reason = reason[:200]
+    return date, reason
+
+
 def void_entries_after(state_dir: str | Path, date: str,
                        reason: str) -> list[str]:
     """Void every diary entry dated after ``date`` (the fort was
@@ -5329,6 +5531,24 @@ def _rejected_entry_error(
         lines.append(f"Rejected diary entry{times} ({error}) — "
                      f"{what}: {excerpt}")
     return ValueError("\n".join(lines))
+
+
+def store_validated_entry(state_dir: str | Path, feed: dict[str, Any],
+                          text: str) -> Path:
+    """Validate HAL-posted diary prose against the day's feed
+    with the SAME validator ``write_ai_entry`` uses for the
+    DeepSeek writer (per-dwarf wound counts, day-scoped totals,
+    ledger echo, debris, list shape, featured dwarves,
+    relationships, stock intervals, quiet-day shape), append
+    the day's ledger line, and store the entry. Raises
+    ValueError when the prose is unusable — the caller GAPs
+    the day instead of landing it. Validating and storing in
+    one call means no entry can land unvalidated."""
+    body = _validate_ai_entry(text, feed)
+    ledger = _ledger_line(feed["summary"])
+    if ledger:
+        body = body.rstrip() + "\n\n" + ledger
+    return write_ai_body(state_dir, feed["summary"], body)
 
 
 def write_ai_entry(client: Any, feed: dict[str, Any],

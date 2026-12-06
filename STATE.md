@@ -1,87 +1,77 @@
-# STATE — M1 pre-flight pause read starves behind the daemon collect
+# STATE — farm plan's fallow why names the biome
 
-Branch `track/m1-preflight-pause-starvation`, from origin/main `c85f0f9`
-(the poller-unpause fix `c9af8c4` is in history; the live daemon runs it).
-Worktree `/home/mikey/urist-worktrees/m1-preflight-pause-starvation`.
+Branch `track/farm-plan-fallow-why-biome`, base `50baac6`
+(`origin/main` has since moved to `52cee6d` — NOT rebased,
+coordinator decides).
 
-## Verdict: STARVATION REPRODUCED on current code, then FIXED
+## Step 1 diagnosis (the scope, pinned before building)
 
-Re-measurement (brief step 1) showed the starvation is still
-there on the deployed poller-ownership code — so the fix was
-built, and proven live before/after on the same scratch fort.
-Full record: `proof/m1-preflight-pause-starvation/PROOF.md`.
+- The biome reason is known at exactly one place:
+  `_ranked_candidates` (`src/dfagent_harness/farm_plan.py:314-317`),
+  where `want_biomes` (the plot's biomes, `BIOME_`-prefixed) is
+  matched against each candidate crop's `biome_flags` — and the
+  `continue` there drops the reason silently.
+- The reason is NOT available where the fallow `why` is built:
+  `compute_season_plan`'s fallow branch only sees `ranked == []`;
+  `_ranked_candidates` returned only survivor `(raw, why)` pairs.
+- The fix mechanism the diagnosis pins: carry the exclusion reason
+  through — `_ranked_candidates` now returns
+  `(ranked, biome_biomes)`, and the fallow `why` names the biome
+  only from that tuple, never by re-deriving the gate.
+- `_ranked_candidates` has a single caller (`compute_season_plan`);
+  no test calls it directly, so the private return-shape change is
+  contained.
 
-## The fix (one line, driver layer)
+## The change
 
-`scripts/m1_driver.py`, `_preflight`: pause-read timeout
-**15 s → 120 s** (+ comment with the measurement). The read
-still holds `rpc_lock` — semantics unchanged, it only waits
-longer for the lock. 120 s matches the sibling fresh reads in
-the same function (stocks, citizens) and exceeds the longest
-lock hold measured live (63.1 s snapshot collect). Guards NOT
-weakened: still requires a fresh read returning `paused=True`.
+- `src/dfagent_harness/farm_plan.py`:
+  - `_ranked_candidates` tracks, for in-season correct-depth
+    candidates, whether any has seeds (`remaining`-aware, the same
+    stock the ranking uses) and whether any seeded one passes the
+    biome gate. `biome_biomes` is the plot's sorted `BIOME_*`
+    names only when a seeded in-season crop exists and none of the
+    seeded ones grows in the plot's biome; else empty.
+  - `compute_season_plan` appends `. This plot's biome (<names>)
+    grows none of the seeds on hand` to the fallow `why` only
+    when `biome_biomes` is non-empty.
+  - No change to which crops the plan picks — reason text only.
+    The seed computation moved above the biome check inside the
+    loop (pure read, same value the ranking used); ranking order
+    and all gates are untouched.
+- `tests/test_farm_plan.py`: 4 new tests — biome named when the
+  gate blocks every seeded crop; omitted when no seeds on hand;
+  omitted when a seeded crop passes the biome but fails the
+  workshop gate (the why must not claim a biome exclusion the
+  plan did not apply); omitted underground (biome check skipped).
+  Fixture biome flags are narrowed per-crop exactly like the
+  existing `test_light_plot_biome_gate`, not assumed live values.
 
-Why not the daemon: a lock-free pause read could land inside
-another thread's `paused_read` window and see `paused=True`
-while the game is really running (the transient-pause lie
-GUARD 3 exists to prevent); a busy-503 + retry would be two
-files and a new error code for the same outcome.
+## Truthfulness rule
 
-Test: `TestPreflight::test_pause_read_timeout_survives_a_collect`
-pins the timeout at 120 (`_StubDaemon` now records `get()`
-timeouts).
+The clause fires only when the biome gate is load-bearing for a
+seed-held crop: at least one seeded in-season correct-depth
+candidate exists, and none of them passes the biome gate. If a
+seeded crop passes the biome but fails workshop/days, or no crop
+has seeds at all, the generic why stands unchanged.
 
-## Measurement (same scratch fort, default 10 s paused interval)
+## Gates
 
-Pristine `gen2-region7-00332-0-00337-04-08` (337-04-08, 32
-citizens, drink 828), scratch DF `:102`/RPC 5002, scratch
-daemon `8787`, state dir `/tmp/m1-preflight-state`.
-Runner: `proof/m1-preflight-pause-starvation/run_repro.py`.
+- Offline suite (exact AGENTS.md invocation): **6906 passed,
+  2 skipped, 13 deselected, 1506 subtests passed** (224 s).
+- Ruff clean on both touched files.
+- Live proof (scratch, real game + real daemon): BEFORE/AFTER on
+  the same pristine 337-04-08 fort, `task:farm` building_id=3 —
+  see `proof/farm-plan-fallow-why-biome/README.md`.
+  AFTER names `(BIOME_MOUNTAIN, BIOME_SWAMP_TEMPERATE_SALTWATER)`;
+  plot #3 spans two biomes, both named.
+- Pre-push self-review: `SELF-REVIEW.md`.
 
-| | before (15 s) | after (120 s) |
-|---|---|---|
-| Phase A: 20 natural pause reads | **5 starved** | **0 starved** (waits up to ~17.7 s out) |
-| Phase B: pause read in a collect (x3) | **3/3 timed out** | **3/3 ok** (26–35 s waits) |
-| Phase B: real `_preflight` in a collect (x3) | **3/3 refused** (`pause flag unreadable: timed out` + `game not paused (paused=None)`) | **3/3 passed** (`preflight_fresh drink 828, citizens 32`) |
+## Follow-ups (not done, for the coordinator)
 
-Poller collects 8.7–17.5 s; snapshot collects 26.3–63.1 s.
-Records: `results.json` (before), `results-after.json` (after).
-
-## Scratch setup (mine, never the live fort)
-
-- Fort: pristine save restored from
-  `scratch/snapshot-affordance-layer/pristine-save/` into the
-  shared scratch DF tree
-  (`/home/mikey/urist/scratch/snapshot-affordance-layer/df`).
-- Display `:102`, DFHack RPC `5002`, daemon HTTP `8787`,
-  state dir `/tmp/m1-preflight-state` (fresh, DEFAULT intervals:
-  fast 6 / paused 10 / slow 60 / planner 30, loop paused, diary
-  off), daemon code = this worktree, `.venv` from `/home/mikey/urist`.
-- Live S2 (DF pid 2132383, daemon 8766, :99/5000) untouched.
-  Other tracks' scratch work (:103/5003/8798,
-  diary-rejected-text-logging) untouched.
-- Teardown done: scratch daemon stopped, scratch DF killed by
-  PID after cwd check, Xvfb `:102` stopped; live S2 verified
-  healthy afterwards.
-
-## Status
-
-- [x] Scratch DF up, save loaded, GUARD 1 verified
-- [x] Scratch daemon up on 8787 with default intervals
-- [x] Phase A + B measured (before: starvation reproduced)
-- [x] Fix built (driver timeout 15 → 120, guards untouched)
-- [x] Phase A + B re-measured (after: 0 starved, 3/3 pre-flights pass)
-- [x] Offline suite (exact AGENTS.md invocation) green: 6890 passed, 2 skipped, 13 deselected, 1506 subtests passed
-- [x] Ruff clean, pre-push self-review logged (SELF-REVIEW.md)
-- [ ] Coordinator merges (I do not merge)
-
-## Follow-ups (for the coordinator — NOT built here)
-
-1. Run-end pause verification (`scripts/m1_driver.py`,
-   `main()` finally-block): same `GET /v1/pause` at timeout
-   15 s. Retries once, only warns on failure — a run ending
-   inside a long collect gets a false "pause could not be
-   verified" warning. Same one-line fix.
-2. `fort_watch.py`'s pause read (timeout 10 s): no change
-   needed — it already retries until its deadline and treats
-   an unreadable read as transient.
+- The `task:farm` failure's `fix` string ("gather plants to get
+  seeds, build the workshop the industrial crop needs, or wait for
+  next season") still doesn't mention the biome. It is the task's
+  generic fix, outside this brief's scope (plan's `why` only) —
+  a candidate follow-up track.
+- `origin/main` moved `50baac6` → `52cee6d` during this track;
+  rebase decision is the coordinator's.

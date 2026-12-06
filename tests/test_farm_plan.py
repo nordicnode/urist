@@ -256,6 +256,61 @@ class TestSeasonPlan(unittest.TestCase):
         self.assertIsNone(plan[1]["plant"])
         self.assertIn("no crop", plan[1]["why"])
 
+    def test_fallow_why_names_biome_when_biome_blocks_seeded_crops(
+            self):
+        # The A/B re-run finding (2026-12-05): plot #3 is
+        # BIOME_MOUNTAIN and no held seed grows there, but the
+        # fallow why never said so. Both seeded crops grow only
+        # in swamp, so the plot is fallow AND the why names its
+        # biome.
+        crops = dict(_ALL)
+        for raw in ("REED_ROPE", "BILBERRY"):
+            crops[raw] = _fact(
+                growdur=300, depth_min=0,
+                biomes=("BIOME_SWAMP_TEMPERATE_SALTWATER",))
+        plan = farm_plan.compute_season_plan(
+            [{"id": 1, "light": "all"}], crops,
+            _seeds(REED_ROPE=5, BILBERRY=5), 1, 84,
+            frozenset({"Farmers"}),
+            plot_biomes={1: ["FOREST_TEMPERATE_DECIDUOUS"]})
+        self.assertIsNone(plan[1]["plant"])
+        self.assertIn("no crop", plan[1]["why"])
+        self.assertIn("BIOME_FOREST_TEMPERATE_DECIDUOUS",
+                      plan[1]["why"])
+
+    def test_fallow_why_omits_biome_when_no_seeds_on_hand(self):
+        # No seeds at all: the reason is seeds, not the biome —
+        # naming the biome would blame the wrong cause.
+        plan = self._plan(
+            [{"id": 1, "light": "all"}], _seeds(),
+            biomes={1: ["FOREST_TEMPERATE_DECIDUOUS"]})
+        self.assertIsNone(plan[1]["plant"])
+        self.assertIn("no crop", plan[1]["why"])
+        self.assertNotIn("BIOME_", plan[1]["why"])
+
+    def test_fallow_why_omits_biome_when_seeded_crop_passes_it(
+            self):
+        # Rope reed grows in the plot's biome but has no workshop
+        # (no Farmers): the fallow is the workshop's fault, not
+        # the biome's — the why must not claim a biome exclusion
+        # the plan did not apply.
+        plan = self._plan(
+            [{"id": 1, "light": "all"}],
+            _seeds(REED_ROPE=5),
+            biomes={1: ["SWAMP_TEMPERATE_SALTWATER"]})
+        self.assertIsNone(plan[1]["plant"])
+        self.assertIn("no crop", plan[1]["why"])
+        self.assertNotIn("BIOME_", plan[1]["why"])
+
+    def test_fallow_why_omits_biome_underground(self):
+        # Underground crops skip the biome check entirely, so a
+        # fallow dark plot never names a biome.
+        plan = self._plan(
+            [{"id": 1, "light": "dark"}], _seeds(),
+            biomes={1: ["FOREST_TEMPERATE_DECIDUOUS"]})
+        self.assertIsNone(plan[1]["plant"])
+        self.assertNotIn("BIOME_", plan[1]["why"])
+
     def test_mixed_plot_is_never_planned(self):
         plan = self._plan([{"id": 1, "light": "mixed"}],
                           _seeds(MUSHROOM_HELMET_PLUMP=5))

@@ -14,9 +14,9 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~23:30 UTC (2026-12-06 ~15:30 PT). HEAD = origin/main = `cfe1ff7` (live-df-crash-cluster merged cfe1ff7, DEPLOYED — daemon 3737155, fresh decisions 3161–3165, tick 66106. **Appoint live proof CLOSED: decision 3147 (23:08:00 UTC) `ui:appoint_noble` ok=1 — 'Kib Rakustzim appointed manager'.** Crash count CORRECTED: **21 live SIGABRTs verified with stacks** (20 Dec 6 + #10 Dec 5), all hash `9cafe43d50bed392` — the coordinator's ~29 was unreconciled (older cores rotated out of coredumpctl); the durable counter (`logs/df-crashes.jsonl`) goes live with the next DF service restart (the running supervisor wrapper predates the pull). Clean run #2 soak past 71 min, zero cores since 22:33 UTC. Decision 3159 (in-flight tick) make_craft postcondition failed once (jobs 0 → 0) — single occurrence, watch item, not chased. Manager-office-ensure + stuck-brew-jobs running; diary cutover still pending parent clearance; HAL decider share 70% last-20 at ~13:08 PT).
-- Sources: git history (`git log --merges`, 280 merges, 1112 commits),
-  the coordinator log (15,641+ lines), the per-track briefs in
+- Last updated: 2026-12-06 ~23:55 UTC (2026-12-06 ~15:55 PT). HEAD = origin/main = `80bd884` (edem-suspend-never-resume merged 80bd884, DEPLOYED — daemon 3761220, fresh decisions 3184–3189, tick 74519. Crash count CORRECTED AGAIN: **24 live SIGABRTs verified with stacks** (23 Dec 6 + #10 Dec 5) — three more live cores after the crash-cluster PROOF table (13:26:56 PT pid 3076282, 14:08:25 PT pid 3142596, 14:29:15 PT pid 3656023), all pre-deploy. Decision 3111 was the 14:29:15 crash, not a transient window failure. Decision 3179 (23:41:01 UTC) appointed Tekkud Udilùst Tangakcatten Zenon manager — a second manager appointment after Kib (3147); watch whether the rule is re-appointing. Manager-office-ensure + stuck-brew-jobs resume + year-run-336 running; diary cutover still pending parent clearance; HAL decider share 70% last-20 at ~13:08 PT).
+- Sources: git history (`git log --merges`, 281 merges, 1118 commits),
+  the coordinator log (15,752 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
   the log — the log is the source of truth). Every entry below was
@@ -41,7 +41,7 @@ numbers); this file is the internal record and may carry them.
   the designed chain, NOT a decider switch. The year rolled 337 → 338 during the evening
   — ticks are year-relative, so the pre-deploy MAX(tick) 403168 was
   year 337's late-December max, not the latest decision's tick.
-  **Crash count is ~29, NOT 17 (corrected 2026-12-06 ~11:00 PT, run-review item 1; +2 since: 10:59:40 PT pid 2911706 and 11:24:46 PT pid 2940015, both SIGABRT cores):** coredumpctl shows 17 SIGABRT cores on Dec 6 PT + #10 on Dec 5 19:49 PT; ten Dec-6 crashes (04:19, 05:35, 05:45, 05:53, 07:19, 08:12, 08:32, 08:50, 10:11, 10:24 PT) were never counted/logged by the coordinator. The per-crash "count is now N" statements in the log below are the coordinator's running count at the time and are undercounted — NOT renumbered retroactively. DF crashes #16 (09:23:35 PT) and #17 (~09:36 PT), both SIGABRT, supervisor-recovered, save intact; #15/#16 share the identical `rb_bug`/`Job::getName` stack, #17's stack unconfirmed (see coordinator log). The live-df-crash-cluster track is running (stack capture for every crash + trigger investigation).
+**Crash count is 24 verified (corrected 2026-12-06 ~15:55 PT; was 21 at the crash-cluster merge, ~29 before that):** 23 SIGABRT cores on Dec 6 PT + #10 on Dec 5 19:49 PT, all one signature, normalized hash `9cafe43d50bed392`. The three after the crash-cluster PROOF table: 13:26:56 PT pid 3076282, 14:08:25 PT pid 3142596, 14:29:15 PT pid 3656023 — all live (`third_party/df_47_05`), all pre-deploy (15:23 PT), so the fix's live test starts now. The durable counter (`logs/df-crashes.jsonl`) goes live with the next DF service restart; it does not exist yet. Decision 3111 (22:29:16 UTC, "no window found") was the 14:29:15 crash, not a transient window failure. The per-crash "count is now N" statements in the log below are the coordinator's running count at the time and are undercounted — NOT renumbered retroactively.
 - **CI GREEN — merge pause LIFTS (2026-12-06 ~10:29 PT):** Mikey's ~09:38 PT pause (same rule as Dec 4) lifts now. The poller drain-offset fix is on main: `726739b` (content fingerprint `tail_hash` in `events.py` + 5 new tests + scratch live verification A/B/C) and the test correction `82d0f0a` (cherry-pick of `c4d1998` — the identical-content replacement tests were untestable by content; both now use differing content, which the hash rejects on every filesystem). CI on `82d0f0a` green (Offline tests success 4m19s, Lint success). Full suite 7078 passed, 13 deselected, 1521 subtests. The fix is daemon code and is LIVE since the hal-decider-bridge deploy: drain-offset.json now carries `tail_hash` (offset 4907023, advanced from 4900805, same inode — no replay). Gate order now: designate-dig-bad-tile-flake (merged `b51d0ae`, deployed).
 - **Live numbers** (snapshot ~21:46 PT, tick 270409, date 337-09-02):
   drink **997** (falling 3.2/day, 313.1 days left), food **167 total
@@ -1901,12 +1901,13 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 280 merges, from git log)
+## Appendix — full merge inventory (all 281 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
 curated Implemented section above where established; anything not
 there has its status in the coordinator log, not here.
+- `80bd884` (2026-12-06) Merge branch 'track/edem-suspend-never-resume-rebased'
 - `cfe1ff7` (2026-12-06) Merge branch 'track/live-df-crash-cluster-rebased'
 - `7e17867` (2026-12-06) Merge branch 'track/appoint-manager-followup-rebased'
 - `594ea6a` (2026-12-06) Merge branch 'track/frozen-tick-guard-rebased'

@@ -1,107 +1,102 @@
-# STATE.md — H9 pruner enablement (`track/h9-pruner-enablement`)
+# STATE.md — m1-clock-advance-overshoot
 
-## Verify-first result (the pruner was already built)
+Track: `track/m1-clock-advance-overshoot`
+Worktree: `/home/mikey/urist-worktrees/m1-clock-advance-overshoot`
+Base: `origin/main` @ `15b5ab3` (H9 pruner enablement merged)
+Status: fix built, live-proved on scratch, gates running — see below.
 
-The brief said verify before building anything. Verified 2026-12-06:
+## What this track is
 
-- **Pruner BUILT** (commit `f4b6f66`, 2026-12-03, in `origin/main`
-  and in the live checkout `/home/mikey/urist` at HEAD): 
-  `scripts/prune_backups.py` (dry-run default, `--delete` flag,
-  guards in code: never pinned save, never newest, never < 7
-  days old, never `dead-*`/`crash*`/`damaged`, 20-char
-  truncated-stem matching via `fort_watch._dated_backups`) +
-  `tests/test_prune_backups.py` (24 tests).
-- **Disk guard BUILT and LIVE**: `DaemonConfig.min_free_disk_bytes
-  = 10 GiB` (`daemon.py:585`, enforced in `_quicksave_if_due`,
-  journals `daemon_error` "DISK SPACE LOW..." and skips the
-  quicksave, never fails the game). The running S2 daemon (pid
-  2243545, started 2026-12-05 21:58 UTC from this repo) carries
-  `min_free_disk_bytes: 10737418240` in its live `config.json`.
-  Journal check: 0 `DISK SPACE LOW` events, 0 `prune` mentions
-  in 8,107 `daemon_events` rows — never tripped (116 GiB free).
-- **Enablement MISSING — that was the whole job.** Nothing ran
-  the pruner: no cron (`crontab` not installed), no systemd
-  timer, no daemon/fort-watch hook; the only in-repo reference
-  was the disk-guard log message naming the script path.
+The M1 day run (2026-12-06) found `_advance_clock` overshooting its
+150-tick window: the tick-2 advance slept 1.803 s on an 83/s rate
+estimate and the game ran 218 ticks (+45%), ending the day early with
+only two re-mark chances. (The 10,191-tick jump in the same run was
+the build_workshop wait, not the advance — established by the
+brew-false-block track; the advance's own overshoot was 218 vs 150.)
 
-## What this track did (enablement only — no pruner code changed)
+## Step 1 — re-measurement (done, overshoot reproduced)
 
-- `systemd/urist-prune-backups.service` + `.timer` (new):
-  USER units, weekly Sun 04:00, **dry-run only** (no `--delete`).
-  Paths are the live machine's (`/home/mikey/urist`) — they do
-  not run on the VM mirror; documented in the file headers.
-- Installed on Mikey's machine as user units
-  (`~/.config/systemd/user/`, `systemctl --user enable --now
-  urist-prune-backups.timer`; Linger is on so it fires
-  logged-out too). No sudo involved — there is no passwordless
-  sudo on his machine. Test-fired once: service exited
-  0/SUCCESS, journal shows the dry-run report
-  ("89 dated backups, 89 kept, 0 to delete, would free 0
-  bytes; disk free 124596985856 bytes (OK)"). Next elapse Sun
-  2026-12-06 04:00 PST. Live backup count still 89 afterwards
-  — nothing deleted.
-- `docs/DAEMON.md`: `min_free_disk_bytes` config row + a
-  "Backup pruning (H9)" section (pruner, disk guard, enablement,
-  arming procedure, live dry-run numbers).
-- `proof/h9-pruner-enablement/`: `dry-run-report.md` +
-  `dry-run-report.json` (live dry-run, worktree code),
-  `scratch-verify.py` + `scratch-verification.txt` (scratch
-  verification, see below).
+Scratch only: pristine `gen2-region7-00332-0-00337-04-08` (337-04-08,
+32 citizens, drink 828, food 59, tick 109713), own DF copy at
+`scratch/m1-clock-advance/df`, Xvfb `:103`, DFHack RPC 5003, daemon
+HTTP 8788, state dir `/tmp/m1-clock-state`, poller parked, loop
+paused. The live S2 daemon/fort (8766/5000/:99) and the other track's
+`:102`/5002/8787 scratch stack were never touched. Real
+`M1Driver._advance_clock`, current main code, 10 × 150-tick windows
+from a fresh driver (rate 400.0), plus a 5-window run with M1-like
+load (PrepareMeal x8 manager order).
 
-## Live dry-run report (approved policy)
+- Idle: 61, 176, 158, 153, 152, 155, 153, 148, 155, 154.
+  Total 1465/1500 (-2.3%). Worst window +17.3% (176 vs 150).
+  Window 1 -59.3% (initial 400/s vs true ~100/s), window 2 +17.3%
+  (rate read off the short, ramp-affected first window).
+- Loaded: 45, 143, 158, 153, 153. Total 652/750 (-13.1%).
+  Worst +5.3%. (The dig designation failed its precondition —
+  not all tiles in the box are diggable — so the load was the
+  manager order plus the fort's own jobs; the rate stayed ~100/s.)
+- Verdict: the overshoot is NOT gone. No later change closed it
+  (`_advance_clock` is unchanged since the M1 run except the
+  tick_before logging). Fix built per the brief.
 
-2026-12-06 ~06:15 UTC, live save dir: **89 dated S2 backups,
-89 kept, 0 to delete, would free 0 bytes; disk 116.1 GiB free
-(OK)**. Zero because every backup is < 7 days old (oldest
-1.54 d — the population dates from the 2026-12-04 move to this
-machine). Projection (`--min-age-days 0`): once aged past 7
-days the same policy deletes **12 backups / 557.6 MiB** (list
-in the report). By the time the first live deletion run
-happens the set will differ — re-run the dry-run first.
+## The fix (scripts/m1_driver.py only, no daemon change)
+
+`_advance_clock` advances in slices of at most `CLOCK_SLICE_TICKS`
+(50), re-reading the tick and recalibrating the rate after every
+slice through the same atomic `POST /v1/control/advance-clock`
+endpoint (RPC lock held across each unpause — the runs #12/#13
+crash protection is unchanged). The tail is landed short when the
+remainder is within tolerance (one 0.25 s minimum slice at the
+current rate, floored 10, capped 25) instead of spending the
+endpoint's 0.25 s floor on it. Max 40 slices; a slice that
+advances 0 runs the existing advance check and stops, as before.
+One `clock_advance` summary record per call (same fields as before,
+plus `slices`/`stuck`); each slice logs `clock_advance_slice`.
+Pre-flight guards untouched; day-window semantics untouched (the
+run loop checks day-complete from the snapshot tick each tick, so
+landing a few ticks short just costs another tick — all three
+callers ignore the return value).
+
+Tests: `TestAdvanceClockSlicing` (5 tests) + two fake daemons in
+`tests/test_m1_driver_helpers.py` — slicing/landing, the M1-day
+shape (83/s in, 121/s true), stuck clock, zero/tiny window,
+malformed-response table (bad `advanced`/`tick_after`/`tick_before`/
+`unpaused_s`).
+
+## Live proof, post-fix (same scratch fort)
+
+10 × 150-tick windows, fresh driver: 136, 152, 156, 154, 155, 153,
+152, 151, 154, 155. Total 1518/1500 (+1.2%). Worst window +4.0%
+(156 vs 150). Every window 3 slices, all chained, game paused
+before/after. Raw data: `proof/m1-clock-advance-overshoot/`
+(`measure.py`, `load.py`, `measurement-prefix-*.jsonl`); write-up:
+`proof/m1-clock-advance-overshoot/PROOF.md`.
 
 ## Gates
 
-- Scratch verification (worktree code, `/tmp` scratch dirs
-  built from the real live population): **123 PASS, 0 FAIL** —
-  dry-run proposes exactly the 12 projection backups; `--delete`
-  on the scratch copy removes exactly those 12; pinned, newest,
-  young, weekly keeps, `dead`/`crash`/`damaged`, sibling save
-  and non-dated folders all survive; all six direct guard
-  probes refuse; post-delete dry-run proposes 0.
-- Offline suite, exact AGENTS.md invocation:
-  **6889 passed, 2 skipped, 13 deselected, 1506 subtests
-  passed** (223.98 s).
-- `ruff check src scripts tests`: **All checks passed!**
-- Pre-push self-review: see `SELF-REVIEW.md` (2 nits found
-  and fixed: proof log renamed `.log` → `.txt` because `*.log`
-  is gitignored; "no sudo" → "no passwordless sudo" in DAEMON.md).
+- New tests: 8 passed (`TestAdvanceClockSlicing` + `TestClockMoved`).
+- Ruff check (`ruff check`, the repo's gate per ruff.toml): clean.
+  (`ruff format --check` is NOT a gate — the repo never adopted
+  format; the files were already non-format-clean at HEAD.)
+- Full offline suite (AGENTS.md invocation): **6895 passed, 2 skipped,
+  13 deselected, 1506 subtests passed** (209 s, final tree re-run;
+  an identical 6895-passed run on the pre-review tree preceded it).
+- Pre-push self-review: `SELF-REVIEW.md` (4 findings, all fixed).
 
-## Live state touched
+## Known limits / follow-ups (not fixed here)
 
-Read-only probes + the dry-run timer install + one dry-run
-test-fire. The live daemon (pid 2243545) and live fort S2 were
-never touched, stopped, or reloaded; no deletion ran against
-the live save dir. The systemd stack units are all `inactive`
-on this machine (manual stack) — noted, not changed.
+- Residual steady-state overshoot +0.7–4.0% per window remains:
+  `advanced/unpaused_s` slightly understates the true rate because
+  `unpaused_s` includes the re-pause verification round trip, so
+  each slice sleeps marginally long. Bounded and small; the M1
+  failure mode (one advance ending the day early) is closed.
+- At tick rates above ~200/s the endpoint's 0.25 s floor exceeds a
+  50-tick slice, so the slice bound degrades there; only a server
+  clamp change fixes that regime. The live fort measured ~100–121/s.
+- No full M1 day run was driven with the fix (the brief's bar is
+  the direct advance proof, which is recorded); the day-complete
+  path itself is unchanged.
 
-## Follow-ups (coordinator-owned)
+## Scratch teardown
 
-1. **First live deletion run** — after reviewing
-   `proof/h9-pruner-enablement/dry-run-report.md`: re-run the
-   dry-run, review the exact `to_delete` list, run once with
-   `--delete`, verify pinned/newest/crash-evidence folders
-   survive. The 12 names in the report are a projection, not
-   a delete list.
-2. **Arming the timer** — only after (1): add `--delete` to
-   `urist-prune-backups.service`'s `ExecStart` (installed copy
-   in `~/.config/systemd/user/` AND the repo copy in
-   `systemd/`), `systemctl --user daemon-reload`. Or leave the
-   timer dry-run-only and delete by hand.
-3. `origin/main` advanced during this track (worktree branched
-   at `c9af8c4`, now `c85f0f9` — a HANDOVER commit; does not
-   touch this track's files). Branch rebased onto `c85f0f9`
-   before push; tip in the handoff.
-4. Trivia, not a finding: this track's docs say "~2.4 GB/day"
-   backup growth (48 × ~50 MB dirs as measured by `du`); the
-   `daemon.py` code comment says "~2.2 GB/day" (~47 MB). Both
-   are approximations; no change made.
+TBD — daemon stop, scratch DF kill by PID after cwd check, Xvfb
+:103 stop, after the gates. Live S2 untouched throughout.

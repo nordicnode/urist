@@ -1,0 +1,42 @@
+=== Arm B (treatment, section ON): 14 executed proposals, 5 decision ticks [1, 2, 3, 4, 5], run_end='max_ticks reached' ===
+first-call prompt tokens: 26233 (all: [26233, 26381, 26484, 26629, 27677])
+covered families: 7 proposals, 1 ok=0 -> futile rate 14.3%
+overall: 14 proposals, 7 ok=0
+--- per covered family (proposals / ok=0 / rate) ---
+  brew             1 /   0 /   0.0%
+  build            0 /   0 /   0.0%
+  carpenter        0 /   0 /   0.0%
+  charcoal         0 /   0 /   0.0%
+  cook             0 /   0 /   0.0%
+  craft            0 /   0 /   0.0%
+  depot            0 /   0 /   0.0%
+  dig              5 /   1 /  20.0%
+  farm             0 /   0 /   0.0%
+  forge            0 /   0 /   0.0%
+  garments         0 /   0 /   0.0%
+  gather           0 /   0 /   0.0%
+  manager-order    0 /   0 /   0.0%
+  slab             0 /   0 /   0.0%
+  smelt            0 /   0 /   0.0%
+  weave            1 /   0 /   0.0%
+--- other actions with ok=0 ---
+  other:task:cook: 1 ok=0 of 1
+  other:task:farm: 2 ok=0 of 2
+  other:task:gather: 3 ok=0 of 3
+--- covered ok=0 reasons ---
+  [dig] x1: not all tiles are a valid shape for DownStair
+--- all proposals (tick, family, ok, model_reason) ---
+  t1 dig            ok=True  Dig the deep down-stair into the stone below the dug room — stone unblocks the mason's workshop, mem
+  t1 task:farm      ok=False Plant the 5 fallow above-ground plots with a crop that grows in their light/biome — the real fix for
+  t1 task:gather    ok=False Gather fresh surface plants — 4 brewable stacks are rotten and fresh plants give food and brewable s
+  t1 brew           ok=True  Use the fresh brewable plants and empty barrels at the second still to make drink and recover seeds 
+  t2 dig            ok=True  Dig the planned deep down-stair into the stone below the dug room; stone is required for the mason, 
+  t3 task:cook      ok=False Kitchen bldg_2 is idle with 15 raw food stacks in stock; cooking turns them into edible meals to sto
+  t3 task:gather    ok=False Brewing is blocked with 0 brewable plants; gathering shrubs gives brewable stock and food.
+  t3 dig            ok=False Dig the deep stone site so the fort has stone to build a mason's workshop and lay the 10 ghosts to r
+  t4 task:farm      ok=False All 5 farm plots are fallow and the fort has 2 edible units left; planting a crop the plots' light a
+  t4 dig            ok=True  The snapshot derives a down-stair at (92,93) into the stone below the dug room; stone is 0 and block
+  t5 task:gather    ok=False No brewable plants and only 2 edible units left; gathering surface shrubs is the only unblocked food
+  t5 dig            ok=True  Stone is 0 and blocks mason's workshop (memorial slabs for 10 ghosts), smelter, forge and wood furna
+  t5 weave          ok=True  1344 thread and a built loom with an idle fort: weaving cloth stocks the clothier so tattered shoes/
+  t5 labor_toggle   ok=True  Only 3 herbalists exist and 17 adults are idle; turning an idle dwarf into a plant gatherer multipli

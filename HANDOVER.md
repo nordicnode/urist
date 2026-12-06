@@ -263,6 +263,25 @@ Findings:
 
 Disposition: **keep the mechanism and the section** — it is the requested information layer, its blocker text is correct wherever it renders, and the single treatment decision shows the model using it; the A/B is **inconclusive on futility (n=1)**, not a negative result. The farm family defect is fixed (`afda601`); the remaining farm gap is biome, which the light line does not cover. Next: re-run with equal decision counts (long window + `--max-ticks N`) and add the biome detail before making any effect claim. Do not re-run day-window arms for this comparison.
 
+### A/B re-run — equal decisions (2026-12-05, track `track/affordance-ab-rerun`)
+
+Design: same pristine save (`scratch/snapshot-affordance-layer/pristine-save/gen2-region7-00332-0-00337-04-08`, 337-04-08, drink 828, 32 citizens, start tick 109713 both arms), same model (`deepseek-v4.1-flash` via Free Pi), same driver flags (`--days 60 --window 150 --max-ticks 5`), same scratch DF (`:102`, RPC 5002), fresh state dirs per arm. Both arms on the same branch code; the ONLY rendered difference is the section: Arm A runs the daemon with `DFH_NO_AFFORDANCES=1` (new switch, `assembler.py`), Arm B with the section on, including the new farm biome line (an above-ground crop must also grow in its plot's biome; plots in one fort can sit in different biomes — plot #3 is BIOME_MOUNTAIN while plots #8/#14 take prickle berries — so do not guess a crop, run the farm task). 5 decision ticks each; both ended `max_ticks reached` (the 60-day cap never bound).
+
+| Arm | Code | Decision ticks | Attempt records | Futile (ok=0) | Rate | Failures |
+|---|---|---|---|---|---|---|
+| A — control (`proof/affordance-ab-rerun/armA.jsonl`) | branch, section OFF | 5 | 11 | 6 | **54.5%** | farm 3/6, all biome (MOUNTAIN ×2, SWAMP_TROPICAL ×1); dig 3/4 |
+| B — treatment (`proof/affordance-ab-rerun/armB.jsonl`) | branch, section ON + biome line | 5 | 7 | 1 | **14.3%** | dig 1/5; farm 0 proposals |
+
+Findings:
+
+1. Farm: the treatment arm proposed **zero** `set_farm_crop` (vs 6 in control) and used `task:farm` twice, citing light/biome in its reasoning. The guessed-crop failure mode is gone in this sample. In control, tick 3 even shows the exact generalization the line targets: "FINGER_MILLET was just proven to grow in this plot's mountain biome" — proven on plot #14, wrong on the mountain plot, failed twice.
+2. `task:farm` itself failed twice in B (plot #3, MOUNTAIN — the plan truthfully finds no plantable crop there), counted under "other": tasks sit outside the pre-registered covered-families metric, as in the first A/B. The model did the sanctioned thing; the harness's plan is what fails, and its why doesn't name biome — follow-up candidate (see SELF-REVIEW.md).
+3. Dig 4/3 → 5/1 is NOT attributed to the section (n=5/arm; the dig line only says ready).
+4. Prompt cost: first-call **+637 tokens** (25,596 → 26,233, same start tick, same code, section on/off) — the controlled measure; the old +120 was across different ticks and is superseded.
+5. Limits: n=5 decisions per arm is still small; proposal mixes differ (11 vs 7 covered); the treatment arm's overall ok=0 (7/14 vs 9/17) barely moved because failures shifted to tasks (`task:cook` 1, `task:farm` 2, `task:gather` 3 — the gather failures are the known cold-cache gap: no gather line in snap0).
+
+Disposition: the section earns its keep on farm — the biome line plus the farm-task pointer eliminated guessed-crop proposals in this sample. Keep the mechanism, the section, and the switch (it is the control-arm construction for any future A/B). Proof: `proof/affordance-ab-rerun/` (armA/B.jsonl, analysis txts, snap0s). Gate (worktree): suite **6874 passed, 2 skipped, 13 deselected, 1506 subtests**, ruff clean, SELF-REVIEW.md on the branch.
+
 ## In progress — running tracks (2026-12-05, close-out refresh)
 
 Verified via the coordinator's child list. One worktree per track;

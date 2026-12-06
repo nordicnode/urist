@@ -838,8 +838,14 @@ def _farm_light(state: Any, surface_z: Any
     non-int z) returns None: the light claim is never
     guessed. The biome half of the action's check (which
     above-ground crops a tile supports) is NOT derivable
-    from the collect — the action's own probe remains its
-    backstop."""
+    from the collect, so the farm line names the constraint
+    instead of a verdict: an above-ground crop must also
+    grow in its plot's biome, plots in one fort can sit in
+    different biomes (live-observed on the 337-04-08 fort:
+    plot #3 is BIOME_MOUNTAIN while plots #8/#14 take prickle
+    berries), and the line points at the farm task rather
+    than naming a crop. The verdict itself stays with the
+    action's own probe."""
     if not isinstance(surface_z, int) or isinstance(surface_z, bool):
         return None
     lst = _building_list(state)
@@ -887,7 +893,10 @@ def _farm(state: Any, farm_plan: Any,
     an all-above-ground fort because an above-ground crop can
     still be valid there (its biome check belongs to the
     action's probe, not the collect); the detail names the
-    constraint instead of guessing the biome verdict.
+    constraint instead of guessing the biome verdict — the
+    crop must also grow in its plot's biome, plots in one
+    fort can sit in different biomes, so the line points at
+    the farm task rather than naming a crop.
     """
     if not isinstance(farm_plan, dict):
         farm_plan = None
@@ -920,7 +929,13 @@ def _farm(state: Any, farm_plan: Any,
                         "helmets, cave wheat, pig tails, sweet pods, "
                         "quarry bushes, dimple cups) need a plot "
                         "below the surface (build_farm_plot "
-                        "underground)"))
+                        "underground); an above-ground crop must also "
+                        "grow in its plot's biome — plots in one fort "
+                        "can sit in different biomes, so do not guess "
+                        "a crop: run the farm task (POST "
+                        "/v1/tasks/farm), which probes each plot's "
+                        "light and biome and plants a crop that grows "
+                        "there"))
         if above == 0:
             return _available(
                 "farm",
@@ -932,7 +947,12 @@ def _farm(state: Any, farm_plan: Any,
             detail=(f"{below} fallow plot(s) below the surface "
                     "(underground crops only there), "
                     f"{above} above ground (above-ground crops "
-                    "only)"))
+                    "only); an above-ground crop must also grow in "
+                    "its plot's biome — plots in one fort can sit in "
+                    "different biomes, so do not guess a crop: run "
+                    "the farm task (POST /v1/tasks/farm), which "
+                    "probes each plot's light and biome and plants a "
+                    "crop that grows there"))
     for pid, entry in farm_plan.items():
         if not isinstance(entry, dict):
             continue

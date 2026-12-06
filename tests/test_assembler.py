@@ -3,6 +3,7 @@
 dict, a Store, and a detector stub.
 """
 
+import os
 import sys
 import tempfile
 import unittest
@@ -749,6 +750,25 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         # ground_building_z, so no areas cache is needed) — the
         # same deliberate-addition class, not catalog drift.
         self.assertEqual(uncut["tokens"], 1490)
+
+    def test_no_affordances_env_omits_the_section(self):
+        # DFH_NO_AFFORDANCES=1 (affordance A/B re-run,
+        # 2026-12-05): the control arm runs the same code with
+        # the section off, so the only rendered difference
+        # between arms is the section itself. The env var is
+        # read in assemble(), so every call site (tick path,
+        # HTTP peek, routes) honors it the same way.
+        with mock.patch.dict(os.environ,
+                             {"DFH_NO_AFFORDANCES": "1"}):
+            snap = assemble(_state(), store=None,
+                            detector=_Detector(),
+                            accountant=TokenAccountant(target=100000))
+        self.assertNotIn("affordances", snap["sections"])
+        self.assertNotIn("Affordances", snap["text"])
+        snap_on = assemble(_state(), store=None,
+                           detector=_Detector(),
+                           accountant=TokenAccountant(target=100000))
+        self.assertIn("affordances", snap_on["sections"])
 
     def test_fit_no_cuts_under_target(self):
         acct = TokenAccountant()

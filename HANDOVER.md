@@ -14,7 +14,7 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~16:00 UTC (2026-12-06 ~08:00 PT). HEAD = origin/main = `35ea786` (build-workshop-tick-budget merged 35ea786 and deployed; DF crash #14 mid-deploy, supervisor-recovered; events-journal-parked-poller backfill spawned).
+- Last updated: 2026-12-06 ~16:35 UTC (2026-12-06 ~08:35 PT). HEAD = origin/main = `4394e60` (HANDOVER refresh; no merge since `35ea786`). NEW DIRECTION from Mikey 2026-12-06 ~08:34 PT (top priority): HAL becomes the live-loop decider — stop using FreeInference and Free Pi. Bridge design written, build track spawned; NO live cutover until HAL approves the design.
 - Sources: git history (`git log --merges`, 267 merges, 1052 commits),
   the coordinator log (15,474 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
@@ -23,17 +23,19 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-06 ~02:28 PT / 2026-12-06 ~10:28 UTC)
+## Current state (2026-12-06 ~08:35 PT / 2026-12-06 ~16:35 UTC)
 
+- **DIRECTION — HAL as the live-loop decider (Mikey, 2026-12-06 ~08:34 PT, top priority):** stop using FreeInference and Free Pi as the live loop's LLM provider. HAL drives the fort himself going forward; the decider becomes HAL, not a DeepSeek call. Design: `hidden_files/hal-decider-bridge-design.md` — Shape B, async inbox, decider never waits (the loop keeps ticking on the rule engine; HAL steers it when a fresh HAL decision is waiting; ~25–50% of ticks at a 5-min worker cadence to start). Build track `hal-decider-bridge` spawned; it builds and proves on scratch only. **NO live cutover until HAL approves the design** — the live loop stays on the DeepSeek decider + rule fallback meanwhile (my recommendation: keep it live until the bridge is built and cut over, rather than flipping to rule-only now). Open decisions for HAL: approve the design (Shape B vs Shape A), the diary at cutover (pause with GAP markers + build the HAL diary writer next, vs keep DeepSeek for the diary as a carve-out), interim LLM use, decider cron cadence (5 min to start). The diary writer is a SECOND FreeInference consumer in the live loop (`daemon.py` `_write_diary_entry` uses `FreeInferenceClient("deepseek-v4-flash")`) — named in the design, decided separately.
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
   (100.73.234.47, Tailscale). Daemon port 8766, DFHack RPC 5000,
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid **2489939** (deployed `bab0413` 2026-12-06
-  ~02:20 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
-  reverted 2026-12-03 — too slow: median 42s vs DeepSeek 1.3–2.9s).
+- **Daemon:** healthy, pid **2770787** (deployed `35ea786` 2026-12-06
+  ~07:55 PT; DF crash #14 mid-deploy, supervisor-recovered), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
+  reverted 2026-12-03 — too slow: median 42s vs DeepSeek 1.3–2.9s) —
+  STILL the live decider until the HAL-decider cutover is approved (see direction above).
   Diary writing ON, DeepSeek writer. Thinking ON on decision calls;
   max_tokens cap 8192, budget 90/75/15. FreeInference $2/day
   allowance reset 16:00 PT; LLM decisions flowing again this evening
@@ -1216,13 +1218,14 @@ Findings:
 
 Disposition: the section earns its keep on farm — the biome line plus the farm-task pointer eliminated guessed-crop proposals in this sample. Keep the mechanism, the section, and the switch (it is the control-arm construction for any future A/B). Proof: `proof/affordance-ab-rerun/` (armA/B.jsonl, analysis txts, snap0s). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6890 passed, 2 skipped, 13 deselected, 1506 subtests** (235 s); ruff clean; SELF-REVIEW.md on the branch. **Merged `e40a3a3`, deployed 2026-12-05 ~22:35 PT (daemon 2263345, fresh decision 2247).** Follow-ups: the farm plan's fallow `why` now names the biome (merged `8231629`) and the `task:farm` fix names it too (merged `ca19236`); the gather family cold-cache gap is fixed (merged `dc0aec9` — the A/B's dead-shrub re-gather is explained: `task:gather` anchors on shrubs[0], dead on this fort, and the refusal's remedy, the snapshot gather box, was absent); the token pin doesn't cover the new sentence (fixture has no fallow plot; pin stays 1490) — a test-improvement candidate. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-06 ~08:00 PT)
+## In progress — running tracks (2026-12-06 ~08:35 PT)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
 
 | Track | Brief | Worktree | Spawned |
 |-------|-------|----------|---------|
+| hal-decider-bridge | `hal-decider-bridge-brief.md` | `/home/mikey/urist-worktrees/hal-decider-bridge` | 2026-12-06 ~08:35 PT |
 | events-journal-parked-poller | `events-journal-parked-poller-brief.md` | `/home/mikey/urist-worktrees/events-journal-parked-poller` | 2026-12-06 ~08:00 PT |
 | designate-dig-bad-tile-flake | `designate-dig-bad-tile-flake-brief.md` | `/home/mikey/urist-worktrees/designate-dig-bad-tile-flake` | 2026-12-06 ~07:00 PT |
 | rule-1e2-per-kind-able-check | `rule-1e2-per-kind-able-check-brief.md` | `/home/mikey/urist-worktrees/rule-1e2-per-kind-able-check` | 2026-12-06 ~07:35 PT |

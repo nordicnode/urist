@@ -83,7 +83,6 @@ __all__ = [
     "JOB_SPECS",
     "FURNITURE_ITEMS",
     "NOBLE_POSITIONS",
-    "NOBLES_SCREEN_ORDER",
     "act",
     "designate_dig",
     "designate_smooth",
@@ -788,13 +787,6 @@ FURNITURE_ITEMS: dict[str, str] = {
 NOBLE_POSITIONS: dict[str, int] = {
     "manager": 10, "broker": 12, "bookkeeper": 13,
 }
-
-#: Order of positions on the nobles screen (n key), top to bottom —
-#: verified live 2026-11-26 (screenshot). Used by ui.appoint_noble.
-NOBLES_SCREEN_ORDER: list[str] = [
-    "expedition_leader", "militia_commander", "sheriff", "hammerer",
-    "manager", "chief_medical_dwarf", "broker", "bookkeeper",
-]
 
 #: Job types the game spawns from a plant designation.
 _PLANT_JOBS = {"tree": "FellTree", "shrub": "GatherPlants"}

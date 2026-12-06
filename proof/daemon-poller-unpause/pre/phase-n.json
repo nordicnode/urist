@@ -1,0 +1,279 @@
+{
+  "farm_runs": [
+    {
+      "run": 0,
+      "http_status": 200,
+      "took_s": 180.1,
+      "body": {
+        "ok": false,
+        "action": "task:farm",
+        "reason": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "detail": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "evidence": null,
+        "took_ms": 171767,
+        "fix": "Diagnosis: the seeds may still be locked in the wagon (deconstruct it), no dwarf may have the Farming labor, or the crop may be invalid for this plot despite the checks. Check the newest reports for a cancellation."
+      }
+    },
+    {
+      "run": 1,
+      "http_status": 200,
+      "took_s": 103.2,
+      "body": {
+        "ok": false,
+        "action": "task:farm",
+        "reason": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "detail": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "evidence": null,
+        "took_ms": 96068,
+        "fix": "Diagnosis: the seeds may still be locked in the wagon (deconstruct it), no dwarf may have the Farming labor, or the crop may be invalid for this plot despite the checks. Check the newest reports for a cancellation."
+      }
+    },
+    {
+      "run": 2,
+      "http_status": null,
+      "took_s": 104.0,
+      "error": "HTTPError: HTTP Error 502: Bad Gateway"
+    }
+  ],
+  "snapshot_calls": [
+    {
+      "t0": 1796533555.27,
+      "t1": 1796533672.42,
+      "ok": true
+    },
+    {
+      "t0": 1796533692.42,
+      "t1": 1796533734.2,
+      "ok": true
+    },
+    {
+      "t0": 1796533754.2,
+      "t1": 1796533754.2,
+      "ok": true
+    },
+    {
+      "t0": 1796533774.2,
+      "t1": 1796533774.2,
+      "ok": true
+    },
+    {
+      "t0": 1796533794.2,
+      "t1": 1796533794.2,
+      "ok": true
+    },
+    {
+      "t0": 1796533814.2,
+      "t1": 1796533814.2,
+      "ok": true
+    },
+    {
+      "t0": 1796533834.2,
+      "t1": 1796533834.21,
+      "ok": true
+    },
+    {
+      "t0": 1796533854.21,
+      "t1": 1796533854.21,
+      "ok": true
+    },
+    {
+      "t0": 1796533874.21,
+      "t1": 1796533874.21,
+      "ok": true
+    },
+    {
+      "t0": 1796533894.21,
+      "t1": 1796533894.21,
+      "ok": true
+    },
+    {
+      "t0": 1796533914.21,
+      "t1": 1796533914.21,
+      "ok": true
+    },
+    {
+      "t0": 1796533934.21,
+      "t1": 1796533934.21,
+      "ok": true
+    }
+  ],
+  "pause_transitions": [
+    {
+      "t": 1796533555.29,
+      "paused": true
+    },
+    {
+      "t": 1796533667.9,
+      "paused": false
+    },
+    {
+      "t": 1796533670.12,
+      "paused": true
+    },
+    {
+      "t": 1796533670.34,
+      "paused": false
+    },
+    {
+      "t": 1796533672.28,
+      "paused": true
+    },
+    {
+      "t": 1796533694.76,
+      "paused": false
+    },
+    {
+      "t": 1796533695.98,
+      "paused": true
+    },
+    {
+      "t": 1796533735.35,
+      "paused": false
+    },
+    {
+      "t": 1796533743.34,
+      "paused": true
+    },
+    {
+      "t": 1796533766.54,
+      "paused": false
+    },
+    {
+      "t": 1796533769.36,
+      "paused": true
+    },
+    {
+      "t": 1796533789.44,
+      "paused": false
+    },
+    {
+      "t": 1796533798.16,
+      "paused": true
+    },
+    {
+      "t": 1796533807.33,
+      "paused": false
+    },
+    {
+      "t": 1796533807.69,
+      "paused": true
+    },
+    {
+      "t": 1796533814.26,
+      "paused": false
+    },
+    {
+      "t": 1796533815.34,
+      "paused": true
+    },
+    {
+      "t": 1796533815.76,
+      "paused": false
+    },
+    {
+      "t": 1796533817.19,
+      "paused": true
+    },
+    {
+      "t": 1796533831.88,
+      "paused": false
+    },
+    {
+      "t": 1796533846.96,
+      "paused": true
+    },
+    {
+      "t": 1796533860.85,
+      "paused": false
+    },
+    {
+      "t": 1796533861.3,
+      "paused": true
+    },
+    {
+      "t": 1796533901.59,
+      "paused": false
+    },
+    {
+      "t": 1796533904.14,
+      "paused": true
+    },
+    {
+      "t": 1796533904.42,
+      "paused": false
+    },
+    {
+      "t": 1796533912.45,
+      "paused": true
+    },
+    {
+      "t": 1796533915.49,
+      "paused": false
+    },
+    {
+      "t": 1796533921.4,
+      "paused": true
+    },
+    {
+      "t": 1796533922.66,
+      "paused": false
+    },
+    {
+      "t": 1796533923.03,
+      "paused": true
+    },
+    {
+      "t": 1796533925.38,
+      "paused": false
+    },
+    {
+      "t": 1796533925.87,
+      "paused": true
+    },
+    {
+      "t": 1796533928.21,
+      "paused": false
+    },
+    {
+      "t": 1796533929.23,
+      "paused": true
+    },
+    {
+      "t": 1796533931.5,
+      "paused": false
+    },
+    {
+      "t": 1796533932.53,
+      "paused": true
+    },
+    {
+      "t": 1796533934.59,
+      "paused": false
+    },
+    {
+      "t": 1796533936.62,
+      "paused": true
+    },
+    {
+      "t": 1796533937.9,
+      "paused": false
+    },
+    {
+      "t": 1796533938.11,
+      "paused": true
+    },
+    {
+      "t": 1796533940.47,
+      "paused": false
+    },
+    {
+      "t": 1796533941.28,
+      "paused": true
+    }
+  ],
+  "daemon_log_wanted_true_got_false": [
+    "2026-12-06T05:12:17 dfh actions: set_paused Space fallback suppressed (send_space=False; wanted True, got False)",
+    "2026-12-06T05:12:22 dfagent_harness.actions._Fail: pause flag did not stick: wanted True, got False (Space fallback disabled on this path)"
+  ],
+  "daemon_log_fail_count": 2
+}

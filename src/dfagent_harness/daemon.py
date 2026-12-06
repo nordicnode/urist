@@ -43,7 +43,8 @@ from typing import Any, Optional
 from dfhack_rpc import DFHackClient
 
 from . import farm_plan, observe
-from .actions import (act, get_paused, popup_resolver, set_paused,
+from .actions import (act, get_paused, pause_owner, pause_rpc_lock,
+                     popup_resolver, set_paused,
                      space_fallback_count)
 from .blocked_sites import BlockedSites, PickedOutAreas
 from .cancel_names import _cancel_names_job, _display_name_from_code
@@ -2838,7 +2839,9 @@ class Daemon:
                 # tick-end unpause uses, instead of failing the
                 # action's wait. Scoped here, not global — concurrent
                 # HTTP task/action threads install their own.
-                with popup_resolver(self._resolve_announcement_popup):
+                with popup_resolver(self._resolve_announcement_popup), \
+                        pause_owner("tick"), \
+                        pause_rpc_lock(self.lock):
                     self._planner_tick()
             except Exception as exc:  # noqa: BLE001 - loop must not die
                 # LP-20 (2026-11-29): the bare "{exc}" hid the
@@ -3192,6 +3195,24 @@ class Daemon:
             # race note), so a pause that landed between the early
             # check and here is visible now.
             if self._loop_paused:
+                return
+            if self._task_depth > 0:
+                # Pause-state ownership (daemon-poller-unpause):
+                # a task is in flight, and its waits own the
+                # pause flag while they run (their
+                # _wait_for_paused re-pauses after every
+                # burst). Unpausing here would land inside a
+                # task's set_paused write -> verify window
+                # and fail it as "wanted True, got False"
+                # (live 2026-12-06, farm task). The task's
+                # own wait restores its entry pause state
+                # when it ends, so the game is not left
+                # paused by this skip; the next tick-end
+                # unpause runs normally.
+                print("dfh planner: tick-end unpause skipped "
+                      f"({self._task_depth} task(s) in flight; "
+                      "the task owns the pause flag)",
+                      flush=True)
                 return
             if get_paused(self.client):
                 try:
@@ -10822,7 +10843,8 @@ class Daemon:
         # run_task must not clear the outer task's cover.
         with self.lock:
             self._task_depth += 1
-        with popup_resolver(self._resolve_announcement_popup):
+        with popup_resolver(self._resolve_announcement_popup), \
+                pause_owner("task"), pause_rpc_lock(self.lock):
             try:
                 if steps is not None:
                     if _depth > _MAX_RECIPE_DEPTH:

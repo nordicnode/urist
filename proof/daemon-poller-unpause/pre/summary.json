@@ -1,0 +1,14 @@
+{
+  "arm": "pre",
+  "label": "pre-fix (main 69657e1)",
+  "full_collect_s": 21.8,
+  "phase_n_fail_count": 2,
+  "phase_n_farm_ok": [
+    false,
+    false,
+    null
+  ],
+  "phase_d_restore_undid_pause": true,
+  "phase_d_set_paused_failures": 0,
+  "phase_d_flips": []
+}

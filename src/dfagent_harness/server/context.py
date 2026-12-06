@@ -76,8 +76,9 @@ class ServerContext:
         if self.client is None:
             raise ConnectionError("no DFHack client and no poller state")
         from .. import observe
+        from ..actions import pause_owner
         from ..read_safety import paused_read
-        with self.rpc_lock:
+        with self.rpc_lock, pause_owner("snapshot"):
             # Read safety (world-model design §8): pause (verified),
             # read, restore the prior pause state. A refused read
             # surfaces as a 503 (outcome unknown), never a read
@@ -85,10 +86,11 @@ class ServerContext:
             return paused_read(self.client, lambda: observe.collect(self.client))
     def collect_section(self, section: str) -> dict[str, Any]:
         from .. import observe
+        from ..actions import pause_owner
         from ..read_safety import paused_read
         if self.client is None:
             raise ConnectionError("no DFHack client")
-        with self.rpc_lock:
+        with self.rpc_lock, pause_owner("snapshot"):
             return paused_read(
                 self.client,
                 lambda: observe.collect(self.client, sections=(section,)))

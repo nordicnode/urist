@@ -68,7 +68,7 @@ Reviewer: Buffy (author), re-read of the full diff as a critic, 2026-12-06.
 
 - Focused: `pytest tests/test_daemon.py -q -k quicksave` → **38 passed**.
 - Full offline, exact AGENTS invocation (this worktree):
-  **6861 passed, 2 skipped, 13 deselected, 1506 subtests** (211 s).
+  **6862 passed, 2 skipped, 13 deselected, 1506 subtests** (211 s).
 - Ruff on the changed files: **clean**.
 - Live proof: `proof/quicksave-async-ack/PROOF.md` — ack 0.001 s, save
   14.4 s, `already_running` for a second request, health busy during,

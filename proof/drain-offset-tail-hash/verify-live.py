@@ -120,8 +120,16 @@ def kill_pids(pids: list[int], sig: int, label: str) -> None:
 
 
 def stop_daemon_only() -> None:
+    # The daemon ignores SIGTERM and needs ~30 s to exit; wait 40 s
+    # before escalating to SIGKILL.
     kill_pids(pids_by_cmdline("dfh.py", "daemon", f"--port\x00{PORT}\x00"),
               signal.SIGTERM, "daemon")
+    for _ in range(160):
+        if not pids_by_cmdline("dfh.py", "daemon", f"--port\x00{PORT}\x00"):
+            return
+        time.sleep(0.25)
+    kill_pids(pids_by_cmdline("dfh.py", "daemon", f"--port\x00{PORT}\x00"),
+              signal.SIGKILL, "daemon (SIGKILL after 40 s)")
     for _ in range(40):
         if not pids_by_cmdline("dfh.py", "daemon", f"--port\x00{PORT}\x00"):
             return
@@ -313,8 +321,8 @@ def main() -> int:
         raise SystemExit(f"port {DF_PORT} busy — another stack owns it")
     stop_stack()
     ensure_df_copy()
-    xvfb = start_xvfb()
-    df_proc = start_df()
+    start_xvfb()
+    start_df()
     from dfagent_harness import actions  # noqa: E402
     from dfagent_harness.observe import collect  # noqa: E402
 
@@ -339,7 +347,7 @@ def main() -> int:
     if STATE_DIR.exists():
         shutil.rmtree(STATE_DIR)
     STATE_DIR.mkdir(parents=True)
-    dproc = start_daemon()
+    start_daemon()
     wait_health()
     rows_a = wait_journal_settled()
     off_a = read_offset()
@@ -363,7 +371,7 @@ def main() -> int:
     watch_log.unlink()
     watch_log.write_text(MARKER_LINES, encoding="utf-8")
     log(f"replaced log: size={len(marker_bytes)} inode={watch_log.stat().st_ino}")
-    dproc = start_daemon()
+    start_daemon()
     wait_health()
     rows_b = wait_journal_settled()
     off_b = read_offset()
@@ -387,7 +395,7 @@ def main() -> int:
     stop_daemon_only()
     with open(watch_log, "a", encoding="utf-8") as fh:
         fh.write(APPEND_LINE)
-    dproc = start_daemon()
+    start_daemon()
     wait_health()
     rows_c = wait_journal_settled()
     off_c = read_offset()

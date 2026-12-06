@@ -1,0 +1,360 @@
+{
+  "daemon_url": "http://127.0.0.1:8787",
+  "state_dir": "/tmp/m1-preflight-state",
+  "started_utc": "2026-12-06T06:43:56Z",
+  "pause_timeout_s": 120,
+  "health": {
+    "ok": true,
+    "daemon": "dfh/phase4",
+    "df_reachable": true,
+    "version": {
+      "dwarf_fortress_version": "0.47.05",
+      "dfhack_version": "0.47.05-r8",
+      "remote_fortress_reader_version": "0.21.0"
+    },
+    "busy": true,
+    "tick_stagnant": false,
+    "tick_stagnant_seconds": null,
+    "tick_stagnant_last_tick": null
+  },
+  "status": {
+    "paused": true,
+    "year": 337,
+    "tick": 109713,
+    "population": 32,
+    "animals": 72,
+    "threats": 0,
+    "threat_list": [],
+    "food": 59,
+    "drink": 828,
+    "wood": 199,
+    "stone": 0,
+    "seeds": 1146,
+    "barrels": 4,
+    "jobs": 8,
+    "wounded": 11,
+    "buildings": {},
+    "freshness": {
+      "polled_at": 1796539401.0154786,
+      "age_s": 35.7,
+      "sections": {
+        "status": 35.7,
+        "units": 35.7,
+        "jobs": 35.7,
+        "reports": 35.7,
+        "justice": 35.7,
+        "stocks": 35.7,
+        "mandates": 35.7
+      },
+      "stocks": "fresh"
+    },
+    "meta": {
+      "tick": 109713
+    }
+  },
+  "control": {
+    "poll_count": 58,
+    "last_poll_ms": 17135,
+    "event_seq": 42318,
+    "events_buffered": 1000,
+    "uptime_s": 1469.9,
+    "df_reachable": true,
+    "loop_paused": true,
+    "planner": {
+      "ticks": 0,
+      "decisions_made": 0,
+      "actions_ok": 0,
+      "actions_failed": 0,
+      "goals_in_backoff": 0,
+      "eat_suspended_jobs": 0,
+      "construction_suspended_jobs": 0,
+      "game_suspended_constructions": 0,
+      "survival_ignored_needs": {},
+      "survival_escalated_this_tick": [],
+      "survival_pending_families": [],
+      "survival_landed_last_tick": []
+    },
+    "quicksave": {
+      "state": "idle",
+      "started_at": null,
+      "finished_at": null,
+      "error": null
+    },
+    "journal_decisions": {}
+  },
+  "phase_a": {
+    "reads": [
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 0.084,
+        "error": null,
+        "i": 0
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.754,
+        "error": null,
+        "i": 1
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 17.479,
+        "error": null,
+        "i": 2
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.599,
+        "error": null,
+        "i": 3
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.656,
+        "error": null,
+        "i": 4
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 17.205,
+        "error": null,
+        "i": 5
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.551,
+        "error": null,
+        "i": 6
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.609,
+        "error": null,
+        "i": 7
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 17.23,
+        "error": null,
+        "i": 8
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.555,
+        "error": null,
+        "i": 9
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.774,
+        "error": null,
+        "i": 10
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 17.39,
+        "error": null,
+        "i": 11
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.662,
+        "error": null,
+        "i": 12
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.575,
+        "error": null,
+        "i": 13
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 17.594,
+        "error": null,
+        "i": 14
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.796,
+        "error": null,
+        "i": 15
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.729,
+        "error": null,
+        "i": 16
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 17.728,
+        "error": null,
+        "i": 17
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.63,
+        "error": null,
+        "i": 18
+      },
+      {
+        "ok": true,
+        "paused": true,
+        "latency_s": 8.58,
+        "error": null,
+        "i": 19
+      }
+    ],
+    "starved": 0,
+    "control_before": {
+      "poll_count": 58,
+      "last_poll_ms": 17135,
+      "event_seq": 42318,
+      "events_buffered": 1000,
+      "uptime_s": 1469.9,
+      "df_reachable": true,
+      "loop_paused": true,
+      "planner": {
+        "ticks": 0,
+        "decisions_made": 0,
+        "actions_ok": 0,
+        "actions_failed": 0,
+        "goals_in_backoff": 0,
+        "eat_suspended_jobs": 0,
+        "construction_suspended_jobs": 0,
+        "game_suspended_constructions": 0,
+        "survival_ignored_needs": {},
+        "survival_escalated_this_tick": [],
+        "survival_pending_families": [],
+        "survival_landed_last_tick": []
+      },
+      "quicksave": {
+        "state": "idle",
+        "started_at": null,
+        "finished_at": null,
+        "error": null
+      },
+      "journal_decisions": {}
+    },
+    "control_after": {
+      "poll_count": 78,
+      "last_poll_ms": 8570,
+      "event_seq": 42318,
+      "events_buffered": 1000,
+      "uptime_s": 1877.1,
+      "df_reachable": true,
+      "loop_paused": true,
+      "planner": {
+        "ticks": 0,
+        "decisions_made": 0,
+        "actions_ok": 0,
+        "actions_failed": 0,
+        "goals_in_backoff": 0,
+        "eat_suspended_jobs": 0,
+        "construction_suspended_jobs": 0,
+        "game_suspended_constructions": 0,
+        "survival_ignored_needs": {},
+        "survival_escalated_this_tick": [],
+        "survival_pending_families": [],
+        "survival_landed_last_tick": []
+      },
+      "quicksave": {
+        "state": "idle",
+        "started_at": null,
+        "finished_at": null,
+        "error": null
+      },
+      "journal_decisions": {}
+    }
+  },
+  "phase_b": {
+    "rounds": [
+      {
+        "round": 0,
+        "collect_busy_seen": true,
+        "pause_read_in_collect": {
+          "ok": true,
+          "paused": true,
+          "latency_s": 26.32,
+          "error": null
+        },
+        "preflight_in_collect": {
+          "failures": [],
+          "duration_s": 36.642
+        },
+        "snapshot": {
+          "ok": true,
+          "error": null,
+          "duration_s": 26.326
+        },
+        "snapshot_thread_alive_after": false
+      },
+      {
+        "round": 1,
+        "collect_busy_seen": true,
+        "pause_read_in_collect": {
+          "ok": true,
+          "paused": true,
+          "latency_s": 34.994,
+          "error": null
+        },
+        "preflight_in_collect": {
+          "failures": [],
+          "duration_s": 35.373
+        },
+        "snapshot": {
+          "ok": true,
+          "error": null,
+          "duration_s": 35.01
+        },
+        "snapshot_thread_alive_after": false
+      },
+      {
+        "round": 2,
+        "collect_busy_seen": true,
+        "pause_read_in_collect": {
+          "ok": true,
+          "paused": true,
+          "latency_s": 35.164,
+          "error": null
+        },
+        "preflight_in_collect": {
+          "failures": [],
+          "duration_s": 35.019
+        },
+        "snapshot": {
+          "ok": true,
+          "error": null,
+          "duration_s": 35.186
+        },
+        "snapshot_thread_alive_after": false
+      }
+    ]
+  },
+  "verdict": {
+    "phase_a_starved": 0,
+    "phase_b_starved_rounds": 0,
+    "phase_b_preflight_refused_rounds": 0,
+    "starvation_reproduced": false
+  }
+}

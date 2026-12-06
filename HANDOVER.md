@@ -14,16 +14,16 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~10:10 UTC (2026-12-06 ~02:10 PT). HEAD = origin/main = `376f445` (affordance-own-labor-gate merged 376f445 and deployed; rule-1e2-holder-first backfill spawned; DF crashes #11/#12 supervisor-recovered).
-- Sources: git history (`git log --merges`, 260 merges, 1029 commits),
-  the coordinator log (15,467 lines), the per-track briefs in
+- Last updated: 2026-12-06 ~10:28 UTC (2026-12-06 ~02:28 PT). HEAD = origin/main = `bab0413` (dig-site-loop-paused merged bab0413 and deployed; poisoned-empty-areas-cache backfill spawned).
+- Sources: git history (`git log --merges`, 261 merges, 1032 commits),
+  the coordinator log (15,474 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
   the log — the log is the source of truth). Every entry below was
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-06 ~02:10 PT / 2026-12-06 ~10:10 UTC)
+## Current state (2026-12-06 ~02:28 PT / 2026-12-06 ~10:28 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -31,14 +31,14 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid **2470329** (deployed `376f445` 2026-12-06
-  ~02:00 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
+- **Daemon:** healthy, pid **2489939** (deployed `bab0413` 2026-12-06
+  ~02:20 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
   reverted 2026-12-03 — too slow: median 42s vs DeepSeek 1.3–2.9s).
   Diary writing ON, DeepSeek writer. Thinking ON on decision calls;
   max_tokens cap 8192, budget 90/75/15. FreeInference $2/day
   allowance reset 16:00 PT; LLM decisions flowing again this evening
-  (latest 2388, tick 356789, rule ok=1 at 10:07:35 UTC; 2386–2388 all
-  landed after the 10:00:15 UTC resume) after the daytime quota exhaustion (last-30 was 9 LLM / 21
+  (latest 2394, tick 360552, rule ok=1 at 10:26:24 UTC; 2392–2394 all
+  landed after the 10:18:25 UTC resume) after the daytime quota exhaustion (last-30 was 9 LLM / 21
   rule at ~20:40 PT). The year rolled 337 → 338 during the evening
   — ticks are year-relative, so the pre-deploy MAX(tick) 403168 was
   year 337's late-December max, not the latest decision's tick.
@@ -484,6 +484,53 @@ numbers); this file is the internal record and may carry them.
   from it); the pull completed normally with HEAD verified. Running
   tracks: 3 (m1-driver-action-timeout, dig-site-loop-paused,
   rule-1e2-holder-first).
+- **Dig-site-loop-paused MERGED `bab0413` and deployed ~02:20 PT**
+  (daemon 2489939, fresh decisions 2392–2394, tick 360552; 2392/2393
+  llm fallback ok=1, 2394 rule ok=1). The `61f55a2` warm-up lives in
+  `_planner_tick`, which returns at once while the loop is paused,
+  so `_derive_dig_site` never ran in driver mode. Three layers, each
+  found live: (1) derive in the snapshot route when loop-paused
+  (same pattern as gather); (2) the derivation early-returns None
+  on a cold areas cache, itself warmed only in the tick path — the
+  first fix passed 6/6 offline and still failed live (Areas 0);
+  (3) the start-time warm POISONS the cache — run before any fort
+  loads, `get_areas` caches the empty derivation (0 areas,
+  `surface_z: -1`) as a truthy dict and `_warm_areas` treats any
+  truthy dict as warm forever (proved: `GET /v1/areas` 0 areas in
+  1.4 s vs `?refresh=true` 29 areas, surface_z 65, in 19 s). Fix
+  (+87 lines, one guarded block after the gather block):
+  loop-paused only, under `rpc_lock` + `paused_read` —
+  `_warm_areas()` → conditional `get_areas(refresh=True)` (empty
+  cached list + fort loaded, focus `dwarfmode/Default`) →
+  `_derive_dig_site(state)`; any failure leaves the cache cold,
+  never a guessed site. The warm/refresh run verified-paused
+  inside `get_areas` (paused_read wraps the derivation) — checked
+  by the coordinator, not assumed. Recorded side effect: the Areas
+  section populates too (0 → 29). Live before/after on scratch
+  (same pristine 337-04-08 fort, true restarts): BEFORE `Dig: no
+  derived dig site`, Areas 0, 99 s; AFTER `Dig (deep): down-stair
+  at (92,93) into the stone below the dug room`, Areas 29, 125 s
+  (the refresh scan; no timeout lengthened); the warm-only failure
+  is kept as evidence (`snap_after2.json`). Freshness:
+  `designate_dig` queued CarveDownwardStaircase 13284 at (92,93,64);
+  after the stair was dug (floor → passage) the re-fetch advanced
+  the stage to `up-stair at (92,93)`. First 10-min wait was
+  inconclusive (miners asleep, ~1471 ticks at ~2.5 ticks/s) —
+  documented, not hidden. Gate: suite **6967 passed, 2 skipped,
+  13 deselected, 1519 subtests** (257 s) on the test-merge tree,
+  ruff clean. Deploy note: pre-deploy health showed busy:true,
+  tick_stagnant:false (loop mid-tick, not stalled — 12 min since
+  decision 2388 was a long tick); decisions 2389–2391
+  (10:15:47–10:16:25) were the OLD daemon's in-flight tick landing
+  after the pause (verify by timestamp, not id); first check at
+  ~10:22 showed nothing new (cold start). One execution-risk
+  notice fired on the plain `git pull` output text (ordinary tool
+  output, nothing executed from it); the pull completed normally
+  with HEAD verified. Known corner (not a blocker): a fort that
+  genuinely has 0 areas would re-scan on every fetch — the
+  once-per-restart claim holds only when the refresh populates the
+  list. Running tracks: 3 (m1-driver-action-timeout,
+  rule-1e2-holder-first, poisoned-empty-areas-cache).
 - **DF crashes #11 and #12 (2026-12-06 ~01:38 PT and ~01:46 PT), both
   supervisor-recovered, save intact.** #11 evidence
   `logs/df-crashes/*-20261206-093946.log`; #12 evidence
@@ -593,7 +640,7 @@ and 2 closed, scenarios S2–S6 verified.
 
 | Item | Status |
 |------|--------|
-| Loop resumed and stable | DONE — S2 live on his machine, deciding (latest 2388, tick 356789, 2026-12-06 ~02:07 PT; deployed `376f445`, daemon 2470329) |
+| Loop resumed and stable | DONE — S2 live on his machine, deciding (latest 2394, tick 360552, 2026-12-06 ~02:26 PT; deployed `bab0413`, daemon 2489939) |
 | M1 day passed | **DONE — the owed re-mark live proof was run and the answer is NEGATIVE.** M1 itself is the earlier merged work (`7f61a7e`); the board's pending proof (a re-mark firing the loop-pattern line in a live M1 day) was driven on a real scratch copy of 337-04-08 (32 citizens, drink 828, food 59; daemon 8787 / RPC 5002 / :102; live Free Pi `deepseek-v4.1-flash-1017`). The run logged `run_end: day complete` (10 actions, 0 idle) but the clock overshot the day window to tick 119964 (end 110913, date 337-04-16). The model repeated the same `designate_dig` on `[92,93,64]` **twice** (ticks 1 and 2), one below the detector's threshold 3; **no third re-mark and no loop-pattern line appeared**, so the detector's live intervention is **not proven**. Per the board, the negative is recorded honestly. Details, limitations and the five side findings: [proof/m1-day-live-proof/PROOF.md](proof/m1-day-live-proof/PROOF.md). |
 | Year-tier proven | OPEN — queued (scope carefully; long serial run) |
 | GLM Tier 1 and 2 closed | DONE — merged `3c11731` 2026-12-05 ~17:25 UTC (dig gates on route, stop() join, diary write bound, poller freshness, JOB_SPECS pin); deployed 2026-12-05 ~17:30 UTC (daemon 1655549, fresh decisions 1877/1878); live proof owed per item |
@@ -721,6 +768,7 @@ Dec 3–5 in detail.
 | `e5a21a2` (branch `track/farm-fix-biome`, rebased as `track/farm-fix-biome-rebased`, **merged `ca19236`**) | **Farm task fallow fix names the biome (2026-12-06).** The `task:farm` failure's generic `fix` never saw the structured biome reason: `_ranked_candidates` returns `(ranked, biome_biomes)` and `compute_season_plan` used it for the `why` and then dropped it. Fix (reason text only, no crop-pick change): every fallow plan entry carries `"biome_biomes"` (same sorted tuple the `why` sentence is built from; `()` when the biome is not the reason) and the daemon builds the biome fix only from that tuple — no string parsing of the `why`; malformed values fail closed to the generic fix, byte-identical for every other fallow. 3 new `TestFarmTaskOffline` tests + entry-key assertions on the 4 existing farm-plan biome tests. | **Live before/after on scratch** (real game, same pristine 337-04-08 fort, plot #3): BEFORE `why` names `(BIOME_MOUNTAIN, BIOME_SWAMP_TEMPERATE_SALTWATER)` with the generic fix; AFTER the same `why` byte-identical and the fix naming the biome and the useful actions; plot #15 non-biome control `why` and `fix` byte-identical across both arms. Honest record: the BEFORE daemon was started with the planner loop running and the fort drifted ~3027 ticks before the AFTER arms — caught, pristine save reloaded, identical starting numbers re-verified. Coordinator gate on the test-merge tree (identical to the merged tree): suite **6941 passed, 2 skipped, 13 deselected, 1519 subtests** (242 s); ruff clean; `proof/farm-fix-biome/` + SELF-REVIEW.md. **Merged `ca19236`, deployed 2026-12-06 ~01:20 PT as part of `dc0aec9` (daemon 2430594, fresh decisions 2335–2337, tick 353611).** |
 | `3b9b62d` (branch `track/gather-family-cold-cache`, rebased as `track/gather-family-cold-cache-rebased`, **merged `dc0aec9`**) | **Derive gather box on snapshot fetch while loop paused (2026-12-06).** Diagnosis (pinned): the A/B did NOT predate `fc19146` — both `fc19146` and `ef5dcb6` are ancestors of the A/B code `69657e1`. The A/B arms ran with the loop PAUSED (driver mode) and the warm-up lives inside `_planner_tick`, which returns at once while paused — `_derive_gather_box` NEVER ran in either arm (zero `gather_box_diag` rows, 106 daemon_events each, zero decisions), so the gather family was absent from snap0 AND all 5 tick snapshots. The dead-shrub re-gather (3x) is explained: `task:gather` anchors on shrubs[0] in world order (dead on this fort) and the `ef5dcb6` refusal fired correctly, but its remedy — the snapshot's gather box — was absent. Fix: derive once per snapshot fetch in `routes_observe.py::snapshot` (fresh-collect path, before `assembler.assemble`), only when the loop is paused, under `ctx.rpc_lock` + `paused_read`; failure leaves the cache cold, never a guessed box; never derived when the loop is running. 6 new tests in `tests/test_snapshot_gather_cold_cache.py` with the live-observed box/count as fixtures. | **Live before/after on scratch** (real game, same pristine 337-04-08 fort, true restarts, loop paused): BEFORE no gather line, 0 diag rows, 79.4 s; AFTER `ready: brew, craft, carpenter, weave, gather`, `Gather: gather plants at [181, 159, 65, 191, 169, 65] — 501 unmarked brewable shrubs there`, exactly 1 `gather_box_diag` row, 92.2 s; end-to-end `designate_gather` marked 21 shrubs / spawned 18 jobs and the next fetch re-derived a moved box (31,58,65,41,68,65), 493 unmarked — freshness proven. Coordinator gate on the test-merge tree (identical to the merged tree): suite **6947 passed, 2 skipped, 13 deselected, 1519 subtests** (242 s); ruff clean; `proof/gather-family-cold-cache/` + SELF-REVIEW.md. **Merged `dc0aec9`, deployed 2026-12-06 ~01:20 PT (daemon 2430594, fresh decisions 2335–2337, tick 353611).** Follow-up: dig-site tick-1 fix (`61f55a2`) has the same loop-paused limitation — spawned as the dig-site-loop-paused track. |
 | `fe21c7c` (branch `track/affordance-own-labor-gate`, **merged `376f445`**) | **Surface the workshop own-construction-labor gate in the build line (2026-12-06).** New helper `_own_labor_block` mirrors the fail-fast verdict exactly (map `actions.WORKSHOP_CONSTRUCTION_LABORS`, pool `state["units"]["citizens"]` per-tick `labors` lists, insane moods 5/6/7 don't count, missing mood reads as sane, fail open on unmapped kinds / unknown pool / import failure); `_build` filters material-ready kinds through it — a blocked kind leaves the ready list and the detail names kind + labor + the `labor_toggle` unblock; material-blocked kinds still name material first. The gate, the map, the build path, and the catalog are untouched (affordance text only). Token-accountant pin re-measured 1490 → 1569 (+79, deliberate addition, documented per precedent); catalog pins untouched (43570/43600, 37615/37700). 5 new TestBuild tests + new TestOwnLabor class. | **Live before/after on scratch** (real game, same pristine 337-04-08 fort): baseline (holder present) no labor clause; CLOTHESMAKER off Bembul → `clothier blocked (no citizen holds CLOTHESMAKER — enable CLOTHESMAKER on a citizen first (labor_toggle))`; the gate itself unchanged (same `build_workshop clothier` proposal ok=False precondition, 19.3 s, nothing placed); control (holder back on) baseline restored exactly. Forge proved offline only (stone 0 → material-blocked, labor never fires live). Coordinator gate on the test-merge tree (identical to the merged tree — branch tip already on main, no rebase): suite **6958 passed, 2 skipped, 13 deselected, 1519 subtests** (260 s); ruff clean; `proof/affordance-own-labor-gate/` + SELF-REVIEW.md. **Merged `376f445`, deployed 2026-12-06 ~02:00 PT (daemon 2470329, fresh decisions 2386–2388, tick 356789).** Follow-up: rule 1e2 targeting the holder first (spawned as a track 2026-12-06 ~02:05 PT). |
+| `b0d7acf` (branch `track/dig-site-loop-paused`, rebased as `track/dig-site-loop-paused-rebased`, **merged `bab0413`**) | **Derive dig site on snapshot fetch while loop paused (2026-12-06).** The `61f55a2` warm-up lives in `_planner_tick`, which returns at once while paused, so `_derive_dig_site` never ran in driver mode. Three layers, each found live: (1) derive in the snapshot route when loop-paused (same pattern as gather); (2) the derivation early-returns None on a cold areas cache, itself warmed only in the tick path — the first fix passed 6/6 offline and still failed live (Areas 0); (3) the start-time warm POISONS the cache — run before any fort loads, `get_areas` caches the empty derivation (0 areas, `surface_z: -1`) as a truthy dict and `_warm_areas` treats any truthy dict as warm forever (proved: `GET /v1/areas` 0 areas in 1.4 s vs `?refresh=true` 29 areas, surface_z 65, in 19 s). Fix (+87 lines, one guarded block after the gather block): loop-paused only, under `rpc_lock` + `paused_read` — `_warm_areas()` → conditional `get_areas(refresh=True)` (empty cached list + fort loaded) → `_derive_dig_site(state)`; any failure leaves the cache cold, never a guessed site. Recorded side effect: the Areas section populates too (0 → 29). 9 new tests in `tests/test_snapshot_dig_site_cold_cache.py`. | **Live before/after on scratch** (real game, same pristine 337-04-08 fort, true restarts): BEFORE `Dig: no derived dig site`, Areas 0, 99 s; AFTER `Dig (deep): down-stair at (92,93) into the stone below the dug room`, Areas 29, 125 s (the refresh scan; no timeout lengthened); the warm-only failure is kept as evidence (`snap_after2.json`). Freshness: `designate_dig` queued CarveDownwardStaircase 13284 at (92,93,64); after the stair was dug (floor → passage) the re-fetch advanced the stage to `up-stair at (92,93)`. Coordinator gate on the test-merge tree (identical to the merged tree): suite **6967 passed, 2 skipped, 13 deselected, 1519 subtests** (257 s); ruff clean; `proof/dig-site-loop-paused/` + SELF-REVIEW.md. **Merged `bab0413`, deployed 2026-12-06 ~02:20 PT (daemon 2489939, fresh decisions 2392–2394, tick 360552).** Follow-up: the poisoned empty-areas cache also affects the tick path's on-demand warms — spawned as the poisoned-empty-areas-cache track. Known corner: a fort that genuinely has 0 areas would re-scan on every fetch. |
 
 Proof-only tracks (no code change, nothing merged): breaking-dwarf-proof
 (1h/1g/1e0 fire on scratch; breaking dwarf never handed labor; relief
@@ -772,7 +820,7 @@ Findings:
 
 Disposition: the section earns its keep on farm — the biome line plus the farm-task pointer eliminated guessed-crop proposals in this sample. Keep the mechanism, the section, and the switch (it is the control-arm construction for any future A/B). Proof: `proof/affordance-ab-rerun/` (armA/B.jsonl, analysis txts, snap0s). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6890 passed, 2 skipped, 13 deselected, 1506 subtests** (235 s); ruff clean; SELF-REVIEW.md on the branch. **Merged `e40a3a3`, deployed 2026-12-05 ~22:35 PT (daemon 2263345, fresh decision 2247).** Follow-ups: the farm plan's fallow `why` now names the biome (merged `8231629`) and the `task:farm` fix names it too (merged `ca19236`); the gather family cold-cache gap is fixed (merged `dc0aec9` — the A/B's dead-shrub re-gather is explained: `task:gather` anchors on shrubs[0], dead on this fort, and the refusal's remedy, the snapshot gather box, was absent); the token pin doesn't cover the new sentence (fixture has no fallow plot; pin stays 1490) — a test-improvement candidate. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-06 ~02:10 PT)
+## In progress — running tracks (2026-12-06 ~02:28 PT)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -780,8 +828,8 @@ coordinator merges; scratch verification only, never the live fort.
 | Track | Brief | Worktree | Spawned |
 |-------|-------|----------|---------|
 | m1-driver-action-timeout | `m1-driver-action-timeout-brief.md` | `/home/mikey/urist-worktrees/m1-driver-action-timeout` | 2026-12-06 ~00:57 PT |
-| dig-site-loop-paused | `dig-site-loop-paused-brief.md` | `/home/mikey/urist-worktrees/dig-site-loop-paused` | 2026-12-06 ~01:25 PT |
 | rule-1e2-holder-first | `rule-1e2-holder-first-brief.md` | `/home/mikey/urist-worktrees/rule-1e2-holder-first` | 2026-12-06 ~02:05 PT |
+| poisoned-empty-areas-cache | `poisoned-empty-areas-cache-brief.md` | `/home/mikey/urist-worktrees/poisoned-empty-areas-cache` | 2026-12-06 ~02:22 PT |
 
 ## Queued — every owed item, in priority order
 
@@ -831,7 +879,7 @@ the reason logged).
 | Paused loop leaves the game running (from snapshot-endpoint finding 1) | **DONE** — merged as `f695948` (fix `8130e74`, branch `track/paused-loop-unpause`, see Implemented). The race is closed under the tick-end lock; live scratch proof on the real 336-04-13 fort. Deployed 2026-12-05 ~20:48 PT as part of `69657e1`. |
 | POST /v1/control/quicksave timeout shape (from snapshot-endpoint finding 2) | **DONE** — merged as `d8a0b50` (see Implemented; track `f2effed`). Live: ack 0.001 s while the save ran 14.4 s; health busy during, clean after |
 | Diary wound date-attribution (from diary-dwarf-form finding, d13ee23f) | **DONE — merged as `43866e6` (see Implemented)**. Track `diary-wound-date-attribution`, brief `diary-wound-date-attribution-brief.md`, spawned 2026-12-05 ~23:18 PT (backfill for the merged M1 end-diary track). The dwarf-form claims match dwarves first recorded wounded YESTERDAY (337-03-09 claimed 1 = Edëm Ulzesttulon first recorded 03-08; 337-03-21 claimed 2 = Etur Koloddom + Dodók Edëmathel first recorded 03-20) — the model counts the freshest `(first recorded DATE)` thread lines and drops the date. Open question: why, and whether the bare-count validator should require a date or names alongside a wound total. Update 2026-12-05 ~23:17 PT: `wounds_new_today` now EXISTS (M1 end-diary track, `9c0a376` — it sums wound_new diff counts); on the two checkable dates it is 0, so the d13ee23f conclusion stands (the claims still would not have been accepted as day totals). The track must use it, not duplicate it |
-| Gather family absent on a cold cache (affordance A/B follow-up, `e40a3a3`) | **DONE — merged `dc0aec9`, deployed 2026-12-06 ~01:20 PT (daemon 2430594).** Diagnosis (pinned): NOT pre-`fc19146` — both `fc19146` and `ef5dcb6` are ancestors of the A/B code `69657e1`. The A/B arms ran with the loop PAUSED and the warm-up lives inside `_planner_tick`, which returns at once while paused — `_derive_gather_box` never ran in either arm (zero `gather_box_diag` rows). Fix: derive once per snapshot fetch in the route, loop-paused only. Live before/after on scratch: BEFORE no gather line; AFTER `Gather: gather plants at [181, 159, 65, 191, 169, 65] — 501 unmarked brewable shrubs there`, plus designate end-to-end (21 shrubs marked, 18 jobs, box re-derived moved). The dead-shrub re-gather is explained, not a handler bug: `task:gather` anchors on shrubs[0] (dead on this fort), the refusal fired correctly, its remedy was absent. Follow-up: dig-site tick-1 fix (`61f55a2`) has the same loop-paused limitation — spawned as the dig-site-loop-paused track |
+| Gather family absent on a cold cache (affordance A/B follow-up, `e40a3a3`) | **DONE — merged `dc0aec9`, deployed 2026-12-06 ~01:20 PT (daemon 2430594).** Diagnosis (pinned): NOT pre-`fc19146` — both `fc19146` and `ef5dcb6` are ancestors of the A/B code `69657e1`. The A/B arms ran with the loop PAUSED and the warm-up lives inside `_planner_tick`, which returns at once while paused — `_derive_gather_box` never ran in either arm (zero `gather_box_diag` rows). Fix: derive once per snapshot fetch in the route, loop-paused only. Live before/after on scratch: BEFORE no gather line; AFTER `Gather: gather plants at [181, 159, 65, 191, 169, 65] — 501 unmarked brewable shrubs there`, plus designate end-to-end (21 shrubs marked, 18 jobs, box re-derived moved). The dead-shrub re-gather is explained, not a handler bug: `task:gather` anchors on shrubs[0] (dead on this fort), the refusal fired correctly, its remedy was absent. Follow-up: dig-site tick-1 fix (`61f55a2`) has the same loop-paused limitation — merged `bab0413`, deployed 2026-12-06 ~02:20 PT (daemon 2489939). The poisoned empty-areas cache also affects the tick path's on-demand warms — spawned as the poisoned-empty-areas-cache track |
 | M1 driver 120 s HTTP timeout (build-workshop-timeout follow-up) | **RUNNING — track `m1-driver-action-timeout`, brief `m1-driver-action-timeout-brief.md`, spawned 2026-12-06 ~00:57 PT** (backfill for the merged build-workshop-timeout track). The driver posts actions with a 120 s client timeout (`DaemonClient._req` default) while the daemon completes a clothier at ~180 s — the run log records a failed action for a build that succeeded. Fix: raise the action-post timeout (grounded in measured waits) or poll for the outcome; the run log must record the TRUE outcome. Driver script only — no deploy after merge |
 | Rejected diary entry texts are never logged (from diary-dwarf-form finding, d13ee23f) | **IN PROGRESS — track spawned 2026-12-05 ~22:00 PT** (brief `diary-rejected-text-logging-brief.md`, worktree `/home/mikey/urist-worktrees/diary-rejected-text-logging`). diary_error detail is only `diary write failed: <exc>` + traceback; GAP markers carry the error message only; `write_ai_entry` keeps the rejected text in memory only. No retained text exists anywhere to investigate a rejected entry. Fix: log the rejected text (or at least the failing sentence) in the diary_error detail so future investigations can read it. Small, well-scoped |
 | Clothing-weave-reachability | **DONE** — merged as `714f06a` (see Implemented). Caveat: the proof moved forts mid-track (244 died, 243-12-18 backup used); the UpStair mechanism failed on the dying 244 fort (designations consumed, no job — miners depressed/dead) but works on the healthy 243 fort; documented in the commit message, not fixed in code |
@@ -1442,7 +1490,7 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 260 merges, from git log)
+## Appendix — full merge inventory (all 261 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
@@ -1454,6 +1502,7 @@ there has its status in the coordinator log, not here.
 - `ca19236` (2026-12-06) Merge track/farm-fix-biome-rebased: farm task fallow fix names the biome
 - `dc0aec9` (2026-12-06) Merge track/gather-family-cold-cache-rebased: derive gather box on snapshot fetch while loop paused
 - `376f445` (2026-12-06) Merge track/affordance-own-labor-gate: surface the workshop own-construction-labor gate in the build line
+- `bab0413` (2026-12-06) Merge track/dig-site-loop-paused-rebased: derive dig site on snapshot fetch while loop paused
 - `8231629` (2026-12-06) Merge track/farm-plan-fallow-why-biome-rebased: farm plan fallow why names the biome
 - `9c0a376` (2026-12-06) Merge track/m1-end-diary-wound-mismatch-rebased: M1 end diary checks per-dwarf wound counts in lists and day-scoped new-wound totals
 - `50baac6` (2026-12-06) Merge track/m1-preflight-pause-starvation-rebased: M1 pre-flight pause read waits out a collect (timeout 15 -> 120s)

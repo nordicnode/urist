@@ -2994,6 +2994,37 @@ class TestBuild(unittest.TestCase):
         self.assertNotIn("mat NONE", r.reason)
 
 
+class TestBuildTickBudgetGrounding(unittest.TestCase):
+    """The tick budget is pinned to the measured build pace, not
+    a round guess (build-workshop-tick-budget track, live
+    2026-12-06, pristine 337-04-08 fort, clothier at (100,96,65),
+    holder gather-pinned, holder-first suspends live).
+
+    Finished totals: 10,688 / 13,767 / 14,945 / 17,862 / 23,420 /
+    34,405 ticks (claim 4.2-9.7k, walk ~1.2-1.5k even from the
+    far corner, build phase 5.0-25.5k — the holder drops the job
+    to Drink/Eat and re-claims it). One run was still at stage 0
+    past 40,000 ticks: the residual tail, documented in
+    proof/build-workshop-tick-budget/PROOF.md, not covered by
+    any flat bound that stays inside the wall backstop.
+    """
+
+    def test_budget_covers_worst_finished_build(self):
+        # Worst finished build: 34,405 ticks (C-FAR-NE2). The
+        # budget must not drop below it.
+        self.assertGreaterEqual(actions.DEFAULT_BUILD_TICK_BUDGET,
+                                34405)
+        self.assertEqual(actions.DEFAULT_BUILD_TICK_BUDGET, 38000.0)
+
+    def test_budget_stays_inside_wall_backstop_at_live_pace(self):
+        # At the measured live pace (~77 ticks/s wall, daemon
+        # route) the budget must expire on ticks before the 600 s
+        # wall backstop fires, or the backstop — not the budget —
+        # would be the bound.
+        self.assertLess(actions.DEFAULT_BUILD_TICK_BUDGET / 77.0,
+                        actions.DEFAULT_BUILD_WALL_BACKSTOP_S)
+
+
 class TestAlternativeSiteNoPointer(unittest.TestCase):
     def test_no_alternative_points_at_placement_section(self):
         # Audit finding #9: a failed build's "no verified

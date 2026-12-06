@@ -15,7 +15,7 @@ merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
 - Last updated: 2026-12-06 ~06:30 UTC (2026-12-05 ~22:30 PT). HEAD = origin/main = `e40a3a3` (affordance A/B re-run merged e40a3a3 + deployed; A/B verdict: control 54.5% futile vs treatment 14.3% on equal decisions).
-- Sources: git history (`git log --merges`, 248 merges, 989 commits),
+- Sources: git history (`git log --merges`, 248 merges, 991 commits),
   the coordinator log (15,298 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags

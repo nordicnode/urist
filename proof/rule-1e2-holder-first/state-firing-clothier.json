@@ -1,0 +1,30 @@
+{
+  "tick": 119895,
+  "pending": [
+    {
+      "job_id": 13773,
+      "pos": [
+        101,
+        97,
+        65
+      ],
+      "subtype": "Clothiers",
+      "building_id": 43,
+      "stage": 0
+    }
+  ],
+  "base": [],
+  "fixed": [
+    {
+      "action": "suspend_job",
+      "kwargs": {
+        "job_id": 13656,
+        "unit": 13525
+      },
+      "goal_key": "needs:construction-suspend:13525"
+    }
+  ],
+  "fixed_reasons": [
+    "a workshop construction job (13773) is pending unworked and no sane citizen able to take it is idle \u2014 B\u00ebmbul Ustuthv\u00fash is mid-GatherPlants job 13656, a long job the game never preempts (VG-34: workshop #22 sat unbuilt ~16,000 ticks across a PickupEquipment job; VG-35: a new long job taken at the created boundary is suspended again) \u2014 suspend it so he goes idle and takes the construction job \u2014 holder-first: clothier needs CLOTHESMAKER; only a holder can claim the job, so only a holder's job is suspended"
+  ]
+}

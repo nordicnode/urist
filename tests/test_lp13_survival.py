@@ -849,6 +849,36 @@ def _craftsdwarf_workshop(bid=22, center=(106, 106, 175), stage=0):
             "jobs": 1, "contained_items": 0}
 
 
+def _clothier_workshop(bid=43, center=(101, 97, 65), stage=0):
+    # Live-grounded (build-workshop-timeout, 2026-12-06, pristine
+    # 337-04-08): Clothiers bldg_43 at (101,97,65); its
+    # ConstructBuilding job is claimable only by the sole
+    # CLOTHESMAKER holder, Bembul id 13525.
+    return {"id": bid, "type": "Workshop", "subtype": "Clothiers",
+            "x1": 100, "y1": 96, "x2": 102, "y2": 98, "z": 65,
+            "center": list(center), "construction_stage": stage,
+            "jobs": 1, "contained_items": 0}
+
+
+def _forge_workshop(bid=44, center=(110, 82, 65), stage=0):
+    # Subtype MetalsmithsForge; the forge labor tuple is the
+    # live-grounded map (forge-anvil track, 2026-12-04).
+    return {"id": bid, "type": "Workshop",
+            "subtype": "MetalsmithsForge",
+            "x1": 109, "y1": 81, "x2": 111, "y2": 83, "z": 65,
+            "center": list(center), "construction_stage": stage,
+            "jobs": 1, "contained_items": 0}
+
+
+def _bembul(job=None, labors=("CLOTHESMAKER",)):
+    # Live-grounded: Bembul Ustuthvush, id 13525, sole
+    # CLOTHESMAKER holder on the pristine 337-04-08 fort
+    # (build-workshop-timeout, 2026-12-06).
+    return _construction_citizen(uid=13525,
+                                 name="B\u00ebmbul Ustuthv\u00fash",
+                                 labors=labors, job=job)
+
+
 def _construction_job(job_id=6001, pos=(106, 106, 175),
                       suspend=False):
     return {"id": job_id, "type": "ConstructBuilding",
@@ -894,6 +924,191 @@ class TestConstructionBoundary(unittest.TestCase):
             labors=("MASON",), job=_pickup()))
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["action"], "suspend_job")
+
+    def test_clothier_suspends_holder_only(self):
+        # Holder-first (this track): a pending clothier
+        # construction is claimable only by the CLOTHESMAKER
+        # holder, so with the holder and two non-holders all on
+        # long jobs only the holder's job is suspended — the
+        # other two suspensions would be pointless disruption.
+        holder = _bembul(job=_pickup(5754))
+        other1 = _construction_citizen(
+            uid=5074, name="Other One", labors=("MINE", "BREWER"),
+            job=_pickup(5755))
+        other2 = _construction_citizen(
+            uid=5075, name="Other Two", labors=("CARPENTER",),
+            job=_pickup(5756))
+        jobs = [_pickup_job(5754), _pickup_job(5755),
+                _pickup_job(5756),
+                _construction_job(job_id=6001, pos=(101, 97, 65))]
+        got = construction_boundary_actions(
+            [holder, other1, other2], jobs, [_clothier_workshop()])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "suspend_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5754, "unit": 13525})
+        self.assertIn("holder-first", got[0]["reason"])
+        self.assertIn("CLOTHESMAKER", got[0]["reason"])
+
+    def test_clothier_idle_non_holder_does_not_block_holder(self):
+        # The idle gate is holder-scoped too: an idle non-holder
+        # cannot take a clothier build, so he does not count as
+        # an idle boundary — the busy holder is still suspended.
+        holder = _bembul(job=_pickup(5754))
+        idle = _construction_citizen(
+            uid=5074, name="Idle Other", labors=("MINE",),
+            job=None)
+        jobs = [_pickup_job(5754),
+                _construction_job(job_id=6001, pos=(101, 97, 65))]
+        got = construction_boundary_actions(
+            [holder, idle], jobs, [_clothier_workshop()])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5754, "unit": 13525})
+
+    def test_clothier_no_suspend_when_holder_on_need_job(self):
+        # The holder is mid-Eat (never suspended) and the
+        # non-holders cannot claim the clothier — suspending
+        # them gains nothing, so the rule stays silent and the
+        # holder takes the job when his meal ends.
+        holder = _bembul(job={"type": "Eat", "id": 5754,
+                              "pos": [1, 2, 3]})
+        other = _construction_citizen(
+            uid=5074, name="Other One", labors=("MINE",),
+            job=_pickup(5755))
+        jobs = [{"id": 5754, "type": "Eat", "pos": [1, 2, 3],
+                 "suspend": False},
+                _pickup_job(5755),
+                _construction_job(job_id=6001, pos=(101, 97, 65))]
+        got = construction_boundary_actions(
+            [holder, other], jobs, [_clothier_workshop()])
+        self.assertEqual(got, [])
+
+    def test_clothier_no_suspend_when_no_holder(self):
+        # No citizen holds CLOTHESMAKER: nobody can claim the
+        # clothier, so no suspension can help — the rule stays
+        # silent (the build fails fast instead, at placement).
+        other1 = _construction_citizen(
+            uid=5074, name="Other One", labors=("MINE",),
+            job=_pickup(5755))
+        other2 = _construction_citizen(
+            uid=5075, name="Other Two", labors=("CARPENTER",),
+            job=_pickup(5756))
+        jobs = [_pickup_job(5755), _pickup_job(5756),
+                _construction_job(job_id=6001, pos=(101, 97, 65))]
+        got = construction_boundary_actions(
+            [other1, other2], jobs, [_clothier_workshop()])
+        self.assertEqual(got, [])
+
+    def test_forge_suspends_each_holder_not_non_holders(self):
+        # Forge has four own labors (live-grounded forge-anvil
+        # track): both holders are suspended, the non-holder is
+        # not — one suspend per able citizen per tick, scoped to
+        # holders.
+        holder1 = _construction_citizen(
+            uid=5074, name="Forge One", labors=("FORGE_WEAPON",),
+            job=_pickup(5755))
+        holder2 = _construction_citizen(
+            uid=5075, name="Forge Two", labors=("FORGE_ARMOR",),
+            job=_pickup(5756))
+        other = _construction_citizen(
+            uid=5076, name="Other One", labors=("MINE",),
+            job=_pickup(5757))
+        jobs = [_pickup_job(5755), _pickup_job(5756),
+                _pickup_job(5757),
+                _construction_job(job_id=6002, pos=(110, 82, 65))]
+        got = construction_boundary_actions(
+            [holder1, holder2, other], jobs, [_forge_workshop()])
+        self.assertEqual(len(got), 2)
+        self.assertEqual({d["kwargs"]["unit"] for d in got},
+                         {5074, 5075})
+        self.assertTrue(all(d["action"] == "suspend_job"
+                            for d in got))
+        self.assertIn("FORGE_WEAPON", got[0]["reason"])
+
+    def test_mapped_plus_unmapped_keeps_old_behaviour(self):
+        # One unmapped pending construction (craftsdwarf) makes
+        # every sane citizen able for the whole tick, so the
+        # non-holder is suspended too — the old behaviour, kept
+        # exactly for the unmapped half of the tick.
+        holder = _bembul(job=_pickup(5754))
+        other = _construction_citizen(
+            uid=5074, name="Other One", labors=("MINE",),
+            job=_pickup(5755))
+        jobs = [_pickup_job(5754), _pickup_job(5755),
+                _construction_job(job_id=6001, pos=(101, 97, 65)),
+                _construction_job(job_id=6002, pos=(106, 106, 175))]
+        got = construction_boundary_actions(
+            [holder, other], jobs,
+            [_clothier_workshop(), _craftsdwarf_workshop()])
+        self.assertEqual(len(got), 2)
+        self.assertEqual({d["kwargs"]["unit"] for d in got},
+                         {13525, 5074})
+        self.assertTrue(all("holder-first" not in d["reason"]
+                            for d in got))
+
+    def test_unknown_subtype_keeps_old_behaviour(self):
+        # A workshop whose subtype maps to no kind fails open:
+        # the rule cannot scope to a holder, so it suspends
+        # whoever is on the long job, as before. ScrewPress is
+        # a real workshop subtype absent from
+        # WORKSHOP_SUBTYPE_TO_KIND; a missing subtype reads
+        # the same way.
+        for subtype in ("ScrewPress", None):
+            with self.subTest(subtype=subtype):
+                other1 = _construction_citizen(
+                    uid=5074, name="Other One", labors=("MINE",),
+                    job=_pickup(5755))
+                other2 = _construction_citizen(
+                    uid=5075, name="Other Two",
+                    labors=("CARPENTER",), job=_pickup(5756))
+                building = {"id": 45, "type": "Workshop",
+                            "center": [101, 97, 65],
+                            "construction_stage": 0, "jobs": 1,
+                            "contained_items": 0}
+                if subtype is not None:
+                    building["subtype"] = subtype
+                jobs = [_pickup_job(5755), _pickup_job(5756),
+                        _construction_job(job_id=6001,
+                                          pos=(101, 97, 65))]
+                got = construction_boundary_actions(
+                    [other1, other2], jobs, [building])
+                self.assertEqual(len(got), 2)
+
+    def test_clothier_holder_re_suspension_only(self):
+        # VG-35 re-suspension is holder-scoped too: the holder's
+        # NEW job is suspended, but a non-holder's new job is
+        # not — his old suspension already sits in the map and
+        # resumes when the construction clears.
+        holder = _bembul(job=_pickup(5756))
+        other = _construction_citizen(
+            uid=5074, name="Other One", labors=("MINE",),
+            job=_pickup(5757))
+        jobs = [_pickup_job(5754, suspend=True),
+                _pickup_job(5755, suspend=True),
+                _pickup_job(5756), _pickup_job(5757),
+                _construction_job(job_id=6001, pos=(101, 97, 65))]
+        got = construction_boundary_actions(
+            [holder, other], jobs, [_clothier_workshop()],
+            construction_suspended={13525: {5754}, 5074: {5755}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5756, "unit": 13525})
+
+    def test_clothier_resume_all_when_construction_clears(self):
+        # The resume path is untouched by holder scoping: when
+        # the clothier clears, every suspended job resumes.
+        holder = _bembul(job=None)
+        jobs = [_pickup_job(5754, suspend=True),
+                _pickup_job(5756, suspend=True)]
+        got = construction_boundary_actions(
+            [holder], jobs, [_clothier_workshop(stage=2)],
+            construction_suspended={13525: {5754, 5756}})
+        self.assertEqual(len(got), 2)
+        self.assertTrue(all(d["action"] == "resume_job"
+                            for d in got))
+        self.assertEqual({d["kwargs"]["job_id"] for d in got},
+                         {5754, 5756})
 
     def test_every_suspendable_job_type_fires(self):
         # The whole VG-29 allowlist is the suspendable set here

@@ -158,18 +158,22 @@ that could unblock it.
   stayed on PickupEquipment — the job persisted, material and
   site were fine, the labor was held; he simply never went idle.
   So rule 1e2 suspends the current suspendable job of any sane
-  citizen (priority 2, `suspend_job` — below the eat suspend at
-  1, so hunger still wins the tick, above the relief steps at 4)
-  while a workshop construction is pending and no sane citizen
-  is idle, and resumes it (priority 2, `resume_job`) once no
-  workshop construction is pending. VG-55 scoped (2026-12-02):
-  no MATERIAL labor gates ConstructBuilding uptake (a
-  labor-less dwarf built workshops #21-#24 live on Udibendok),
-  so the rule suspends whoever is on the long job and abstains
-  whenever any dwarf is idle — but a workshop's OWN labor does
-  gate its build (clothier needs CLOTHESMAKER, forge needs a
-  forge labor), so for those kinds "able" is the own-labor
-  holder. Same guards as 1e: only the
+  citizen able to take the pending construction (priority 2,
+  `suspend_job` — below the eat suspend at 1, so hunger still
+  wins the tick, above the relief steps at 4) while a workshop
+  construction is pending and no able sane citizen is idle,
+  and resumes it (priority 2, `resume_job`) once no workshop
+  construction is pending. VG-55 scoped (2026-12-02): no
+  MATERIAL labor gates ConstructBuilding uptake (a labor-less
+  dwarf built workshops #21-#24 live on Udibendok), so for the
+  unmapped kinds the rule suspends whoever is on the long job
+  and abstains whenever any dwarf is idle — but a workshop's
+  OWN labor does gate its build (clothier needs CLOTHESMAKER,
+  forge needs a forge labor), so for those kinds "able" is the
+  own-labor holder and the rule suspends the holder's job only
+  (non-holders are never suspended for a mapped construction,
+  and an idle non-holder does not count as an idle boundary).
+  Same guards as 1e: only the
   VG-29 allowlist (PickupEquipment, GatherPlants, the hauling
   family, StoreItemInStockpile) is suspendable; need jobs and
   hospital jobs are never suspended; a suspended construction

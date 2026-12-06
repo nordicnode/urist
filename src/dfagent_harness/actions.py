@@ -409,10 +409,45 @@ CONSTRUCTION_LABOR_BY_ITEM_TYPE: dict[str, str] = {
 #:   (METALWORKING.md §6.2, wiki Metalsmith's forge infobox).
 #:   FORGE_WEAPON is the labor the planner enables first: it is
 #:   the one proven live to unstick the job.
+#: * workshop-construction-labors-map track, live 2026-12-06, fresh
+#:   scratch fort, pristine 337-04-08 state (proof/workshop-
+#:   construction-labors-map/PROOF.md): each entry grounded the same
+#:   way — phase A with the labor off on every sane holder expired
+#:   unclaimed (~3.2k ticks), then phase B with the labor enabled on
+#:   one idle citizen claimed the job and the workshop built to
+#:   stage 3. Claim tick offsets (phase B): carpenter CARPENTER
+#:   (Bembul #13525, +500), kitchen COOK (Kib #13524, +3381),
+#:   craftsdwarf WOOD_CRAFT (Bembul #13525, +477 — placement used
+#:   stone, yet WOOD_CRAFT gated it: the labor is the workshop's
+#:   own, not the material's), loom WEAVER (Kib #13524, +505),
+#:   bowyer BOWYER (Kib #13524, +501), tanner TANNER (Kib #13524,
+#:   +1390), leatherworks LEATHER (Kib #13524, +419), jeweler
+#:   CUT_GEM (Kib #13524, +437; ENCRUST_GEM untested), mason MASON
+#:   (Bembul #13525, +418), mechanic MECHANIC (Kib #13524, +329;
+#:   phase-B wait was interrupted by an outpost-liaison meeting
+#:   textviewer freezing the game, resolved programmatically via
+#:   dialogs.resolve_topicmeeting; build finished stage 3 after).
+#:   Deliberately unmapped (VG-55, a labor-less dwarf built it):
+#:   still (Cog #5075), farmers (Iden #685), butcher (Tekkud
+#:   #12518), ashery (Lor #8586). Ungroundable on this fort:
+#:   dyer (mat NONE with stone and wood both — the building never
+#:   takes a material, pre-existing Dec-04 issue), magmaforge
+#:   (placed with diorite, job cancelled "Needs diorite item" —
+#:   no magma on this fort, so it cannot complete here).
 WORKSHOP_CONSTRUCTION_LABORS: dict[str, tuple[str, ...]] = {
     "clothier": ("CLOTHESMAKER",),
     "forge": ("FORGE_WEAPON", "FORGE_ARMOR", "FORGE_FURNITURE",
               "METAL_CRAFT"),
+    "carpenter": ("CARPENTER",),
+    "kitchen": ("COOK",),
+    "craftsdwarf": ("WOOD_CRAFT",),
+    "loom": ("WEAVER",),
+    "bowyer": ("BOWYER",),
+    "tanner": ("TANNER",),
+    "leatherworks": ("LEATHER",),
+    "jeweler": ("CUT_GEM",),
+    "mason": ("MASON",),
+    "mechanic": ("MECHANIC",),
 }
 
 #: Queueable workshop jobs (phase 4). Workshop item jobs are REACTIONS

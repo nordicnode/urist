@@ -5521,11 +5521,20 @@ _UNSET = object()
 
 
 def _construction_state(hunger=1019, job=_UNSET, jobs=None,
-                        labors=None, stage=0):
+                        labors=None, stage=0, subtype="Craftsdwarfs"):
     """Athelunol fixture, sole citizen fed, with a craftsdwarf's
     workshop under construction (VG-34 live shape). The citizen
-    holds CARPENTER by default; hunger is fed (1019) so rule 1e
-    stays silent and only rule 1e2 can suspend."""
+    holds WOOD_CRAFT by default — the live-grounded construction
+    labor for craftsdwarf (workshop-construction-labors-map,
+    2026-12-06, proof/workshop-construction-labors-map/PROOF.md:
+    phase A expired unclaimed 3255 ticks with all four craft
+    labors off on all 9 holders; phase B Bembul #13525 claimed
+    in 477 ticks, built stage 3 in 4455 ticks) — so rule 1e2's
+    holder-first scoping finds him able. Hunger is fed (1019)
+    so rule 1e stays silent and only rule 1e2 can suspend.
+    ``subtype`` swaps the pending workshop's kind (e.g. "Still"
+    for a genuinely unmapped VG-55 kind); the construction job
+    pos [89, 86, 42] is the building center either way."""
     if job is _UNSET:
         job = {"type": "PickupEquipment", "id": 5754,
                "pos": [29, 22, 180]}
@@ -5534,8 +5543,8 @@ def _construction_state(hunger=1019, job=_UNSET, jobs=None,
     state = _eat_state(hunger=hunger, job=job, jobs=jobs, sole=True)
     citizen = state["units"]["citizens"][0]
     citizen["labors"] = list(labors) if labors is not None else [
-        "MINE", "HAUL_STONE", "CARPENTER"]
-    _add_building(state, "Workshop", "Craftsdwarfs", bid=22)
+        "MINE", "HAUL_STONE", "CARPENTER", "WOOD_CRAFT"]
+    _add_building(state, "Workshop", subtype, bid=22)
     building = state["buildings"]["list"][-1]
     building["construction_stage"] = stage
     building["jobs"] = 1 if stage == 0 else 0
@@ -5578,10 +5587,17 @@ class DecideConstructionBoundaryTests(unittest.TestCase):
              if d.action == "suspend_job"], [])
 
     def test_suspends_without_construction_labor(self):
-        # VG-55: the labor never gated ConstructBuilding uptake,
-        # so a sole citizen without it is suspended all the same
-        # — the rule suspends whoever is on the long job.
-        state = _construction_state(labors=["MINE", "HAUL_STONE"])
+        # VG-55, genuinely unmapped kind: the still was built by
+        # a labor-less dwarf live (workshop-construction-labors-
+        # map, 2026-12-06, PROOF.md: Cog #5075 built still #45
+        # with no BREWER, stage 3 in 2747 ticks), so a sole
+        # citizen without any construction labor is suspended
+        # all the same — for an unmapped kind the rule suspends
+        # whoever is on the long job. (The old shape used the
+        # craftsdwarf workshop here; craftsdwarf is now mapped
+        # to WOOD_CRAFT, so that shape no longer fires.)
+        state = _construction_state(
+            labors=["MINE", "HAUL_STONE"], subtype="Still")
         got = [d for d in decide(state, manager=True, sites=_sites())
                if d.action == "suspend_job"]
         self.assertEqual(len(got), 1)

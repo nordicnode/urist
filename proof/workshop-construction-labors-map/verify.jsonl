@@ -1,0 +1,251 @@
+{"phase": "health", "health": {"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": false, "tick_stagnant": false, "tick_stagnant_seconds": null, "tick_stagnant_last_tick": null}, "t_wall": 1796555628.1234822}
+{"phase": "kind_start", "kind": "carpenter", "candidates": ["CARPENTER"], "site": [92, 96, 65], "stocks": {"stone": 6, "wood": 199, "drink": 805, "food": 12, "blocks": 0, "citizens": 32}, "t_wall": 1796555662.992191}
+{"phase": "phase_a_off", "kind": "carpenter", "off_plan": [["Kib Rakustzim", 13524, ["CARPENTER"]]], "t_wall": 1796555662.9923599}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "CARPENTER", "on": false, "ok": true, "stuck": true, "t_wall": 1796555690.6395092}
+{"phase": "placed", "kind": "carpenter", "site": [92, 96, 65], "building_id": 43, "mat_type": 420, "mat_index": 202, "t_wall": 1796555726.5280693}
+{"phase": "phase_a_result", "kind": "carpenter", "res": {"expired": true, "ticks": 3283, "claim": null}, "t_wall": 1796556073.1985133}
+{"phase": "phase_b_pick", "kind": "carpenter", "candidate": "CARPENTER", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796556116.809758}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "CARPENTER", "on": true, "ok": true, "stuck": true, "t_wall": 1796556144.4634168}
+{"phase": "health", "health": {"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": false, "tick_stagnant": false, "tick_stagnant_seconds": null, "tick_stagnant_last_tick": null}, "t_wall": 1796556208.940895}
+{"phase": "kind_start", "kind": "carpenter", "candidates": ["CARPENTER"], "site": [92, 96, 65], "stocks": {"stone": 6, "wood": 199, "drink": 797, "food": 12, "blocks": 0, "citizens": 32}, "t_wall": 1796556237.0762725}
+{"phase": "phase_a_off", "kind": "carpenter", "off_plan": [["Kib Rakustzim", 13524, ["CARPENTER"]]], "t_wall": 1796556237.0764322}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "CARPENTER", "on": false, "ok": true, "stuck": true, "t_wall": 1796556271.053143}
+{"phase": "vg34_guard", "kind": "carpenter", "building_id": 43, "stage": 0, "t_wall": 1796556306.9834144}
+{"phase": "phase_a_result", "kind": "carpenter", "res": {"expired": true, "ticks": 3297, "claim": null}, "t_wall": 1796556358.6000495}
+{"phase": "phase_b_pick", "kind": "carpenter", "candidate": "CARPENTER", "pick": "B\u00ebmbul Ustuthv\u00fash", "pick_id": 13525, "how": "idle-fresh", "t_wall": 1796556393.5193608}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "CARPENTER", "on": true, "ok": true, "stuck": true, "t_wall": 1796556430.285337}
+{"phase": "claim", "building_id": 43, "worker": 13525, "tick": 137253, "offset": 500, "t_wall": 1796556443.7129083}
+{"phase": "phase_b_result", "kind": "carpenter", "candidate": "CARPENTER", "res": {"done": true, "ticks": 2096, "claim": {"job_id": 13369, "worker": 13525, "tick": 137253, "tick_offset": 500, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 96, "x1": 92, "center": [93, 97, 65], "subtype": "Carpenters", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 98, "id": 43, "x2": 94, "z": 65}}, "t_wall": 1796556461.1000137}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "CARPENTER", "on": false, "ok": true, "stuck": true, "t_wall": 1796556480.6158242}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "CARPENTER", "on": true, "ok": true, "stuck": true, "t_wall": 1796556517.3826494}
+{"phase": "kind_result", "kind": "carpenter", "verdict": "grounded", "labor": "CARPENTER", "building_id": 43, "claim": {"job_id": 13369, "worker": 13525, "tick": 137253, "tick_offset": 500, "suspend": false}, "claimer": {"name": "B\u00ebmbul Ustuthv\u00fash", "id": 13525}, "built": true, "ticks_b": 2096, "t_wall": 1796556517.3829105}
+{"phase": "kind_end_stocks", "kind": "carpenter", "stocks": {"stone": 6, "wood": 198, "drink": 788, "food": 1, "blocks": 0, "citizens": 33}, "t_wall": 1796556552.4536414}
+{"phase": "kind_start", "kind": "still", "candidates": ["BREWER"], "site": [92, 97, 65], "stocks": {"stone": 6, "wood": 198, "drink": 788, "food": 1, "blocks": 0, "citizens": 33}, "t_wall": 1796556596.2686481}
+{"phase": "phase_a_off", "kind": "still", "off_plan": [["Aban Godensat", 12520, ["BREWER"]]], "t_wall": 1796556596.2688217}
+{"phase": "labor_toggle", "unit": "Aban Godensat", "labor": "BREWER", "on": false, "ok": true, "stuck": true, "t_wall": 1796556615.8382428}
+{"phase": "kind_end_stocks", "kind": "still", "stocks": {"stone": 6, "wood": 198, "drink": 788, "food": 1, "blocks": 0, "citizens": 33}, "t_wall": 1796556695.890863}
+{"phase": "kind_start", "kind": "kitchen", "candidates": ["COOK"], "site": [100, 96, 65], "stocks": {"stone": 6, "wood": 198, "drink": 788, "food": 1, "blocks": 0, "citizens": 33}, "t_wall": 1796556730.6398287}
+{"phase": "phase_a_off", "kind": "kitchen", "off_plan": [["Aban Godensat", 12520, ["COOK"]]], "t_wall": 1796556730.6399758}
+{"phase": "labor_toggle", "unit": "Aban Godensat", "labor": "COOK", "on": false, "ok": true, "stuck": true, "t_wall": 1796556750.2458115}
+{"phase": "placed", "kind": "kitchen", "site": [100, 96, 65], "building_id": 44, "mat_type": 0, "mat_index": 173, "t_wall": 1796556795.1553493}
+{"phase": "phase_a_result", "kind": "kitchen", "res": {"expired": true, "ticks": 3240, "claim": null}, "t_wall": 1796556831.2671554}
+{"phase": "phase_b_pick", "kind": "kitchen", "candidate": "COOK", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796556875.164753}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "COOK", "on": true, "ok": true, "stuck": true, "t_wall": 1796556903.5838585}
+{"phase": "claim", "building_id": 44, "worker": 13524, "tick": 145470, "offset": 3381, "t_wall": 1796556958.0897737}
+{"phase": "phase_b_result", "kind": "kitchen", "candidate": "COOK", "res": {"expired": true, "ticks": 6251, "claim": {"job_id": 13394, "worker": 13524, "tick": 145470, "tick_offset": 3381, "suspend": false}}, "t_wall": 1796556989.312047}
+{"phase": "claim", "building_id": 44, "worker": 13524, "tick": 148340, "offset": 0, "t_wall": 1796556992.77751}
+{"phase": "grounded_build_wait", "kind": "kitchen", "res": {"done": true, "ticks": 1199, "claim": {"job_id": 13394, "worker": 13524, "tick": 148340, "tick_offset": 0, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 96, "x1": 100, "center": [101, 97, 65], "subtype": "Kitchen", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 98, "id": 44, "x2": 102, "z": 65}}, "t_wall": 1796557023.1305647}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "COOK", "on": false, "ok": true, "stuck": true, "t_wall": 1796557047.4755287}
+{"phase": "labor_toggle", "unit": "Aban Godensat", "labor": "COOK", "on": true, "ok": true, "stuck": true, "t_wall": 1796557080.684478}
+{"phase": "kind_result", "kind": "kitchen", "verdict": "grounded", "labor": "COOK", "building_id": 44, "claim": {"job_id": 13394, "worker": 13524, "tick": 145470, "tick_offset": 3381, "suspend": false}, "claimer": {"name": "Kib Rakustzim", "id": 13524}, "built": true, "ticks_b": 6251, "t_wall": 1796557080.6845589}
+{"phase": "kind_end_stocks", "kind": "kitchen", "stocks": {"stone": 5, "wood": 198, "drink": 779, "food": 1, "blocks": 0, "citizens": 48}, "t_wall": 1796557127.4592025}
+{"phase": "health", "health": {"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": false, "tick_stagnant": false, "tick_stagnant_seconds": null, "tick_stagnant_last_tick": null}, "t_wall": 1796557587.583485}
+{"phase": "kind_start", "kind": "still", "candidates": ["BREWER"], "site": [90, 90, 65], "stocks": {"stone": 8, "wood": 198, "drink": 771, "food": 1, "blocks": 0, "citizens": 48}, "t_wall": 1796557626.6521559}
+{"phase": "phase_a_off", "kind": "still", "off_plan": [["Aban Godensat", 12520, ["BREWER"]], ["Ustuth Olonrosat", 9322, ["BREWER"]]], "t_wall": 1796557626.6525276}
+{"phase": "labor_toggle", "unit": "Aban Godensat", "labor": "BREWER", "on": false, "ok": true, "stuck": true, "t_wall": 1796557651.5351717}
+{"phase": "labor_toggle", "unit": "Ustuth Olonrosat", "labor": "BREWER", "on": false, "ok": true, "stuck": true, "t_wall": 1796557694.7745273}
+{"phase": "placed", "kind": "still", "site": [90, 90, 65], "building_id": 45, "mat_type": 0, "mat_index": 173, "t_wall": 1796557735.5895402}
+{"phase": "claim", "building_id": 45, "worker": 5075, "tick": 155350, "offset": 500, "t_wall": 1796557740.7256508}
+{"phase": "phase_a_result", "kind": "still", "res": {"done": true, "ticks": 2747, "claim": {"job_id": 13447, "worker": 5075, "tick": 155350, "tick_offset": 500, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 90, "x1": 90, "center": [91, 91, 65], "subtype": "Still", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 92, "id": 45, "x2": 92, "z": 65}}, "t_wall": 1796557769.2684608}
+{"phase": "labor_toggle", "unit": "Aban Godensat", "labor": "BREWER", "on": true, "ok": true, "stuck": true, "t_wall": 1796557851.9886236}
+{"phase": "labor_toggle", "unit": "Ustuth Olonrosat", "labor": "BREWER", "on": true, "ok": true, "stuck": true, "t_wall": 1796557895.2933316}
+{"phase": "kind_result", "kind": "still", "verdict": "vg55", "building_id": 45, "claim": {"job_id": 13447, "worker": 5075, "tick": 155350, "tick_offset": 500, "suspend": false}, "claimer": {"name": "Cog Esast", "id": 5075, "labors": ["ANIMALCARE", "BONE_CARVE", "BUILD_CONSTRUCTION", "BUILD_ROAD", "CLEAN", "FEED_WATER_CIVILIANS", "HANDLE_VEHICLES", "HAUL_ANIMALS", "HAUL_BODY", "HAUL_FOOD", "HAUL_FURNITURE", "HAUL_ITEM", "HAUL_REFUSE", "HAUL_STONE", "HAUL_TRADE", "HAUL_WATER", "HAUL_WOOD", "HERBALIST", "PULL_LEVER", "RECOVER_WOUNDED", "REMOVE_CONSTRUCTION"]}, "claimer_holds_candidate": [], "built": true, "ticks_a": 2747, "t_wall": 1796557895.293424}
+{"phase": "kind_end_stocks", "kind": "still", "stocks": {"stone": 7, "wood": 198, "drink": 769, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796557934.9647355}
+{"phase": "kind_start", "kind": "craftsdwarf", "candidates": ["WOOD_CRAFT", "STONE_CRAFT", "BONE_CARVE", "GLASSMAKER"], "site": [87, 102, 65], "stocks": {"stone": 7, "wood": 198, "drink": 769, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796557965.683327}
+{"phase": "phase_a_off", "kind": "craftsdwarf", "off_plan": [["Catten Titthalnil", 8709, ["WOOD_CRAFT"]], ["Athel Telingtobul", 11419, ["BONE_CARVE", "WOOD_CRAFT"]], ["Obok Sholididen", 4077, ["WOOD_CRAFT"]], ["Tekkud Udil\u00f9st", 12518, ["WOOD_CRAFT"]], ["Zunt\u00eer Avuzsebs\u00far", 544, ["WOOD_CRAFT"]], ["Ed\u00ebm Ulzesttulon", 947, ["WOOD_CRAFT"]], ["Datan Zimkellolor", 1554, ["BONE_CARVE"]], ["\u00e8rith Sigunbab", 848, ["BONE_CARVE"]], ["Nil Athelbardum", 2436, ["STONE_CRAFT"]], ["Cog Esast", 5075, ["BONE_CARVE"]]], "t_wall": 1796557965.6835296}
+{"phase": "labor_toggle", "unit": "Catten Titthalnil", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558009.3092349}
+{"phase": "labor_toggle", "unit": "Athel Telingtobul", "labor": "BONE_CARVE", "on": false, "ok": true, "stuck": true, "t_wall": 1796558043.8383725}
+{"phase": "labor_toggle", "unit": "Athel Telingtobul", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558087.2057135}
+{"phase": "labor_toggle", "unit": "Obok Sholididen", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558121.5313053}
+{"phase": "health", "health": {"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": false, "tick_stagnant": false, "tick_stagnant_seconds": null, "tick_stagnant_last_tick": null}, "t_wall": 1796558258.382692}
+{"phase": "kind_start", "kind": "craftsdwarf", "candidates": ["WOOD_CRAFT", "STONE_CRAFT", "BONE_CARVE", "GLASSMAKER"], "site": [87, 102, 65], "stocks": {"stone": 7, "wood": 198, "drink": 769, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796558306.9282978}
+{"phase": "phase_a_off", "kind": "craftsdwarf", "off_plan": [["Catten Titthalnil", 8709, ["WOOD_CRAFT"]], ["Athel Telingtobul", 11419, ["BONE_CARVE", "WOOD_CRAFT"]], ["Tekkud Udil\u00f9st", 12518, ["WOOD_CRAFT"]], ["Zunt\u00eer Avuzsebs\u00far", 544, ["WOOD_CRAFT"]], ["Ed\u00ebm Ulzesttulon", 947, ["WOOD_CRAFT"]], ["Datan Zimkellolor", 1554, ["BONE_CARVE"]], ["\u00e8rith Sigunbab", 848, ["BONE_CARVE"]], ["Nil Athelbardum", 2436, ["STONE_CRAFT"]], ["Cog Esast", 5075, ["BONE_CARVE"]]], "t_wall": 1796558306.928532}
+{"phase": "labor_toggle", "unit": "Catten Titthalnil", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558332.1484754}
+{"phase": "labor_toggle", "unit": "Athel Telingtobul", "labor": "BONE_CARVE", "on": false, "ok": true, "stuck": true, "t_wall": 1796558375.619601}
+{"phase": "labor_toggle", "unit": "Athel Telingtobul", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558410.1178577}
+{"phase": "labor_toggle", "unit": "Tekkud Udil\u00f9st", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558453.5716927}
+{"phase": "labor_toggle", "unit": "Zunt\u00eer Avuzsebs\u00far", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558488.0228648}
+{"phase": "labor_toggle", "unit": "Ed\u00ebm Ulzesttulon", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558531.4028497}
+{"phase": "labor_toggle", "unit": "Datan Zimkellolor", "labor": "BONE_CARVE", "on": false, "ok": true, "stuck": true, "t_wall": 1796558565.8148668}
+{"phase": "labor_toggle", "unit": "\u00e8rith Sigunbab", "labor": "BONE_CARVE", "on": false, "ok": true, "stuck": true, "t_wall": 1796558609.0908415}
+{"phase": "labor_toggle", "unit": "Nil Athelbardum", "labor": "STONE_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558643.654232}
+{"phase": "labor_toggle", "unit": "Cog Esast", "labor": "BONE_CARVE", "on": false, "ok": true, "stuck": true, "t_wall": 1796558687.260323}
+{"phase": "placed", "kind": "craftsdwarf", "site": [87, 102, 65], "building_id": 46, "mat_type": 0, "mat_index": 173, "t_wall": 1796558728.139783}
+{"phase": "phase_a_result", "kind": "craftsdwarf", "res": {"expired": true, "ticks": 3255, "claim": null}, "t_wall": 1796558781.0336215}
+{"phase": "phase_b_pick", "kind": "craftsdwarf", "candidate": "WOOD_CRAFT", "pick": "B\u00ebmbul Ustuthv\u00fash", "pick_id": 13525, "how": "idle-fresh", "t_wall": 1796558820.4723725}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "WOOD_CRAFT", "on": true, "ok": true, "stuck": true, "t_wall": 1796558863.7993932}
+{"phase": "claim", "building_id": 46, "worker": 13525, "tick": 161329, "offset": 477, "t_wall": 1796558879.3201919}
+{"phase": "phase_b_result", "kind": "craftsdwarf", "candidate": "WOOD_CRAFT", "res": {"done": true, "ticks": 4455, "claim": {"job_id": 13475, "worker": 13525, "tick": 161329, "tick_offset": 477, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 102, "x1": 87, "center": [88, 103, 65], "subtype": "Craftsdwarfs", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 104, "id": 46, "x2": 89, "z": 65}}, "t_wall": 1796558944.633954}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "WOOD_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796558979.4869094}
+{"phase": "labor_toggle", "unit": "Catten Titthalnil", "labor": "WOOD_CRAFT", "on": true, "ok": true, "stuck": true, "t_wall": 1796559023.0594022}
+{"phase": "labor_toggle", "unit": "Athel Telingtobul", "labor": "BONE_CARVE", "on": true, "ok": true, "stuck": true, "t_wall": 1796559057.6815104}
+{"phase": "labor_toggle", "unit": "Athel Telingtobul", "labor": "WOOD_CRAFT", "on": true, "ok": true, "stuck": true, "t_wall": 1796559101.2711735}
+{"phase": "labor_toggle", "unit": "Tekkud Udil\u00f9st", "labor": "WOOD_CRAFT", "on": true, "ok": true, "stuck": true, "t_wall": 1796559136.4111478}
+{"phase": "labor_toggle", "unit": "Zunt\u00eer Avuzsebs\u00far", "labor": "WOOD_CRAFT", "on": true, "ok": false, "stuck": false, "t_wall": 1796559167.296663}
+{"phase": "restore_failed", "unit": "Zunt\u00eer Avuzsebs\u00far", "labor": "WOOD_CRAFT", "error": "labor toggle did not stick: Zunt\u00eer Avuzsebs\u00far WOOD_CRAFT on=True", "t_wall": 1796559167.2967508}
+{"phase": "labor_toggle", "unit": "Ed\u00ebm Ulzesttulon", "labor": "WOOD_CRAFT", "on": true, "ok": true, "stuck": true, "t_wall": 1796559202.065176}
+{"phase": "labor_toggle", "unit": "Datan Zimkellolor", "labor": "BONE_CARVE", "on": true, "ok": true, "stuck": true, "t_wall": 1796559246.1590295}
+{"phase": "labor_toggle", "unit": "\u00e8rith Sigunbab", "labor": "BONE_CARVE", "on": true, "ok": true, "stuck": true, "t_wall": 1796559281.1410594}
+{"phase": "labor_toggle", "unit": "Nil Athelbardum", "labor": "STONE_CRAFT", "on": true, "ok": true, "stuck": true, "t_wall": 1796559325.1728387}
+{"phase": "labor_toggle", "unit": "Cog Esast", "labor": "BONE_CARVE", "on": true, "ok": true, "stuck": true, "t_wall": 1796559360.0787542}
+{"phase": "kind_result", "kind": "craftsdwarf", "verdict": "grounded", "labor": "WOOD_CRAFT", "building_id": 46, "claim": {"job_id": 13475, "worker": 13525, "tick": 161329, "tick_offset": 477, "suspend": false}, "claimer": {"name": "B\u00ebmbul Ustuthv\u00fash", "id": 13525}, "built": true, "ticks_b": 4455, "t_wall": 1796559360.0788453}
+{"phase": "kind_end_stocks", "kind": "craftsdwarf", "stocks": {"stone": 6, "wood": 198, "drink": 754, "food": 24, "blocks": 0, "citizens": 48}, "t_wall": 1796559409.4805932}
+{"phase": "kind_start", "kind": "loom", "candidates": ["WEAVER"], "site": [88, 105, 65], "stocks": {"stone": 6, "wood": 198, "drink": 754, "food": 24, "blocks": 0, "citizens": 48}, "t_wall": 1796559458.048087}
+{"phase": "phase_a_off", "kind": "loom", "off_plan": [["B\u00ebmbul Ustuthv\u00fash", 13525, ["WEAVER"]]], "t_wall": 1796559458.0482504}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "WEAVER", "on": false, "ok": true, "stuck": true, "t_wall": 1796559483.7264667}
+{"phase": "placed", "kind": "loom", "site": [88, 105, 65], "building_id": 47, "mat_type": 0, "mat_index": 173, "t_wall": 1796559533.7134748}
+{"phase": "phase_a_result", "kind": "loom", "res": {"expired": true, "ticks": 3263, "claim": null}, "t_wall": 1796559570.810428}
+{"phase": "phase_b_pick", "kind": "loom", "candidate": "WEAVER", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796559610.1656325}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "WEAVER", "on": true, "ok": true, "stuck": true, "t_wall": 1796559644.7915816}
+{"phase": "claim", "building_id": 47, "worker": 13524, "tick": 169075, "offset": 505, "t_wall": 1796559660.276848}
+{"phase": "phase_b_result", "kind": "loom", "candidate": "WEAVER", "res": {"done": true, "ticks": 2754, "claim": {"job_id": 13540, "worker": 13524, "tick": 169075, "tick_offset": 505, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 105, "x1": 88, "center": [89, 106, 65], "subtype": "Loom", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 107, "id": 47, "x2": 90, "z": 65}}, "t_wall": 1796559685.1223516}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "WEAVER", "on": false, "ok": true, "stuck": true, "t_wall": 1796559710.6425781}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "WEAVER", "on": true, "ok": true, "stuck": true, "t_wall": 1796559754.3251307}
+{"phase": "kind_result", "kind": "loom", "verdict": "grounded", "labor": "WEAVER", "building_id": 47, "claim": {"job_id": 13540, "worker": 13524, "tick": 169075, "tick_offset": 505, "suspend": false}, "claimer": {"name": "Kib Rakustzim", "id": 13524}, "built": true, "ticks_b": 2754, "t_wall": 1796559754.3253405}
+{"phase": "kind_end_stocks", "kind": "loom", "stocks": {"stone": 5, "wood": 198, "drink": 750, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796559793.6393268}
+{"phase": "kind_start", "kind": "farmers", "candidates": ["MILLER", "PROCESS_PLANT"], "site": [94, 82, 65], "stocks": {"stone": 5, "wood": 198, "drink": 750, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796559825.9304986}
+{"phase": "phase_a_off", "kind": "farmers", "off_plan": [["Catten Titthalnil", 8709, ["MILLER"]]], "t_wall": 1796559825.930686}
+{"phase": "labor_toggle", "unit": "Catten Titthalnil", "labor": "MILLER", "on": false, "ok": true, "stuck": true, "t_wall": 1796559867.6972363}
+{"phase": "labor_toggle", "unit": "Catten Titthalnil", "labor": "MILLER", "on": true, "ok": true, "stuck": true, "t_wall": 1796559934.159531}
+{"phase": "kind_end_stocks", "kind": "farmers", "stocks": {"stone": 5, "wood": 198, "drink": 750, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796559982.3645778}
+{"phase": "health", "health": {"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": false, "tick_stagnant": false, "tick_stagnant_seconds": null, "tick_stagnant_last_tick": null}, "t_wall": 1796560064.7240689}
+{"phase": "kind_start", "kind": "farmers", "candidates": ["MILLER", "PROCESS_PLANT"], "site": [109, 65, 65], "stocks": {"stone": 5, "wood": 198, "drink": 750, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796560112.9572523}
+{"phase": "phase_a_off", "kind": "farmers", "off_plan": [["Catten Titthalnil", 8709, ["MILLER"]]], "t_wall": 1796560112.9574406}
+{"phase": "labor_toggle", "unit": "Catten Titthalnil", "labor": "MILLER", "on": false, "ok": true, "stuck": true, "t_wall": 1796560138.697404}
+{"phase": "placed", "kind": "farmers", "site": [109, 65, 65], "building_id": 48, "mat_type": 0, "mat_index": 173, "t_wall": 1796560179.9016273}
+{"phase": "claim", "building_id": 48, "worker": 685, "tick": 171824, "offset": 500, "t_wall": 1796560185.0608711}
+{"phase": "phase_a_result", "kind": "farmers", "res": {"expired": true, "ticks": 3266, "claim": {"job_id": 13634, "worker": 685, "tick": 171824, "tick_offset": 500, "suspend": false}}, "t_wall": 1796560232.9416554}
+{"phase": "claim", "building_id": 48, "worker": 685, "tick": 174590, "offset": 0, "t_wall": 1796560291.633367}
+{"phase": "vg55_build_wait", "kind": "farmers", "res": {"done": true, "ticks": 500, "claim": {"job_id": 13634, "worker": 685, "tick": 174590, "tick_offset": 0, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 65, "x1": 109, "center": [110, 66, 65], "subtype": "Farmers", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 67, "id": 48, "x2": 111, "z": 65}}, "t_wall": 1796560295.136578}
+{"phase": "labor_toggle", "unit": "Catten Titthalnil", "labor": "MILLER", "on": true, "ok": true, "stuck": true, "t_wall": 1796560321.2351248}
+{"phase": "kind_result", "kind": "farmers", "verdict": "vg55", "building_id": 48, "claim": {"job_id": 13634, "worker": 685, "tick": 171824, "tick_offset": 500, "suspend": false}, "claimer": {"name": "Iden Mersethdeler", "id": 685, "labors": ["ANIMALCARE", "BUILD_CONSTRUCTION", "BUILD_ROAD", "CLEAN", "CUTWOOD", "FEED_WATER_CIVILIANS", "GELD", "HANDLE_VEHICLES", "HAUL_ANIMALS", "HAUL_BODY", "HAUL_FOOD", "HAUL_FURNITURE", "HAUL_ITEM", "HAUL_REFUSE", "HAUL_STONE", "HAUL_TRADE", "HAUL_WATER", "HAUL_WOOD", "PULL_LEVER", "RECOVER_WOUNDED", "REMOVE_CONSTRUCTION"]}, "claimer_holds_candidate": [], "built": true, "ticks_a": 3266, "t_wall": 1796560321.235208}
+{"phase": "kind_end_stocks", "kind": "farmers", "stocks": {"stone": 4, "wood": 198, "drink": 737, "food": 29, "blocks": 0, "citizens": 48}, "t_wall": 1796560360.9868188}
+{"phase": "kind_start", "kind": "butcher", "candidates": ["BUTCHER"], "site": [89, 83, 65], "stocks": {"stone": 4, "wood": 198, "drink": 737, "food": 29, "blocks": 0, "citizens": 48}, "t_wall": 1796560392.4314778}
+{"phase": "phase_a_off", "kind": "butcher", "off_plan": [["B\u00ebmbul Ustuthv\u00fash", 13525, ["BUTCHER"]]], "t_wall": 1796560392.431641}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "BUTCHER", "on": false, "ok": true, "stuck": true, "t_wall": 1796560435.6651008}
+{"phase": "placed", "kind": "butcher", "site": [89, 83, 65], "building_id": 49, "mat_type": 0, "mat_index": 173, "t_wall": 1796560476.911446}
+{"phase": "claim", "building_id": 49, "worker": 12518, "tick": 175590, "offset": 500, "t_wall": 1796560481.989893}
+{"phase": "phase_a_result", "kind": "butcher", "res": {"done": true, "ticks": 2301, "claim": {"job_id": 13709, "worker": 12518, "tick": 175590, "tick_offset": 500, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 83, "x1": 89, "center": [90, 84, 65], "subtype": "Butchers", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 85, "id": 49, "x2": 91, "z": 65}}, "t_wall": 1796560519.5172892}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "BUTCHER", "on": true, "ok": true, "stuck": true, "t_wall": 1796560585.6981945}
+{"phase": "kind_result", "kind": "butcher", "verdict": "vg55", "building_id": 49, "claim": {"job_id": 13709, "worker": 12518, "tick": 175590, "tick_offset": 500, "suspend": false}, "claimer": {"name": "Tekkud Udil\u00f9st", "id": 12518, "labors": ["ANIMALTRAIN", "BUILD_CONSTRUCTION", "BUILD_ROAD", "CLEAN", "FEED_WATER_CIVILIANS", "HANDLE_VEHICLES", "HAUL_ANIMALS", "HAUL_BODY", "HAUL_FOOD", "HAUL_FURNITURE", "HAUL_ITEM", "HAUL_REFUSE", "HAUL_STONE", "HAUL_TRADE", "HAUL_WATER", "HAUL_WOOD", "MINE", "PULL_LEVER", "RECOVER_WOUNDED", "REMOVE_CONSTRUCTION", "TRAPPER", "WOOD_CRAFT"]}, "claimer_holds_candidate": [], "built": true, "ticks_a": 2301, "t_wall": 1796560585.6982834}
+{"phase": "kind_end_stocks", "kind": "butcher", "stocks": {"stone": 3, "wood": 198, "drink": 734, "food": 29, "blocks": 0, "citizens": 48}, "t_wall": 1796560634.3345885}
+{"phase": "kind_start", "kind": "tanner", "candidates": ["TANNER"], "site": [109, 88, 65], "stocks": {"stone": 3, "wood": 198, "drink": 734, "food": 29, "blocks": 0, "citizens": 48}, "t_wall": 1796560682.9919953}
+{"phase": "phase_a_off", "kind": "tanner", "off_plan": [["B\u00ebmbul Ustuthv\u00fash", 13525, ["TANNER"]]], "t_wall": 1796560682.9921584}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "TANNER", "on": false, "ok": true, "stuck": true, "t_wall": 1796560709.6021218}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "TANNER", "on": true, "ok": true, "stuck": true, "t_wall": 1796560787.191582}
+{"phase": "kind_end_stocks", "kind": "tanner", "stocks": {"stone": 3, "wood": 198, "drink": 734, "food": 29, "blocks": 0, "citizens": 48}, "t_wall": 1796560827.786971}
+{"phase": "kind_start", "kind": "bowyer", "candidates": ["BOWYER"], "site": [78, 100, 65], "stocks": {"stone": 3, "wood": 198, "drink": 734, "food": 29, "blocks": 0, "citizens": 48}, "t_wall": 1796560859.1375015}
+{"phase": "phase_a_off", "kind": "bowyer", "off_plan": [["Kib Rakustzim", 13524, ["BOWYER"]]], "t_wall": 1796560859.1376803}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "BOWYER", "on": false, "ok": true, "stuck": true, "t_wall": 1796560903.3236175}
+{"phase": "placed", "kind": "bowyer", "site": [78, 100, 65], "building_id": 50, "mat_type": 0, "mat_index": 173, "t_wall": 1796560944.6373808}
+{"phase": "phase_a_result", "kind": "bowyer", "res": {"expired": true, "ticks": 3095, "claim": null}, "t_wall": 1796560978.405789}
+{"phase": "phase_b_pick", "kind": "bowyer", "candidate": "BOWYER", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796561027.7693074}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "BOWYER", "on": true, "ok": true, "stuck": true, "t_wall": 1796561063.3949013}
+{"phase": "claim", "building_id": 50, "worker": 13524, "tick": 180987, "offset": 501, "t_wall": 1796561088.1293592}
+{"phase": "phase_b_result", "kind": "bowyer", "candidate": "BOWYER", "res": {"done": true, "ticks": 2771, "claim": {"job_id": 13743, "worker": 13524, "tick": 180987, "tick_offset": 501, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 100, "x1": 78, "center": [79, 101, 65], "subtype": "Bowyers", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 102, "id": 50, "x2": 80, "z": 65}}, "t_wall": 1796561113.1440728}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "BOWYER", "on": false, "ok": true, "stuck": true, "t_wall": 1796561139.8532655}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "BOWYER", "on": true, "ok": true, "stuck": true, "t_wall": 1796561185.2078676}
+{"phase": "kind_result", "kind": "bowyer", "verdict": "grounded", "labor": "BOWYER", "building_id": 50, "claim": {"job_id": 13743, "worker": 13524, "tick": 180987, "tick_offset": 501, "suspend": false}, "claimer": {"name": "Kib Rakustzim", "id": 13524}, "built": true, "ticks_b": 2771, "t_wall": 1796561185.208659}
+{"phase": "kind_end_stocks", "kind": "bowyer", "stocks": {"stone": 2, "wood": 198, "drink": 724, "food": 37, "blocks": 0, "citizens": 48}, "t_wall": 1796561226.5470176}
+{"phase": "health", "health": {"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": false, "tick_stagnant": false, "tick_stagnant_seconds": null, "tick_stagnant_last_tick": null}, "t_wall": 1796561571.7885494}
+{"phase": "kind_start", "kind": "tanner", "candidates": ["TANNER"], "site": [120, 71, 65], "stocks": {"stone": 11, "wood": 198, "drink": 715, "food": 43, "blocks": 0, "citizens": 48}, "t_wall": 1796561611.913397}
+{"phase": "phase_a_off", "kind": "tanner", "off_plan": [["B\u00ebmbul Ustuthv\u00fash", 13525, ["TANNER"]]], "t_wall": 1796561611.9135728}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "TANNER", "on": false, "ok": true, "stuck": true, "t_wall": 1796561638.7688127}
+{"phase": "placed", "kind": "tanner", "site": [120, 71, 65], "building_id": 51, "mat_type": 0, "mat_index": 173, "t_wall": 1796561689.489635}
+{"phase": "phase_a_result", "kind": "tanner", "res": {"expired": true, "ticks": 3299, "claim": null}, "t_wall": 1796561749.716819}
+{"phase": "phase_b_pick", "kind": "tanner", "candidate": "TANNER", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796561790.1308293}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "TANNER", "on": true, "ok": true, "stuck": true, "t_wall": 1796561835.4154744}
+{"phase": "claim", "building_id": 51, "worker": 13524, "tick": 195284, "offset": 1390, "t_wall": 1796561860.364974}
+{"phase": "phase_b_result", "kind": "tanner", "candidate": "TANNER", "res": {"done": true, "ticks": 5546, "claim": {"job_id": 13926, "worker": 13524, "tick": 195284, "tick_offset": 1390, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 71, "x1": 120, "center": [121, 72, 65], "subtype": "Tanners", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 73, "id": 51, "x2": 122, "z": 65}}, "t_wall": 1796561910.197629}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "TANNER", "on": false, "ok": true, "stuck": true, "t_wall": 1796561955.996388}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "TANNER", "on": true, "ok": true, "stuck": true, "t_wall": 1796561992.4508905}
+{"phase": "kind_result", "kind": "tanner", "verdict": "grounded", "labor": "TANNER", "building_id": 51, "claim": {"job_id": 13926, "worker": 13524, "tick": 195284, "tick_offset": 1390, "suspend": false}, "claimer": {"name": "Kib Rakustzim", "id": 13524}, "built": true, "ticks_b": 5546, "t_wall": 1796561992.4513113}
+{"phase": "kind_end_stocks", "kind": "tanner", "stocks": {"stone": 10, "wood": 198, "drink": 692, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796562042.1405625}
+{"phase": "kind_start", "kind": "leatherworks", "candidates": ["LEATHER"], "site": [128, 108, 65], "stocks": {"stone": 10, "wood": 198, "drink": 692, "food": 27, "blocks": 0, "citizens": 48}, "t_wall": 1796562074.2341688}
+{"phase": "phase_a_off", "kind": "leatherworks", "off_plan": [["B\u00ebmbul Ustuthv\u00fash", 13525, ["LEATHER"]]], "t_wall": 1796562074.2343512}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "LEATHER", "on": false, "ok": true, "stuck": true, "t_wall": 1796562119.0929134}
+{"phase": "placed", "kind": "leatherworks", "site": [128, 108, 65], "building_id": 52, "mat_type": 0, "mat_index": 173, "t_wall": 1796562161.3716364}
+{"phase": "phase_a_result", "kind": "leatherworks", "res": {"expired": true, "ticks": 3182, "claim": null}, "t_wall": 1796562229.014761}
+{"phase": "phase_b_pick", "kind": "leatherworks", "candidate": "LEATHER", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796562260.86122}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "LEATHER", "on": true, "ok": true, "stuck": true, "t_wall": 1796562305.2495224}
+{"phase": "claim", "building_id": 52, "worker": 13524, "tick": 203041, "offset": 419, "t_wall": 1796562321.080359}
+{"phase": "phase_b_result", "kind": "leatherworks", "candidate": "LEATHER", "res": {"done": true, "ticks": 4836, "claim": {"job_id": 13975, "worker": 13524, "tick": 203041, "tick_offset": 419, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 108, "x1": 128, "center": [129, 109, 65], "subtype": "Leatherworks", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 110, "id": 52, "x2": 130, "z": 65}}, "t_wall": 1796562387.3567488}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "LEATHER", "on": false, "ok": true, "stuck": true, "t_wall": 1796562423.1878464}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "LEATHER", "on": true, "ok": true, "stuck": true, "t_wall": 1796562468.1316235}
+{"phase": "kind_result", "kind": "leatherworks", "verdict": "grounded", "labor": "LEATHER", "building_id": 52, "claim": {"job_id": 13975, "worker": 13524, "tick": 203041, "tick_offset": 419, "suspend": false}, "claimer": {"name": "Kib Rakustzim", "id": 13524}, "built": true, "ticks_b": 4836, "t_wall": 1796562468.1317163}
+{"phase": "kind_end_stocks", "kind": "leatherworks", "stocks": {"stone": 9, "wood": 198, "drink": 675, "food": 32, "blocks": 0, "citizens": 47}, "t_wall": 1796562508.385769}
+{"phase": "kind_start", "kind": "jeweler", "candidates": ["CUT_GEM", "ENCRUST_GEM"], "site": [85, 75, 65], "stocks": {"stone": 9, "wood": 198, "drink": 675, "food": 32, "blocks": 0, "citizens": 47}, "t_wall": 1796562541.3928618}
+{"phase": "phase_a_off", "kind": "jeweler", "off_plan": [], "t_wall": 1796562541.3934116}
+{"phase": "placed", "kind": "jeweler", "site": [85, 75, 65], "building_id": 53, "mat_type": 0, "mat_index": 173, "t_wall": 1796562599.5007281}
+{"phase": "phase_a_result", "kind": "jeweler", "res": {"expired": true, "ticks": 3011, "claim": null}, "t_wall": 1796562656.427556}
+{"phase": "phase_b_pick", "kind": "jeweler", "candidate": "CUT_GEM", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796562696.8838034}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "CUT_GEM", "on": true, "ok": true, "stuck": true, "t_wall": 1796562741.7706583}
+{"phase": "claim", "building_id": 53, "worker": 13524, "tick": 210906, "offset": 437, "t_wall": 1796562755.9514382}
+{"phase": "phase_b_result", "kind": "jeweler", "candidate": "CUT_GEM", "res": {"done": true, "ticks": 3228, "claim": {"job_id": 14123, "worker": 13524, "tick": 210906, "tick_offset": 437, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 75, "x1": 85, "center": [86, 76, 65], "subtype": "Jewelers", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 77, "id": 53, "x2": 87, "z": 65}}, "t_wall": 1796562807.941304}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "CUT_GEM", "on": false, "ok": true, "stuck": true, "t_wall": 1796562834.5909002}
+{"phase": "kind_result", "kind": "jeweler", "verdict": "grounded", "labor": "CUT_GEM", "building_id": 53, "claim": {"job_id": 14123, "worker": 13524, "tick": 210906, "tick_offset": 437, "suspend": false}, "claimer": {"name": "Kib Rakustzim", "id": 13524}, "built": true, "ticks_b": 3228, "t_wall": 1796562834.5910485}
+{"phase": "kind_end_stocks", "kind": "jeweler", "stocks": {"stone": 8, "wood": 198, "drink": 671, "food": 27, "blocks": 0, "citizens": 47}, "t_wall": 1796562893.2366924}
+{"phase": "kind_start", "kind": "mechanic", "candidates": ["MECHANIC"], "site": [117, 68, 65], "stocks": {"stone": 8, "wood": 198, "drink": 671, "food": 27, "blocks": 0, "citizens": 47}, "t_wall": 1796562925.1577563}
+{"phase": "phase_a_off", "kind": "mechanic", "off_plan": [], "t_wall": 1796562925.1579275}
+{"phase": "placed", "kind": "mechanic", "site": [117, 68, 65], "building_id": 54, "mat_type": 0, "mat_index": 173, "t_wall": 1796562975.9836354}
+{"phase": "phase_a_result", "kind": "mechanic", "res": {"expired": true, "ticks": 3345, "claim": null}, "t_wall": 1796563042.4392881}
+{"phase": "phase_b_pick", "kind": "mechanic", "candidate": "MECHANIC", "pick": "Kib Rakustzim", "pick_id": 13524, "how": "idle-fresh", "t_wall": 1796563076.2284482}
+{"phase": "labor_toggle", "unit": "Kib Rakustzim", "labor": "MECHANIC", "on": true, "ok": true, "stuck": true, "t_wall": 1796563110.269084}
+{"phase": "claim", "building_id": 54, "worker": 13524, "tick": 217371, "offset": 329, "t_wall": 1796563137.5340633}
+{"phase": "kind_end_stocks", "kind": "mechanic", "stocks": {"stone": 8, "wood": 198, "drink": 656, "food": 40, "blocks": 0, "citizens": 47}, "t_wall": 1796563855.5419157}
+{"phase": "claim", "building_id": 54, "worker": 13524, "tick": 218101, "offset": 0, "t_wall": 1796564659.6622381}
+{"phase": "claim", "building_id": 54, "worker": 13524, "tick": 224334, "offset": 0, "t_wall": 1796565638.8350558}
+{"phase": "kind_result", "kind": "mechanic", "verdict": "grounded", "labor": "MECHANIC", "building_id": 54, "claim": {"job_id": 14215, "worker": 13524, "tick": 217371, "tick_offset": 329, "suspend": false}, "claimer": {"name": "Kib Rakustzim", "id": 13524}, "built": true, "ticks_b": 8689, "note": "phase-B wait interrupted by an outpost-liaison meeting textviewer (game frozen tick 218082-218101); meeting resolved programmatically via dialogs.resolve_topicmeeting + dismiss_current; build completed stage 3 at tick 226060 in a follow-up observe_build. Original claim evidence stands."}
+{"phase": "health", "health": {"ok": true, "daemon": "dfh/phase4", "df_reachable": true, "version": {"dwarf_fortress_version": "0.47.05", "dfhack_version": "0.47.05-r8", "remote_fortress_reader_version": "0.21.0"}, "busy": false, "tick_stagnant": false, "tick_stagnant_seconds": null, "tick_stagnant_last_tick": null}, "t_wall": 1796565716.9422667}
+{"phase": "kind_start", "kind": "dyer", "candidates": ["DYER"], "site": [96, 68, 65], "stocks": {"stone": 7, "wood": 198, "drink": 639, "food": 53, "blocks": 0, "citizens": 47}, "t_wall": 1796565767.6000204}
+{"phase": "phase_a_off", "kind": "dyer", "off_plan": [], "t_wall": 1796565767.6008005}
+{"phase": "kind_end_stocks", "kind": "dyer", "stocks": {"stone": 7, "wood": 198, "drink": 639, "food": 53, "blocks": 0, "citizens": 47}, "t_wall": 1796565860.2564213}
+{"phase": "kind_start", "kind": "mason", "candidates": ["MASON"], "site": [120, 84, 65], "stocks": {"stone": 7, "wood": 198, "drink": 639, "food": 53, "blocks": 0, "citizens": 47}, "t_wall": 1796565912.0337775}
+{"phase": "phase_a_off", "kind": "mason", "off_plan": [["Deg\u00ebl Idenlush\u00f4n", 684, ["MASON"]]], "t_wall": 1796565912.0339367}
+{"phase": "labor_toggle", "unit": "Deg\u00ebl Idenlush\u00f4n", "labor": "MASON", "on": false, "ok": true, "stuck": true, "t_wall": 1796565939.1682096}
+{"phase": "placed", "kind": "mason", "site": [120, 84, 65], "building_id": 56, "mat_type": 0, "mat_index": 173, "t_wall": 1796565990.9354231}
+{"phase": "phase_a_result", "kind": "mason", "res": {"expired": true, "ticks": 3277, "claim": null}, "t_wall": 1796566036.0430822}
+{"phase": "phase_b_pick", "kind": "mason", "candidate": "MASON", "pick": "B\u00ebmbul Ustuthv\u00fash", "pick_id": 13525, "how": "idle-fresh", "t_wall": 1796566086.336832}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "MASON", "on": true, "ok": true, "stuck": true, "t_wall": 1796566122.8598564}
+{"phase": "claim", "building_id": 56, "worker": 13525, "tick": 229755, "offset": 418, "t_wall": 1796566148.1044645}
+{"phase": "phase_b_result", "kind": "mason", "candidate": "MASON", "res": {"expired": true, "ticks": 6227, "claim": {"job_id": 14566, "worker": 13525, "tick": 229755, "tick_offset": 418, "suspend": false}}, "t_wall": 1796566230.1947317}
+{"phase": "claim", "building_id": 56, "worker": 13525, "tick": 235564, "offset": 0, "t_wall": 1796566231.8285425}
+{"phase": "grounded_build_wait", "kind": "mason", "res": {"done": true, "ticks": 752, "claim": {"job_id": 14566, "worker": 13525, "tick": 235564, "tick_offset": 0, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 84, "x1": 120, "center": [121, 85, 65], "subtype": "Masons", "contained_items": 1, "jobs": 0, "type": "Workshop", "y2": 86, "id": 56, "x2": 122, "z": 65}}, "t_wall": 1796566242.5627627}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "MASON", "on": false, "ok": true, "stuck": true, "t_wall": 1796566270.3533683}
+{"phase": "labor_toggle", "unit": "Deg\u00ebl Idenlush\u00f4n", "labor": "MASON", "on": true, "ok": true, "stuck": true, "t_wall": 1796566317.504644}
+{"phase": "kind_result", "kind": "mason", "verdict": "grounded", "labor": "MASON", "building_id": 56, "claim": {"job_id": 14566, "worker": 13525, "tick": 229755, "tick_offset": 418, "suspend": false}, "claimer": {"name": "B\u00ebmbul Ustuthv\u00fash", "id": 13525}, "built": true, "ticks_b": 6227, "t_wall": 1796566317.504739}
+{"phase": "kind_end_stocks", "kind": "mason", "stocks": {"stone": 6, "wood": 198, "drink": 623, "food": 130, "blocks": 0, "citizens": 47}, "t_wall": 1796566358.8272302}
+{"phase": "kind_start", "kind": "ashery", "candidates": ["POTASH_MAKING"], "site": [101, 68, 65], "stocks": {"stone": 6, "wood": 198, "drink": 623, "food": 130, "blocks": 0, "citizens": 47}, "t_wall": 1796566392.837357}
+{"phase": "phase_a_off", "kind": "ashery", "off_plan": [], "t_wall": 1796566392.8375125}
+{"phase": "blocks_pre", "mason_bldg": 56, "stone": 6, "t_wall": 1796566483.4711552}
+{"phase": "blocks_queued", "building_id": 56, "out": {"job_ids": [14778, 14779, 14780, 14781], "ok": true, "count": 4, "action": "queue-job", "job_type": 81, "building_id": 56}, "t_wall": 1796566492.7357676}
+{"phase": "blocks_jobs", "construct_blocks_jobs": 4, "t_wall": 1796566493.9110515}
+{"phase": "blocks_done", "kind": "ashery", "res": {"blocks": 4, "ticks": 4221}, "t_wall": 1796566732.3557575}
+{"phase": "placed", "kind": "ashery", "site": [101, 68, 65], "building_id": 57, "mat_type": 0, "mat_index": 173, "t_wall": 1796566743.1449962}
+{"phase": "claim", "building_id": 57, "worker": 8586, "tick": 240848, "offset": 311, "t_wall": 1796566757.7367465}
+{"phase": "phase_a_result", "kind": "ashery", "res": {"done": true, "ticks": 2596, "claim": {"job_id": 14828, "worker": 8586, "tick": 240848, "tick_offset": 311, "suspend": false}, "building": {"construction_stage": 3, "type_id": 13, "y1": 68, "x1": 101, "center": [102, 69, 65], "subtype": "Ashery", "contained_items": 3, "jobs": 0, "type": "Workshop", "y2": 70, "id": 57, "x2": 103, "z": 65}}, "t_wall": 1796566786.2108257}
+{"phase": "kind_result", "kind": "ashery", "verdict": "vg55", "building_id": 57, "claim": {"job_id": 14828, "worker": 8586, "tick": 240848, "tick_offset": 311, "suspend": false}, "claimer": {"name": "L\u00f2r Tunmuzish", "id": 8586, "labors": ["BUILD_CONSTRUCTION", "BUILD_ROAD", "CLEAN", "FEED_WATER_CIVILIANS", "GELD", "HANDLE_VEHICLES", "HAUL_ANIMALS", "HAUL_BODY", "HAUL_FOOD", "HAUL_FURNITURE", "HAUL_ITEM", "HAUL_REFUSE", "HAUL_STONE", "HAUL_TRADE", "HAUL_WATER", "HAUL_WOOD", "LYE_MAKING", "PULL_LEVER", "RECOVER_WOUNDED", "REMOVE_CONSTRUCTION", "SHEARER", "SPINNER"]}, "claimer_holds_candidate": [], "built": true, "ticks_a": 2596, "t_wall": 1796566820.6026618}
+{"phase": "kind_end_stocks", "kind": "ashery", "stocks": {"stone": 8, "wood": 198, "drink": 609, "food": 33, "blocks": 3, "citizens": 47}, "t_wall": 1796566868.8915057}
+{"phase": "kind_start", "kind": "magmaforge", "candidates": ["FORGE_WEAPON", "FORGE_ARMOR", "FORGE_FURNITURE", "METAL_CRAFT"], "site": [116, 71, 65], "stocks": {"stone": 8, "wood": 198, "drink": 609, "food": 33, "blocks": 3, "citizens": 47}, "t_wall": 1796566910.1046631}
+{"phase": "phase_a_off", "kind": "magmaforge", "off_plan": [], "t_wall": 1796566910.1048634}
+{"phase": "placed", "kind": "magmaforge", "site": [116, 71, 65], "building_id": 58, "mat_type": 0, "mat_index": 173, "t_wall": 1796566961.952997}
+{"phase": "phase_a_result", "kind": "magmaforge", "res": {"expired": true, "ticks": 3237, "claim": null}, "t_wall": 1796567002.6233716}
+{"phase": "phase_b_pick", "kind": "magmaforge", "candidate": "FORGE_WEAPON", "pick": "B\u00ebmbul Ustuthv\u00fash", "pick_id": 13525, "how": "idle-fresh", "t_wall": 1796567053.4915905}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "FORGE_WEAPON", "on": true, "ok": true, "stuck": true, "t_wall": 1796567091.0106058}
+{"phase": "phase_b_result", "kind": "magmaforge", "candidate": "FORGE_WEAPON", "res": {"cancelled": true, "ticks": 290, "claim": null}, "t_wall": 1796567114.9527113}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "FORGE_WEAPON", "on": false, "ok": true, "stuck": true, "t_wall": 1796567143.291162}
+{"phase": "phase_b_pick", "kind": "magmaforge", "candidate": "FORGE_ARMOR", "pick": "B\u00ebmbul Ustuthv\u00fash", "pick_id": 13525, "how": "idle-fresh", "t_wall": 1796567194.8401892}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "FORGE_ARMOR", "on": true, "ok": true, "stuck": true, "t_wall": 1796567223.058125}
+{"phase": "phase_b_result", "kind": "magmaforge", "candidate": "FORGE_ARMOR", "res": {"cancelled": true, "ticks": 0, "claim": null}, "t_wall": 1796567224.2828088}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "FORGE_ARMOR", "on": false, "ok": true, "stuck": true, "t_wall": 1796567270.1601632}
+{"phase": "phase_b_pick", "kind": "magmaforge", "candidate": "FORGE_FURNITURE", "pick": "B\u00ebmbul Ustuthv\u00fash", "pick_id": 13525, "how": "idle-fresh", "t_wall": 1796567311.53359}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "FORGE_FURNITURE", "on": true, "ok": true, "stuck": true, "t_wall": 1796567339.7813115}
+{"phase": "phase_b_result", "kind": "magmaforge", "candidate": "FORGE_FURNITURE", "res": {"cancelled": true, "ticks": 0, "claim": null}, "t_wall": 1796567342.5013874}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "FORGE_FURNITURE", "on": false, "ok": true, "stuck": true, "t_wall": 1796567386.8527365}
+{"phase": "phase_b_pick", "kind": "magmaforge", "candidate": "METAL_CRAFT", "pick": "B\u00ebmbul Ustuthv\u00fash", "pick_id": 13525, "how": "idle-fresh", "t_wall": 1796567428.3147986}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "METAL_CRAFT", "on": true, "ok": true, "stuck": true, "t_wall": 1796567456.5199602}
+{"phase": "phase_b_result", "kind": "magmaforge", "candidate": "METAL_CRAFT", "res": {"cancelled": true, "ticks": 0, "claim": null}, "t_wall": 1796567458.9132018}
+{"phase": "labor_toggle", "unit": "B\u00ebmbul Ustuthv\u00fash", "labor": "METAL_CRAFT", "on": false, "ok": true, "stuck": true, "t_wall": 1796567503.5954094}
+{"phase": "kind_end_stocks", "kind": "magmaforge", "stocks": {"stone": 14, "wood": 198, "drink": 595, "food": 35, "blocks": 11, "citizens": 47}, "t_wall": 1796567544.8989065}
+{"phase": "kind_result", "kind": "dyer", "verdict": "unmapped", "building_id": 59, "error": "placed with no material (mat NONE) \u2014 stone and wood both", "note": "Dyer unbuildable on this fort (pre-existing Dec-04 issue): stone placement #55 read mat NONE; wood placement #59 (mat 420:202) also read mat NONE via probe_bldg_mat. Both buildings deconstructed. The ConstructBuilding job can never be worked, so DYER is untestable here; no labor claim was ever observed."}
+{"phase": "kind_result", "kind": "magmaforge", "verdict": "unmapped", "building_id": 58, "ticks_a": 3237, "note": "Ungroundable on this fort (not a labor result): placed with diorite (mat 0:173, confirmed DIORITE), job sat unclaimed 3237 ticks in phase A (zero forge holders); when FORGE_WEAPON holder Bembul #13525 attempted it the game cancelled it (\"Needs diorite item\" / \"unable to complete the Magma Forge\"). No magma on this fort (slice magma 0 at z=63-65), so a magma forge cannot complete here; the forge-labor hypothesis is untested. All 4 forge candidates returned cancelled (building gone)."}

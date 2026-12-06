@@ -2628,14 +2628,15 @@ class TestBuild(unittest.TestCase):
 
     def test_build_no_construction_labor_builds_anyway(self):
         # VG-55: the VG-33 fail-fast is gone — a wood build with
-        # no dwarf holding CARPENTRY places and completes. Live
-        # 2026-12-02 on Udibendok: a labor-less dwarf built
-        # craftsdwarf's workshops #21-#24, #24 with no citizen
-        # holding CARPENTER, MASON or BUILD_CONSTRUCTION. The
-        # labor never gates ConstructBuilding uptake, so the
-        # build does not refuse on a missing labor.
-        self.game.citizens[1]["labors"] = []
-        r = actions.act(self.client, "build_workshop", kind="carpenter",
+        # no dwarf holding the candidate labor places and
+        # completes, for a kind with no own-labor gate. Live
+        # 2026-12-06 on the scratch fort: a labor-less dwarf
+        # (Cog #5075, no BREWER) built the still #45 in 2747
+        # ticks. (Carpenter used to be the example here; it is
+        # now mapped to CARPENTER, grounded live, so it fails
+        # fast instead — see test_build_carpenter_no_carpenter_
+        # fails_fast.)
+        r = actions.act(self.client, "build_workshop", kind="still",
                         pos=(85, 85, 42), build_timeout=30.0)
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.after["building"]["construction_stage"], 2)
@@ -2719,6 +2720,129 @@ class TestBuild(unittest.TestCase):
         self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
                                          "mat_type": 0, "mat_index": 0}
         r = actions.act(self.client, "build_workshop", kind="forge",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+
+    # workshop-construction-labors-map track, live 2026-12-06:
+    # one fail-fast case per newly mapped kind — the fake fort
+    # holds none of the candidate labors, so each build refuses
+    # fast naming the labor and places nothing.
+    def test_build_carpenter_no_carpenter_fails_fast(self):
+        self.game.citizens[1]["labors"] = ["MINE"]
+        r = actions.act(self.client, "build_workshop", kind="carpenter",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("CARPENTER", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_kitchen_no_cook_fails_fast(self):
+        r = actions.act(self.client, "build_workshop", kind="kitchen",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("COOK", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_craftsdwarf_no_wood_craft_fails_fast(self):
+        r = actions.act(self.client, "build_workshop",
+                        kind="craftsdwarf", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("WOOD_CRAFT", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_loom_no_weaver_fails_fast(self):
+        r = actions.act(self.client, "build_workshop", kind="loom",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("WEAVER", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_bowyer_no_bowyer_fails_fast(self):
+        r = actions.act(self.client, "build_workshop", kind="bowyer",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("BOWYER", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_tanner_no_tanner_fails_fast(self):
+        r = actions.act(self.client, "build_workshop", kind="tanner",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("TANNER", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_leatherworks_no_leather_fails_fast(self):
+        r = actions.act(self.client, "build_workshop",
+                        kind="leatherworks", pos=(85, 85, 42),
+                        build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("LEATHER", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_jeweler_no_cut_gem_fails_fast(self):
+        r = actions.act(self.client, "build_workshop", kind="jeweler",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("CUT_GEM", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_mason_no_mason_fails_fast(self):
+        # A mason builds from stone: seed it so the material
+        # check passes and the labor gate is what fires.
+        self.game.material["BOULDER"] = {"total": 5, "accessible": 3,
+                                         "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_workshop", kind="mason",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("MASON", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    def test_build_mechanic_no_mechanic_fails_fast(self):
+        r = actions.act(self.client, "build_workshop", kind="mechanic",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("MECHANIC", r.reason)
+        self.assertEqual(len(self.game.buildings), 1)  # nothing placed
+
+    # VG-55 kinds stay unmapped: a labor-less dwarf built them
+    # live, so the build must NOT fail fast on the labor — it
+    # places and completes with no candidate holder on the fort.
+    def test_build_still_no_brewer_builds(self):
+        r = actions.act(self.client, "build_workshop", kind="still",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+
+    def test_build_farmers_no_miller_builds(self):
+        r = actions.act(self.client, "build_workshop", kind="farmers",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+
+    def test_build_butcher_no_butcher_builds(self):
+        r = actions.act(self.client, "build_workshop", kind="butcher",
+                        pos=(85, 85, 42), build_timeout=30.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["building"]["construction_stage"], 2)
+
+    def test_build_ashery_no_potash_making_builds(self):
+        # An ashery builds from blocks: seed them so the material
+        # check passes and the (absent) labor gate is what is
+        # being tested — it must not fire.
+        self.game.material["BLOCKS"] = {"total": 4, "accessible": 4,
+                                        "mat_type": 0, "mat_index": 0}
+        r = actions.act(self.client, "build_workshop", kind="ashery",
                         pos=(85, 85, 42), build_timeout=30.0)
         self.assertTrue(r.ok, r.reason)
         self.assertEqual(r.after["building"]["construction_stage"], 2)
@@ -2829,7 +2953,13 @@ class TestBuild(unittest.TestCase):
                       center=(106, 106, 175), stage=0, suspend=False,
                       job_id=6001):
         """A standing workshop under construction + its
-        ConstructBuilding job, the VG-34 live shape (#22)."""
+        ConstructBuilding job, the VG-34 live shape (#22).
+        Seeds a WOOD_CRAFT holder: craftsdwarf is mapped to
+        WOOD_CRAFT (grounded live 2026-12-06), and the guard
+        path fail-fasts with no holder — these tests are about
+        the guard/wait, not the labor gate."""
+        self.game.citizens[0]["labors"] = ["MINE", "HAUL_STONE",
+                                           "WOOD_CRAFT"]
         self.game.buildings.append(
             {"id": bid, "type": "Workshop", "type_id": 13,
              "x1": center[0] - 1, "y1": center[1] - 1,

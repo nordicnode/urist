@@ -126,3 +126,29 @@ The successful recovery used the existing guard, and the guard's
   first-sighting-ignore behaviour. No duplicated blocks, no new public
   endpoint, no malformed-input surface added (the gate is pure and its
   table covers malformed baselines/ticks/captures).
+
+## Post-proof live update: the live S2 DF crashed, 19:49:37 PT
+
+This is not part of the fix and is not claimed by it. While this proof
+was being written, the live S2 DF (pid 25808) aborted:
+
+- coredump `core.Dwarf_Fortress.1000.7dde52929e2d48089500b4fdf9461b30.25808.1796528977000000.zst`
+  (2.23 GB decompressed), generated at 19:49:37 PT.
+- `SIGABRT`; thread 1 stack: `pthread_kill` → `raise` → `abort` →
+  `rb_bug` from `third_party/df_47_05/hack/libruby.so`; the Ruby
+  plugin thread (`ruby.plug.so`, `df_rubythread`) is in the same core.
+  This is a DFHack Ruby-plugin abort, not a dialog/advance crash.
+- The live daemon's next planner tick logged `could not connect to
+  DFHack RPC at 127.0.0.1:5000: [Errno 111] Connection refused`
+  (journal row 7819); at 19:50:29 it logged `daemon_stopping`, failed
+  the stop-time quicksave (row 7823), and `daemon_stopped: graceful`
+  (row 7825).
+- No `urist-*.service` unit is installed on this machine, so nothing
+  restarted the stack. Live health read `df_reachable:true` at
+  19:48:01, one minute before the crash. I did not kill or restart any
+  live process; the scratch teardown named only scratch PIDs whose cwd
+  was confirmed.
+- **Mikey needs to restart the live stack.** After a restart from
+  `/home/mikey/urist`, the daemon will run the fixed `14fa81d` code.
+  The live-stack downtime is recorded in HANDOVER's Known gaps with
+  the same core and journal rows.

@@ -1216,8 +1216,12 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     that builds anything, so no non-holder is suspended for it
     (and an idle non-holder does not count as an idle boundary:
     he cannot take the job, so the holder is still suspended).
-    An idle ABLE dwarf takes the job at the next boundary, so
-    nothing is suspended). One
+    Both gates are per pending job (per-kind, not per-union):
+    an idle holder of one pending kind does not cover another
+    pending kind, and a holder of one pending kind is never
+    suspended for another's construction. An idle ABLE dwarf
+    takes the job at the next boundary, so nothing is suspended
+    for that job). One
     suspend decision per citizen per tick; a citizen already in
     ``construction_suspended`` whose current job is a NEW
     suspendable job (not one already in his set) gets that job
@@ -1242,11 +1246,13 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     insane (an insane dwarf will not construct — VG-14).
 
     Never fires: an idle sane citizen ABLE to take a pending
-    construction exists (no suspension needed — for a mapped
-    kind only the own-labor holder is able, so an idle
-    non-holder does not count), the dwarf holds none of the
-    pending mapped kinds' own labors (only the holder can
-    claim a mapped construction — suspending his job cannot
+    construction exists — per pending job: an idle holder of
+    the OTHER pending kind does not count for this job (no
+    suspension needed — for a mapped kind only the own-labor
+    holder is able, so an idle non-holder does not count), the
+    dwarf holds none of the own labors of any pending mapped
+    kind that still lacks an idle able citizen (only the holder
+    can claim a mapped construction — suspending his job cannot
     create a boundary that builds anything), the dwarf is on
     a need job (Eat/Drink/Drink2/
     Sleep) or a never-suspend hospital job (GiveWater/
@@ -1345,7 +1351,21 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
     except Exception:  # noqa: BLE001 - no map, no scoping
         _map = {}
         _subtype_map = {}
-    _mapped_labors: set[str] = set()
+    # (job id, kind, own labors or None) per pending job, in
+    # pending order. _labors None = unmapped/unknown kind: any
+    # sane citizen is able for THAT job (the old behaviour,
+    # fail open). A citizen is able for a pending job only when
+    # he holds one of THAT job's labors; holding another pending
+    # kind's labor does not make him able for this one. The old
+    # union (_mapped_labors across all pending kinds) let an
+    # idle holder of the OTHER kind count as able and block the
+    # suspend for this kind, and let a holder of the other kind
+    # be suspended for a job he cannot take — with two mapped
+    # kinds pending at once (the common case since the
+    # workshop-construction-labors-map track) that was the
+    # corner, not the contract.
+    _pending_kinds: list[tuple[Any, str | None,
+                               tuple[str, ...] | None]] = []
     _any_unmapped = False
     _holder_note_parts: list[str] = []
     for _job in pending:
@@ -1357,8 +1377,10 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
         _labors = _map.get(_kind) if _kind is not None else None
         if not _labors:
             _any_unmapped = True
+            _pending_kinds.append((_job.get("id"), _kind, None))
         else:
-            _mapped_labors.update(_labors)
+            _pending_kinds.append((_job.get("id"), _kind,
+                                   tuple(_labors)))
             _holder_note_parts.append(
                 f"{_kind} needs {' / '.join(_labors)}")
     _holder_note = ""
@@ -1368,29 +1390,34 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             + "; only a holder can claim the job, so only a "
             "holder's job is suspended")
 
-    def _is_able(citizen: dict) -> bool:
-        if _any_unmapped:
+    def _able_for(citizen: dict,
+                  labors: tuple[str, ...] | None) -> bool:
+        if labors is None:
             return True
-        labors = citizen.get("labors")
-        if not isinstance(labors, list):
+        held = citizen.get("labors")
+        if not isinstance(held, list):
             return False
-        return any(lab in labors for lab in _mapped_labors)
+        return any(lab in held for lab in labors)
 
-    # An idle ABLE citizen takes the job at the next boundary —
-    # no suspension is needed (and none is made). VG-55: any
-    # idle dwarf takes a craftsdwarf's build — the labor does
-    # not gate uptake for the unmapped kinds — so "able" is any
-    # sane citizen there; for a mapped kind it is the
+    # Per-job idle coverage: a pending job is covered when an
+    # idle sane citizen is able for THAT job — he takes it at
+    # the next boundary, so nothing is suspended for it. An idle
+    # holder of the OTHER pending kind does not cover this job.
+    # VG-55: any idle dwarf takes an unmapped kind's build — the
+    # labor does not gate uptake there — so "able" is any sane
+    # citizen for an unmapped job; for a mapped kind it is the
     # own-labor holder, and an idle non-holder does not count.
-    idle_able = False
-    for citizen in citizens:
-        if not isinstance(citizen, dict):
-            continue
-        if _is_mood_insane(citizen):
-            continue
-        if citizen.get("job") is None and _is_able(citizen):
-            idle_able = True
-            break
+    _covered: set[int] = set()
+    for _idx, (_jid, _kind, _labors) in enumerate(_pending_kinds):
+        for citizen in citizens:
+            if not isinstance(citizen, dict):
+                continue
+            if _is_mood_insane(citizen):
+                continue
+            if citizen.get("job") is None and _able_for(citizen,
+                                                        _labors):
+                _covered.add(_idx)
+                break
     out: list[dict[str, Any]] = []
     for citizen in citizens:
         if not isinstance(citizen, dict):
@@ -1443,14 +1470,23 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
         if uid in eat_map:
             continue  # suspended for a meal (rule 1e): the eat
             # rule owns that suspension and its resume
-        if idle_able:
-            continue  # an idle ABLE dwarf takes the job — the
-            # boundary already exists, so suspending gains nothing
-        if not _is_able(citizen):
-            continue  # cannot take any pending construction:
-            # for a mapped kind only the own-labor holder can
-            # claim it, so suspending this dwarf's job cannot
-            # create a boundary that builds anything
+        # Per-kind suspend: only the pending jobs this citizen
+        # is able for AND that no idle able citizen covers
+        # justify a suspend. A holder of the other pending
+        # kind's labor only is never suspended for this job, and
+        # an idle holder of the other kind never blocks the
+        # suspend for this one — each kind's gate is its own.
+        _uncovered = [_idx for _idx, (_jid, _kind, _labors)
+                      in enumerate(_pending_kinds)
+                      if _idx not in _covered
+                      and _able_for(citizen, _labors)]
+        if not _uncovered:
+            continue  # cannot take any uncovered pending
+            # construction: for a mapped kind only the own-labor
+            # holder can claim it, so suspending this dwarf's job
+            # cannot create a boundary that builds anything; and
+            # every job he could take already has an idle able
+            # dwarf to take it
         current = citizen.get("job")
         if not isinstance(current, dict):
             continue  # idle: the game assigns the construction
@@ -1476,7 +1512,8 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
                 and current_record.get("suspend") is True:
             continue  # already suspended (by us or the game):
             # suspending again is a no-op that would double-record
-        pending_ids = ", ".join(str(j.get("id")) for j in pending)
+        pending_ids = ", ".join(str(_pending_kinds[i][0])
+                                for i in _uncovered)
         out.append({
             "priority": 2, "domain": "needs",
             "decision": (f"suspend {job_type} so {name} can build"),

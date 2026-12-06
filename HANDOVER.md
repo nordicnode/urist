@@ -14,9 +14,9 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~05:46 UTC (2026-12-05 ~21:46 PT). HEAD = origin/main = `7c97652` (labor-toggle-catalog-plant merged + deployed; build-farm-plot backfill running — see Current state).
-- Sources: git history (`git log --merges`, 245 merges, 980 commits),
-  the coordinator log (15,276 lines), the per-track briefs in
+- Last updated: 2026-12-06 ~06:00 UTC (2026-12-05 ~22:00 PT). HEAD = origin/main = `b80f357` (poller track finished, merge gate BLOCKED on execution-risk check — see Current state; diary backfill spawned).
+- Sources: git history (`git log --merges`, 245 merges, 981 commits),
+  the coordinator log (15,298 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
   the log — the log is the source of truth). Every entry below was
@@ -95,6 +95,23 @@ numbers); this file is the internal record and may carry them.
   remote+branch form. (2) The pause POST can time out client-side
   (30 s, tick in flight) while landing server-side — verify
   `/v1/pause` before retrying a pause.
+- **Poller track finished, merge gate BLOCKED (2026-12-05 ~21:40 PT):**
+  track `daemon-poller-unpause` (branch `track/daemon-poller-unpause`
+  @ `0ad2824`, pushed to origin) fixed the pause race — but the
+  brief's mechanism was wrong: `EventPoller` never writes the pause
+  flag (no poller restore exists); the real race is the planner
+  tick-end unpause + `paused_read` restores, with task actions
+  outside the daemon lock. Fix: pause-state ownership scopes
+  (task/tick/action/snapshot) + `set_paused` write+verify under the
+  daemon RPC lock + tick-end unpause skips while a task is in flight.
+  Live before/after on scratch (pre: 1 distinct `_Fail` + farm 502,
+  phase D `restore_undid_pause: true`; post: 0 `_Fail`, all farm runs
+  200, phase D `false`, both mechanisms seen firing live). Suite 6887
+  passed, ruff clean, 14 new tests, self-review logged. **The merge
+  gate is BLOCKED: the branch content failed an execution-risk check,
+  so the coordinator did not rebase, test, merge, or deploy it —
+  awaiting Mikey's go-ahead.** The branch stays on origin as the
+  record; nothing of it is on main.
 - **Scratch hygiene:** orphaned Xvfb displays left by DeepSeek's
   tracks killed 2026-12-05 ~20:45 PT (12 displays: :90, :92, :93,
   :94, :95, :96, :97, :98, :100, :101, :103, :105); live :99
@@ -282,7 +299,7 @@ coordinator merges; scratch verification only, never the live fort.
 | Track | Brief | Worktree | Spawned |
 |-------|-------|----------|---------|
 | affordance-ab-rerun | `affordance-ab-rerun-brief.md` | `/home/mikey/urist-worktrees/affordance-ab-rerun` | 2026-12-05 ~21:00 PT |
-| daemon-poller-unpause | `daemon-poller-unpause-brief.md` | `/home/mikey/urist-worktrees/daemon-poller-unpause` | 2026-12-05 ~21:00 PT |
+| diary-rejected-text-logging | `diary-rejected-text-logging-brief.md` | `/home/mikey/urist-worktrees/diary-rejected-text-logging` | 2026-12-05 ~22:00 PT |
 | build-farm-plot-plant | `build-farm-plot-plant-brief.md` | `/home/mikey/urist-worktrees/build-farm-plot-plant` | 2026-12-05 ~21:29 PT |
 
 ## Queued — every owed item, in priority order
@@ -322,7 +339,7 @@ the reason logged).
 |------|----------------|
 | Farm-root-cause-hunt (investigation) | **DONE** — merged as `c4dea55` (see Implemented). Verdict: the job completes, the plant is never created — game-side failure in the PlantSeeds job-completion step. Route (b) REA **DONE** — merged as `d37de22` (see Implemented): the completion needs a non-empty `job->items` vector AND the seed already in the plot's `contained_items` (TEMP) for the PERM flip; the farm path never uses `df.plant`. Route (a) UI struct diff still needs Mikey's keystroke-rule decision; H1-vs-H2 live trace still open |
 | Farm-wait reachability (from farm-plant-guard finding 4) | **BLOCKED — not fixed, not merged.** The defect is real and was reproduced live: the driver-shaped farm call at the old 120 s timeout aborted while the daemon still had **6 live PlantSeeds jobs on plot #8** (a 180 s retry also outlived the task's appear+finish waits). The proposed fix (farm task default wait 480 s, farm-call budget 660 s, per-task route default) is code-complete and offline-tested on the **unmerged** local branch `track/farm-wait-reachability` (commit `837ab68`), but its post-fix live proof is not obtainable on the reloadable save tested: on the 05-02 save and its 05-28 continuation, with a live PLANT farmer (unit 544, Zuntîr) and the crop in the correct summer slot (`plant_id[1]=23`; 9 finger-millet seed items in plot #8), the crop set spawned **no PlantSeeds job** — 0 after the task's 60 s burst wait and 0 after 10 s of continuous unpause — and at 05-28 all five plots held **0 plants** (`probe_farm_plants.lua` ok, empty). With no live job to wait on, a call that waits >120 s and finishes cannot be produced, so no post-fix live proof exists. `proof/farm-wait-reachability/BLOCKED.md` on the branch records the routes and artifacts. The farm crop-set keystroke question (UI struct route) remains **flagged for Mikey**; nothing was decided or acted on. |
-| Daemon poller can unpause the game under an in-progress task (from the farm-wait investigation) | **IN PROGRESS — track spawned 2026-12-05 ~21:00 PT** (brief `daemon-poller-unpause-brief.md`, worktree `/home/mikey/urist-worktrees/daemon-poller-unpause`). Evidence (2026-12-06 scratch, farm task on :8785, poller at 20 s with a ~30 s full collect): repeated `set_paused(True): wanted True, got False` at `_wait_for_paused` (daemon log 01:19:54, 01:23:08, 01:24:07); with the poller interval parked at 86400 the same task ran past that point (and then failed on the no-PlantSeeds-job state). The poller's read-safety restore uses its entry pause state, so a task that pauses after the poller's entry read can be unpaused by the restore. Candidate fix to scope later: pause-state ownership between poller and task (mutual exclusion, or a paused-generation check verified after the restore), with live proof. |
+| Daemon poller can unpause the game under an in-progress task (from the farm-wait investigation) | **FINISHED — track `daemon-poller-unpause` @ `0ad2824`, merge gate BLOCKED (see Current state). Mechanism CORRECTED: `EventPoller` never writes the pause flag — no poller restore exists, and no 20 s poller default exists (defaults: fast 6 / paused 10 / slow 60 / planner 30). The race that reproduces is the same class via the other writers (planner tick-end unpause + `paused_read` restores, task actions outside the daemon lock). Fix: pause-state ownership scopes (task/tick/action/snapshot) + `set_paused` write+verify under the daemon RPC lock + tick-end unpause skips while a task is in flight. Live before/after on scratch (pre: 1 distinct `_Fail` + farm 502, phase D `restore_undid_pause: true`; post: 0 `_Fail`, phase D `false`, both mechanisms seen firing live). Suite 6887 passed, ruff clean, 14 new tests, proof `proof/daemon-poller-unpause/`. The original symptom (repeated `set_paused(True): wanted True, got False` at `_wait_for_paused`, 01:19:54/01:23:08/01:24:07) stands; the poller-restore explanation is withdrawn. |
 | Post-load announcement age freezes while paused, so the Space guard refuses forever (from the farm-wait investigation) | **QUEUED — recorded, not started**. Evidence (2026-12-06 scratch): after `load-save`, `space_recovery_guard` read `{allowed:false, blocked:'fresh-announcement', newest_age:5, now:(336,136768)}` while the game was paused; the age is in game ticks, which freeze while paused, so `unpause_with_guard` re-raised `wanted False, got True` (01:38:09) on every attempt. One manual Space unpause moved the clock and the guard then read `newest_age:36, allowed:true`. Candidate fix to scope later: age the announcement by paused wall time (or exempt the load announcement) and verify no modal is up, with live proof. **2026-12-06 check:** not the same root cause as the textviewer gate (`14fa81d`); in that track's live scratch run the guard read `newest age 4124` (stale) and fired, so this frozen-fresh case was not reproduced. The tick-end caller already recovers a fresh-announcement block via `_resolve_announcement_popup` (LP-17 capture+dismiss); the gap is the action wait's `unpause_with_guard`, which re-raises. **2026-12-05 ~21:00 PT: action-wait half CLOSED by `69657e1` (`b79964f`)** — the wait now recovers a fresh-announcement block through the LP-17 resolver instead of re-raising; the wall-time-ageing candidate is superseded by that route. Deployed 2026-12-05 ~20:48 PT (daemon 2175799); S2 live proof of a fresh-announcement recovery still owed. |
 | _check_task_farm honest failure (from farm-plant-guard finding 3) | Unbriefed candidate. `_check_task_farm` (postcondition.py) still passes on seeds-consumed — it can't see plants (states carry no plants section). If the eval layer should fail honestly too, that's a follow-up |
 | Diary-brew-completion-feed (investigation) | **DONE** — merged as `bc6351a` (see Implemented). The break was a day-attribution mismatch, not a missing feed: brew completions DO reach the feed under the right kind; the ledger spans into the next day while completions are day-exact |
@@ -333,7 +350,7 @@ the reason logged).
 | Paused loop leaves the game running (from snapshot-endpoint finding 1) | **DONE** — merged as `f695948` (fix `8130e74`, branch `track/paused-loop-unpause`, see Implemented). The race is closed under the tick-end lock; live scratch proof on the real 336-04-13 fort. Deployed 2026-12-05 ~20:48 PT as part of `69657e1`. |
 | POST /v1/control/quicksave timeout shape (from snapshot-endpoint finding 2) | **DONE** — merged as `d8a0b50` (see Implemented; track `f2effed`). Live: ack 0.001 s while the save ran 14.4 s; health busy during, clean after |
 | Diary wound date-attribution (from diary-dwarf-form finding, d13ee23f) | Unbriefed candidate. The dwarf-form claims match dwarves first recorded wounded YESTERDAY (337-03-09 claimed 1 = Edëm Ulzesttulon first recorded 03-08; 337-03-21 claimed 2 = Etur Koloddom + Dodók Edëmathel first recorded 03-20) — the model counts the freshest `(first recorded DATE)` thread lines and drops the date. Open question: why, and whether the bare-count validator should require a date or names alongside a wound total. Do NOT build a "newly wounded today" feed count — it would not have accepted either verifiable entry (newly-wounded-today is 0 on both dates) |
-| Rejected diary entry texts are never logged (from diary-dwarf-form finding, d13ee23f) | Unbriefed candidate. diary_error detail is only `diary write failed: <exc>` + traceback; GAP markers carry the error message only; `write_ai_entry` keeps the rejected text in memory only. No retained text exists anywhere to investigate a rejected entry. Fix: log the rejected text (or at least the failing sentence) in the diary_error detail so future investigations can read it. Small, well-scoped |
+| Rejected diary entry texts are never logged (from diary-dwarf-form finding, d13ee23f) | **IN PROGRESS — track spawned 2026-12-05 ~22:00 PT** (brief `diary-rejected-text-logging-brief.md`, worktree `/home/mikey/urist-worktrees/diary-rejected-text-logging`). diary_error detail is only `diary write failed: <exc>` + traceback; GAP markers carry the error message only; `write_ai_entry` keeps the rejected text in memory only. No retained text exists anywhere to investigate a rejected entry. Fix: log the rejected text (or at least the failing sentence) in the diary_error detail so future investigations can read it. Small, well-scoped |
 | Clothing-weave-reachability | **DONE** — merged as `714f06a` (see Implemented). Caveat: the proof moved forts mid-track (244 died, 243-12-18 backup used); the UpStair mechanism failed on the dying 244 fort (designations consumed, no job — miners depressed/dead) but works on the healthy 243 fort; documented in the commit message, not fixed in code |
 | verify_dig false-positive for down-stair on an existing stair tile (from clothing-weave finding) | **DONE** — merged as `d569d81` (see Implemented) |
 | Cloth-stockpile planner rule (from clothing-weave finding) | Deliberately skipped by the track. The weave itself proves thread reaches the fort level (weaver carries it to the loom); a stockpile would only make it persistent. The brief's mechanism list names it as an option, not a requirement |

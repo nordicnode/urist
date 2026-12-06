@@ -1751,6 +1751,488 @@ class TestDig(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "precondition")
 
+    def test_name_dig_act_error_names_shape_bad_tiles(self):
+        # The designate-dig-bad-tile flake (live 2026-12-06): a
+        # FLOOR tile in a box verified WALL is a tile mined
+        # between verification and designation. The reason must
+        # name the tile and its shape, or the caller cannot tell
+        # a raced box from a genuinely bad one.
+        out = {"ok": False, "action": "dig", "kind": "precondition",
+               "error": "not all tiles are a valid shape for Default",
+               "bad_tiles": [[90, 90, "FLOOR"], [91, 91, "FLOOR"]]}
+        reason = actions._name_dig_act_error(out)
+        self.assertIn("not all tiles are a valid shape", reason)
+        self.assertIn("FLOOR: 90,90, 91,91", reason)
+        # Mixed shapes are named together; the unallocated
+        # wording is unchanged.
+        mixed = actions._name_dig_act_error(dict(
+            out, bad_tiles=[[90, 90, "FLOOR"],
+                            [91, 91, "unallocated"]],
+            unallocated_count=1))
+        self.assertIn("FLOOR: 90,90", mixed)
+        self.assertIn("1 tile(s) in the box are unallocated map "
+                      "blocks", mixed)
+        self.assertIn("91,91", mixed)
+
+    def test_designate_race_retry_narrows_to_valid_tiles(self):
+        # A tile mined between verification and designation: the
+        # first designate is refused, the retry designates the
+        # tiles still valid for the mode only, and the dropped
+        # tile is named with its before/current shapes.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 91, 41)  # 2x2
+        before = {(x, y, 41): "WALL" for x in (90, 91)
+                  for y in (90, 91)}
+        current = {(x, y, 41): (("FLOOR", 0)
+                                if (x, y) == (90, 90) else ("WALL", 0))
+                   for x in (90, 91) for y in (90, 91)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        seen = []
+
+        # The first designate already failed outside the helper
+        # (that is what `orig` is); the stub only serves the
+        # retry's narrowed runs, and succeeds for each.
+        def fake_designate(client, b, mode="dig", timeout=30.0):
+            seen.append(b)
+            return actions.ActionResult(
+                ok=True, action="designate_dig",
+                before={"dig_total": 0},
+                after={"dig_total": (b[3] - b[0] + 1)
+                       * (b[4] - b[1] + 1)},
+                reason="designated")
+
+        with mock.patch.object(actions, "designate_dig",
+                              side_effect=fake_designate), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=current):
+            res, dropped = actions._designate_with_race_retry(
+                self.client, box, "dig", 30.0, before, orig)
+        self.assertTrue(res.ok)
+        # The dropped tile is the (90,90) corner; the rest form
+        # two row runs: (91,90) alone and (90,91)-(91,91).
+        self.assertEqual(seen[0], (91, 90, 41, 91, 90, 41))
+        self.assertEqual(res.detail["narrowed_to"],
+                         [[91, 90, 41, 91, 90, 41],
+                          [90, 91, 41, 91, 91, 41]])
+        self.assertEqual(res.detail["dropped_tiles"],
+                         [[90, 90, 41, "WALL", "FLOOR"]])
+        self.assertEqual(dropped, [((90, 90, 41), "FLOOR")])
+        self.assertEqual(res.after["dig_total"], 3)
+
+    def test_designate_race_retry_narrows_pre_dug_tiles(self):
+        # R2 (live 2026-12-06, scratch fort, job 13416): the box
+        # ENTERED the call already partly dug — the (90,90) tile
+        # was FLOOR at verification, so nothing "changed" during
+        # the call, but the retry must still narrow to the tiles
+        # valid for the mode instead of re-designating the dug one.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 91, 41)  # 2x2
+        before = {(x, y, 41): ("FLOOR" if (x, y) == (90, 90)
+                               else "WALL") for x in (90, 91)
+                  for y in (90, 91)}
+        current = {(x, y, 41): (("FLOOR", 0)
+                                if (x, y) == (90, 90) else ("WALL", 0))
+                   for x in (90, 91) for y in (90, 91)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        seen = []
+
+        def fake_designate(client, b, mode="dig", timeout=30.0):
+            seen.append(b)
+            return actions.ActionResult(
+                ok=True, action="designate_dig",
+                before={"dig_total": 0},
+                after={"dig_total": (b[3] - b[0] + 1)
+                       * (b[4] - b[1] + 1)},
+                reason="designated")
+
+        with mock.patch.object(actions, "designate_dig",
+                              side_effect=fake_designate), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=current):
+            res, dropped = actions._designate_with_race_retry(
+                self.client, box, "dig", 30.0, before, orig)
+        self.assertTrue(res.ok)
+        self.assertEqual(seen[0], (91, 90, 41, 91, 90, 41))
+        self.assertEqual(res.detail["narrowed_to"],
+                         [[91, 90, 41, 91, 90, 41],
+                          [90, 91, 41, 91, 91, 41]])
+        self.assertEqual(res.detail["dropped_tiles"],
+                         [[90, 90, 41, "FLOOR", "FLOOR"]])
+        self.assertEqual(dropped, [((90, 90, 41), "FLOOR")])
+        self.assertEqual(res.after["dig_total"], 3)
+
+    def test_designate_race_retry_all_pre_dug_returns_none(self):
+        # The whole box was already dug before the call started
+        # (nothing changed during it): the dig is already done.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before = {(90, 90, 41): "FLOOR", (91, 90, 41): "FLOOR"}
+        current = {(90, 90, 41): ("FLOOR", 0),
+                   (91, 90, 41): ("FLOOR", 0)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        with mock.patch.object(digging, "tile_shapes",
+                              return_value=current):
+            res = actions._designate_with_race_retry(
+                self.client, box, "dig", 30.0, before, orig)
+        self.assertIsNone(res)
+
+    def test_designate_race_retry_down_stair_floor_reraises(self):
+        # Mode-specific: a FLOOR tile IS valid for a down-stair,
+        # so there is nothing to narrow and the original refusal
+        # stands — the helper must not misread "already dug" from
+        # a shape that is not this mode's post-dig shape (FLOOR
+        # is not STAIR_DOWN / STAIR_UPDOWN).
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before = {(90, 90, 41): "FLOOR", (91, 90, 41): "FLOOR"}
+        current = {(90, 90, 41): ("FLOOR", 0),
+                   (91, 90, 41): ("FLOOR", 0)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for DownStair")
+        with mock.patch.object(actions, "designate_dig",
+                              side_effect=AssertionError(
+                                  "retry must not run")), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=current):
+            with self.assertRaises(actions._Fail) as cm:
+                actions._designate_with_race_retry(
+                    self.client, box, "down-stair", 30.0, before, orig)
+        self.assertIs(cm.exception, orig)
+
+    def test_drop_already_dug_before_pops_post_tiles(self):
+        # The shared pop, both evidence sources: from the
+        # before-shapes themselves (dedupe path) and from the
+        # re-read current shapes (retry path). Only tiles already
+        # in the mode's post-dig shape are dropped; a WALL tile,
+        # an unreadable tile (None), and every tile when the mode
+        # is unknown (post None) all stay.
+        before = {(90, 90, 41): "FLOOR", (91, 90, 41): "WALL",
+                  (92, 90, 41): None}
+        actions._drop_already_dug_before(
+            before, frozenset({"FLOOR"}))
+        self.assertEqual(before, {(91, 90, 41): "WALL",
+                                  (92, 90, 41): None})
+        before2 = {(90, 90, 41): "WALL", (91, 90, 41): "WALL"}
+        actions._drop_already_dug_before(
+            before2, frozenset({"FLOOR"}),
+            {(90, 90, 41): "FLOOR", (91, 90, 41): "WALL"})
+        self.assertEqual(before2, {(91, 90, 41): "WALL"})
+        before3 = {(90, 90, 41): "FLOOR"}
+        actions._drop_already_dug_before(before3, None)
+        self.assertEqual(before3, {(90, 90, 41): "FLOOR"})
+
+    def test_dig_to_completion_dedupe_drops_pre_dug_before(self):
+        # Dedupe path (live 2026-12-06, job 14310): a live Dig job
+        # already covers the box, so the designate retry never
+        # runs — the pre-dug tile must be dropped from the
+        # before-state the completion watch verifies, or the watch
+        # fails the whole box on a carve this call never made.
+        # verify_dig is mocked (column reads the fake cannot do);
+        # what is pinned is the `before` it receives.
+        from dfagent_harness import digging
+        self.game.jobs.append(
+            {"id": 5430, "type": "Dig", "pos": [91, 90, 41],
+             "suspend": False, "worker": 5407})
+        box = (90, 90, 41, 91, 90, 41)
+        shapes = {(90, 90, 41): ("FLOOR", 0),
+                  (91, 90, 41): ("WALL", 0)}
+        seen_before = []
+
+        def fake_verify(client, b, mode, **kw):
+            seen_before.append(kw.get("before"))
+            return {"complete": True, "designations_left": 0,
+                    "terrain_ok": True, "reason": "dug"}
+
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=shapes), \
+                mock.patch.object(digging, "verify_dig",
+                                  side_effect=fake_verify):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="dig",
+                            job_timeout=1.0, complete_timeout=1.0)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("5430", r.reason)
+        self.assertNotIn("act_dig.lua",
+                         [c[0] for c in self.game.calls])
+        self.assertEqual(len(seen_before), 1)
+        self.assertNotIn((90, 90, 41), seen_before[0])
+        self.assertIn((91, 90, 41), seen_before[0])
+
+    def test_allowed_dig_shapes_matches_act_dig_lua(self):
+        # digging.ALLOWED_DIG_SHAPES is the Python mirror of
+        # act_dig.lua's `allowed` table: if the Lua changes and
+        # the Python does not, the retry narrows against the
+        # wrong shapes and the suite must fail, not the fort.
+        from dfagent_harness import digging
+        lua_path = (Path(__file__).resolve().parent.parent
+                    / "src" / "dfagent_harness" / "lua"
+                    / "act_dig.lua")
+        text = lua_path.read_text()
+        block = re.search(r"local allowed = \{(.*?)\n  \}",
+                          text, re.S)
+        self.assertIsNotNone(block, "allowed table not found")
+        parsed = {}
+        for mode, inner in re.findall(r"(\w+) = \{([^}]*)\}",
+                                      block.group(1)):
+            parsed[mode] = set(re.findall(r"(\w+) = true", inner))
+        for py_mode, lua_mode in actions.DIG_MODES.items():
+            if lua_mode == "clear":
+                continue
+            self.assertIn(lua_mode, parsed,
+                          f"Lua has no allowed entry for {lua_mode}")
+            self.assertEqual(
+                digging.ALLOWED_DIG_SHAPES[py_mode], parsed[lua_mode],
+                f"ALLOWED_DIG_SHAPES[{py_mode!r}] != act_dig.lua "
+                f"{lua_mode}")
+        self.assertEqual(
+            set(parsed),
+            {v for v in actions.DIG_MODES.values() if v != "clear"})
+
+    def test_designate_race_retry_all_dug_returns_none(self):
+        # Every tile changed into its post-dig shape: the dig is
+        # already done, so the caller returns ok with that verdict
+        # instead of designating anything.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before = {(90, 90, 41): "WALL", (91, 90, 41): "WALL"}
+        current = {(90, 90, 41): ("FLOOR", 0),
+                   (91, 90, 41): ("FLOOR", 0)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        with mock.patch.object(digging, "tile_shapes",
+                              return_value=current):
+            res = actions._designate_with_race_retry(
+                self.client, box, "dig", 30.0, before, orig)
+        self.assertIsNone(res)
+
+    def test_designate_race_retry_genuinely_bad_box_reraises(self):
+        # Every tile is still valid for the mode: nothing to
+        # narrow, so the refusal is not a shape race and the
+        # original refusal stands, with no retry designation
+        # attempted.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before = {(90, 90, 41): "WALL", (91, 90, 41): "WALL"}
+        current = {(90, 90, 41): ("WALL", 0),
+                   (91, 90, 41): ("WALL", 0)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        with mock.patch.object(actions, "designate_dig",
+                              side_effect=AssertionError(
+                                  "retry must not run")), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=current):
+            with self.assertRaises(actions._Fail) as cm:
+                actions._designate_with_race_retry(
+                    self.client, box, "dig", 30.0, before, orig)
+        self.assertIs(cm.exception, orig)
+
+    def test_designate_race_retry_all_changed_not_dug_reraises(self):
+        # Every tile changed, but not into the mode's post-dig
+        # shape: "already dug" would be a lie, so the original
+        # refusal stands.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before = {(90, 90, 41): "WALL", (91, 90, 41): "WALL"}
+        current = {(90, 90, 41): ("RAMP", 0),
+                   (91, 90, 41): ("RAMP", 0)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        with mock.patch.object(digging, "tile_shapes",
+                              return_value=current):
+            with self.assertRaises(actions._Fail) as cm:
+                actions._designate_with_race_retry(
+                    self.client, box, "dig", 30.0, before, orig)
+        self.assertIs(cm.exception, orig)
+
+    def test_designate_race_retry_unreadable_reraises(self):
+        # The re-read failed (empty shapes): a race cannot be
+        # proven, so the original refusal stands (fail closed).
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before = {(90, 90, 41): "WALL", (91, 90, 41): "WALL"}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        with mock.patch.object(digging, "tile_shapes",
+                              return_value={}):
+            with self.assertRaises(actions._Fail) as cm:
+                actions._designate_with_race_retry(
+                    self.client, box, "dig", 30.0, before, orig)
+        self.assertIs(cm.exception, orig)
+
+    def test_designate_race_retry_failed_retry_reraises(self):
+        # The retry designation itself fails (another tile raced
+        # in the meantime): one retry only, the original refusal
+        # is what the caller sees.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before = {(90, 90, 41): "WALL", (91, 90, 41): "WALL"}
+        current = {(90, 90, 41): ("FLOOR", 0),
+                   (91, 90, 41): ("WALL", 0)}
+        orig = actions._Fail(
+            "precondition",
+            "not all tiles are a valid shape for Default")
+        with mock.patch.object(
+                actions, "designate_dig",
+                side_effect=actions._Fail("transport", "rpc down")), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=current):
+            with self.assertRaises(actions._Fail) as cm:
+                actions._designate_with_race_retry(
+                    self.client, box, "dig", 30.0, before, orig)
+        self.assertIs(cm.exception, orig)
+
+    def test_dig_to_completion_race_retry_narrows_and_proceeds(self):
+        # End-to-end race (live 2026-12-06): the first designate
+        # is refused on a tile mined since verification; the
+        # retry designates the unchanged tiles. The fake never
+        # spawns Dig jobs, so the run ends at the job-wait timeout
+        # — the point is the designation landed on the narrowed
+        # box, not the refused one.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before_dict = {(90, 90, 41): ("WALL", 0),
+                       (91, 90, 41): ("WALL", 0)}
+        current_dict = {(90, 90, 41): ("FLOOR", 0),
+                        (91, 90, 41): ("WALL", 0)}
+        shape_calls = []
+
+        def fake_shapes(client, tiles):
+            shape_calls.append(list(tiles))
+            return (before_dict if len(shape_calls) == 1
+                    else current_dict)
+
+        orig_des = actions.designate_dig
+        calls = []
+
+        def fake_des(client, b, mode="dig", timeout=30.0):
+            calls.append(b)
+            if len(calls) == 1:
+                raise actions._Fail(
+                    "precondition",
+                    "not all tiles are a valid shape for Default")
+            return orig_des(client, b, mode=mode, timeout=timeout)
+
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(digging, "tile_shapes",
+                                  side_effect=fake_shapes), \
+                mock.patch.object(actions, "designate_dig",
+                                  side_effect=fake_des):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="dig",
+                            job_timeout=0.5, complete_timeout=0.5)
+        self.assertFalse(r.ok)
+        self.assertIn("no Dig job appeared", r.reason)
+        self.assertEqual(calls, [box, (91, 90, 41, 91, 90, 41)])
+        self.assertEqual(self.game.dig, {(91, 90, 41): "Default"})
+
+    def test_dig_to_completion_already_dug_returns_ok(self):
+        # The whole box was mined between verification and
+        # designation: no designation is laid and the dig reports
+        # ok — the terrain goal is already met.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        before_dict = {(90, 90, 41): ("WALL", 0),
+                       (91, 90, 41): ("WALL", 0)}
+        current_dict = {(90, 90, 41): ("FLOOR", 0),
+                        (91, 90, 41): ("FLOOR", 0)}
+        shape_calls = []
+
+        def fake_shapes(client, tiles):
+            shape_calls.append(list(tiles))
+            return (before_dict if len(shape_calls) == 1
+                    else current_dict)
+
+        def fake_des(client, b, mode="dig", timeout=30.0):
+            raise actions._Fail(
+                "precondition",
+                "not all tiles are a valid shape for Default")
+
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(digging, "tile_shapes",
+                                  side_effect=fake_shapes), \
+                mock.patch.object(actions, "designate_dig",
+                                  side_effect=fake_des):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="dig",
+                            job_timeout=0.5, complete_timeout=0.5)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("already dug", r.reason)
+        self.assertTrue(r.detail.get("already_dug"))
+        self.assertEqual(self.game.dig, {})
+
+    def test_dig_to_completion_genuinely_bad_box_still_refused(self):
+        # A box whose tiles are undesignatable AND not in the
+        # mode's post-dig shape (RAMP for mode dig): the retry
+        # cannot narrow to anything and "already dug" would be a
+        # lie, so the refusal stands, writing nothing — and the
+        # reason names the RAMP tiles.
+        from dfagent_harness import digging
+        box = (90, 90, 41, 91, 90, 41)
+        ramp = {(90, 90, 41): ("RAMP", 0),
+                (91, 90, 41): ("RAMP", 0)}
+
+        def fake_des(client, b, mode="dig", timeout=30.0):
+            raise actions._Fail(
+                "precondition",
+                "not all tiles are a valid shape for Default — "
+                "RAMP: 90,90, 91,90")
+
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=ramp), \
+                mock.patch.object(actions, "designate_dig",
+                                  side_effect=fake_des):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="dig",
+                            job_timeout=0.5, complete_timeout=0.5)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("RAMP", r.reason)
+        self.assertEqual(self.game.dig, {})
+
+    def test_dig_to_completion_already_dug_at_entry_returns_ok(self):
+        # A box that was already dug before the call started
+        # (z=42 is floor in the fake): no designation is laid
+        # and the dig reports ok — the terrain goal is already
+        # met, same as the race case.
+        from dfagent_harness import digging
+        box = (90, 90, 42, 91, 90, 42)  # z=42 is floor in the fake
+        floor = {(90, 90, 42): ("FLOOR", 0),
+                 (91, 90, 42): ("FLOOR", 0)}
+        with mock.patch.object(
+                digging, "check_dig_box",
+                return_value={"ok": True, "reason": "ok"}), \
+                mock.patch.object(digging, "tile_shapes",
+                                  return_value=floor):
+            r = actions.act(self.client, "dig_to_completion",
+                            box=box, mode="dig",
+                            job_timeout=0.5, complete_timeout=0.5)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("already dug", r.reason)
+        self.assertTrue(r.detail.get("already_dug"))
+        self.assertEqual(self.game.dig, {})
+
     def test_verification_failure_runs_mutation_exactly_once(self):
         # Sabotage the read-back: after the mutation the probe lies and
         # reports 0 designated tiles. The action must fail verification

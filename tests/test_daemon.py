@@ -10462,17 +10462,21 @@ class TestVG51ReportTextviewer(unittest.TestCase):
     # -- VG-51 follow-up: the gate's decision is journaled --------
 
     def test_gate_decision_row_on_ignore_names_baseline_and_tick(self):
-        # The ignore decision journals its inputs (baseline +
+        # A VALID baseline the poller tick moved past is observed
+        # advancement: the ignore journals its inputs (baseline +
         # poller tick), alongside the capture row.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK - 1
+            daemon._dialog_tick_at = time.monotonic()
             advance = self._refusing_advance()
             self._drive_tick(daemon, "textviewer", advance)
             rows = self._gate_rows(daemon)
             self.assertEqual(len(rows), 1, rows)
             detail = rows[0]["detail"]
             self.assertIn("gate: ignore", detail)
-            self.assertIn("baseline=none", detail)
+            self.assertIn(f"baseline={self._TICK - 1}", detail)
             self.assertIn(f"poller_tick={self._TICK}", detail)
             self.assertEqual(len(self._captured_rows(daemon)), 1)
             self._close(daemon)
@@ -10598,10 +10602,13 @@ class TestVG51ReportTextviewer(unittest.TestCase):
             self._close(daemon)
 
     def test_gate_decision_rejournals_when_the_decision_changes(self):
-        # Ignore on first sighting, then the stall engages: the
-        # changed decision journals a second row.
+        # Observed advancement ignores; a stalled clock then
+        # engages, and the changed decision journals a second row.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK - 1
+            daemon._dialog_tick_at = time.monotonic()
             advance = self._refusing_advance()
             self._drive_tick(daemon, "textviewer", advance)
             run = self._ok_advance(self._TICK)
@@ -10618,19 +10625,24 @@ class TestVG51ReportTextviewer(unittest.TestCase):
 
     def test_gate_decision_rejournals_after_playable_screen(self):
         # A playable screen clears the dedup, so a new popup
-        # episode journals its ignore decision fresh — even
-        # when the decision text is identical to the last one.
+        # episode journals its decision fresh — even when the
+        # decision text is identical to the last one.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK - 1
+            daemon._dialog_tick_at = time.monotonic()
             advance = self._refusing_advance()
             self._drive_tick(daemon, "textviewer", advance)
             self._drive_tick(daemon, "dwarfmode/Default", advance)
             advance.assert_not_called()
-            self._drive_tick(daemon, "textviewer", advance)
+            run = self._ok_advance(self._TICK)
+            self._drive_tick(daemon, "textviewer", run)
+            self.assertTrue(run.called)
             rows = self._gate_rows(daemon)
             self.assertEqual(len(rows), 2, rows)
-            self.assertIn("gate: ignore", rows[0]["detail"])
             self.assertIn("gate: ignore", rows[1]["detail"])
+            self.assertIn("gate: engage", rows[0]["detail"])
             self._close(daemon)
 
     def test_failure_row_carries_entry_paused(self):
@@ -10666,34 +10678,45 @@ class TestVG51ReportTextviewer(unittest.TestCase):
             self.assertIn("game-over screen", rows[0]["detail"])
             self._close(daemon)
 
-    def test_report_textviewer_ignored_first_sighting(self):
-        # First sighting, clock known: the advance never runs,
-        # the capture is journaled once with the report text, the
-        # baseline is stored, and the tick reaches the collect.
+    def test_report_textviewer_first_sighting_engages_advance(self):
+        # First sighting has no evidence the clock advanced with
+        # the screen up: the advance (the existing dialog dismissal
+        # path) MUST run. Ignoring it is the S2 stall (2026-12-06):
+        # the baseline aged out between multi-minute ticks, so a
+        # held textviewer froze the fort indefinitely.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
-            advance = self._refusing_advance()
+            run = self._ok_advance(self._TICK)
             printed, collects = self._drive_tick(
-                daemon, "textviewer", advance)
-            advance.assert_not_called()
-            self.assertEqual(collects, 1, "tick did not reach collect")
-            self.assertIn("report textviewer held", printed)
-            rows = self._captured_rows(daemon)
+                daemon, "textviewer", run)
+            self.assertTrue(run.called)
+            # The engaged tick skips after the dismiss (never act
+            # through a screen whose removal is still pending); the
+            # capture row still precedes it.
+            self.assertEqual(collects, 0, "engaged tick must return")
+            self.assertIn("first sighting", printed)
+            # The engage path journals its decision (not a
+            # dialog_text_captured row — that row belongs to the
+            # ignored path; a real dismiss journals its capture in
+            # dialog_dismissed). The advance ran with the report up.
+            rows = self._gate_rows(daemon)
             self.assertEqual(len(rows), 1, rows)
-            self.assertIn("Dastot Thimshurushat", rows[0]["detail"])
-            self.assertIn("batters Logem", rows[0]["detail"])
+            self.assertIn("gate: engage", rows[0]["detail"])
+            self.assertIn("first sighting", rows[0]["detail"])
             self.assertEqual(daemon._dialog_tick_focus, "textviewer")
             self.assertEqual(daemon._dialog_tick_value, self._TICK)
-            self.assertEqual(daemon._last_ignored_textviewer_focus,
-                             "textviewer")
-            daemon.planner.tick.assert_not_called()
+            self.assertIsNone(daemon._last_ignored_textviewer_focus)
             self._close(daemon)
 
     def test_report_textviewer_ignored_again_when_clock_advanced(self):
-        # Second tick, the poller tick moved on: still ignored,
-        # and the capture is NOT journaled twice for one focus.
+        # A valid baseline and the poller tick moved on: observed
+        # advancement, so the popup is still ignored, and the
+        # capture is NOT journaled twice for one focus.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK - 10
+            daemon._dialog_tick_at = time.monotonic()
             advance = self._refusing_advance()
             self._drive_tick(daemon, "textviewer", advance)
             daemon.poller.last_state = {
@@ -10821,8 +10844,13 @@ class TestVG51ReportTextviewer(unittest.TestCase):
     def test_ignored_marker_cleared_on_playable_screen(self):
         # After an ignored popup, a playable screen clears the
         # marker (and the baseline), so the next modal starts fresh.
+        # (A valid advancing baseline is needed to reach the ignore
+        # path; a first sighting now engages.)
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
+            daemon._dialog_tick_focus = "textviewer"
+            daemon._dialog_tick_value = self._TICK - 1
+            daemon._dialog_tick_at = time.monotonic()
             advance = self._refusing_advance()
             self._drive_tick(daemon, "textviewer", advance)
             self.assertEqual(daemon._last_ignored_textviewer_focus,

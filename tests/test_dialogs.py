@@ -1540,7 +1540,12 @@ def test_textviewer_gate_decision_table():
     # sighting, as (capture, capture_error, game_tick, baseline)
     # -> (decision, reason-substring). Every engage branch names
     # its inputs; the ignore branch needs a positively identified
-    # report AND an advancing poller tick.
+    # report AND a VALID baseline the poller tick moved past. A
+    # first sighting (or a malformed baseline) is no evidence of
+    # advancement and engages: the S2 stall (2026-12-06) was the
+    # baseline aging out between multi-minute ticks, so every
+    # sighting read baseline=none and the held textviewer froze
+    # the fort indefinitely.
     report = {"ok": True, "title": "Combat Report",
               "page_filename": None,
               "text": "Dastot Thimshurushat, Ghostly Brewer "
@@ -1558,15 +1563,15 @@ def test_textviewer_gate_decision_table():
                   "text": "", "line_count": 0, "static_page": False}
     cases = [
         # (capture, error, tick, baseline, decision, reason-substr)
-        (report, None, 100, None, "ignore", "baseline=none"),
-        (report, None, 100, None, "ignore", "poller_tick=100"),
+        (report, None, 100, None, "engage", "first sighting"),
+        (report, None, 100, None, "engage", "poller_tick=100"),
         (report, None, 110, 100, "ignore", "baseline=100"),
         (report, None, 100, 100, "engage", "clock stalled"),
         (report, None, 100, 100, "engage", "baseline=100"),
         (report, None, 100, 100, "engage", "poller_tick=100"),
         (report, None, 90, 100, "engage", "clock stalled"),
-        (report, None, 100, "x", "ignore", "baseline=none"),
-        (report, None, 100, True, "ignore", "baseline=none"),
+        (report, None, 100, "x", "engage", "first sighting"),
+        (report, None, 100, True, "engage", "first sighting"),
         (gameover, None, 100, None, "engage", "game-over screen"),
         (gameover, None, 100, None, "engage", "Withered"),
         (gameover, None, 100, None, "engage", "end3"),

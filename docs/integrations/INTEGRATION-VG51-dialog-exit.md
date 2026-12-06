@@ -2,6 +2,16 @@
 
 # INTEGRATION.md — VG-51: DF exits after a combat-report textviewer advance
 
+> **Superseded decision (2026-12-06):** this record's gate left a
+> report textviewer held on a first sighting. The baseline ages out
+> between multi-minute ticks, so every sighting was a first sighting
+> and the live S2 fort froze at tick 222241 behind a liaison
+> textviewer for ~30 minutes. A first sighting now engages the
+> existing advance/dismiss path; only a valid baseline the poller
+> tick moved past is ignored. Live scratch before/after:
+> `proof/textviewer-recovery/PROOF.md`. The rest is kept as the
+> historical design record.
+
 Gap register row (filed 2026-12-01, OPEN). Track branch:
 `track/vg51-dialog-exit`. Built and tested offline only — the
 coordinator owns live proof.

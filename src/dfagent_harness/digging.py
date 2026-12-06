@@ -280,6 +280,29 @@ EXPECTED_DIG_SHAPE: dict[str, frozenset[str]] = {
     "ramp": frozenset({"RAMP"}),
 }
 
+#: Tiletype shapes each mode may be designated on — the Python
+#: mirror of act_dig.lua's ``allowed`` table (keyed there by the
+#: Lua mode name; DIG_MODES in actions.py maps the CLI mode to it).
+#: The table is the shape gate for the race retry: a tile whose
+#: current shape is not in its mode's set cannot be designated,
+#: whether it was never valid (a re-run on an already-dug box) or
+#: raced out from under the call (mined between verification and
+#: designation). Live 2026-12-06, designate-dig-bad-tile-flake:
+#: act_dig.lua refused a fully-dug Default box (all FLOOR) with
+#: "not all tiles are a valid shape for Default" while
+#: check_dig_box passed it — the Lua table, not the shape at
+#: verification time, is what decides designatability. Keep this
+#: in sync with act_dig.lua; test_actions pins the two tables
+#: against each other so a drift fails the suite, not the fort.
+ALLOWED_DIG_SHAPES: dict[str, frozenset[str]] = {
+    "dig": frozenset({"WALL"}),
+    "channel": frozenset({"FLOOR"}),
+    "ramp": frozenset({"WALL", "FLOOR"}),
+    "up-stair": frozenset({"WALL"}),
+    "down-stair": frozenset({"FLOOR", "STAIR_UP"}),
+    "up-down-stair": frozenset({"WALL", "FLOOR"}),
+}
+
 #: Modes whose carve the column class cannot see: every stair
 #: shape reads "passage", so only the shape confirms the carve.
 _STAIR_MODES: frozenset[str] = frozenset({

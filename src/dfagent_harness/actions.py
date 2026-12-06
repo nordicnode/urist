@@ -1489,28 +1489,42 @@ def _name_dig_act_error(out: dict[str, Any]) -> str:
     'unallocated' — but _helper_or_fail drops bad_tiles, so the
     model would only see "not all tiles are a valid shape" and
     retry the same box forever (the S1 loop). Name the
-    unallocated tiles here. Malformed bad_tiles (not a list, or
-    entries that are not [x, y, shape]) is ignored, never a crash:
-    the raw error still reads.
+    unallocated tiles here. Tiles refused for their shape are
+    named the same way, grouped by shape: a FLOOR tile in a box
+    verified WALL is a tile mined between verification and
+    designation (the designate-dig-bad-tile flake, live
+    2026-12-06) — the caller can tell that raced box from a
+    genuinely bad one only when the shape is named. Malformed
+    bad_tiles (not a list, or entries that are not [x, y, shape])
+    is ignored, never a crash: the raw error still reads.
     """
     error = out.get("error") or f"act_dig.lua failed: {out!r:.200}"
     bad = out.get("bad_tiles")
     if not isinstance(bad, list):
         return error
-    unalloc = [t for t in bad
-               if isinstance(t, (list, tuple)) and len(t) >= 3
-               and t[2] == "unallocated"]
-    if not unalloc:
+    reasons: dict[str, list[str]] = {}
+    for t in bad:
+        if isinstance(t, (list, tuple)) and len(t) >= 3:
+            reasons.setdefault(str(t[2]), []).append(f"{t[0]},{t[1]}")
+    if not reasons:
         return error
-    # bad_tiles is capped at 10 by the helper; unallocated_count
-    # (when present) is the true total — never under-report it.
-    total = out.get("unallocated_count")
-    if type(total) is not int or total < len(unalloc):
-        total = len(unalloc)
-    shown = ", ".join(f"{t[0]},{t[1]}" for t in unalloc[:3])
-    return (f"{error} — {total} tile(s) in the box are "
-            f"unallocated map blocks (no tile exists there to "
-            f"designate), e.g. {shown}")
+    parts = []
+    for reason, tiles in reasons.items():
+        if reason == "unallocated":
+            # bad_tiles is capped at 10 by the helper;
+            # unallocated_count (when present) is the true total
+            # — never under-report it.
+            total = out.get("unallocated_count")
+            if type(total) is not int or total < len(tiles):
+                total = len(tiles)
+            parts.append(
+                f"{total} tile(s) in the box are unallocated map "
+                f"blocks (no tile exists there to designate), e.g. "
+                f"{', '.join(tiles[:3])}")
+        else:
+            parts.append(f"{reason}: {', '.join(tiles[:3])}"
+                         + ("..." if len(tiles) > 3 else ""))
+    return f"{error} — " + "; ".join(parts)
 
 
 def designate_dig(client: DFHackClient, box: tuple[int, ...],
@@ -1854,6 +1868,154 @@ def _census_text(census: Optional[dict[str, int]]) -> str:
             f"forbidden: {census['forbidden']})")
 
 
+def _drop_already_dug_before(
+    before_shapes: dict[tuple[int, int, int], Optional[str]],
+    post: Optional[frozenset[str]],
+    shapes: Optional[dict[tuple[int, int, int], Optional[str]]] = None,
+) -> None:
+    """Drop tiles already in post-dig shape from a before-state.
+
+    verify_dig fails any tile whose before-shape is already one
+    of the mode's post-dig shapes ("already FLOOR before the dig
+    — no carve observed"), which is exactly the state of a tile
+    dug by an earlier call. A tile this call did not dig must
+    not fail the completion watch — but only tiles ALREADY dug
+    are dropped: ``shapes`` is the evidence (the before-shapes
+    themselves on the dedupe path, the re-read current shapes on
+    the retry path), and a tile in any other shape stays, so the
+    watch still fails it honestly. The narrowed tiles keep their
+    before-shapes, so the 2026-12-05 false-positive guard still
+    stands for them — a cancelled job leaves its tiles WALL, and
+    the terrain check fails the box.
+    """
+    if post is None:
+        return
+    source = before_shapes if shapes is None else shapes
+    for tile, shape in list(source.items()):
+        if shape is not None and shape in post:
+            before_shapes.pop(tile, None)
+
+
+def _designate_with_race_retry(
+    client: DFHackClient, box: tuple[int, ...], mode: str,
+    timeout: float,
+    before_shapes: dict[tuple[int, int, int], Optional[str]],
+    original: _Fail,
+) -> Optional[tuple[ActionResult,
+                     list[tuple[tuple[int, int, int], Optional[str]]]]]:
+    """Retry a refused dig designation once, after re-verifying the box.
+
+    designate-dig-bad-tile-flake (live 2026-12-06): act_dig.lua is
+    the first shape gate on the dig path — digging.check_dig_box
+    does not gate on tile shape — so a tile a miner finishes
+    digging between this call's verification and the designation
+    is refused as a bad tile ("not all tiles are a valid shape
+    for Default"), even though the box was verified WALL moments
+    earlier. The same refusal fires on a re-run over a box that
+    entered the call already partly dug: the tiles dug by the
+    earlier call are FLOOR at verification time, so nothing
+    "changed" during this call — the first version of this helper
+    narrowed only tiles unchanged since verification and kept
+    re-designating the already-dug ones, failing the same way
+    again (and verify_dig then failed the whole box on the
+    pre-dug tiles even after the narrowed dig completed: live
+    2026-12-06, scratch fort, job 13416). The shape that decides
+    designatability is the CURRENT shape against act_dig.lua's
+    allowed table (digging.ALLOWED_DIG_SHAPES), not the shape at
+    verification time: a tile is kept only while its current
+    shape is allowed for the mode, and dropped otherwise —
+    whether it raced out from under the call or was dug before
+    the call started.
+
+    Returns (result, dropped_tiles), or None when every tile is
+    already in the mode's expected post-dig shape (the dig is
+    already done — the caller returns ok with that verdict).
+    Re-raises ``original`` when no tile can be dropped (nothing
+    to narrow — the box is uniformly valid for the mode, so the
+    refusal is not a shape race), when a tile cannot be re-read,
+    when every tile is undesignatable but not in its post-dig
+    shape, or when the retry itself fails. One retry only, never
+    a loop. The dropped tiles are returned so the caller can
+    drop the already-dug ones from the before-state the
+    completion watch verifies against — see the call site.
+    """
+    from . import digging
+
+    tiles = [(x, y, z)
+             for x in range(box[0], box[3] + 1)
+             for y in range(box[1], box[4] + 1)
+             for z in range(box[2], box[5] + 1)]
+    current = digging.tile_shapes(client, tiles)
+    allowed = digging.ALLOWED_DIG_SHAPES.get(mode)
+    if allowed is None:
+        raise original
+    keep: list[tuple[int, int, int]] = []
+    dropped: list[tuple[int, int, int]] = []
+    for tile in tiles:
+        before = before_shapes.get(tile)
+        cur = current.get(tile)
+        if before is None or cur is None:
+            # Unreadable then or now: cannot prove a race.
+            raise original
+        if cur[0] in allowed:
+            keep.append(tile)
+        else:
+            dropped.append(tile)
+    if not dropped:
+        # Nothing to narrow: every tile is still valid for the
+        # mode, so the refusal is not a shape race.
+        raise original
+    if not keep:
+        # Every tile is undesignatable: already dug only when
+        # each landed in the mode's expected post-dig shape.
+        post = digging.EXPECTED_DIG_SHAPE.get(mode)
+        if post is None:
+            raise original
+        if all(current[t][0] in post for t in dropped):
+            return None
+        raise original
+    # Narrow to the designatable tiles, grouped into row runs
+    # (designate_dig takes rectangles).
+    runs: list[tuple[int, ...]] = []
+    by_row: dict[tuple[int, int], list[int]] = {}
+    for (x, y, z) in keep:
+        by_row.setdefault((y, z), []).append(x)
+    for (y, z), xs in sorted(by_row.items()):
+        xs.sort()
+        start = prev = xs[0]
+        for x in xs[1:]:
+            if x == prev + 1:
+                prev = x
+            else:
+                runs.append((start, y, z, prev, y, z))
+                start = prev = x
+        runs.append((start, y, z, prev, y, z))
+    before_total = 0
+    after_total = 0
+    try:
+        for run in runs:
+            res = designate_dig(client, run, mode=mode, timeout=timeout)
+            if not res.ok:
+                raise original
+            before_total += (res.before or {}).get("dig_total") or 0
+            after_total += (res.after or {}).get("dig_total") or 0
+    except _Fail:
+        raise original
+    dropped_detail = [[x, y, z, before_shapes[(x, y, z)],
+                       current[(x, y, z)][0]] for (x, y, z) in dropped]
+    dropped_shapes = [(tile, current[tile][0]) for tile in dropped]
+    return (ActionResult(
+        ok=True, action="designate_dig",
+        before={"dig_total": before_total},
+        after={"dig_total": after_total},
+        reason=(f"{after_total} tiles designated {DIG_MODES[mode]} "
+                f"after dropping {len(dropped)} tile(s) not valid "
+                f"for {DIG_MODES[mode]}"),
+        detail={"box": list(box), "mode": mode,
+                "narrowed_to": [list(r) for r in runs],
+                "dropped_tiles": dropped_detail}), dropped_shapes)
+
+
 def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                       mode: str = "dig",
                       job_timeout: float = DEFAULT_JOB_TIMEOUT,
@@ -1993,9 +2155,53 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                 if j.get("suspend") is not True]
     if existing:
         job = existing[0]
+        # The live job bypasses the designate retry below, so the
+        # pre-dug tiles must be dropped from the before-state
+        # HERE, or the completion watch fails the whole box on
+        # them: live 2026-12-06, scratch fort — phase E always
+        # designated the box before calling dig_to_completion, so
+        # the call deduped onto the rig's own job and verify
+        # timed out on the pre-dug tile (job 14310, box x=109)
+        # even though the narrowed designate + pop below were
+        # never reached. Same evidence as the retry path, from
+        # the before-shapes captured at step 2a.
+        _drop_already_dug_before(
+            before_shapes, digging.EXPECTED_DIG_SHAPE.get(mode))
     else:
-        # 3. Designate.
-        des = designate_dig(client, box, mode=mode, timeout=timeout)
+        # 3. Designate — with one re-verify-and-narrow retry on a
+        # shape refusal (see _designate_with_race_retry): a tile
+        # mined between this call's verification and the
+        # designation is refused by act_dig.lua as a bad tile.
+        try:
+            des = designate_dig(client, box, mode=mode, timeout=timeout)
+        except _Fail as exc:
+            if exc.kind != "precondition":
+                raise
+            retried = _designate_with_race_retry(
+                client, box, mode, timeout, before_shapes, exc)
+            if retried is None:
+                # Every tile is already in its post-dig shape: the
+                # dig is already done; no designation was laid.
+                took_ms = round((time.monotonic() - started) * 1000)
+                return ActionResult(
+                    ok=True, action="dig_to_completion",
+                    before={"dig_total": None},
+                    after={"dig_total": None},
+                    reason=(f"box {list(box)} {mode}: already dug — "
+                            f"terrain already in post-dig shape "
+                            f"(tiles were dug before the designation "
+                            f"landed), nothing designated"),
+                    took_ms=took_ms,
+                    detail={"box": list(box), "mode": mode,
+                            "already_dug": True})
+            des, dropped_tiles = retried
+            # The dropped tiles this call did not dig must not fail
+            # the completion watch (live 2026-12-06: job 13416 dug
+            # the narrowed tiles, but the watch timed out on the
+            # two pre-dug ones).
+            _drop_already_dug_before(
+                before_shapes, digging.EXPECTED_DIG_SHAPE.get(mode),
+                dict(dropped_tiles))
         if not des.ok:
             return des
         # 4. Wait for a NEW Dig job at one of the tiles.

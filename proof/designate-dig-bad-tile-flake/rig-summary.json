@@ -1,0 +1,345 @@
+{
+  "scan_boxes": 1332,
+  "scan_region": [
+    85,
+    85,
+    63,
+    140,
+    115,
+    63
+  ],
+  "results": [
+    {
+      "phase": "F",
+      "cases": [
+        {
+          "box": [
+            122,
+            93,
+            63,
+            122,
+            96,
+            63
+          ],
+          "shapes_initial": [
+            [
+              122,
+              93,
+              "WALL"
+            ],
+            [
+              122,
+              94,
+              "WALL"
+            ],
+            [
+              122,
+              95,
+              "WALL"
+            ],
+            [
+              122,
+              96,
+              "WALL"
+            ]
+          ],
+          "dig_polls": [
+            {
+              "tick": 235365,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 235559,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 235661,
+              "wall": 3,
+              "floor": 1
+            }
+          ],
+          "shapes_before_retry": [
+            [
+              122,
+              93,
+              "WALL"
+            ],
+            [
+              122,
+              94,
+              "WALL"
+            ],
+            [
+              122,
+              95,
+              "WALL"
+            ],
+            [
+              122,
+              96,
+              "FLOOR"
+            ]
+          ],
+          "refusal": {
+            "outcome": "fail-raised",
+            "kind": "precondition",
+            "reason": "not all tiles are a valid shape for Default \u2014 FLOOR: 122,96"
+          },
+          "retry": {
+            "outcome": "ok",
+            "reason": "3 tiles designated Default after dropping 1 tile(s) not valid for Default",
+            "detail": {
+              "box": [
+                122,
+                93,
+                63,
+                122,
+                96,
+                63
+              ],
+              "mode": "dig",
+              "narrowed_to": [
+                [
+                  122,
+                  93,
+                  63,
+                  122,
+                  93,
+                  63
+                ],
+                [
+                  122,
+                  94,
+                  63,
+                  122,
+                  94,
+                  63
+                ],
+                [
+                  122,
+                  95,
+                  63,
+                  122,
+                  95,
+                  63
+                ]
+              ],
+              "dropped_tiles": [
+                [
+                  122,
+                  96,
+                  63,
+                  "FLOOR",
+                  "FLOOR"
+                ]
+              ]
+            },
+            "dropped": [
+              [
+                122,
+                96,
+                63,
+                "FLOOR"
+              ]
+            ]
+          },
+          "probe_after_retry": 3,
+          "jobs_after_retry": []
+        },
+        {
+          "box": [
+            123,
+            93,
+            63,
+            123,
+            96,
+            63
+          ],
+          "shapes_initial": [
+            [
+              123,
+              93,
+              "WALL"
+            ],
+            [
+              123,
+              94,
+              "WALL"
+            ],
+            [
+              123,
+              95,
+              "WALL"
+            ],
+            [
+              123,
+              96,
+              "WALL"
+            ]
+          ],
+          "dialogs": [
+            {
+              "ok": true,
+              "cleared": [],
+              "blocked_by": null,
+              "reason": "clock advancing; no blocking modal",
+              "game_over": false,
+              "tick": null
+            }
+          ],
+          "dig_polls": [
+            {
+              "tick": 236267,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236371,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236423,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236423,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236423,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236423,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236423,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236423,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236524,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236626,
+              "wall": 4,
+              "floor": 0
+            },
+            {
+              "tick": 236728,
+              "wall": 2,
+              "floor": 2
+            }
+          ],
+          "shapes_before_retry": [
+            [
+              123,
+              93,
+              "FLOOR"
+            ],
+            [
+              123,
+              94,
+              "FLOOR"
+            ],
+            [
+              123,
+              95,
+              "WALL"
+            ],
+            [
+              123,
+              96,
+              "WALL"
+            ]
+          ],
+          "refusal": {
+            "outcome": "fail-raised",
+            "kind": "precondition",
+            "reason": "not all tiles are a valid shape for Default \u2014 FLOOR: 123,93, 123,94"
+          },
+          "retry": {
+            "outcome": "ok",
+            "reason": "2 tiles designated Default after dropping 2 tile(s) not valid for Default",
+            "detail": {
+              "box": [
+                123,
+                93,
+                63,
+                123,
+                96,
+                63
+              ],
+              "mode": "dig",
+              "narrowed_to": [
+                [
+                  123,
+                  95,
+                  63,
+                  123,
+                  95,
+                  63
+                ],
+                [
+                  123,
+                  96,
+                  63,
+                  123,
+                  96,
+                  63
+                ]
+              ],
+              "dropped_tiles": [
+                [
+                  123,
+                  93,
+                  63,
+                  "FLOOR",
+                  "FLOOR"
+                ],
+                [
+                  123,
+                  94,
+                  63,
+                  "FLOOR",
+                  "FLOOR"
+                ]
+              ]
+            },
+            "dropped": [
+              [
+                123,
+                93,
+                63,
+                "FLOOR"
+              ],
+              [
+                123,
+                94,
+                63,
+                "FLOOR"
+              ]
+            ]
+          },
+          "probe_after_retry": 2,
+          "jobs_after_retry": []
+        }
+      ]
+    }
+  ]
+}

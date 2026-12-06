@@ -14,18 +14,18 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~19:10 UTC (2026-12-06 ~11:10 PT). HEAD = origin/main = `b51d0ae` (hal-decider-bridge merged 2bedeaa + deployed + CUT OVER (decider external, diary paused, cron running); designate-dig merged b51d0ae + deployed; crash count corrected to ~27 per coredumpctl; run-review delivered).
-- Sources: git history (`git log --merges`, 271 merges, 1076 commits),
-  the coordinator log (15,601 lines), the per-track briefs in
+- Last updated: 2026-12-06 ~20:00 UTC (2026-12-06 ~12:00 PT). HEAD = origin/main = `5405278` (year-run-resume-story merged 5405278, NO DEPLOY; planner-first-tick deadlock diagnosed + loop recovered by a clean restart with the decider cron paused; crash count ~29; first HAL rows landed 2923/2924/2926/2928).
+- Sources: git history (`git log --merges`, 272 merges, 1079 commits),
+  the coordinator log (15,641 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
   the log — the log is the source of truth). Every entry below was
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-06 ~11:10 PT / 2026-12-06 ~19:10 UTC)
+## Current state (2026-12-06 ~12:00 PT / 2026-12-06 ~20:00 UTC)
 
-- **DIRECTION — HAL as the live-loop decider (Mikey, 2026-12-06 ~08:34 PT, top priority):** stop using FreeInference and Free Pi as the live loop's LLM provider. HAL drives the fort himself going forward; the decider becomes HAL, not a DeepSeek call. Design: `hidden_files/hal-decider-bridge-design.md` — Shape B, async inbox, decider never waits (the loop keeps ticking on the rule engine; HAL steers it when a fresh HAL decision is waiting; ~25–50% of ticks at a 5-min worker cadence to start). Build track `hal-decider-bridge` is DONE, MERGED `2bedeaa`, DEPLOYED, and CUT OVER (2026-12-06 ~10:50 PT): config `decider: "external"`, `diary_enabled: false`, daemon 2930482; decider cron `urist-hal-decider` (5 min) running. **HAL's decisions (2026-12-06 ~09:46 PT): (1) APPROVED Shape B, async inbox, decider never waits. (2) Diary at cutover: PAUSE diary writes (GAP markers) and build the HAL diary writer as the immediate follow-up track — no DeepSeek carve-out. (3) Interim: keep the DeepSeek decider live until cutover; do not flip to rule-only now. (4) Decider cron cadence: 5 min to start.** First-hour status: cron visit 1 (10:58:53 PT) SUCCEEDED — decision posted (manager_order_create PrepareMeal x10, designate_gather [182,82,65,191,92,65], tick 19384, loop 2) — but the designate-dig deploy's daemon restart DROPPED it from the inbox (restart drops the inbox, by design) before any tick consumed it. Visit 2 (~11:04 PT) FAILED — fetch timed out on GET /v1/snapshot twice; no decision posted; loop rule-only. The snapshot endpoint hangs during post-restart initialization after a DF reload (known intermittent — watch whether it recurs on the next reload). **Hal rows in the journal: 0 as of 19:07 UTC.** The next cron runs are the first real chance at a hal row; the progress cron reports HAL's share. Rollback any time by flipping config back to `llm`. The HAL diary writer track is running (immediate follow-up). The diary writer is a SECOND FreeInference consumer in the live loop (`daemon.py` `_write_diary_entry` uses `FreeInferenceClient("deepseek-v4-flash")`) — named in the design, decided separately. **Scope (Mikey, 2026-12-06 ~08:45 PT): temporary
+- **DIRECTION — HAL as the live-loop decider (Mikey, 2026-12-06 ~08:34 PT, top priority):** stop using FreeInference and Free Pi as the live loop's LLM provider. HAL drives the fort himself going forward; the decider becomes HAL, not a DeepSeek call. Design: `hidden_files/hal-decider-bridge-design.md` — Shape B, async inbox, decider never waits (the loop keeps ticking on the rule engine; HAL steers it when a fresh HAL decision is waiting; ~25–50% of ticks at a 5-min worker cadence to start). Build track `hal-decider-bridge` is DONE, MERGED `2bedeaa`, DEPLOYED, and CUT OVER (2026-12-06 ~10:50 PT): config `decider: "external"`, `diary_enabled: false`, daemon 2930482; decider cron `urist-hal-decider` (5 min) running. **HAL's decisions (2026-12-06 ~09:46 PT): (1) APPROVED Shape B, async inbox, decider never waits. (2) Diary at cutover: PAUSE diary writes (GAP markers) and build the HAL diary writer as the immediate follow-up track — no DeepSeek carve-out. (3) Interim: keep the DeepSeek decider live until cutover; do not flip to rule-only now. (4) Decider cron cadence: 5 min to start.** First-hour status: cron visit 1 (10:58:53 PT) SUCCEEDED — decision posted (manager_order_create PrepareMeal x10, designate_gather [182,82,65,191,92,65], tick 19384, loop 2) — but the designate-dig deploy's daemon restart DROPPED it from the inbox (restart drops the inbox, by design) before any tick consumed it. Visit 2 (~11:04 PT) FAILED — fetch timed out on GET /v1/snapshot twice; no decision posted; loop rule-only. The snapshot endpoint hangs during post-restart initialization after a DF reload — DIAGNOSED 2026-12-06 ~11:18 PT: the worker's 30 s fetch timeout vs a cold collect that takes minutes (first post-restart tick: resume 19:03:28 UTC → first decisions 19:14:27 UTC). Visits 11:04/11:08 PT timed out; the 11:13 PT visit succeeded once the cache was warm. The loop was never wedged that time. **First HAL rows landed: 2923, 2924 (19:14:27 UTC, tick 15686), 2926, 2928 (19:17:43/19:18:31 UTC, tick 18809), decider `hal`, mixed with rule/safety_net rows — the designed Shape B mix. Early share 4/6, last-20 share 4 hal / 16 rule (20%).** The worker-timeout fix (raise the 30 s fetch timeout) is still owed as a track (`hal-decider-worker-timeout`, not yet spawned). Rollback any time by flipping config back to `llm`. The HAL diary writer track is running (immediate follow-up). The diary writer is a SECOND FreeInference consumer in the live loop (`daemon.py` `_write_diary_entry` uses `FreeInferenceClient("deepseek-v4-flash")`) — named in the design, decided separately. **Scope (Mikey, 2026-12-06 ~08:45 PT): temporary
   trial, "just for a while" — not a permanent switch. The provider path stays intact; do not
   rip out the provider code. The trial ends by flipping config back to `llm`.**
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
@@ -34,14 +34,14 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid **2943352** (designate-dig deploy ~11:05 PT; code `b51d0ae`), NRestarts=0. **Decider HAL (external) since the ~10:50 PT cutover** — the DeepSeek decider is idle; the FreeInference/Free Pi provider chain is untouched in the tree for the flip back. **Diary writing PAUSED** (`diary_enabled: false`) — GAP markers until the HAL diary writer lands. Thinking ON on decision calls;
-  max_tokens cap 8192, budget 90/75/15. The loop ticks on the rule engine and steers only when a fresh HAL decision waits (latest 2918–2922, tick 19384, rule, fallback `no_hal_decision`, at ~19:07 UTC, after the 19:03:28 UTC resume on the `b51d0ae` daemon; pause max was 2922, before the 19:03:28 UTC resume).
+- **Daemon:** healthy, pid **3041377** (restarted 19:51:12 UTC after the planner deadlock below; code `b51d0ae`), NRestarts=0. **Decider HAL (external) since the ~10:50 PT cutover** — the DeepSeek decider is idle; the FreeInference/Free Pi provider chain is untouched in the tree for the flip back. **Diary writing PAUSED** (`diary_enabled: false`) — GAP markers until the HAL diary writer lands. Thinking ON on decision calls;
+  max_tokens cap 8192, budget 90/75/15. The loop ticks on the rule engine and steers only when a fresh HAL decision waits (latest 2953, tick 15686, rule, at ~19:58 UTC on daemon 3041377, after the 19:51:12 UTC restart; the tick rewound to 15686 on the 11:24:46 PT crash reload).
   Decisions 2599–2600 (15:26–15:28 UTC) are
   `llm:deepseek-v4.1-flash-1017` — the Free Pi fallback leg serving,
   the designed chain, NOT a decider switch. The year rolled 337 → 338 during the evening
   — ticks are year-relative, so the pre-deploy MAX(tick) 403168 was
   year 337's late-December max, not the latest decision's tick.
-  **Crash count is ~27, NOT 17 (corrected 2026-12-06 ~11:00 PT, run-review item 1):** coredumpctl shows 17 SIGABRT cores on Dec 6 PT + #10 on Dec 5 19:49 PT; ten Dec-6 crashes (04:19, 05:35, 05:45, 05:53, 07:19, 08:12, 08:32, 08:50, 10:11, 10:24 PT) were never counted/logged by the coordinator. The per-crash "count is now N" statements in the log below are the coordinator's running count at the time and are undercounted — NOT renumbered retroactively. DF crashes #16 (09:23:35 PT) and #17 (~09:36 PT), both SIGABRT, supervisor-recovered, save intact; #15/#16 share the identical `rb_bug`/`Job::getName` stack, #17's stack unconfirmed (see coordinator log). The live-df-crash-cluster track is running (stack capture for every crash + trigger investigation).
+  **Crash count is ~29, NOT 17 (corrected 2026-12-06 ~11:00 PT, run-review item 1; +2 since: 10:59:40 PT pid 2911706 and 11:24:46 PT pid 2940015, both SIGABRT cores):** coredumpctl shows 17 SIGABRT cores on Dec 6 PT + #10 on Dec 5 19:49 PT; ten Dec-6 crashes (04:19, 05:35, 05:45, 05:53, 07:19, 08:12, 08:32, 08:50, 10:11, 10:24 PT) were never counted/logged by the coordinator. The per-crash "count is now N" statements in the log below are the coordinator's running count at the time and are undercounted — NOT renumbered retroactively. DF crashes #16 (09:23:35 PT) and #17 (~09:36 PT), both SIGABRT, supervisor-recovered, save intact; #15/#16 share the identical `rb_bug`/`Job::getName` stack, #17's stack unconfirmed (see coordinator log). The live-df-crash-cluster track is running (stack capture for every crash + trigger investigation).
 - **CI GREEN — merge pause LIFTS (2026-12-06 ~10:29 PT):** Mikey's ~09:38 PT pause (same rule as Dec 4) lifts now. The poller drain-offset fix is on main: `726739b` (content fingerprint `tail_hash` in `events.py` + 5 new tests + scratch live verification A/B/C) and the test correction `82d0f0a` (cherry-pick of `c4d1998` — the identical-content replacement tests were untestable by content; both now use differing content, which the hash rejects on every filesystem). CI on `82d0f0a` green (Offline tests success 4m19s, Lint success). Full suite 7078 passed, 13 deselected, 1521 subtests. The fix is daemon code and is LIVE since the hal-decider-bridge deploy: drain-offset.json now carries `tail_hash` (offset 4907023, advanced from 4900805, same inode — no replay). Gate order now: designate-dig-bad-tile-flake (merged `b51d0ae`, deployed).
 - **Live numbers** (snapshot ~21:46 PT, tick 270409, date 337-09-02):
   drink **997** (falling 3.2/day, 313.1 days left), food **167 total
@@ -1219,20 +1219,21 @@ Findings:
 
 Disposition: the section earns its keep on farm — the biome line plus the farm-task pointer eliminated guessed-crop proposals in this sample. Keep the mechanism, the section, and the switch (it is the control-arm construction for any future A/B). Proof: `proof/affordance-ab-rerun/` (armA/B.jsonl, analysis txts, snap0s). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6890 passed, 2 skipped, 13 deselected, 1506 subtests** (235 s); ruff clean; SELF-REVIEW.md on the branch. **Merged `e40a3a3`, deployed 2026-12-05 ~22:35 PT (daemon 2263345, fresh decision 2247).** Follow-ups: the farm plan's fallow `why` now names the biome (merged `8231629`) and the `task:farm` fix names it too (merged `ca19236`); the gather family cold-cache gap is fixed (merged `dc0aec9` — the A/B's dead-shrub re-gather is explained: `task:gather` anchors on shrubs[0], dead on this fort, and the refusal's remedy, the snapshot gather box, was absent); the token pin doesn't cover the new sentence (fixture has no fallow plot; pin stays 1490) — a test-improvement candidate. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-06 ~11:10 PT)
+## In progress — running tracks (2026-12-06 ~12:00 PT)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
 
 | Track | Brief | Worktree | Spawned |
 |-------|-------|----------|---------|
-| year-run-resume-story | `year-run-resume-story-brief.md` | `/home/mikey/urist-worktrees/year-run-resume-story` | 2026-12-06 ~09:26 PT |
 | hal-diary-writer | `hal-diary-writer-brief.md` | `/home/mikey/urist-worktrees/hal-diary-writer` | 2026-12-06 ~10:55 PT |
 | appoint-manager-window | `appoint-manager-window-brief.md` | `/home/mikey/urist-worktrees/appoint-manager-window` | 2026-12-06 ~11:00 PT |
 | live-df-crash-cluster | `live-df-crash-cluster-brief.md` | `/home/mikey/urist-worktrees/live-df-crash-cluster` | 2026-12-06 ~11:00 PT |
 | year-run-save-strategy | `year-run-save-strategy-brief.md` | `/home/mikey/urist-worktrees/year-run-save-strategy` | 2026-12-06 ~10:15 PT (re-dispatched ~11:00 PT; first agent did no work) |
+| scratch-teardown-reliability | `scratch-teardown-reliability-brief.md` | `/home/mikey/urist-worktrees/scratch-teardown-reliability` | 2026-12-06 ~11:27 PT |
+| planner-first-tick-deadlock | `planner-first-tick-deadlock-brief.md` | `/home/mikey/urist-worktrees/planner-first-tick-deadlock` | 2026-12-06 ~12:00 PT |
 
-Done, awaiting gate: none (hal-decider-bridge and designate-dig-bad-tile-flake both merged + deployed). Run-review DONE (report in `hidden_files/run-review-2026-12-06.md`, 27.8 KB). Freepi-fallback-alias gate STILL BLOCKED pending parent clearance.
+Done, awaiting gate: none — year-run-resume-story merged `5405278` (NO DEPLOY, driver script only). Run-review DONE (report in `hidden_files/run-review-2026-12-06.md`, 27.8 KB). Freepi-fallback-alias gate STILL BLOCKED pending parent clearance. **Planner deadlock (2026-12-06 ~11:26–11:51 PT):** the planner never completed its first tick after the 11:24:46 PT crash reload — twice (daemons 2998898, 3024653; planner 0 CPU, futex-wait, no decisions, snapshot hangs, prompt 503). Root cause narrowed by code + live probes: a pure Python lock wait (RPC client reads synchronously, so an RPC hang would show as a socket read, not futex); the serialization point is `Daemon.lock` (= server `rpc_lock`), taken by both the planner tick's collect and the snapshot route's fresh collect; the exact lock pair is UNPROVEN (gdb blocked by yama ptrace_scope=1). Recovery: restart 19:51:12 UTC with the decider cron disabled and no snapshot fetches → 12 decisions (2942–2953) in ~5 min; cron re-enabled, next run 12:03:53 PT. Fix track `planner-first-tick-deadlock` running (reproduce on scratch, name the pair, fix the ordering, add thread-stack diagnostics).
 
 ## Queued — every owed item, in priority order
 
@@ -1893,12 +1894,13 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 271 merges, from git log)
+## Appendix — full merge inventory (all 272 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
 curated Implemented section above where established; anything not
 there has its status in the coordinator log, not here.
+- `5405278` (2026-12-06) Merge branch 'track/year-run-resume-story-rebased'
 - `b51d0ae` (2026-12-06) Merge branch 'track/designate-dig-bad-tile-flake-rebased'
 - `2bedeaa` (2026-12-06) Merge branch 'track/hal-decider-bridge-rebased'
 - `de9718e` (2026-12-06) Merge branch 'track/rule-1e2-per-kind-able-check-rebased'

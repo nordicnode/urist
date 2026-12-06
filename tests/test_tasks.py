@@ -878,6 +878,82 @@ class TestFarmTaskOffline(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("mixed", res["reason"])
 
+    def test_fallow_by_biome_fix_names_the_biome(self):
+        # The farm-plan track's why names the biome; the fix must
+        # too — the generic seeds/workshop/season advice helps a
+        # biome-mismatched plot not at all. Both seeded crops
+        # grow only in swamp; the plot is temperate forest.
+        site = {"ok": True, "farm": {
+            "soil_tiles": 9, "stone_tiles": 0, "other_tiles": 0,
+            "light_tiles": 9, "total_tiles": 9, "light": "all",
+            "biomes": ["FOREST_TEMPERATE_DECIDUOUS"]}}
+        seeds = {"ok": True,
+                 "by_plant": {
+                     "REED_ROPE": {"units": 5, "in_wagon_units": 5,
+                                   "stacks": 1},
+                     "BILBERRY": {"units": 5, "in_wagon_units": 5,
+                                  "stacks": 1}},
+                 "total_stacks": 2}
+        crops = {raw: {"ok": True, "crop": raw, "index": 186,
+                       "depth_min": 0, "depth_max": 0,
+                       "growdur": 300,
+                       "seasons": ["SPRING", "SUMMER", "AUTUMN",
+                                   "WINTER"],
+                       "biome_flags": [
+                           "BIOME_SWAMP_TEMPERATE_SALTWATER"],
+                       "cur_season": 1, "cur_season_name": "summer"}
+                 for raw in ("REED_ROPE", "BILBERRY")}
+        res, _ = self._run(self._plot_state(), site=site,
+                           seeds=seeds, crops=crops)
+        self.assertFalse(res["ok"])
+        self.assertIn("BIOME_FOREST_TEMPERATE_DECIDUOUS",
+                      res["reason"])
+        self.assertIn("BIOME_FOREST_TEMPERATE_DECIDUOUS",
+                      res["fix"])
+        self.assertIn("grows none of the seeds on hand", res["fix"])
+        self.assertNotIn("gather plants to get seeds", res["fix"])
+
+    def test_fallow_without_seeds_keeps_generic_fix(self):
+        # No seeds at all: the fallow is the seeds' fault, not
+        # the biome's — the fix stays the generic one,
+        # byte-identical.
+        site = {"ok": True, "farm": {
+            "soil_tiles": 9, "stone_tiles": 0, "other_tiles": 0,
+            "light_tiles": 9, "total_tiles": 9, "light": "all",
+            "biomes": ["FOREST_TEMPERATE_DECIDUOUS"]}}
+        seeds = {"ok": True, "by_plant": {}, "total_stacks": 0}
+        res, _ = self._run(self._plot_state(), site=site,
+                           seeds=seeds)
+        self.assertFalse(res["ok"])
+        self.assertNotIn("BIOME_", res["reason"])
+        self.assertEqual(
+            res["fix"],
+            "Fix: gather plants to get seeds, build the workshop "
+            "the industrial crop needs, or wait for next season.")
+
+    def test_fallow_by_workshop_keeps_generic_fix(self):
+        # Rope reed grows in the plot's biome but has no workshop
+        # (no Farmers): the fallow is the workshop's fault — the
+        # fix stays the generic one, byte-identical, and the
+        # reason names no biome.
+        site = {"ok": True, "farm": {
+            "soil_tiles": 9, "stone_tiles": 0, "other_tiles": 0,
+            "light_tiles": 9, "total_tiles": 9, "light": "all",
+            "biomes": ["SWAMP_TEMPERATE_SALTWATER"]}}
+        seeds = {"ok": True,
+                 "by_plant": {
+                     "REED_ROPE": {"units": 5, "in_wagon_units": 5,
+                                   "stacks": 1}},
+                 "total_stacks": 1}
+        res, _ = self._run(self._plot_state(), site=site,
+                           seeds=seeds)
+        self.assertFalse(res["ok"])
+        self.assertNotIn("BIOME_", res["reason"])
+        self.assertEqual(
+            res["fix"],
+            "Fix: gather plants to get seeds, build the workshop "
+            "the industrial crop needs, or wait for next season.")
+
     def test_dark_plot_plants_plump_helmets(self):
         res, calls = self._run(self._plot_state())
         self.assertTrue(res["ok"], res)

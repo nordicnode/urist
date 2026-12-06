@@ -277,6 +277,8 @@ class TestSeasonPlan(unittest.TestCase):
         self.assertIn("no crop", plan[1]["why"])
         self.assertIn("BIOME_FOREST_TEMPERATE_DECIDUOUS",
                       plan[1]["why"])
+        self.assertEqual(plan[1]["biome_biomes"],
+                         ("BIOME_FOREST_TEMPERATE_DECIDUOUS",))
 
     def test_fallow_why_omits_biome_when_no_seeds_on_hand(self):
         # No seeds at all: the reason is seeds, not the biome —
@@ -287,6 +289,7 @@ class TestSeasonPlan(unittest.TestCase):
         self.assertIsNone(plan[1]["plant"])
         self.assertIn("no crop", plan[1]["why"])
         self.assertNotIn("BIOME_", plan[1]["why"])
+        self.assertEqual(plan[1]["biome_biomes"], ())
 
     def test_fallow_why_omits_biome_when_seeded_crop_passes_it(
             self):
@@ -301,6 +304,7 @@ class TestSeasonPlan(unittest.TestCase):
         self.assertIsNone(plan[1]["plant"])
         self.assertIn("no crop", plan[1]["why"])
         self.assertNotIn("BIOME_", plan[1]["why"])
+        self.assertEqual(plan[1]["biome_biomes"], ())
 
     def test_fallow_why_omits_biome_underground(self):
         # Underground crops skip the biome check entirely, so a
@@ -310,6 +314,7 @@ class TestSeasonPlan(unittest.TestCase):
             biomes={1: ["FOREST_TEMPERATE_DECIDUOUS"]})
         self.assertIsNone(plan[1]["plant"])
         self.assertNotIn("BIOME_", plan[1]["why"])
+        self.assertEqual(plan[1]["biome_biomes"], ())
 
     def test_mixed_plot_is_never_planned(self):
         plan = self._plan([{"id": 1, "light": "mixed"}],

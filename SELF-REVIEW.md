@@ -1,122 +1,115 @@
-# SELF-REVIEW.md — build-workshop-timeout (pre-push gate)
+# SELF-REVIEW.md — farm-fix-biome (pre-push gate)
 
-Re-read the full diff as a critic (2026-12-06). Branch
-`track/build-workshop-timeout`, base `origin/main` @ `313b0d2`.
-Files: `src/dfagent_harness/actions.py`, `planner.py`,
-`catalog.py`, `survival.py`, `daemon.py`, `idle.py`,
-`scripts/dfh-act.py`, `docs/ACTIONS.md`, `docs/PLANNER.md`,
-`docs/STRESS.md`, `tests/test_actions.py`,
-`tests/test_decision_llm.py`.
+Branch: `track/farm-fix-biome`, base `ca2b625`.
+Reviewer: the authoring agent, re-reading the full diff as a critic.
+Date: 2026-12-06.
 
-## Findings (all fixed before commit)
+## Diff under review
 
-1. **`WORKSHOP_CONSTRUCTION_LABORS` missing from `actions.__all__`.**
-   The sibling map `CONSTRUCTION_LABOR_BY_ITEM_TYPE` is listed;
-   the new map (imported by `planner.py`, referenced by
-   `idle.py`'s comment) was not. Added. The two new
-   `DEFAULT_*` constants follow `DEFAULT_BUILD_TIMEOUT`'s
-   precedent (not in `__all__`) and stay out.
-2. **Catalog cap breach.** The first catalog-constraint draft
-   pushed the full compact catalog to 43,741 pre-loop (> 43,600
-   cap, `unlock_door` omitted) and the live catalog to 37,786
-   (> 37,600 pin), failing 4 completeness tests. Fixed by
-   tightening the constraint prose twice (final: full 43,570,
-   live 37,615, omitted `[]`) and moving the live pin one +100
-   step, 37600 -> 37700, per the established precedent in the
-   test comments.
-3. **Still/Kitchen merge broke a materials pin.**
-   `test_build_workshop_names_per_kind_material` pins the
-   literal "Still: 1 stone or 1 wood"; merging the line to
-   "Still/Kitchen:" broke it. Restored the separate listing and
-   recovered the chars with "an idle dwarf to build it".
-4. **Verify-script snapshot-shape bug.** The first
-   `verify_fix.py` assumed `/v1/snapshot` returns raw sections;
-   it returns rendered text sections (top-level `tick` is the
-   live year_tick). Fixed to read tick/paused/sites from
-   `/v1/snapshot` (tick), `/v1/pause`, `/v1/status`, `/v1/sites`.
-5. **Fail-fast site selection.** `/v1/sites` candidates are not
-   guaranteed free (shrub at 98,93 sat inside both (97,92,65)
-   and (97,91,65); the action's named alternatives ping-pong
-   between them). Fixed by filtering candidates (shrub tile +
-   built footprints) and trying them in score order until one
-   passes the site check.
-6. **`ruff format --check` is NOT the repo's gate.** HEAD itself
-   is not format-clean (a format check would rewrite thousands
-   of lines the track never touched). The gate is `ruff check`,
-   which passes on every changed file.
+- `src/dfagent_harness/farm_plan.py` — fallow entries carry
+  `"biome_biomes"` (the pick-None fallow: the same sorted tuple
+  the `why` sentence is built from; mixed/unknown-light fallows:
+  `()`); docstring updated.
+- `src/dfagent_harness/daemon.py` — `_run_farm_task`: the fallow
+  `fix` names the biome only when the plan entry's `biome_biomes`
+  is a non-empty tuple/list of non-empty strings; otherwise the
+  generic fix, same literal as before.
+- `tests/test_farm_plan.py` — the 4 biome tests also assert the
+  entry key (tuple on the biome fallow, `()` on the three
+  negatives).
+- `tests/test_tasks.py` — 3 new `TestFarmTaskOffline` tests: biome
+  fallow fix names the biome; no-seeds and workshop-gate fallows
+  keep the generic fix byte-identical (`assertEqual` on the full
+  string).
+- `STATE.md` — rewritten to this track's state (per-track
+  convention: root STATE.md belongs to the worktree's track).
+- `proof/farm-fix-biome/` (new): `README.md`,
+  `farm_before.json`, `farm_after.json`, `control_before.json`,
+  `control_after.json`.
 
-## Untrusted-input validation
+## Checks
 
-- `build_workshop` params: `kind` is stripped/lowered and
-  looked up in `WORKSHOP_CATALOG` (unknown -> precondition);
-  `pos` must be 3 ints; `build_tick_budget` is a float bound —
-  a negative/zero budget expires immediately as a truthful
-  timeout, never a crash; `build_timeout` is the wall backstop.
-- `_construction_labor_holders`: citizens validated
-  `isinstance dict`; `labors` read defensively (`.get` + `or
-  []`); `mood` validated int-not-bool, missing reads as sane
-  (fail open); the units read catches `_Fail`/`TransportError`
-  and fails open (unknown pool), never refusing a build on a
-  read that never happened.
-- `_year_tick`: validates int-not-bool; catches `_Fail` /
-  `TransportError` -> `None` (wall-only wait).
-- The route passes `kind`/`pos` through `_req_seq` (3 ints)
-  as before; no new route, no new HTTP body field.
-- Malformed-input coverage (new tests): no-holder clothier /
-  forge fail fast; insane sole holder fails fast; tick-budget
-  expiry and wall-backstop expiry both name their bound.
+- **No string parsing:** the daemon never parses the `why`. The
+  biome names in the `fix` come from `entry["biome_biomes"]`,
+  the exact tuple `compute_season_plan` built the `why` sentence
+  from. If the tuple and the sentence ever disagreed, the `fix`
+  would follow the tuple — the gate's own verdict, not a
+  re-derivation.
+- **No change to which crops the plan picks:** the ranking loop,
+  all gates, seed deduction, and the greedy assignment are
+  untouched. The only farm_plan change is the extra key on
+  fallow entries (and the docstring). The suite's full ranking
+  tests pass unchanged, and the live plan survey on the scratch
+  fort (plots 3/8/14/15/32) matched the BEFORE arm's plan
+  exactly.
+- **Why untouched:** the `why` strings are byte-identical
+  before/after on both live arms (verified programmatically).
+  The generic `fix` literal is the same string as before, in
+  the same code path when the key is absent or empty.
+- **Fail-closed on malformed entries:** the daemon validates
+  `biome_biomes` (non-empty tuple/list of non-empty strings)
+  before using it. A mocked plan, the daemon's own
+  season-unreadable fallback entries (no key), or a junk value
+  all fall through to the generic fix — never a crash, never a
+  biome claim the plan did not make. A `biome_biomes` on a
+  *picked* entry is impossible by construction (a pick implies a
+  seeded crop passed the biome gate, so the tuple is `()`), and
+  even if one appeared, the daemon only reads it on the
+  `plant is None` path.
+- **Other consumers:** `planner._farm_plan_entry`,
+  `affordances._farm`, and the `_derive_farm_plan` cache read
+  only `plant`/`why` — verified by reading each. No strict
+  dict-equality assertion on plan entries exists in the suite
+  (the `_derive_farm_plan` tests mock `_season_plan` wholesale).
+  The tuple JSON-serialises as a list if a plan ever crosses
+  JSON; nothing in the snapshot path renders `biome_biomes`.
+- **Fix wording is actionable, not decorative:** both actions it
+  names are real on this fort — another plot in a matching biome
+  (#8/#14/#32 plantable) and gathering seeds for a crop that
+  grows in this biome. It does not claim a seed exists, a
+  workshop exists, or next season will help.
+- **Fixtures grounded:** the new offline tests reuse the
+  existing live-shaped crop facts (2026-12-04 scratch probe)
+  and narrow biome flags per-crop exactly like the existing
+  `test_light_plot_biome_gate` — no assumed live values.
+- **No new public endpoint, no catalog change, no v1
+  redefinition, nothing pushed into the snapshot, no invented
+  score, no timeout lengthened, no guard weakened.**
+- **Live S2 untouched:** every port/display/path is the scratch
+  stack (:103/5003/8775, `~/urist/scratch/farm-fix-biome`,
+  `~/.config/df-agent-harness-scratch-farm-fix-biome-*`). DF was
+  killed by cwd match only; the daemons by exact PID after a
+  cmdline check; Xvfb by display match. Live S2 DF (PID 2132383)
+  verified alive at cleanup. One self-inflicted footgun,
+  recorded: `pkill -f "Xvfb :103"` matched the ssh command line
+  itself and killed that session (exit 255) — the Xvfb still died
+  as intended, and no other process was hit.
+- **Secrets:** none embedded, none touched. No LLM legs at all in
+  this track (no model calls); the live FreeInference key was
+  never used.
+- **Ruff:** `ruff check` on the four touched files clean, and
+  repo-wide `ruff check src/ tests/` clean (ruff 0.17.6).
+  `ruff format` is not a gate in this repo.
+- **Suite:** exact AGENTS.md offline invocation, worktree venv:
+  **6934 passed, 2 skipped, 13 deselected, 1519 subtests passed
+  in 230.59 s** (base was 6906 passed / 1506 subtests in the
+  farm-plan track's run — the delta is this track's 3 new daemon
+  tests plus main having moved on since).
+- **Known limitation recorded, not hidden:** the BEFORE daemon
+  was started with the planner loop running, and the loop
+  unpaused the game between the arms (fort drifted ~3027 ticks).
+  Caught before the AFTER arms: loop paused, pristine save
+  reloaded, starting numbers re-verified identical. The drift and
+  the recovery are in `proof/farm-fix-biome/README.md`.
+- **Untracked scratch files stay out of the repo:** `launch.py`
+  and the daemon logs live in `~/urist/scratch/farm-fix-biome/`
+  (not committed); the proof dir holds only the README and the
+  four task JSONs.
 
-## Duplication / scope
+## Verdict
 
-- No duplicated blocks: the fresh path's `_construction_done`
-  closure (identical to `_wait_construction`'s predicate) is
-  deleted — both paths now share `_wait_construction_ticks`.
-  `_FORGE_LABORS` is now an alias into
-  `WORKSHOP_CONSTRUCTION_LABORS` (single source of truth);
-  `planner.py` uses unchanged.
-- `build_depot` / `build_furniture` / other builders are
-  untouched and keep the 120 s wall `DEFAULT_BUILD_TIMEOUT`.
-  `DEFAULT_BUILD_TIMEOUT` itself is unchanged.
-- The stale-plan guard (`STALE_ACTION_S`) is untouched.
-- No new public endpoint; the `build` route forwards no new
-  kwargs (defaults apply).
-
-## Error paths
-
-- Timeout -> `error_kind="timeout"` with the bound that fired
-  named ("within 15000 game ticks (game advanced …)" or
-  "within the 600s wall backstop (…)") plus `tick_budget` /
-  `ticks_elapsed` in the detail. Tick ends, not run.
-- Never-claimable -> `_Fail("precondition")` naming the labor
-  and the fix (`labor_toggle` first). Nothing placed.
-- Transport failure -> `_Fail("transport")` via `_read_section`
-  (outcome unknown), except the tick read, which degrades to
-  the wall backstop by design.
-- Cancellation -> `error_kind="verification"` with the newest
-  matching announcement, as before.
-
-## Stale comments / docs
-
-- VG-55 blanket corrected everywhere it taught the refuted
-  claim: `actions.py` (docstring, VG-55 block,
-  `CONSTRUCTION_LABOR_BY_ITEM_TYPE` comment), `catalog.py`
-  (constraint), `survival.py` (rule 1e2), `planner.py` (the
-  two "able" comments), `daemon.py` (probe-origin comment),
-  `idle.py` (`JOB_LABORS` comment), `docs/ACTIONS.md`
-  (heading signature + own-labor sentence + tick-bound wait),
-  `docs/PLANNER.md` + `docs/STRESS.md` (rule-1e2 mirrors).
-- Material-labor claims (no MASON/CARPENTER gate) stand and
-  were left alone wherever they were correctly scoped
-  (`planner.py` relief toggles, `slab.py`, `STRESS.md` material
-  toggles, `ADVANCED_MECHANICS.md` forge note).
-
-## Gate results
-
-- Offline suite (exact AGENTS.md invocation): final full run
-  on the committed tree — see PROOF.md for the numbers.
-- `ruff check` on all changed files: clean.
-- `TestBuild`: 23 passed.
-- Live proof (scratch, same pristine state): see PROOF.md —
-  clothier completes (13,767 ticks), craftsdwarf control fast,
-  fail-fast names CLOTHESMAKER in 11.2 s with nothing placed.
-- Pre-push review done, no open findings.
+Ship. The change is reason text only, the mechanism is the
+structured tuple (not a parse), the control arm proves the
+generic fix is byte-identical where the biome is not the reason,
+and the live before/after ran on the same pristine fort from
+identical starting numbers.

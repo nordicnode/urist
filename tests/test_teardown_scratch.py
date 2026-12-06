@@ -1,0 +1,427 @@
+"""Offline tests for scripts/teardown_scratch.py.
+
+The helper is the only sanctioned way to stop a scratch stack
+(2026-12-06: a designate-dig DF sat 4 hours after its track
+merged). Every refusal path is tested against a fake /proc tree
+— no live process is ever signalled by these tests — plus one
+end-to-end teardown of fake processes (python binaries copied
+under the DF / Xvfb names so their comm matches, a temp dfh.py
+for the daemon) that proves the kill order actually stops a
+stack.
+"""
+
+import importlib.util
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location(
+    "teardown_scratch",
+    Path(__file__).resolve().parent.parent / "scripts"
+    / "teardown_scratch.py")
+ts = importlib.util.module_from_spec(_SPEC)
+# Dataclasses (Python 3.14) resolve the class's module through
+# sys.modules at decoration time: the module must be registered
+# before exec, or @dataclass raises AttributeError.
+sys.modules["teardown_scratch"] = ts
+_SPEC.loader.exec_module(ts)
+
+
+def _live():
+    """A live stack pointing at dirs that exist only in the
+    test's temp area, so a fake /proc entry can be made to
+    match (or miss) the live markers without touching the
+    real live stack."""
+    return ts.LiveStack(display=":99", rpc_port=5000,
+                        daemon_port=8766, df_dir="/live/df",
+                        state_dir="/live/state")
+
+
+def _stack(**over):
+    data = {
+        "track": "test-track",
+        "df_dir": "/scratch/test/df",
+        "state_dir": "/scratch/test/state",
+        "display": ":112",
+        "http_port": 8798,
+        "df_port": 5013,
+        "pids": {"daemon": 111, "df": 222, "xvfb": 333},
+    }
+    data.update(over)
+    return data
+
+
+class TestValidateStack(unittest.TestCase):
+    def test_good_stack_passes(self):
+        self.assertEqual(ts.validate_stack(_stack(), _live()), [])
+
+    def test_malformed_table(self):
+        # Malformed-input table (repo rule): every bad shape is
+        # refused with a named error, never read as a stack.
+        bad = [
+            None, [], "nope", 42,
+            {}, {"track": "x"},
+            _stack(track=""), _stack(track=7),
+            _stack(df_dir=""), _stack(state_dir=3),
+            _stack(display="112"), _stack(display=":x"),
+            _stack(display=":99"),
+            _stack(http_port=0), _stack(http_port=8766),
+            _stack(http_port="8798"), _stack(http_port=True),
+            _stack(df_port=5000), _stack(df_port=70000),
+            _stack(pids=None), _stack(pids={}),
+            _stack(pids={"daemon": None, "df": None,
+                         "xvfb": None}),
+            _stack(pids={"daemon": "111"}),
+            _stack(pids={"daemon": 0}),
+            _stack(pids={"daemon": True}),
+            _stack(df_dir="/live/df"),
+            _stack(state_dir="/live/state"),
+        ]
+        for item in bad:
+            with self.subTest(item=item):
+                self.assertTrue(ts.validate_stack(item, _live()))
+
+    def test_null_pids_allowed_when_one_present(self):
+        data = _stack(pids={"daemon": None, "df": 222,
+                            "xvfb": None})
+        self.assertEqual(ts.validate_stack(data, _live()), [])
+
+
+class FakeProc(unittest.TestCase):
+    """A fake /proc tree: pid dirs with comm, cmdline, cwd
+    symlink, environ, cgroup, stat."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.proc = self.root / "proc"
+        self.proc.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add(self, pid, comm=None, cmdline=None, cwd=None,
+            display=None, cgroup="", zombie=False):
+        d = self.proc / str(pid)
+        d.mkdir()
+        if comm is not None:
+            (d / "comm").write_text(comm + "\n")
+        if cmdline is not None:
+            (d / "cmdline").write_bytes(
+                "\0".join(cmdline).encode() + b"\0")
+        if cwd is not None:
+            target = self.root / "cwd-target"
+            target.mkdir(exist_ok=True)
+            (d / "cwd").symlink_to(cwd)
+        env = ""
+        if display is not None:
+            env = f"DISPLAY={display}\0"
+        (d / "environ").write_bytes(env.encode())
+        (d / "cgroup").write_text(cgroup)
+        state = "Z" if zombie else "R"
+        (d / "stat").write_text(f"{pid} (prog) {state} 0 0 0")
+
+    def verify(self, pid, role, stack=None, live=None,
+               ports_map=None):
+        return ts.verify_pid(pid, role, stack or _stack(),
+                             live or _live(),
+                             str(self.proc), ports_map or {})
+
+
+class TestVerifyPid(FakeProc):
+    def test_stale_pid_is_down(self):
+        self.assertEqual(self.verify(999, "df")[0], "down")
+
+    def test_zombie_is_down(self):
+        self.add(222, comm="Dwarf_Fortress", zombie=True)
+        self.assertEqual(self.verify(222, "df")[0], "down")
+
+    def test_df_ok(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/scratch/test/df", display=":112")
+        status, _ = self.verify(222, "df")
+        self.assertEqual(status, "ok")
+
+    def test_df_live_cwd_refused(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/live/df", display=":99")
+        status, reason = self.verify(222, "df")
+        self.assertEqual(status, "refuse")
+        self.assertIn("main DF", reason)
+
+    def test_df_wrong_cwd_refused(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/scratch/other/df", display=":112")
+        status, _ = self.verify(222, "df")
+        self.assertEqual(status, "refuse")
+
+    def test_df_live_display_refused(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/scratch/test/df", display=":99")
+        status, _ = self.verify(222, "df")
+        self.assertEqual(status, "refuse")
+
+    def test_df_live_rpc_port_refused(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/scratch/test/df", display=":112")
+        status, reason = self.verify(
+            222, "df", ports_map={222: {5000}})
+        self.assertEqual(status, "refuse")
+        self.assertIn("5000", reason)
+
+    def test_df_unreadable_cwd_refused(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd=None, display=":112")
+        status, _ = self.verify(222, "df")
+        self.assertEqual(status, "refuse")
+
+    def test_xvfb_ok(self):
+        self.add(333, comm="Xvfb",
+                 cmdline=["Xvfb", ":112", "-screen", "0",
+                          "1024x768x24"])
+        status, _ = self.verify(333, "xvfb")
+        self.assertEqual(status, "ok")
+
+    def test_xvfb_live_display_refused(self):
+        self.add(333, comm="Xvfb",
+                 cmdline=["Xvfb", ":99", "-screen", "0",
+                          "1024x768x24"])
+        status, reason = self.verify(333, "xvfb")
+        self.assertEqual(status, "refuse")
+        self.assertIn(":99", reason)
+
+    def test_xvfb_wrong_display_refused(self):
+        self.add(333, comm="Xvfb",
+                 cmdline=["Xvfb", ":113", "-screen", "0",
+                          "1024x768x24"])
+        status, _ = self.verify(333, "xvfb")
+        self.assertEqual(status, "refuse")
+
+    def test_xvfb_no_display_refused(self):
+        self.add(333, comm="Xvfb", cmdline=["Xvfb"])
+        status, _ = self.verify(333, "xvfb")
+        self.assertEqual(status, "refuse")
+
+    def test_daemon_ok(self):
+        self.add(111, comm="python",
+                 cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
+                          "daemon", "--port", "8798",
+                          "--df-port", "5013", "--state-dir",
+                          "/scratch/test/state", "--display", ":112"],
+                 cwd="/scratch/test")
+        status, _ = self.verify(111, "daemon")
+        self.assertEqual(status, "ok")
+
+    def test_daemon_via_scratch_daemon_ok(self):
+        self.add(111, comm="python",
+                 cmdline=["/x/.venv/bin/python",
+                          "/x/scripts/scratch_daemon.py", "start",
+                          "--port", "8798", "--df-port", "5013",
+                          "--state-dir", "/scratch/test/state"],
+                 cwd="/scratch/test")
+        status, _ = self.verify(111, "daemon")
+        self.assertEqual(status, "ok")
+
+    def test_daemon_live_port_refused(self):
+        self.add(111, comm="python",
+                 cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
+                          "daemon", "--port", "8766",
+                          "--df-port", "5013", "--state-dir",
+                          "/scratch/test/state"],
+                 cwd="/scratch/test")
+        status, reason = self.verify(111, "daemon")
+        self.assertEqual(status, "refuse")
+        self.assertIn("8766", reason)
+
+    def test_daemon_live_state_dir_refused(self):
+        self.add(111, comm="python",
+                 cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
+                          "daemon", "--port", "8798",
+                          "--df-port", "5013", "--state-dir",
+                          "/live/state"],
+                 cwd="/scratch/test")
+        status, _ = self.verify(111, "daemon")
+        self.assertEqual(status, "refuse")
+
+    def test_daemon_wrong_state_dir_refused(self):
+        self.add(111, comm="python",
+                 cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
+                          "daemon", "--port", "8798",
+                          "--df-port", "5013", "--state-dir",
+                          "/scratch/other/state"],
+                 cwd="/scratch/test")
+        status, _ = self.verify(111, "daemon")
+        self.assertEqual(status, "refuse")
+
+    def test_daemon_not_a_daemon_refused(self):
+        self.add(111, comm="python",
+                 cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
+                          "start", "--port", "8798"],
+                 cwd="/scratch/test")
+        status, _ = self.verify(111, "daemon")
+        self.assertEqual(status, "refuse")
+
+    def test_supervised_refused(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/scratch/test/df", display=":112",
+                 cgroup="0::/system.slice/urist-df-main.service")
+        status, reason = self.verify(222, "df")
+        self.assertEqual(status, "refuse")
+        self.assertIn("supervised", reason)
+
+
+class TestPortFree(unittest.TestCase):
+    def test_bound_port_not_free_then_free(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.listen(1)
+        try:
+            self.assertFalse(ts.port_free(port))
+        finally:
+            sock.close()
+        self.assertTrue(ts.port_free(port))
+
+
+class TestLoadStack(unittest.TestCase):
+    def test_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "stack.json"
+            ts.write_stack(path, _stack())
+            self.assertEqual(ts.load_stack(path, _live()), _stack())
+
+    def test_missing_file(self):
+        with self.assertRaises(ts.StackError):
+            ts.load_stack("/nonexistent/stack.json", _live())
+
+    def test_malformed_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "stack.json"
+            path.write_text("{not json")
+            with self.assertRaises(ts.StackError):
+                ts.load_stack(path, _live())
+
+
+class TestEndToEnd(unittest.TestCase):
+    """A real stack of fake processes: the python binary
+    copied under the DF / Xvfb names (so comm matches), a
+    temp dfh.py for the daemon. Teardown must stop all three
+    and check must then report the stack down."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.df_dir = self.root / "df"
+        self.state_dir = self.root / "state"
+        self.df_dir.mkdir()
+        self.state_dir.mkdir()
+        self.procs = []
+        sleeper = "import time; time.sleep(120)\n"
+        # Fake DF: python binary named Dwarf_Fortress, cwd the
+        # scratch df dir, DISPLAY the stack display.
+        df_exe = self.root / "Dwarf_Fortress"
+        shutil.copy(sys.executable, df_exe)
+        env = dict(os.environ, DISPLAY=":199")
+        self.df = subprocess.Popen(
+            [str(df_exe), "-c", sleeper], cwd=str(self.df_dir),
+            env=env, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        self.procs.append(self.df)
+        # Fake Xvfb: python binary named Xvfb, display on the
+        # cmdline.
+        xvfb_exe = self.root / "Xvfb"
+        shutil.copy(sys.executable, xvfb_exe)
+        self.xvfb = subprocess.Popen(
+            [str(xvfb_exe), "-c", sleeper, ":199", "-screen",
+             "0", "1024x768x24"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(self.xvfb)
+        # Fake daemon: temp dfh.py, daemon cmdline.
+        dfh = self.root / "dfh.py"
+        dfh.write_text(sleeper)
+        self.daemon = subprocess.Popen(
+            [sys.executable, str(dfh), "daemon", "--port",
+             "8798", "--df-port", "5013", "--state-dir",
+             str(self.state_dir), "--display", ":199"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(self.daemon)
+        self.stack = {
+            "track": "test-e2e",
+            "df_dir": str(self.df_dir),
+            "state_dir": str(self.state_dir),
+            "display": ":199",
+            "http_port": 8798,
+            "df_port": 5013,
+            "pids": {"daemon": self.daemon.pid,
+                     "df": self.df.pid, "xvfb": self.xvfb.pid},
+        }
+        self.stack_file = self.root / "stack.json"
+        ts.write_stack(self.stack_file, self.stack)
+
+    def tearDown(self):
+        for proc in self.procs:
+            try:
+                proc.kill()
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        self.tmp.cleanup()
+
+    def test_teardown_stops_all_three(self):
+        # The fake DF really looks like a DF to the verifier.
+        self.assertEqual(
+            ts.read_proc(self.df.pid, "/proc").comm,
+            "Dwarf_Fortress")
+        self.assertEqual(
+            ts.read_proc(self.xvfb.pid, "/proc").comm, "Xvfb")
+        rc = ts.main(["check", "--stack", str(self.stack_file)])
+        self.assertEqual(rc, 1, "check must report the stack up")
+        rc = ts.main(["teardown", "--stack", str(self.stack_file),
+                      "--daemon-grace-seconds", "5"])
+        self.assertEqual(rc, 0)
+        for proc in self.procs:
+            self.assertIsNotNone(proc.poll())
+        rc = ts.main(["check", "--stack", str(self.stack_file)])
+        self.assertEqual(rc, 0, "check must report the stack down")
+
+    def test_teardown_refuses_wrong_df_dir_and_kills_nothing(self):
+        bad = dict(self.stack)
+        bad["df_dir"] = str(self.root / "other-df")
+        bad_file = self.root / "bad.json"
+        ts.write_stack(bad_file, bad)
+        rc = ts.main(["teardown", "--stack", str(bad_file),
+                      "--daemon-grace-seconds", "5"])
+        self.assertEqual(rc, 3)
+        for proc in self.procs:
+            self.assertIsNone(proc.poll(),
+                              "refusal must kill nothing")
+
+    def test_record_refuses_live_markers(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "stack.json"
+            rc = ts.main(["record", "--track", "t",
+                          "--df-dir", "/x/df", "--state-dir",
+                          "/x/state", "--display", ":99",
+                          "--http-port", "8798", "--df-port",
+                          "5013", "--out", str(out)])
+            self.assertEqual(rc, 2)
+            self.assertFalse(out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

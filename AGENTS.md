@@ -106,6 +106,39 @@ Log everything there. GOAL.md in the same goal dir is the design record.
   `~/.config/df-agent-harness-scratch-s2`; the watcher watches that
   save/state dir. The scratch units (df-scratch, daemon-scratch,
   xvfb-scratch) are NOT in the target — scratch work is manual.
+- **Scratch stacks — record the stack, tear it down (2026-12-06).**
+  A scratch stack is a scratch DF + scratch daemon + Xvfb on
+  their own display and ports (the m2-embark default is :98 /
+  RPC 5001 / HTTP 8770; other tracks use :107/:110/:111 with RPC
+  5010+ and HTTP 8795+ — always pick a free display and free
+  ports, and record what you picked). Tracks kept leaving
+  scratch stacks running after merging (a designate-dig DF sat
+  4 hours after its track finished; the coordinator tore down
+  3 scratch DFs, a scratch daemon, and 4 orphaned Xvfbs by hand
+  on 2026-12-06). The rule now:
+  1. At startup, record the stack:
+     `.venv/bin/python scripts/teardown_scratch.py record --track
+     <track> --df-dir <scratch df dir> --state-dir <scratch
+     daemon state dir> --display :<n> --http-port <n> --df-port
+     <n> --daemon-pid <pid> --df-pid <pid> --xvfb-pid <pid>
+     --out <scratch dir>/stack.json`. Keep the file with the
+     track's scratch state (under /home/mikey, never /tmp). The
+     record refuses live markers (:99, ports 5000/8766, the main
+     DF tree, the live state dir).
+  2. At the end of the run — success or failure — tear it down:
+     `.venv/bin/python scripts/teardown_scratch.py teardown
+     --stack <scratch dir>/stack.json`. It kills by PID only,
+     after re-verifying each PID's cwd/cmdline still belongs to
+     the named stack; it refuses any PID that resolves to the
+     live stack (resolved live every run, never hardcoded PIDs)
+     and verifies every PID gone and the ports/display socket
+     free. Never bare `pkill -x Dwarf_Fortress` / `pkill -x
+     Xvfb`. Teardown stops processes only — it never deletes
+     files, saves, state dirs, or worktrees.
+  3. PROOF.md states the teardown verification (PIDs,
+     gone-confirmed, ports free), the same way it states the
+     live proof. A track that never started a scratch stack says
+     so in one line instead.
   **HANDOVER RULE: after a VM replacement EITHER the supervisor
   brings the stack up OR the coordinator runs the manual recovery
   — never both.** They would fight for :99 / RPC 5000 / port 8766.
@@ -239,6 +272,14 @@ drink), but it is still the workflow for every live run.
   test. Log the gate in the coordinator log for each push
   ("pre-push review done, no issues" or the findings). A push
   without the gate logged is a process violation.
+- **Merge gate: the track's scratch stack is down.** Before
+  merging a track, the coordinator runs
+  `.venv/bin/python scripts/teardown_scratch.py check --stack
+  <track's stack.json>` (path from the track's PROOF.md). Exit
+  0 = down, proceed; exit 1 = still up, do not merge — tell the
+  track to tear down; exit 2/3 = bad stack file / refused (a
+  recorded PID is live or does not belong to the stack) — do not
+  merge, investigate by hand. The check kills nothing.
 - **Malformed-input test rule (standing rule, Mikey 2026-11-27).**
   Any function parsing untrusted input gets a malformed-input test
   table (parse_model_reply was the first: non-dict kwargs, non-list

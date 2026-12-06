@@ -1,0 +1,225 @@
+{
+  "farm_runs": [
+    {
+      "run": 0,
+      "http_status": 200,
+      "took_s": 249.9,
+      "body": {
+        "ok": false,
+        "action": "task:farm",
+        "reason": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "detail": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "evidence": null,
+        "took_ms": 249866,
+        "fix": "Diagnosis: the seeds may still be locked in the wagon (deconstruct it), no dwarf may have the Farming labor, or the crop may be invalid for this plot despite the checks. Check the newest reports for a cancellation."
+      }
+    },
+    {
+      "run": 1,
+      "http_status": 200,
+      "took_s": 119.9,
+      "body": {
+        "ok": false,
+        "action": "task:farm",
+        "reason": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "detail": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "evidence": null,
+        "took_ms": 119885,
+        "fix": "Diagnosis: the seeds may still be locked in the wagon (deconstruct it), no dwarf may have the Farming labor, or the crop may be invalid for this plot despite the checks. Check the newest reports for a cancellation."
+      }
+    },
+    {
+      "run": 2,
+      "http_status": 200,
+      "took_s": 148.2,
+      "body": {
+        "ok": false,
+        "action": "task:farm",
+        "reason": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "detail": "crop FINGER_MILLET set on farm plot #8 but no PlantSeeds job appeared within 60s",
+        "evidence": null,
+        "took_ms": 148203,
+        "fix": "Diagnosis: the seeds may still be locked in the wagon (deconstruct it), no dwarf may have the Farming labor, or the crop may be invalid for this plot despite the checks. Check the newest reports for a cancellation."
+      }
+    }
+  ],
+  "snapshot_calls": [
+    {
+      "t0": 1796534925.29,
+      "t1": 1796535045.39,
+      "ok": false,
+      "error": "timed out"
+    },
+    {
+      "t0": 1796535065.39,
+      "t1": 1796535090.28,
+      "ok": true
+    },
+    {
+      "t0": 1796535110.28,
+      "t1": 1796535164.22,
+      "ok": true
+    },
+    {
+      "t0": 1796535184.22,
+      "t1": 1796535184.23,
+      "ok": true
+    },
+    {
+      "t0": 1796535204.23,
+      "t1": 1796535204.23,
+      "ok": true
+    },
+    {
+      "t0": 1796535224.23,
+      "t1": 1796535224.23,
+      "ok": true
+    },
+    {
+      "t0": 1796535244.23,
+      "t1": 1796535244.23,
+      "ok": true
+    },
+    {
+      "t0": 1796535264.23,
+      "t1": 1796535264.23,
+      "ok": true
+    },
+    {
+      "t0": 1796535284.23,
+      "t1": 1796535284.24,
+      "ok": true
+    },
+    {
+      "t0": 1796535304.24,
+      "t1": 1796535304.24,
+      "ok": true
+    },
+    {
+      "t0": 1796535324.24,
+      "t1": 1796535324.24,
+      "ok": true
+    },
+    {
+      "t0": 1796535344.24,
+      "t1": 1796535344.24,
+      "ok": true
+    },
+    {
+      "t0": 1796535364.24,
+      "t1": 1796535364.24,
+      "ok": true
+    },
+    {
+      "t0": 1796535384.24,
+      "t1": 1796535384.25,
+      "ok": true
+    },
+    {
+      "t0": 1796535404.25,
+      "t1": 1796535404.25,
+      "ok": true
+    },
+    {
+      "t0": 1796535424.25,
+      "t1": 1796535424.25,
+      "ok": true
+    }
+  ],
+  "pause_transitions": [
+    {
+      "t": 1796534925.31,
+      "paused": true
+    },
+    {
+      "t": 1796535173.93,
+      "paused": false
+    },
+    {
+      "t": 1796535175.13,
+      "paused": true
+    },
+    {
+      "t": 1796535369.26,
+      "paused": false
+    },
+    {
+      "t": 1796535370.76,
+      "paused": true
+    },
+    {
+      "t": 1796535372.02,
+      "paused": false
+    },
+    {
+      "t": 1796535380.45,
+      "paused": true
+    },
+    {
+      "t": 1796535390.09,
+      "paused": false
+    },
+    {
+      "t": 1796535390.69,
+      "paused": true
+    },
+    {
+      "t": 1796535393.82,
+      "paused": false
+    },
+    {
+      "t": 1796535394.63,
+      "paused": true
+    },
+    {
+      "t": 1796535396.17,
+      "paused": false
+    },
+    {
+      "t": 1796535397.23,
+      "paused": true
+    },
+    {
+      "t": 1796535398.56,
+      "paused": false
+    },
+    {
+      "t": 1796535399.59,
+      "paused": true
+    },
+    {
+      "t": 1796535400.86,
+      "paused": false
+    },
+    {
+      "t": 1796535401.88,
+      "paused": true
+    },
+    {
+      "t": 1796535403.14,
+      "paused": false
+    },
+    {
+      "t": 1796535404.18,
+      "paused": true
+    },
+    {
+      "t": 1796535405.42,
+      "paused": false
+    },
+    {
+      "t": 1796535406.28,
+      "paused": true
+    },
+    {
+      "t": 1796535407.75,
+      "paused": false
+    },
+    {
+      "t": 1796535408.8,
+      "paused": true
+    }
+  ],
+  "daemon_log_wanted_true_got_false": [],
+  "daemon_log_fail_count": 0
+}

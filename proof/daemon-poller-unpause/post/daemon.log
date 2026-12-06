@@ -1,0 +1,14 @@
+WARNING: dfh started with --no-auth: the HTTP API accepts unauthenticated requests for this run only (not saved to config.json)
+WARNING: dfh started with --allow-raw: the raw Lua/DFHack command actions are enabled for this run only (not saved to config.json)
+2026-12-06T05:28:17 dfh daemon: starting on http://127.0.0.1:8795 (DFHack 127.0.0.1:5004, auth=off)
+2026-12-06T05:28:45 dfh daemon: running (Ctrl-C / SIGTERM to stop)
+2026-12-06T05:32:04 dfh actions: set_paused Space fallback suppressed (send_space=False; wanted False, got True)
+2026-12-06T05:32:04 dfh actions: unpause did not stick; Space recovery allowed (focus dwarfmode/Default, reports stale)
+2026-12-06T05:32:44 dfh actions: set_paused Space fallback fired (wanted False; count 1)
+2026-12-06T05:33:57 dfh read_safety: paused_read restore skipped (another pause owner is active)
+2026-12-06T05:34:29 dfh planner: tick 1 done: 9 decision(s), 5 ok, game tick 146775, 318101ms, rss 61MB
+2026-12-06T05:34:53 dfh planner: tick-end unpause skipped (1 task(s) in flight; the task owns the pause flag)
+2026-12-06T05:36:49 dfh read_safety: paused_read restore skipped (another pause owner is active)
+2026-12-06T05:37:22 dfh planner: tick 2 done: 8 decision(s), 4 ok, game tick 146812, 127665ms, rss 61MB
+2026-12-06T05:37:22 dfh planner: tick-end unpause skipped (1 task(s) in flight; the task owns the pause flag)
+2026-12-06T05:37:23 dfh daemon: stopped

@@ -1,0 +1,41 @@
+WARNING: dfh started with --no-auth: the HTTP API accepts unauthenticated requests for this run only (not saved to config.json)
+WARNING: dfh started with --allow-raw: the raw Lua/DFHack command actions are enabled for this run only (not saved to config.json)
+2026-12-06T05:05:28 dfh daemon: starting on http://127.0.0.1:8795 (DFHack 127.0.0.1:5004, auth=off)
+2026-12-06T05:05:28 dfh daemon: d_init AUTOSAVE=NONE AUTOBACKUP=YES (/home/mikey/urist/third_party/df_47_05/data/init/d_init.txt)
+2026-12-06T05:05:55 dfh daemon: running (Ctrl-C / SIGTERM to stop)
+2026-12-06T05:07:41 dfh actions: set_paused Space fallback suppressed (send_space=False; wanted False, got True)
+2026-12-06T05:07:47 dfh actions: unpause did not stick; Space recovery allowed (focus dwarfmode/Default, reports stale)
+2026-12-06T05:07:47 dfh actions: set_paused Space fallback fired (wanted False; count 1)
+2026-12-06T05:10:14 dfh planner: tick 1 done: 9 decision(s), 5 ok, game tick 146775, 235781ms, rss 121MB
+2026-12-06T05:12:17 dfh actions: set_paused Space fallback suppressed (send_space=False; wanted True, got False)
+2026-12-06T05:12:22 Traceback (most recent call last):
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/server/handler.py", line 142, in _dispatch_safe
+2026-12-06T05:12:22     return self._dispatch(method, path, query, body)
+2026-12-06T05:12:22            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/server/handler.py", line 129, in _dispatch
+2026-12-06T05:12:22     fn(self.server.ctx, self, query, path, body)
+2026-12-06T05:12:22     ~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/server/routes_tasks.py", line 50, in task_run
+2026-12-06T05:12:22     out = ctx.daemon.run_task(name, wait=wait, count=count,
+2026-12-06T05:12:22                           **kwargs)
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/daemon.py", line 10843, in run_task
+2026-12-06T05:12:22     return self._run_single_task(name, spec, started, wait,
+2026-12-06T05:12:22            ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-06T05:12:22                                  count, kwargs)
+2026-12-06T05:12:22                                  ^^^^^^^^^^^^^^
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/daemon.py", line 11695, in _run_single_task
+2026-12-06T05:12:22     return self._run_farm_task(state, started, wait,
+2026-12-06T05:12:22            ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+2026-12-06T05:12:22                                kwargs)
+2026-12-06T05:12:22                                ^^^^^^^
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/daemon.py", line 8603, in _run_farm_task
+2026-12-06T05:12:22     appeared = _wait_for_paused(
+2026-12-06T05:12:22         self.client, lambda: _seeds_jobs() or None, appear_wait)
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/actions.py", line 1166, in _wait_for_paused
+2026-12-06T05:12:22     set_paused(client, True, send_space=False)
+2026-12-06T05:12:22     ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-06T05:12:22   File "/home/mikey/urist/src/dfagent_harness/actions.py", line 948, in set_paused
+2026-12-06T05:12:22     raise _Fail("verification",
+2026-12-06T05:12:22                 f"pause flag did not stick: wanted {paused}, got "
+2026-12-06T05:12:22                 f"{actual} (Space fallback disabled on this path)")
+2026-12-06T05:12:22 dfagent_harness.actions._Fail: pause flag did not stick: wanted True, got False (Space fallback disabled on this path)

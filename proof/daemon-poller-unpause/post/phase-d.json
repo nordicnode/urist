@@ -1,0 +1,18 @@
+{
+  "restore_undid_pause": false,
+  "set_paused_failures": [],
+  "flips": [],
+  "entry_check": {
+    "paused": false,
+    "tick_a": "148448",
+    "tick_b": "148550"
+  },
+  "task_paused_at": 1796535456.61,
+  "paused_after_restore": true,
+  "reader": {
+    "ok": true,
+    "tick": null,
+    "t0": 1796535448.0,
+    "t1": 1796535470.54
+  }
+}

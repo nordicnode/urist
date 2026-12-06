@@ -1,98 +1,140 @@
-# SELF-REVIEW — m1-driver-action-timeout
+# SELF-REVIEW — poisoned-empty-areas-cache
 
-Branch `track/m1-driver-action-timeout`, base `origin/main` @
-`d67d48c`. Reviewer: the track agent (pre-push self-review).
-Date: 2026-12-06. Changed files: `scripts/m1_driver.py`,
-`tests/test_m1_driver_target.py`, plus proof scripts under
-`proof/m1-driver-action-timeout/` (new).
+Track: `track/poisoned-empty-areas-cache`
+Base: origin/main `bab0413`
+Reviewer: track agent (self-review, 2026-12-06)
 
-## The diff, line by line
+## What changed and why
 
-`git diff` (107 insertions, 6 deletions across the two files):
+The start-time areas warm could poison the cache: a daemon
+started before its fort loads derived 0 areas (`surface_z: -1`)
+and cached that empty dict, and every truthiness check in the
+code read an empty dict as warm, so the poison was served
+forever and the tick never derived a dig site. The fix moves
+the warm/cold decision to one shared predicate,
+`spatial.areas_cache_usable`, and stamps every fresh
+derivation with `fort_loaded` from the status focus collected
+during the derivation, so "empty because no fort" and "empty
+with a fort" are distinguishable. `get_areas` re-derives a
+poisoned cache exactly once when a fort is loaded now and
+never scans when no fort is loaded; `_warm_areas` skips the
+warm entirely when no fort is loaded (the write path for the
+poison); the three tick-path on-demand warms test usability
+instead of truthiness.
 
-1. `scripts/m1_driver.py` — new `ACTION_POST_TIMEOUT_S = 660`
-   with a grounding comment (600 s daemon build backstop +
-   60 s / 10% margin; clothier measured ~180 s wall live).
-   - Correct: the value is derived from the daemon-side bound,
-     not guessed. 660 > 600, so every response the daemon can
-     legitimately produce arrives before the client gives up.
-     The next-longest daemon waits (other builders, task waits)
-     are <= 120 s, so 660 covers the whole action/task path.
-2. `post()` gains a `timeout: int = 120` parameter, passed to
-   `_req`. Default unchanged: every existing `post()` caller
-   that does not pass a timeout (daemon pause/resume,
-   quicksave) behaves exactly as before.
-3. `do_action(..., timeout: int = ACTION_POST_TIMEOUT_S)` and
-   `run_task` pass 660. These are the only two callers on the
-   game-action path (tick loop actions, stall-fallback tasks).
-4. `set_paused` passes `timeout=120` explicitly. It goes
-   through `do_action`, so without this it would silently
-   inherit 660 s — and the run's exit path (finally block,
-   two attempts) could then hang 22 minutes on a wedged
-   daemon before warning. The 120 s pin keeps exit fast.
-5. No other driver code touched: `_req`, `get`, `snapshot`,
-   `catalog`, the tick loop, the stale-plan guard, preflight,
-   the clock advance, and the model path are byte-identical
-   (verified in the diff — the only hunks are the constant,
-   `post`, `do_action`/`run_task`, `set_paused`).
+Deliberately not changed: the areas derivation, the dig-site
+route block, the gather block, any timeout, any guard. The
+route's conditional refresh is now redundant but harmless and
+was left exactly as proven.
 
-## Scope check (against the brief)
+## Verification done
 
-- Driver script only: yes. No daemon code, no action, no tick
-  budget, no catalog, no docs.
-- No preflight guard weakened: the preflight function is
-  untouched; its 120 s pause read stands.
-- No decision logic changed: the driver proposes, parses, and
-  scores exactly as before; only how long it waits for an
-  action outcome changed.
-- No timeout raised anywhere else on a guess: snapshot stays
-  180 s, status/catalog/control reads keep their timeouts.
-  `run_task` shares the constant because tasks go through the
-  same POST path and the same class (task:brew) — the daemon
-  task wait is 120 s, so 660 is coverage, not a behavior
-  change for any task that answers.
-- Fixtures: no game values invented. The one numeric fixture
-  in the tests is the daemon's own backstop constant, imported
-  from `dfagent_harness.actions` and pinned at 600.0 — if the
-  daemon's backstop ever grows past the timeout, the test
-  fails instead of silently reintroducing the bug.
+- **Diagnosis grounded live, not just by reading.** Each
+  claimed hole was traced to its line (see STATE.md) and the
+  live boot-order verdict was checked against the live
+  daemon's journal (~150 starts, Dec 3–6, zero `0 areas`
+  rows) and against `fort_watch.py` / `run_df.py` (no
+  `--wait` on the VG-10b crash path).
+- **Offline suite, exact AGENTS.md invocation**: 6983
+  passed, 2 skipped, 13 deselected, 1519 subtests passed in
+  221.85 s. `ruff check src/ tests/` clean (ruff 0.17.6).
+  Run once on the final code; no source file has changed
+  since (only proof evidence and docs were added after).
+- **New tests** (`tests/test_poisoned_empty_areas_cache.py`,
+  16 tests) cover the `areas_cache_usable` truth table and
+  every branch of the poison gate: re-derive exactly once
+  when loaded, return cached with zero scans when not loaded
+  / no daemon / probe failed / probe unknown, legit-empty
+  never rescans, non-empty needs no probe, fresh derives
+  stamp `fort_loaded`, refresh bypasses; `_warm_areas`
+  re-warms when loaded and skips without a scan when not;
+  the three tick-path warms fire on a poisoned cache;
+  `_derive_dig_site` returns None early on poisoned.
+  One pre-existing test encoded the buggy contract and was
+  updated (`test_warm_areas_already_warm_is_noop` now uses
+  the legit-empty shape); the poisoned shape is covered by
+  the new file.
+- **Live verification, three arms on one scratch fort**
+  (pristine save `gen2-region7-00332-0-00337-04-08`,
+  337-04-08, 32 citizens; display :107, RPC 5007, daemon
+  HTTP 8779; never the live daemon or S2). Full numbers in
+  STATE.md and `proof/poisoned-empty-areas-cache/README.md`:
+  BEFORE (base `bab0413`, daemon before fort): 0 areas,
+  `surface_z: -1`, tick snapshot Areas (0) + Dig fail-closed
+  across a 120 s run, journal `0 areas cached at start`,
+  healed only by a `?fresh=1` fetch (51.0 s → 29 areas,
+  Dig present). AFTER (fixed code, same poisoning shape):
+  first `/v1/areas` heals to 29 areas, `surface_z: 65`,
+  `fort_loaded: true` in 13.0 s; tick snapshot after a 240 s
+  run shows Areas (29) + Dig (deep) at (92,93); journal has
+  zero `areas_warmed` rows; second fetch 0.0 s. Control
+  (fixed code, fort already loaded): 29 areas in 0.0 s,
+  journal exactly one `29 areas cached at start`, no
+  regression.
 
-## Tests
+## Honest limits and things I did not prove
 
-- 6 new tests (`TestActionPostTimeout` in
-  `tests/test_m1_driver_target.py`): the 660 value, the
-  backstop grounding (`ACTION_POST_TIMEOUT_S >
-  DEFAULT_BUILD_WALL_BACKSTOP_S`, backstop == 600.0),
-  do_action posts with 660, run_task posts with 660, control
-  posts (pause/resume/quicksave) keep 120, set_paused keeps
-  120. They stub `_req` with a recorder — no network, no game.
-- Full offline suite (exact AGENTS.md invocation): 6943
-  passed, 2 skipped, 13 deselected, 1519 subtests passed.
-- `ruff check` clean on all changed files including the proof
-  scripts (one unused import caught and fixed during the run).
+- **The sites list does not discriminate.** `/v1/sites`
+  returns the same 5 workshop sites (centre [106, 97, 65])
+  in all three arms, because `placement_anchor` falls back
+  to buildings/citizens before areas. The fix still makes
+  those paths warm, but the before/after proof rests on
+  `/v1/areas` and the tick's Dig section, not on sites.
+- **One tick on BEFORE, two on AFTER.** The BEFORE arm ran
+  a single 123 s tick (7 decisions); the AFTER arm ran two
+  ticks in 240 s (tick 1: 12 decisions, 124 s). The poison
+  persistence claim rests on the tick-1 recorded snapshot,
+  the still-0 `areas_before2`, and the journal — not on many
+  ticks. I do not claim the fix changes decision counts:
+  7 vs 12 is one tick each on different game states.
+- **The heal in the AFTER arm happened at the first
+  `/v1/areas` fetch, before the loop resumed** — tick 1 did
+  not pay the warm. Had the loop resumed with no prior fetch,
+  tick 1's `_derive_sites` would have paid the ~13 s warm
+  inside the tick. Tick 1 took 124053 ms on fixed code vs
+  123526 ms on base, so the fix adds no tick latency beyond
+  that one-time warm.
+- **The `fort_loaded` stamp trusts the status focus.**
+  `status.lua` reports the live GUI focus; a DFHack-menu
+  focus stamps False, which costs at most one later
+  re-derive, never a permanently trusted empty. A focus that
+  lies the other way (loaded world, non-dwarfmode focus that
+  still maps True) is the VG-50 case the probe already
+  handles; the stamp is one more signal, not the only one.
+- **No cold-path gate in `get_areas`.** A direct `/v1/areas`
+  on a cold cache with no fort still derives once and caches
+  the stamped poison (same cost as today); the next
+  fort-loaded access heals it. Deliberate, documented in
+  STATE.md — preventing the write there would mean
+  fabricating a derivation or changing the route contract.
+- **A leftover dfhack wrapper predates this track.**
+  PID 2459576 (`/bin/sh ./dfhack`, started 01:47, PPID 704)
+  was already running before this track's first rig and was
+  left alone. My own two wrappers were killed at teardown;
+  ports 5007/8779 are free and no scratch daemon, DF, or
+  Xvfb :107 remains.
 
-## Live proof check
+## Risks to the merge
 
-- BEFORE/AFTER are the real driver binary + real model +
-  real game on the same pristine fort (see PROOF.md). The
-  BEFORE run reproduces the exact defect (120.1 s timeout,
-  build completed anyway, run log scores a failure); the
-  AFTER run observes the completion (150.8 s wall, ok=true,
-  actions_taken counts it). The site differs by model choice
-  (BEFORE (100,96,65), AFTER [97,92,65]) — recorded honestly
-  in PROOF.md, not hidden.
-- The stuck control uses the real driver binary against a
-  stub that never answers: timeout fires at 660.1 s, tick
-  ends, run ends normally (max_ticks), exit 0. The stub stands
-  in for a wedged daemon — the one case the real game cannot
-  produce deterministically — and the control is labeled as
-  such; it does not claim a real-game stuck build.
-- The invalidated run 3 (`before-run-3.jsonl`, Broken pipe
-  artifact from the runtime restart) is excluded from the
-  proof and explained, not presented as evidence.
+- The `areas_cache_usable` predicate is now load-bearing in
+  five places. A future derivation that legitimately returns
+  an empty list with no stamp would read as poisoned and
+  re-derive once per access — bounded (one re-derive per
+  poisoning, then the stamp sticks), but worth knowing.
+- `ServerContext._fort_loaded_now` reuses the daemon's probe
+  (`_fort_loaded_now` focus probe + VG-50 world fallback).
+  If that probe ever starts failing open, the poison gate
+  degrades to re-deriving on title-screen fetches — the same
+  ~13 s cost as today, not a correctness failure.
+- No behaviour change for the already-loaded case: the
+  control arm shows identical areas/sites/snapshot content
+  to the dig-site proof's refresh, and the journal shows the
+  same single `29 areas cached at start` row.
 
-## Open findings
+## Conclusion
 
-None. Two follow-ups belong to the coordinator (STATE.md):
-the Free Pi model-id flake and the 8-commit drift on
-origin/main. Neither blocks this merge.
+The diagnosis is live-verified, the fix is minimal and
+shared (not another route-local workaround), the suite and
+ruff are clean, and the three live arms show the exact
+before/after the brief asked for. Ready for the coordinator
+gate.

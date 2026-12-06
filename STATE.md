@@ -208,7 +208,13 @@ loss bounded by the interval. Numbers in
   stop with `bringup.py --stop` if wanted. Live S2,
   year-tier-scoping (`:105`/5005/8790), and hal-diary-writer
   (`:110`/5010/8796) untouched.
-- Suite (exact AGENTS.md invocation): **7162 passed, 2
-  skipped, 13 deselected, 1532 subtests, 237.74 s**.
-  Ruff clean on all 9 track files. SELF-REVIEW.md done.
-  Ready to commit + push; coordinator merges.
+- Suite (exact AGENTS.md invocation): **7217 passed, 2
+  skipped, 13 deselected, 1574 subtests, 243.83 s** (post-
+  rebase onto `47f33b5`; 7162 pre-rebase). Ruff clean on all
+  9 track files. SELF-REVIEW.md done. Rebased onto
+  `origin/main` `47f33b5` (conflicts in `m1_driver.py`
+  resolved: resume-story's `if resume_state is None`
+  run_start guard and `--days` default None kept, quicksave
+  flag/field/init merged in; a resumed run saves at once on
+  its first tick since the due tick is already past).
+  Ready to push; coordinator merges.

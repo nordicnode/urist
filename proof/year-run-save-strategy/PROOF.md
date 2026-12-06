@@ -266,10 +266,12 @@ site passes `journal_db` + `since_wall`. Live A/B above:
 
 - **Offline suite**, exact `AGENTS.md` invocation, worktree,
   `/home/mikey/urist/.venv/bin/python`:
-  **7162 passed, 2 skipped, 13 deselected, 1532 subtests
-  passed in 237.74 s (0:03:57)** — output at
-  `proof/year-run-save-strategy/offline-suite.out`. (7158
-  before the journal-early-exit fix; +4 new wait tests.)
+  **7217 passed, 2 skipped, 13 deselected, 1574 subtests
+  passed in 243.83 s (0:04:03)** — output at
+  `proof/year-run-save-strategy/offline-suite.out`. (7162
+  on the pre-rebase tree, 7158 before the journal-early-exit
+  fix; the rebase onto `47f33b5` added the resume-story
+  track's tests, all green.)
 - **Targeted:** `tests/test_quicksave_verify.py`,
   `tests/test_m1_driver_quicksave.py`, `tests/test_daemon.py`:
   443 passed, 67 subtests passed.

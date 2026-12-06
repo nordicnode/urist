@@ -12,7 +12,7 @@ daemon's own HTTP API).
 Usage (from the repo root, on the machine that runs the forts):
 
     .venv/bin/python scripts/hal_decider.py fetch
-        [--daemon-url http://127.0.0.1:8766]
+        [--daemon-url http://100.73.234.47:8766]
         [--state-dir ~/.config/df-agent-harness-scratch-s2]
     .venv/bin/python scripts/hal_decider.py post --file decision.json
         [--daemon-url ...] [--state-dir ...]
@@ -49,12 +49,15 @@ from dfagent_harness.decision_llm import (  # noqa: E402
     validate_decision_body,
 )
 
-#: The live S2 daemon (2026-12-04): HTTP 8766, token in the S2
-#: state dir. Scratch runs pass --daemon-url / --state-dir
-#: explicitly; the default must never silently point at a
-#: scratch daemon, or a HAL decision would land on the wrong
-#: fort.
-DAEMON_URL = "http://127.0.0.1:8766"
+#: The live S2 daemon (2026-12-04): HTTP 8766 on the Tailscale
+#: address 100.73.234.47, token in the S2 state dir. The daemon
+#: binds the Tailscale IP ONLY — http://127.0.0.1:8766 returns
+#: nothing (verified live 2026-12-06) — so the default must be
+#: the Tailscale address, not localhost. Scratch runs pass
+#: --daemon-url / --state-dir explicitly; the default must never
+#: silently point at a scratch daemon, or a HAL decision would
+#: land on the wrong fort.
+DAEMON_URL = "http://100.73.234.47:8766"
 DEFAULT_STATE_DIR_NAME = "df-agent-harness-scratch-s2"
 
 #: How many recent journal decisions fetch carries: enough to

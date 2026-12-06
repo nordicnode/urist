@@ -19,7 +19,7 @@ visit the agent runs, from the repo root on Mikey's machine:
 
 ```
 .venv/bin/python scripts/hal_decider.py fetch \
-    --daemon-url http://127.0.0.1:8766 \
+    --daemon-url http://100.73.234.47:8766 \
     --state-dir ~/.config/df-agent-harness-scratch-s2
 ```
 
@@ -41,9 +41,18 @@ recent journal decisions. The agent then:
    "base_loop_tick": <the loop tick it read>,
    "actions": [...], "reasoning": "..."}` — then ends. It does
    NOT wait for the tick to consume the decision.
+   **`base_loop_tick` is the PROMPT's loop tick
+   (`prompt.loop_tick` from `GET /v1/decider/prompt`), not the
+   top-level `loop_tick` from `GET /v1/snapshot`.** The two
+   agree when the snapshot cache is current, but the snapshot
+   endpoint's fresh path reports the last COMPLETED tick while
+   the prompt endpoint always reports the cached stamp the
+   decider's staleness clock is measured against — using the
+   snapshot's value makes the decision look one tick older
+   than it is (stale a tick early).
    ```
    .venv/bin/python scripts/hal_decider.py post --file decision.json \
-       --daemon-url http://127.0.0.1:8766 \
+       --daemon-url http://100.73.234.47:8766 \
        --state-dir ~/.config/df-agent-harness-scratch-s2
    ```
    `post` validates the shape locally (same validator the

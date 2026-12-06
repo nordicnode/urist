@@ -2480,6 +2480,22 @@ def build_diary_feed(store: Any, journal: Any,
                     feed["unnamed_citizens"] = unnamed
                 if rec_date != summary.get("date"):
                     feed["lite_dwarf_record_date"] = rec_date
+    # The day's new-wound total (M1 end diary, 337-04-08): eight
+    # wound_new diffs, one per dwarf, summed to the 8 the model
+    # wrote — checked against the all-time 31 because the feed
+    # carried no day-scoped wound number. Full-sample path only:
+    # lite samples carry no wound ids, so a lite day has no
+    # day-scoped wound truth to offer, and the key stays absent
+    # (a day-marked claim then goes unverified, never guessed).
+    if feed.get("feed_fresh"):
+        feed["wounds_new_today"] = sum(
+            c["count"]
+            for r in _as_list(feed.get("dwarves"))
+            if isinstance(r, dict)
+            for c in _as_list(r.get("changes"))
+            if isinstance(c, dict)
+            and c.get("kind") == "wound_new"
+            and isinstance(c.get("count"), int))
     feed["events"] = events
     # The next day's completions, for the stock-interval check
     # only (live 336-05-13, diary_error 5532/5533): the ledger's
@@ -3281,7 +3297,20 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
             # against totals of 5-46, and the total was never in
             # the prompt — the model had no authoritative number
             # to read, so retries could not converge either).
-            line += f" ({g['wound_total']} wounds in total)"
+            # The day's new wounds, same rule (M1 end diary,
+            # 337-04-08): the model wrote the day's 8 new wounds
+            # and the validator could only check the all-time 31
+            # — a day-scoped claim needs a day-scoped number the
+            # model can read. Absent on lite days, where the feed
+            # carries no day-scoped wound truth.
+            parenthetical = \
+                f" ({g['wound_total']} wounds in total"
+            new_today = feed.get("wounds_new_today")
+            if isinstance(new_today, int) and new_today > 0:
+                parenthetical += (
+                    f"; {new_today} new wound"
+                    f"{'s' if new_today != 1 else ''} today")
+            line += parenthetical + ")"
         line += f" — {', '.join(names)}"
         if isinstance(total, int) and count < total:
             line += (f". {g.get('complement') or ''}: "
@@ -3821,6 +3850,27 @@ _WOUND_TOTAL_WORDS = (
     r"combined|all told|counted|tally(?:ing|ied)?")
 
 
+def _sentence_start(body: str, start: int) -> int:
+    """Offset of the sentence holding ``start`` — just past the
+    previous ".", "!", "?", or newline. One rule for the wound
+    helpers, so they cannot drift."""
+    return max(body.rfind(".", 0, start),
+               body.rfind("!", 0, start),
+               body.rfind("?", 0, start),
+               body.rfind("\n", 0, start)) + 1
+
+
+def _sentence_text(body: str, start: int, end: int) -> str:
+    """The sentence holding [start, end)."""
+    sent_start = _sentence_start(body, start)
+    sent_end = len(body)
+    for ch in (".", "!", "?", "\n"):
+        at = body.find(ch, end)
+        if at != -1:
+            sent_end = min(sent_end, at)
+    return body[sent_start:sent_end]
+
+
 def _wound_dwarf_in_sentence(
         body: str, start: int, end: int, feed: dict[str, Any],
         token_counts: dict[str, int]) -> dict[str, Any] | None:
@@ -3836,16 +3886,7 @@ def _wound_dwarf_in_sentence(
     wounds against totals of 6-16, seven times each — the number
     is one dwarf's count, and the old check rejected it every
     time)."""
-    sent_start = max(body.rfind(".", 0, start),
-                     body.rfind("!", 0, start),
-                     body.rfind("?", 0, start),
-                     body.rfind("\n", 0, start)) + 1
-    sent_end = len(body)
-    for ch in (".", "!", "?", "\n"):
-        at = body.find(ch, end)
-        if at != -1:
-            sent_end = min(sent_end, at)
-    sentence = body[sent_start:sent_end]
+    sentence = _sentence_text(body, start, end)
     if re.search(rf"\b(?:{_WOUND_TOTAL_WORDS})\b", sentence,
                  re.IGNORECASE):
         return None
@@ -3859,6 +3900,82 @@ def _wound_dwarf_in_sentence(
     if len(matched) != 1:
         return None
     return matched[0]
+
+
+# What may sit between a dwarf's name and a wound number for the
+# number to be that dwarf's count ("Aban Godensat carries eight
+# wounds", "Aban with her nine wounds", "Obok five wounds"):
+# whitespace, an optional list comma, an optional possessive,
+# and an optional carrying verb (optionally with a possessive or
+# article). Anything else — above all a possessive with no verb
+# ("Logem showed Aba his two wounds": "his" binds to Logem, not
+# to Aba, the nearest name) or another dwarf's name — means the
+# number is not this dwarf's, and the caller falls back to the
+# fort total. The verb list is the carrying verbs the model uses
+# for a wound count; "counted" is deliberately absent (a count
+# verb with a totality word is the fort total, handled above).
+_WOUND_ADJACENT_MIDDLE_RE = re.compile(
+    r"^\s*,?\s*(?:'s\s*)?"
+    r"(?:(?:carries|carrying|has|had|bore|bears|nurses|nursed|"
+    r"suffers|suffered|shows|showed|with)"
+    r"(?:\s+(?:her|his|their|its|a|an|the))?)?\s*$")
+
+
+def _wound_dwarf_adjacent(body: str, start: int, end: int,
+                          feed: dict[str, Any],
+                          token_counts: dict[str, int]
+                          ) -> dict[str, Any] | None:
+    """The feed dwarf named immediately before the number at
+    [start, end) — or None. This is the multi-dwarf-sentence
+    companion to _wound_dwarf_in_sentence: a wound list names
+    several dwarves ("Aban Godensat carries eight wounds,
+    Zuntîr Avuzsebsúr five, ..."), and the old code checked the
+    first number against the fort total because the sentence as
+    a whole names more than one dwarf — the M1 end diary failed
+    exactly that way (Aban's true 8 against the fort's 31). The
+    number belongs to the nearest preceding dwarf only when the
+    text between the name and the number is an adjacent carrying
+    construction (_WOUND_ADJACENT_MIDDLE_RE); a totality word
+    still means the fort total, and a sentence whose nearest name
+    does not bind the number falls back the same way. A wrong
+    per-dwarf number still rejects — against the dwarf's true
+    count, with the per-dwarf message."""
+    sentence = _sentence_text(body, start, end)
+    if re.search(rf"\b(?:{_WOUND_TOTAL_WORDS})\b", sentence,
+                 re.IGNORECASE):
+        return None
+    prefix = sentence[:start - _sentence_start(body, start)]
+    best: tuple[int, dict[str, Any]] | None = None
+    for rec in _as_list(feed.get("dwarves")):
+        if not isinstance(rec, dict):
+            continue
+        name = rec.get("name") or ""
+        if not name:
+            continue
+        # Occurrence ends of the name in the prefix: the full
+        # name first, else a token no other feed dwarf shares
+        # (the same discipline as _dwarf_named).
+        ends: list[int] = []
+        at = prefix.find(name)
+        while at != -1:
+            ends.append(at + len(name))
+            at = prefix.find(name, at + 1)
+        if not ends:
+            for tok in _name_tokens(name):
+                if token_counts.get(tok, 0) != 1:
+                    continue
+                for m in re.finditer(rf"\b{re.escape(tok)}\b",
+                                     prefix):
+                    ends.append(m.end())
+        if not ends:
+            continue
+        name_end = max(ends)
+        if not _WOUND_ADJACENT_MIDDLE_RE.match(
+                prefix[name_end:]):
+            continue
+        if best is None or name_end > best[0]:
+            best = (name_end, rec)
+    return best[1] if best is not None else None
 
 
 def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
@@ -3946,6 +4063,21 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
             g = counts.get(key)
             if g is None or not isinstance(g.get("count"), int):
                 continue
+            # A newness adjective between the number and the wound
+            # noun ("eight new wounds") is a day-scoped claim —
+            # the M1 end diary's "eight wounds" was the day's new
+            # total, checked against the all-time 31. The adjective
+            # is accepted only before a wound NOUN, never before a
+            # dwarf state ("two new wounded dwarves" stays
+            # unmatched, as before — the day-scoped dwarf count is
+            # not this fix's ground truth).
+            if key == "wounded":
+                keyword_pat = (
+                    rf"(?:{keyword}|(?:new|fresh)\s+"
+                    r"(?:wounds?|wounding|injur(?:y|ies|ing)|"
+                    r"marks?|cuts|bruis(?:e|es)))")
+            else:
+                keyword_pat = rf"(?:{keyword})"
             m = re.match(
                 rf"\s*(?:of\s+(?:the|my)\s+)?"
                 # The inner total ("six of the SEVEN are ...") —
@@ -3959,7 +4091,7 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                 rf"(?:(?:dwarves?|souls?|citizens?)\s+)?"
                 rf"(?:(?:{_GROUP_VERBS})\s+"
                 rf"(?:all\s+)?(?:carrying\s+|an?\s+)?)?"
-                rf"(?:{keyword})\b", cut)
+                rf"{keyword_pat}\b", cut)
             if not m:
                 continue
             # "one wound apiece" / "two cuts each" is per-dwarf.
@@ -4003,6 +4135,17 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                     total = g.get("wound_total")
                     dwarf = _wound_dwarf_in_sentence(
                         body, start, end, feed, token_counts)
+                    if dwarf is None:
+                        # A wound list names several dwarves, so
+                        # the single-dwarf rule above returns
+                        # None — but the number may still be one
+                        # dwarf's own count ("Aban Godensat
+                        # carries eight wounds, Zuntîr Avuzsebsúr
+                        # five, ..."): the M1 end diary failed
+                        # exactly there, Aban's true 8 against
+                        # the fort's 31.
+                        dwarf = _wound_dwarf_adjacent(
+                            body, start, end, feed, token_counts)
                     if dwarf is not None and isinstance(
                             dwarf.get("wounds"), int):
                         # Per-dwarf, not fort-total: the number
@@ -4018,6 +4161,48 @@ def _check_group_claims(body: str, feed: dict[str, Any]) -> None:
                                 f"carries {value} wounds but the "
                                 f"feed says {name} carries "
                                 f"{dwarf['wounds']}")
+                        continue
+                    # A day-scoped claim ("eight new wounds",
+                    # "eight wounds today") is checked against
+                    # the day's new-wound total, with the
+                    # all-time total as the other true reading:
+                    # "thirty-one wounds in total today" is the
+                    # all-time number as of today, not a day
+                    # claim, and still passes. Totality wins over
+                    # the day reading: "eight wounds in all
+                    # today" states the fort total, not the day's
+                    # new wounds. A day-marked number equal to
+                    # neither is wrong under both readings and
+                    # fails naming both. No day total in the feed
+                    # (a lite day) means no ground truth —
+                    # skipped, the same convention as a missing
+                    # wound_total below.
+                    totality = re.search(
+                        rf"\b(?:{_WOUND_TOTAL_WORDS})\b",
+                        _sentence_text(body, start, end),
+                        re.IGNORECASE) is not None
+                    day_marked = (
+                        not totality
+                        and (re.search(r"\b(?:new|fresh)\b", span)
+                             is not None
+                             or re.search(
+                                 r"\b(?:today|this day)\b",
+                                 cut[m.end():]) is not None))
+                    new_today = feed.get("wounds_new_today")
+                    if day_marked:
+                        if isinstance(new_today, int):
+                            if value != new_today and (
+                                    not isinstance(total, int)
+                                    or value != total):
+                                detail = (
+                                    f" ({total} in total)"
+                                    if isinstance(total, int)
+                                    else "")
+                                raise ValueError(
+                                    f"diary AI entry claims "
+                                    f"{value} new wounds but the "
+                                    f"feed says {new_today} new "
+                                    f"today{detail}")
                         continue
                     if isinstance(total, int) \
                             and value != total:

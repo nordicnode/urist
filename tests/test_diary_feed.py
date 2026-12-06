@@ -1861,6 +1861,258 @@ class TestPerDwarfWoundCounts(unittest.TestCase):
                 self._feed())
 
 
+class TestWoundListSentences(unittest.TestCase):
+    """A bare wound number in a multi-dwarf list sentence is the
+    adjacent dwarf's count, not the fort total. M1 end diary,
+    337-04-08: the model listed the wounded worst first
+    ("Aban Godensat carries eight wounds, Zuntîr Avuzsebsúr
+    five, ...") and the validator checked Aban's true 8 against
+    the fort's 31, so the run ended with no diary entry."""
+
+    def _feed(self):
+        # The rebuilt M1 feed exactly: 12 wounded of 32, 31
+        # wounds in total; Aban carries 8.
+        names = ["Degël Idenlushôn", "Kib Rakustzim",
+                 "Lorbam Lolokkalur", "Lòr Tunmuzish",
+                 "Nil Athelbardum", "Tekkud Udilùst",
+                 "Urvad Avuzamal", "Zuntîr Avuzsebsúr",
+                 "Aban Godensat", "Athel Telingtobul",
+                 "Bëmbul Ustuthvúsh", "Obok Sholididen"]
+        wounds = [1, 1, 1, 1, 1, 3, 1, 5, 8, 1, 3, 5]
+        dwarves = [{"name": n, "wounds": w,
+                    "featured": n == "Aban Godensat"}
+                   for n, w in zip(names, wounds)]
+        return {
+            "summary": {
+                "stocks_start": {}, "stocks_end": {},
+                "arrivals": 0, "decisions": [],
+            },
+            "group_counts": [
+                {"key": "wounded", "count": 12, "total": 32,
+                 "wound_total": 31, "names": names,
+                 "not_names": []},
+                {"key": "idle", "count": 0, "total": 32,
+                 "names": [], "not_names": []},
+            ],
+            "dwarves": dwarves,
+            # The day's new wounds: 8 dwarves took 1 each.
+            "wounds_new_today": 8,
+        }
+
+    def _body(self, text):
+        return (text + " Aban Godensat sat by the still through "
+                "the long evening, watching the fort hold together "
+                "in silence, and said nothing at all.")
+
+    def test_m1_list_sentence_passes(self):
+        # The exact M1 shape, worst first: every number is its
+        # dwarf's true count, so the entry passes — the old code
+        # rejected it with "claims 8 wounds but the feed says 31".
+        diary._validate_ai_entry(
+            self._body(
+                "Aban Godensat carries eight wounds, Zuntîr "
+                "Avuzsebsúr five, Obok Sholididen five, Tekkud "
+                "Udilùst three, Bëmbul Ustuthvúsh three, and the "
+                "rest one each."),
+            self._feed())
+
+    def test_m1_list_wrong_per_dwarf_count_still_rejected(self):
+        # Still strict, against the right ground truth: Aban
+        # carries 8, not 9 — and the message names her and her
+        # true count, so the retry can fix it.
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self._body(
+                    "Aban Godensat carries nine wounds, Zuntîr "
+                    "Avuzsebsúr five, and the rest one each."),
+                self._feed())
+        self.assertIn("Aban Godensat carries 9 wounds",
+                      str(ctx.exception))
+        self.assertIn("Aban Godensat carries 8",
+                      str(ctx.exception))
+
+    def test_list_totality_word_still_forces_fort_total(self):
+        # "in all" states the fort total even in a list: 8 is not
+        # the fort total of 31, so it still fails.
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self._body("Aban Godensat carries eight wounds "
+                           "in all."),
+                self._feed())
+        self.assertIn("wounds but the feed says 31",
+                      str(ctx.exception))
+
+    def test_with_her_list_shape_passes(self):
+        # The scratch id=140 shape ("Aban with her nine ..."):
+        # the number binds through "with her" to the dwarf.
+        feed = self._feed()
+        feed["dwarves"][8]["wounds"] = 9
+        feed["group_counts"][0]["wound_total"] = 32
+        diary._validate_ai_entry(
+            self._body(
+                "Aban Godensat with her nine wounds, Obok "
+                "Sholididen with five, and Zuntîr Avuzsebsúr "
+                "with five."),
+            feed)
+
+
+class TestNewWoundsToday(unittest.TestCase):
+    """A day-scoped wound claim is checked against the day's
+    new-wound total, not the all-time fort total. M1 end diary,
+    337-04-08: eight dwarves took one new wound each today, the
+    model wrote the day's 8, and the validator demanded the
+    all-time 31."""
+
+    def _feed(self, new_today=8):
+        # The rebuilt M1 feed, plus the day-scoped total.
+        names = ["Degël Idenlushôn", "Kib Rakustzim",
+                 "Lorbam Lolokkalur", "Lòr Tunmuzish",
+                 "Nil Athelbardum", "Tekkud Udilùst",
+                 "Urvad Avuzamal", "Zuntîr Avuzsebsúr",
+                 "Aban Godensat", "Athel Telingtobul",
+                 "Bëmbul Ustuthvúsh", "Obok Sholididen"]
+        wounds = [1, 1, 1, 1, 1, 3, 1, 5, 8, 1, 3, 5]
+        dwarves = [{"name": n, "wounds": w,
+                    "featured": n == "Aban Godensat"}
+                   for n, w in zip(names, wounds)]
+        feed = {
+            "summary": {
+                "stocks_start": {}, "stocks_end": {},
+                "arrivals": 0, "decisions": [],
+            },
+            "group_counts": [
+                {"key": "wounded", "count": 12, "total": 32,
+                 "wound_total": 31, "names": names,
+                 "not_names": []},
+                {"key": "idle", "count": 0, "total": 32,
+                 "names": [], "not_names": []},
+            ],
+            "dwarves": dwarves,
+        }
+        if new_today is not None:
+            feed["wounds_new_today"] = new_today
+        return feed
+
+    def _body(self, text):
+        return (text + " Aban Godensat sat by the still through "
+                "the long evening, watching the fort hold together "
+                "in silence, and said nothing at all.")
+
+    def test_day_claims_pass(self):
+        # Each of these states the day's true 8 new wounds — and
+        # each passed unchecked before (the "new"/"today" forms
+        # never matched) or failed before (the bare "eight
+        # wounds" form). Now they are checked, and true.
+        for text in (
+                "Eight new wounds mark the day.",
+                "Eight fresh wounds were taken today.",
+                "Eight wounds were suffered today.",
+                "The fort took eight wounds today."):
+            with self.subTest(text=text):
+                diary._validate_ai_entry(
+                    self._body(text), self._feed())
+
+    def test_all_time_value_still_passes_when_day_marked(self):
+        # "Thirty-one wounds in total today" is the all-time
+        # number as of today, not a day claim — it still passes.
+        diary._validate_ai_entry(
+            self._body("Thirty-one wounds in total today."),
+            self._feed())
+
+    def test_wrong_day_claim_rejected_naming_both_totals(self):
+        # Nine is neither the day's 8 nor the all-time 31.
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self._body("Nine new wounds mark the day."),
+                self._feed())
+        self.assertIn("9 new wounds", str(ctx.exception))
+        self.assertIn("8 new today", str(ctx.exception))
+        self.assertIn("31 in total", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            diary._validate_ai_entry(
+                self._body("Five wounds today."),
+                self._feed())
+
+    def test_totality_wins_over_day_marker(self):
+        # "Eight wounds in all today" states the fort total, not
+        # the day's new wounds — 8 is not 31, so it fails.
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self._body("Eight wounds in all today."),
+                self._feed())
+        self.assertIn("wounds but the feed says 31",
+                      str(ctx.exception))
+
+    def test_bare_wounds_still_checked_against_all_time(self):
+        # No newness marker, no day reading: "eight wounds" is
+        # still the all-time claim, and 8 is not 31.
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self._body("Eight wounds mark the day."),
+                self._feed())
+        self.assertIn("claims 8 wounds but the feed says 31",
+                      str(ctx.exception))
+
+    def test_day_claim_without_day_total_is_unverified(self):
+        # A feed with no day-scoped truth (a lite day) cannot
+        # check a day claim — skipped, never guessed, as before.
+        diary._validate_ai_entry(
+            self._body("Eight new wounds mark the day."),
+            self._feed(new_today=None))
+
+    def test_new_wounded_dwarves_still_unmatched(self):
+        # The day-scoped DWARF count is not this fix's ground
+        # truth: "two new wounded dwarves" stays unmatched, as
+        # before — no new false reject from the adjective.
+        diary._validate_ai_entry(
+            self._body("Two new wounded dwarves sat by the fire."),
+            self._feed())
+
+    def test_feed_computes_new_wounds_today(self):
+        # Two dwarves gain wounds today (1 + 2 new ids); one
+        # carries an old wound. The feed sums the diff counts.
+        store = FakeStore()
+        day_start = 100800
+        cases = [
+            (201, "Aba", [], [{"id": 11}]),
+            (202, "Urist", [], [{"id": 12}, {"id": 13}]),
+            (203, "Logem", [{"id": 21}], [{"id": 21}]),
+        ]
+        for uid, name, prev_w, curr_w in cases:
+            for tick, wounds in ((day_start, prev_w),
+                                 (day_start + 1199, curr_w)):
+                store.add_unit(uid, tick, name=name,
+                               profession="Miner", mood=-1,
+                               mood_name="none", stress_level=40000,
+                               stress_category=3, needs=[],
+                               wounds=wounds, job="",
+                               relations=[])
+        store.add_trend("drink", day_start, 38)
+        store.add_trend("drink", day_start + 1199, 38)
+        feed = diary.build_diary_feed(store, FakeJournal(),
+                                      day_start, "Erushtathtat",
+                                      125)
+        self.assertEqual(feed["wounds_new_today"], 3)
+        self.assertEqual(
+            {g["key"]: g for g in feed["group_counts"]}
+            ["wounded"]["wound_total"], 4)
+        user = diary.diary_prompt(feed)[1]["content"]
+        self.assertIn(
+            "Wounded: 3 of 3 (4 wounds in total; "
+            "3 new wounds today)", user)
+
+    def test_feed_zero_new_wounds_renders_no_day_part(self):
+        # A quiet day (the _seven fixture: same wounds in both
+        # samples) computes 0 and renders no day part — the
+        # Counts line keeps its old shape.
+        feed = diary.build_diary_feed(_seven(), FakeJournal(),
+                                      100800, "Erushtathtat", 125)
+        self.assertEqual(feed["wounds_new_today"], 0)
+        user = diary.diary_prompt(feed)[1]["content"]
+        self.assertIn("Wounded: 6 of 7 (6 wounds in total)", user)
+        self.assertNotIn("new wounds today", user)
+
+
 class TestAIWriter(unittest.TestCase):
     GOOD = ("Olon Medtobalod spent the day at the still, his hands "
             "shaking a little more with each hour that passed "

@@ -1,65 +1,73 @@
-# SELF-REVIEW — pre-push gate (m1-preflight-pause-starvation)
+# Self-review — track/m1-end-diary-wound-mismatch (2026-12-06)
 
-Re-read the full diff as a critic, not as the author, before
-push. Diff: `scripts/m1_driver.py` (comment + timeout 15 → 120),
-`tests/test_m1_driver_helpers.py` (stub records `get()` timeouts
-+ one new pin test), `STATE.md` (track state, overwritten per
-track convention), `proof/m1-preflight-pause-starvation/`
-(new: `run_repro.py`, `start_scratch.py`, `results.json`,
-`results-after.json`, `PROOF.md`).
+Re-read the full diff as a critic before pushing. Diff: 3 files,
+`src/dfagent_harness/diary.py`, `src/dfagent_harness/dwarves.py`,
+`tests/test_diary_feed.py` (+463/−18 before the refactor below).
+
+## What the change does
+
+- G1: a wound number in a multi-dwarf sentence is checked
+  against the nearest preceding dwarf's count when the text
+  between name and number is an adjacent carrying construction
+  (`_wound_dwarf_adjacent` + `_WOUND_ADJACENT_MIDDLE_RE`).
+- G2: `diff_unit_samples` `wound_new` carries a `count`;
+  `build_diary_feed` sums it into `feed["wounds_new_today"]`
+  (full-sample path only); the prompt renders it inside the
+  Wounded parens; the validator checks a day-marked wound-noun
+  number against the day total or the all-time total.
 
 ## Checks
 
-- **Untrusted input:** no new function takes untrusted input.
-  The changed production line is a timeout kwarg on an existing
-  GET; no parsing, no body coercion, no Lua JSON. The repro
-  scripts take CLI flags and HTTP JSON from the scratch daemon
-  only; `run_repro.py` never evaluates or executes remote
-  content. No malformed-input test table is owed (no parser
-  touched).
-- **Error paths:** `_preflight`'s pause branch is unchanged
-  except the wait budget — a timeout still lands in the same
-  `except` and reports "pause flag unreadable", and a
-  non-`True` value still fails the guard. A wedged daemon
-  still refuses the run, only after 120 s instead of 15 s.
-  No tick-vs-run or 400-vs-502 question arises (driver-side
-  change; no endpoint added or altered).
-- **No duplicated blocks:** the comment states the reason once,
-  in the one place the timeout lives. The 120 s value is a
-  literal matching the sibling fresh reads in the same function
-  (which are also literals); introducing a shared constant for
-  three call sites in two classes would be churn, not clarity.
-- **No stale comments or docs:** the added comment cites the
-  live measurement (poller ~17 s, snapshot 26–63 s, 5/20 + 3/3
-  starvation, 2026-12-06) and the reason the lock is kept
-  (freshness semantics unchanged). The pre-existing comment
-  above it (why the snapshot/status cannot answer the pause
-  question) is still true and untouched. No doc page describes
-  the 15 s value — grepped: no other reference to it.
-- **New endpoint:** none. No offline-test obligation from that
-  rule; the new pin test exists anyway
-  (`test_pause_read_timeout_survives_a_collect`), and it
-  asserts the exact timeout the live proof depends on.
-- **Scope:** the run-end pause verification (`main()` finally,
-  also timeout 15) and `fort_watch.py` (timeout 10) were
-  deliberately left alone — the first is a warn-only path
-  outside the brief's pre-flight scope, the second already
-  retries until its deadline. Both are recorded as follow-ups
-  in STATE.md/PROOF.md, not silently dropped.
-- **Test-only change:** `_StubDaemon.get` now records
-  `(path, timeout)` in `get_timeouts`; additive, no existing
-  test depends on the stub NOT recording. All 8 TestPreflight
-  tests pass, full offline suite green (6890 passed, 2 skipped,
-  13 deselected, 1506 subtests).
-- **Proof scripts:** `run_repro.py` refuses the live port 8766
-  outright and takes its target from flags; `start_scratch.py`
-  kills DF only by PID after a cwd check (via `reload_fort.kill_df`)
-  and restores the pristine save into the scratch tree only.
-  Neither touches the live daemon, live fort, or any other
-  track's scratch work. Both ran live on the scratch stack
-  (before + after).
-- **Ruff:** clean on both touched Python files.
+- **Untrusted input:** model text enters only through the
+  existing regexes; the new patterns are the same kind (no new
+  parsing of untrusted structure). The `count` field is
+  internal (diff output), never model text. No new endpoints,
+  no new HTTP coercions, no new files written by the daemon.
+- **Error paths:** the one new raise is a ValueError whose
+  first line is the validator error (the
+  failure_reason/gap-marker contract is intact). The `continue`
+  in the day branch continues the keyword loop, same as the
+  existing skips. A day-marked number with no day total in the
+  feed is skipped, the existing missing-ground-truth convention.
+- **Duplicated blocks:** sentence slicing is extracted to
+  `_sentence_start`/`_sentence_text`, shared by the wound
+  helpers and the day-marker check. One late fix during this
+  review: `_wound_dwarf_adjacent` duplicated the sent_start
+  computation inline; extracted to `_sentence_start`
+  (mirror-verified, full suite re-run green after it).
+- **Stale comments/docs:** the VG-38 comment block above the
+  branch is still accurate; `_check_group_claims` docstring
+  unchanged and accurate; `add()`/`dwarf_record` docstrings
+  updated; prompt comment updated. No HANDOVER.md change
+  (the coordinator owns it).
+- **Tests:** 13 new methods — both shapes and the failure
+  modes (wrong per-dwarf count rejects naming the true count;
+  wrong day claim rejects naming both totals; totality wins;
+  bare claim still rejects; day claim with no day total
+  unverified; `two new wounded dwarves` stays unmatched).
+  Feed-level tests for the new key (present with a count,
+  absent/0 on lite). Fixtures use the M1-exact feed (12 of 32,
+  total 31, Aban 8, new-today 8) — live-observed values from
+  the rebuilt M1 feed, not assumed.
+- **Validator not weakened:** every number is still checked
+  against a real feed number; several previously-unchecked
+  forms ("eight new wounds", "eight fresh wounds", list
+  counts) are now checked. The bare `N wounds` check is
+  unchanged.
 
-## Findings
+## Known gaps (not fixed here)
 
-None. No issues found; no changes made during the review.
+- Dwarf-form day claim ("eight dwarves were wounded today"
+  vs the all-time 12) — same shape one level up, d13ee23f
+  territory.
+- Retention picker can misattribute the failing sentence
+  (scratch id=140); live daemon runs retention code now, but
+  only one retained row has landed (id=8222, food/ledger).
+- The M1 end-diary route returns the error without journaling
+  it — no journal trace for an M1 end-diary failure.
+
+## Verdict
+
+Ship. Suite green (6909 passed, 2 skipped, 1510 subtests),
+ruff clean, scratch proof before/after plus a real-model leg.
+No unresolved review findings.

@@ -1,201 +1,172 @@
-# STATE — M1 end-diary wound-count mismatch
+# STATE — diary wound-date attribution
 
-Branch: `track/m1-end-diary-wound-mismatch`
-Worktree: `/home/mikey/urist-worktrees/m1-end-diary-wound-mismatch`
-Base: origin/main `111f5d4` (diary-rejected-text-logging merged)
+Branch: `track/diary-wound-date-attribution`
+Worktree: `/home/mikey/urist-worktrees/diary-wound-date-attribution`
+Base: origin/main `9c0a376` (m1-end-diary-wound-mismatch merged)
 
 ## Diagnosis — PINNED (step 1 done)
 
-**Side pinned: the validator and the prompt define "wounds"
-differently.** Not a feed over-count, not a model arithmetic
-failure. The feed hands the model three wound numbers and the
-validator enforces only one of them (the all-time fort total) for
-any bare wound number that is not isolated to a single named
-dwarf — so the day's true wound story has no passing phrasing.
+**Side pinned: the prompt and the validator have no day-scoped
+DWARF truth.** Not a feed off-by-one, not a diff/display lag,
+not a validator misattribution. The feed's day boundary is
+exact, and the model counts the previous day's first-recorded
+wound threads as "wounded today" because the feed offers no
+day-scoped dwarf number — and on a zero-new-wound day, no
+day-scoped number at all.
 
 ### The live facts (rebuilt, not assumed)
 
-The M1 day run (2026-12-06, scratch fort `gen2-region7-00332-0-00337-04-08`,
-32 citizens, run `logs/m1-20261206-021921.jsonl`) ended with the
-driver logging:
+Rebuilt from read-only copies of the live S2 state
+(`/tmp/dwd-recon/world.db`, `journal.db`, `events.jsonl`) with
+the real `build_diary_feed` + `diary_prompt`:
 
-```
-POST /v1/control/diary -> HTTP 503: diary AI entry claims 8 wounds
-but the feed says 31
-```
-
-I rebuilt that exact feed from the run's own scratch state
-(`/tmp/m1-day-state/world.db` + `journal.db`, read-only copies in
-`/tmp/m1w-recon/`, real `build_diary_feed`, day_start 109200 =
-337-04-08). The feed code at HEAD is identical to the M1 run's
-tree for diary purposes (`62d07be` touched no diary.py feed code;
-`77306b3` is retention-only), so the rebuild reproduces the live
-feed:
-
-- Wounded: **12 of 32**, wound_total **31** — the sum of the
-  per-dwarf counts (8+5+5+3+3+1×7 = 31), internally consistent.
-- Per-dwarf: Aban Godensat **8**, Zuntîr 5, Obok 5, Tekkud 3,
-  Bëmbul 3, seven dwarves with 1.
-- **8 dwarves took exactly 1 new wound each today**
-  (`wound_new` diffs — new wound *ids* between the run-start and
-  run-end samples, `dwarves.diff_unit_samples`): the day's
-  new-wound total is **8**.
-- Prompt the model saw: `Wounded: 12 of 32 (31 wounds in total)`,
-  per-dwarf lines (`Aban Godensat: wounded — 8 wounds`), featured
-  lines (`was wounded (1 new wound)` × 8), wound threads (6 first
-  recorded 337-04-08).
-
-The model's **8** is therefore a true feed fact twice over —
-Aban's own count, and the day's new-wound total — but neither
-reading is what the validator checks a bare "8 wounds" against.
-
-### The two sentence shapes (both reproduce the exact live error)
-
-The entry text itself is unrecoverable: the M1 tree predates the
-retention change, and the `/v1/control/diary` route journals no
-`diary_error` row (the M1 scratch journal has none). So the
-sentence shape is pinned by reproduction against the rebuilt
-feed, with `diary._check_group_claims`:
-
-1. **Per-dwarf list, worst first** — `Aban Godensat carries eight
-   wounds, Zuntîr Avuzsebsúr five, Obok Sholididen five, Tekkud
-   Udilùst three, Bëmbul Ustuthvúsh three, and the rest one
-   each.` → `claims 8 wounds but the feed says 31` (exact live
-   string). Mechanism: `_wound_dwarf_in_sentence` returns None
-   for a multi-dwarf sentence, so the number falls back to the
-   fort total — even though 8 is Aban's true count. Precedent:
-   the scratch id=140 entry contains exactly this shape
-   (descending list, Aban first).
-2. **Day summary** — `Eight wounds were suffered today.` /
-   `Eight wounds mark the day.` / `The fort took eight wounds
-   today.` → the same exact error. Mechanism: the feed carries
-   no day-scoped wound total, so a true "8 new wounds today"
-   claim is checked against the all-time 31.
-
-And the day's story has **no passing phrasing at all** today:
-`eight wounds` → checked vs 31 (reject); `eight wounded
-dwarves` → checked vs 12 (reject, probed); a per-dwarf list →
-checked vs 31 on the first number (reject). The retry loop
-cannot converge either: it tells the model "the feed says 31",
-which fixes neither a list (its numbers *are* the facts) nor a
-day claim (31 contradicts the day fact) — the M1 write failed
-all 3 attempts, as did the id=140 write (same error ×3).
+- **337-03-08**: Edëm Ulzesttulon `was wounded (1 new wound)`,
+  `wounds_new_today=1`. His wound id 78 first appears in the
+  03-08 sample (tick 135955199). The 03-08 entry itself is a
+  GAP (drink 774 vs 773), so no continuity record of the
+  wounding exists.
+- **337-03-09**: `wounds_new_today=0`, NO `wound_new` change
+  anywhere. Wounded 7 of 26, wound_total 22. The only wound
+  thread first recorded the previous day is Edëm's
+  (`1 wound (first recorded 337-03-08)`; Kib's is 03-07, the
+  rest 337-01-01). Prompt the model saw: `Wounded: 7 of 26
+  (22 wounds in total)` — no day number at all. Live failure
+  (journal id=7102, GAP marker): `diary AI entry claims 1
+  wounded but the feed says 7 of 26 are`.
+- **337-03-20**: `wounds_new_today=4` — Athel Telingtobul,
+  Bëmbul Ustuthvúsh, Dodók Edëmathel, Etur Koloddom, 1 new
+  wound each. The 03-20 entry mentions Athel + Bëmbul only;
+  no continuity record of Etur/Dodók being wounded.
+- **337-03-21**: `wounds_new_today=0`, NO `wound_new` change.
+  Wounded 10 of 26, wound_total 30. Exactly two threads first
+  recorded the previous day: Etur Koloddom + Dodók Edëmathel
+  (`1 wound (first recorded 337-03-20)`). Live failure
+  (journal id=7147, GAP marker): `diary AI entry claims 2
+  wounded but the feed says 10 of 26 are`.
+- **337-03-10** (the counterexample that decides the fix):
+  Edëm took 2 new wounds, Obok 9, Tekkud 1 — `wounds_new_today`
+  would be 12 across **3** dwarves. A dwarf-form day claim
+  cannot be checked against the wound total.
 
 ### Ruled out
 
-- **Feed over-count:** wound_total 31 is the exact sum of the
-  12 per-dwarf counts from the run-end citizens the driver
-  itself recorded; wounded 12 / total 32 are consistent.
-- **Model under-count / bad sum:** 8 is not a failed sum of 31;
-  it equals two true feed facts (Aban 8, new-today 8).
-- **d13ee23f "newly wounded today" premise:** that track closed
-  the premise because newly-wounded-today was 0 on its two
-  dates. Here it is 8 by the wound-id diff signal, and the
-  claim matches it — this is the validator lacking the
-  day-scoped ground truth, not a missing feed count for a
-  zero-count day.
+- **Feed day boundary off by one:** the diffs are day-exact.
+  03-08 shows Edëm's wound_new, 03-09 shows none, 03-20
+  shows four, 03-21 shows none. `_feed_samples` prev/curr
+  selection and the tick-to-date mapping are right; one full
+  sample per dwarf per in-game day in year 337.
+- **Diff vs display lag:** wound ids and their "was wounded"
+  text surface in the same day's feed (03-08's feed carries
+  Edëm's wound_new the same day the thread dates it).
+- **Validator misattribution:** the rejections are correct
+  under the validator's contract — a dwarf-form claim is
+  checked against the all-time wounded count, and "1 wounded"
+  ≠ 7. The validator's gap is the missing day-scoped dwarf
+  truth, not a wrong check.
+- **Continuity:** neither day's number comes from the recent
+  entries — 03-08 is a GAP and the 03-20 entry never mentions
+  Etur/Dodók. The only source for the numbers in the 03-09 /
+  03-21 feeds is the first-recorded dates on the wound
+  threads / per-dwarf lines.
 
-### Side findings (not this track's fix)
+### Pattern, not anecdote
 
-- **Retention picker can misattribute.** The id=140 retained
-  "failing sentence" (the Aban-nine wound list) **passes** the
-  validator against its reconstructed feed (8 of 32, total 26)
-  — no number in it fires. The true failing sentence ("claims
-  1 wounded") is elsewhere in that entry. The retained sentence
-  is real entry text, just not the failing one. Follow-up for
-  the retention change: the picker ties on shared numbers/words
-  and keeps the first best. Evidence: probe2 (b) in
-  `/tmp/m1w-recon/probe2.py`.
-- **Live S2 daemon runs pre-retention code** (journal
-  tracebacks show diary.py:4919 `raise last_exc`, not
-  `_rejected_entry_error`): the retention change is merged but
-  undeployed, so the 199 live wound-class `diary_error` rows
-  carry no rejected text yet. No action here — deploy is the
-  coordinator's call.
-- **M1 end diary leaves no journal trace at all**: no
-  `diary_error` row in the scratch journal, no diary.md in the
-  scratch state dir. Only the driver's run-log line records
-  the 503. (The route returns the error without journaling it.)
+The live journal holds 10 `claims 1 wounded` and 3 `claims 2
+wounded` diary_error rows (plus the two named cases above).
+The rejected entry text itself is unrecoverable for 03-09 /
+03-21: the live daemon ran pre-retention code then
+(tracebacks show `diary.py:4919 raise last_exc`, not
+`_rejected_entry_error`). The newest row (id=8222) carries
+retention-format text, so the retention change has since been
+deployed — future occurrences will retain the sentence.
 
-## Fix (both halves of the pinned mechanism; neither weakens the validator)
+### Same root cause as the M1 track's out-of-scope item — fix here
 
-G1 — **per-dwarf numbers in multi-dwarf sentences.** In the
-wound-noun branch, when `_wound_dwarf_in_sentence` returns None
-because the sentence names 2+ dwarves, resolve the number
-against the dwarf named adjacent to it: the nearest preceding
-feed-dwarf name whose text up to the number is only whitespace,
-an optional `'s`, an optional carrying verb / `with`, and an
-optional possessive/article (and contains no other dwarf name).
-Totality words still force the fort total. Still strict: a wrong
-per-dwarf number rejects with the per-dwarf message naming the
-dwarf and the true count. Preserves
-`test_ambiguous_sentence_falls_back_to_fort_total` ("Logem
-showed Aba his two wounds" — "his" binds elsewhere, so no
-adjacency, fort total stands).
+This is the dwarf-form day claim the M1 end-diary track
+explicitly left out ("same shape one level up"). Its root
+cause is the same: the day's true story has no passing
+phrasing. The wound-NOUN day truth (`wounds_new_today`)
+exists; the DWARF day truth does not, and on a zero day the
+prompt renders no day number at all. Fixing it here, per the
+brief.
 
-G2 — **day-scoped new-wound total.** `dwarves.diff_unit_samples`
-`wound_new` gains a `count` (new wound ids); `build_diary_feed`
-sums it into `feed["wounds_new_today"]` on the full-sample path
-only (absent on lite days — no ground truth, no guess); the
-Counts line renders it (`Wounded: 12 of 32 (31 wounds in total;
-8 new wounds today)`); the validator checks a wound-noun number
-carrying a newness marker (`new`/`fresh` before the noun, or
-`today`/`this day` in the same clause after it) against the day
-total **or** the all-time total (a day-marked number equal to
-either passes; equal to neither rejects naming both). A
-day-marked number with no day total in the feed is skipped, the
-existing missing-ground-truth convention. Bare `N wounds` with
-no marker keeps the exact current all-time check.
+### Open question (brief step 2): bare-count validator and dates/names
 
-Explicitly out of scope: the dwarf-form day claim ("eight
-dwarves were wounded today", checked vs the all-time 12) is the
-same shape one level up and the d13ee23f class's territory —
-recorded as a follow-up, not built here.
+**Answer: no.** The evidence says the bare-count check is
+not the problem — both failures are dwarf-form claims the
+validator correctly reads as all-time claims, and true
+all-time phrasings ("thirteen wounded", 03-19 entry) must
+keep passing bare. Requiring a date or names on every bare
+count would reject true all-time statements and would not
+have prevented either failure. The fix is the opposite
+direction: give DAY-marked claims day ground truth, and
+leave bare claims on the all-time check, unchanged.
 
-## Verification (done, 2026-12-06)
+### Hard-limit note: no new feed key
 
-- Offline suite, exact AGENTS.md invocation, on the worktree:
-  6909 passed, 2 skipped, 13 deselected, 1510 subtests passed
-  (218.12s). Run twice — once before and once after a
-  `_sentence_start` refactor (SELF-REVIEW.md); both green.
-- Ruff clean: `ruff check src/dfagent_harness/diary.py
-  src/dfagent_harness/dwarves.py tests/test_diary_feed.py` —
-  "All checks passed!".
-- New tests: 13 methods in tests/test_diary_feed.py
-  (TestWoundListSentences 4, TestNewWoundsToday 9), 10 subtests.
-  Diary test files alone: 329 passed.
-- Scratch live proof: proof/m1-end-diary-wound-mismatch/PROOF.md.
-  BEFORE (base code, throwaway worktree at origin/main a4b13a6,
-  HANDOVER-only vs 111f5d4): both stub legs reject with the exact
-  live error `diary AI entry claims 8 wounds but the feed says
-  31`. AFTER (fixed code): both stub legs write diary.md. Real
-  DeepSeek leg (FreeInference deepseek-v4-flash) also writes
-  diary.md — the model used both fixed phrasings unprompted
-  ("Eight new wounds came in today", "she has eight wounds").
-- Pre-push self-review: SELF-REVIEW.md (this worktree).
+The distinct newly-wounded-dwarf count is NOT
+`wounds_new_today` (wound ids, not dwarves — 03-10: 12
+wounds / 3 dwarves — so checking a dwarf claim against the
+wound total would weaken the validator: it would accept
+"twelve dwarves were wounded today" on 03-10 and reject the
+true "three dwarves"). It is derived in the prompt and the
+validator from the `wound_new` changes already in the feed's
+dwarf records — the same source `wounds_new_today` is summed
+from, a different aggregation, no new feed key, no new
+diffing. One shared helper, so prompt and validator cannot
+drift.
 
-## Recon artefacts (Mikey's machine, /tmp — ephemeral)
+## Fix (to be built)
 
-- `/tmp/m1w-recon/m1feed.py`, `probe2.py`, `probe3.py` — feed
-  rebuild + validator probes; copies of the M1 scratch
-  `world.db`/`journal.db`/`events.jsonl` in the same dir.
-- `/tmp/m1w-journal.db` — copy of the live S2 journal;
-  `/tmp/m1w-m1day-journal.db` — copy of the M1 scratch journal.
+- G0 — **singular "dwarf" hole in the bare-count regex**
+  (found while building the reproduction): `(?:dwarves?|...)`
+  does not match the singular "dwarf" ("dwarve" is not a
+  word), so "one dwarf was wounded" went entirely unchecked
+  — the most natural phrasing for a count of one, i.e. the
+  03-09 case itself. Fixed to `dwarfs?|dwarves` in the match
+  group and in the `has_dwarf` span check. A tightening (a
+  previously-unchecked form is now checked), not a weakening.
+- Helper `_newly_wounded_dwarf_count(feed)`: distinct dwarves
+  with a `wound_new` change; None when the feed carries no
+  day-scoped wound truth (not `feed_fresh` — a lite day's 0
+  would be a guess, mirroring `wounds_new_today`).
+- Prompt: the Wounded line always renders the day fact on
+  fresh days — `; no new wounds today` when 0 (0 wounds
+  implies 0 dwarves), `; N new wounds today across D dwarves`
+  when > 0. Lite days unchanged (no day number, never guessed).
+- Validator, dwarf-form branch: a day-marked claim
+  ("today"/"this day" after the keyword, or "new"/"fresh"/
+  "newly" before the dwarf state — so "two new wounded
+  dwarves" now matches instead of staying unverified) is
+  checked against the day's dwarf count, with the all-time
+  count as the other true reading (M1 precedent); totality
+  wins. A wrong day claim rejects naming both numbers. No day
+  truth on a lite day means unverified, never guessed. Bare
+  claims keep the exact all-time check.
+- Validator, none-branch and bare-zero, wounded only: a
+  day-marked "no dwarf was wounded today" / "no wounds today"
+  is checked against the day truth (passes on a 0-day,
+  rejects naming the day number otherwise); unmarked claims
+  keep the all-time check. Without this, the 0-day's true
+  story still has no passing phrasing.
 
-- `/tmp/m1w-proof-before-list`, `/tmp/m1w-proof-before-day`,
-  `/tmp/m1w-proof-after-list`, `/tmp/m1w-proof-after-day`,
-  `/tmp/m1w-proof-after-real` — proof state dirs (diary.md
-  outputs copied into proof/m1-end-diary-wound-mismatch/ in the
-  worktree); `/tmp/m1w-base-worktree` — throwaway base worktree
-  for the BEFORE leg (left in place; remove it when the branch
-  is merged).
-- `/tmp/m1w-journal2.db` — fresh live-journal copy (max id
-  8226): exactly one diary_error row carries retained text
-  (id=8222, a food/ledger error, not wounds) — retention is
-  deployed, but almost no diary errors have landed since; the
-  newest wound rows are still the pre-deploy ones.
-- VM mirror ~/workspace/df-agent-harness was cleaned 2026-12-06
-  (coordinator: it blocked another track's merge gate) — the
-  three edited files were verified byte-identical to the
-  worktree diff, then `git checkout --`ed; mirror clean at
-  a4b13a6, nothing committed there.
+## Status
+
+- [x] Step 1 diagnosis pinned (rebuilt feeds 03-08/09/20/21)
+- [x] Fix built (diary.py + tests; worktree suite green, see below)
+- [x] Scratch before/after proof (failing case reproduces on base code first)
+- [x] Offline suite (exact AGENTS.md invocation) green in the worktree
+- [x] Ruff clean, pre-push self-review logged (SELF-REVIEW.md)
+- [ ] Coordinator merges (I do not merge)
+
+Worktree suite: 6927 passed, 2 skipped (stock DF copy absent
+in the fresh worktree — pre-existing, unrelated), 13
+deselected, 1519 subtests passed. Ruff clean on diary.py and
+test_diary_feed.py.
+
+## Follow-ups (for the coordinator — NOT built here)
+
+- None yet. The retention deploy (live daemon now carries
+  rejected-entry text, journal id=8222) postdates the M1
+  track's "live runs pre-retention code" note — worth a line
+  in HANDOVER.md when the coordinator next touches it.

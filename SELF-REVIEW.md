@@ -1,104 +1,101 @@
-# SELF-REVIEW — build-workshop-tick-budget
+# SELF-REVIEW.md — events-journal-parked-poller (pre-push gate)
 
-## What I changed
-- `src/dfagent_harness/actions.py`: `DEFAULT_BUILD_TICK_BUDGET`
-  15,000 → 38,000 (+ comment re-grounding the number on the
-  measured distribution, + one docstring line in
-  `build_workshop`). The 600 s wall backstop and the M1 driver
-  timeout (660 s) are untouched.
-- `docs/ACTIONS.md`: `build_workshop` signature default
-  15000.0 → 38000.0 and the bound prose re-grounded (claim
-  4.2–9.7k, walk ~1.2–1.5k, build phase 5.0–25.5k, worst
-  finished 34,405, one run unfinished past 40k).
-- `tests/test_actions.py`: new `TestBuildTickBudgetGrounding`
-  (2 tests) — the bound covers the worst finished build
-  (34,405) and stays inside the wall backstop at the measured
-  live pace (38,000/77 < 600).
-- `proof/build-workshop-tick-budget/`: measure/start/census/
-  diagnose/after scripts + per-run `.jsonl` / `-summary.json`
-  + `PROOF.md` (this track's evidence).
-- `STATE.md`: rewritten for this track.
+Gate run 2026-12-06, before the second push (PROOF.md, STATE.md,
+driver logs, suite.log). Re-read the full diff `4394e60..9e52637`
+plus the new proof files as a critic, per the standing pre-push
+self-review rule. The first push (9e52637) was made before this
+gate was written up — the review below covers that diff in full
+before the second push, and the gate's verdict applies to both.
 
-## What I checked
-- Full offline suite (exact AGENTS.md invocation): 6,999
-  passed, 2 skipped, 13 deselected, 1,521 subtests passed
-  (220.60 s). `ruff check` clean on changed files.
-- Live scratch proof (never live S2): 5 clothier measurement
-  runs + guard run + slow-poll control + 60k-cap tail repeat +
-  daemon-route AFTER run, all on fresh pristine 337-04-08
-  reloads. Totals: 10,688 / 14,945 / 17,862 / 23,420 / 34,405
-  finished, one censored >40,000. VG-34 guard verified live
-  (second call refused, buildings 34 → 34). AFTER run:
-  daemon POST ok=True, stage 3, 199.6 s wall, detail
-  `tick_budget: 38000.0`. See PROOF.md for the phase table,
-  the mechanism, and the honest limits.
-- Catalog pins: full compact cap 43,600 and live pin 37,700
-  both held in the suite run — no cap moves.
-- No other track's scratch tree, ports, or display touched
-  (own tree, :107 / RPC 5007 / daemon 8793). Live daemon
-  (8766) and live fort S2 untouched. No merges, no deploys.
-  Commits as nordicnode only, fetch first, never force-push.
-- Diff reviewed (`git diff`): only the constant + its comment,
-  one docstring line, the docs signature/prose, and the new
-  test class. No fail-fast gate, labor map, rule 1e2, or
-  affordance gate touched.
+## What the diff does
 
-## Things I got wrong / corrected during the track
-- First assumed the rule-1e2 case (claim ~6k, unfinished at
-  15k) meant the WALK from the far corner was the driver. The
-  measurements refute it: walk is 1,179–1,497 ticks from any
-  distance; the driver is claim variance + need interruptions
-  in the build phase. The distance-aware option was dropped on
-  the numbers, not on a hunch.
-- First read the build-phase length as continuous construction
-  work. The poll transitions show it is not: the holder drops
-  the same job (id persists, stage stuck at 0) to Drink/Eat,
-  wanders, and re-claims. PROOF.md names the mechanism with
-  the transition evidence instead of the first reading.
-- The thread-rig wall pace (~17 ticks/s) made every build
-  thread hit the 600 s wall backstop at ~10k ticks. I first
-  treated one such timeout as a tick-budget outcome; it is a
-  rig artifact (the probe's own collects hold the game paused).
-  Tick totals come from the poll ticks, and the AFTER run went
-  through the daemon route specifically so the tick budget
-  binds there instead.
-- The after-run's `/v1/snapshot` tick read the same value
-  before and after the build (118,291) — the daemon's snapshot
-  tick lags the live game by thousands of ticks (planner ticks
-  take 160–290 s). I bounded the after-run total from the
-  sidecar's direct-collect polls instead and said so in
-  PROOF.md, rather than reporting the snapshot-derived 0.
-- `measure.py` had no early exit for a failed placement: the
-  F-NEAR run polled ~19k ticks with no building placed before
-  I killed it. The placement failure was then reproduced
-  deterministically by `diagnose_forge.py` (no accessible
-  boulder). The wasted run is recorded in PROOF.md, not hidden.
+- `server/routes_events.py`: new `_sample_events_after_advance`
+  helper + one call in `advance_clock` after the re-pause and the
+  `tick_after` read, inside `with ctx.rpc_lock:`.
+- `events.py`: `_log_file_identity`, `_saved_offset_record`,
+  `saved_drain_offset_for_log`, `drain_replay_expected`,
+  `drain_start_offset`; `WatcherDrainer` takes `initial_offset`
+  and `_save_offset` writes the log identity.
+- `daemon.py`: drainer constructed with
+  `initial_offset=drain_start_offset(...)`;
+  `_accounting_restart_seed` keys off `drain_replay_expected`.
+- `tests/test_daemon.py`: one test renamed/rewritten to pin the
+  new fresh-dir behaviour (seeds empty instead of unseeded).
+- New `tests/test_events_journal_parked_poller.py` (24 tests).
 
-## Known gaps (not hidden)
-- The forge was not measured: the pristine fort has no
-  forge-labor holder and no accessible boulder (0/1), so a
-  forge cannot be placed there at all. A forge measurement
-  would first need a dig for stone. The decision rests on the
-  clothier distribution (the slowest, single-holder kind); a
-  forge would sample the same holder and the same
-  need-interruption mechanics.
-- One clothier run in seven (C-FAR-NE) never finished inside
-  40,000 ticks. The 38,000 bound covers the worst FINISHED
-  build, not the tail. The residual mode is documented in
-  PROOF.md §6 with its mechanism and the VG-34 mitigation.
-- The after-run's total (~8.8–10.7k ticks) is below the old
-  15,000 bound, so it confirms the new code end to end but
-  does not by itself discriminate the bound. The
-  discrimination is the measurement table (three finished
-  totals above 15,000).
-- `clean_control.py` was written but not run: the timeout
-  track's verify_fix already supplies the clean idle-holder
-  data point (13,767 ticks), and C-SLOWPOLL is the stronger
-  control for this track's question.
+## Checks
 
-## What I did not do
-- No distance-aware bound (refuted by the walk numbers).
-- No wall-backstop or M1 driver timeout change (38,000 ticks
-  is ~490 s wall at the measured live pace, inside 600 s).
-- No change to the fail-fast gate, the labor map, rule 1e2, or
-  the affordance gate. No merge, no deploy, no live touch.
+- **Untrusted input / type validation.** The only new parser is
+  the drain-offset JSON file (`_saved_offset_record` /
+  `saved_drain_offset_for_log`): never raises (OSError /
+  ValueError caught, non-dict rejected); non-int offset returns
+  None; malformed identity (non-int or half-present dev/ino) is
+  treated as unbound, not a mismatch; missing log file returns
+  None. Malformed-input cases are covered by tests
+  (missing/corrupt/non-int offset, malformed identity, bound
+  mismatch, bound offset + missing log). One leniency noted, not
+  a bug: `int(record.get("offset", 0))` accepts a numeric string
+  or float (truncates) — the file is written by the daemon
+  itself as an int, and any accepted value is a valid byte
+  offset. No model-reply, HTTP-body, or Lua-JSON parsing was
+  touched; no new public endpoint was added.
+- **Error paths end the right thing.** `_sample_events_after_
+  advance` swallows poller failure (journal is advisory; the
+  advance is not) and cannot raise out of the handler — a failed
+  sample never fails the advance, and the game was already
+  re-paused before the call. `advance_clock`'s 400 path for bad
+  `sleep_s` is untouched (sample not called there — verified in
+  test). `drain_start_offset` / `drain_replay_expected` never
+  raise (OSError caught). The daemon still starts on a corrupt
+  offset file.
+- **Pause ownership (the load-bearing property).** The sample
+  call sits inside the existing `with ctx.rpc_lock:` block, after
+  the re-pause; `poll_once` never writes the pause flag and
+  collects only while paused; the poller's lock IS the daemon
+  lock, so no lock-order hazard and no re-entry of the `c9af8c4`
+  race. Verified live: the verification and continuation runs
+  exited with the game verified PAUSED, and the driver never
+  reported a pause conflict.
+- **No duplicated blocks.** The offset-record parsing is shared
+  by `saved_drain_offset_for_log` and (via it)
+  `drain_replay_expected` / `drain_start_offset`; the two
+  callers do not re-implement the file read. `drain_start_offset`
+  calls `saved_drain_offset_for_log` twice (once directly, once
+  inside `drain_replay_expected`) — two file reads at daemon
+  start only; trivial, left as-is.
+- **No stale comments or docs.** The `WatcherDrainer` class
+  docstring and the `_accounting_restart_seed` comment were
+  updated to the new behaviour; the old "no saved drain offset:
+  first drain replays" comment is replaced, not left. The
+  `test_fresh_state_dir_no_offset_is_unseeded` rename carries a
+  comment explaining the behaviour change. `STATE.md` and
+  `PROOF.md` record the control and verification numbers.
+- **Dead code.** `read_saved_drain_offset` is no longer imported
+  by `daemon.py` but still exists in `events.py` (other callers
+  use it); grep confirms no remaining reference in `daemon.py`.
+  No dead imports in the changed files (ruff clean).
+- **Tests hit the changed code offline.** 24 new tests cover the
+  offset binding, drain-start decisions, drainer initial offset,
+  the sample helper, and the advance-clock handler (mocked
+  `set_paused` / `paused_read`, fake handler capturing `_json`).
+  No new endpoint, so the "every new endpoint has an offline
+  test" rule does not apply.
+- **Live verification.** Real game, real mechanics, scratch only:
+  pre-fix control (base code, --days 2) reproduced the starvation
+  and the replay; post-fix verification (--days 7 + continuation,
+  12.6 game days) shows the journal growing 31 -> 194 with six
+  classes captured end to end and a clean negative control. The
+  year-milestone classes (`citizen_new`, `invasion`/`threat`,
+  `season_change`) did not fire naturally and are reported as
+  unproven, not claimed. No `dig-now`, no UI keystrokes, no live
+  daemon/fort touched, Free Pi only for scratch LLM work.
+
+## Findings
+
+- None blocking. The `int()` leniency and the double
+  `saved_drain_offset_for_log` read are noted above and accepted.
+
+## Gate verdict
+
+Pre-push review done, no blocking issues. Second push (proof +
+STATE.md + logs) approved.

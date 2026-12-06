@@ -1,0 +1,75 @@
+{
+  "t_start": 1796593128.0542052,
+  "tick_start": 50501323,
+  "baseline": {
+    "seconds": 240,
+    "new_decisions": 26,
+    "tick_start": 50501323,
+    "tick_end": 50517676
+  },
+  "freeze": {
+    "tick": 50518188,
+    "focus": "textviewer",
+    "paused": false,
+    "t_fire": 1796593376.3678937,
+    "t_confirmed": 1796593401.8585987
+  },
+  "engage": {
+    "health": {
+      "ok": true,
+      "daemon": "dfh/phase4",
+      "df_reachable": true,
+      "version": {
+        "dwarf_fortress_version": "0.47.05",
+        "dfhack_version": "0.47.05-r8",
+        "remote_fortress_reader_version": "0.21.0"
+      },
+      "busy": false,
+      "tick_stagnant": true,
+      "tick_stagnant_seconds": 630,
+      "tick_stagnant_last_tick": 50517160,
+      "tick_guard_engaged": true,
+      "tick_guard_frozen_tick": 50517160,
+      "tick_guard_engaged_seconds": 29
+    },
+    "engaged_at": 1796594002.2166505,
+    "seconds_freeze_to_engage": 600.358051776886,
+    "stagnant_seconds_at_engage": 630,
+    "decisions_since_freeze": 0
+  },
+  "thaw": {
+    "tick": 50518190,
+    "t_thaw": 1796594002.339383
+  },
+  "resume": {
+    "resumed_events": [
+      [
+        75,
+        1796594018.2449222,
+        50518229,
+        "game tick advanced 50517160 -> 50518229; frozen-tick guard disengaged, deciding resumes; dropped 1 waiting HAL decision (based on the frozen tick)"
+      ]
+    ],
+    "health": {
+      "ok": true,
+      "daemon": "dfh/phase4",
+      "df_reachable": false,
+      "version": {},
+      "busy": false,
+      "tick_stagnant": false,
+      "tick_stagnant_seconds": 134,
+      "tick_stagnant_last_tick": 50518229,
+      "tick_guard_engaged": false,
+      "tick_guard_frozen_tick": null,
+      "tick_guard_engaged_seconds": null
+    },
+    "decisions_150s_after_thaw": 4,
+    "decisions_on_frozen_tick_since_freeze": 0,
+    "guard_skip_log_lines": [],
+    "thaw_tick": 50518190
+  },
+  "t_end": 1796594152.4126718,
+  "failures": [
+    "resume: no guard-skip line in daemon.log for the thaw tick (the tick that reaches decide while the guard is still engaged)"
+  ]
+}

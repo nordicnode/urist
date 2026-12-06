@@ -2499,6 +2499,52 @@ class JournalDecisionLogTests(unittest.TestCase):
                              ["executed", "failed", None])
             journal.close()
 
+    def test_eat_suspend_history_returns_only_eat_rows(self):
+        # The restart rebuild reads only the eat rule's own
+        # suspend/resume rows (newest first): a brew queue, a
+        # model suspend and a construction suspend are other
+        # rules' records and stay out.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            d = self._decision()
+            journal.log_decision(d, tick=100, year=306, ok=True,
+                                 fallback_reason="decider_rule")
+            eat = Decision(1, "needs", "suspend PickupEquipment",
+                           "hungry", "suspend_job",
+                           {"job_id": 15471, "unit": 947},
+                           "needs:eat-suspend:947")
+            journal.log_decision(eat, tick=101, year=306, ok=True,
+                                 fallback_reason="decider_rule")
+            model = Decision(1, "needs", "suspend brew job",
+                             "stuck", "suspend_job",
+                             {"job_id": 99, "unit": 1}, "model:hold")
+            journal.log_decision(model, tick=102, year=306, ok=True,
+                                 fallback_reason="decider_rule")
+            rows = journal.eat_suspend_history()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["action"], "suspend_job")
+            self.assertEqual(rows[0]["goal_key"],
+                             "needs:eat-suspend:947")
+            self.assertEqual(rows[0]["kwargs"],
+                             {"job_id": 15471, "unit": 947})
+            journal.close()
+
+    def test_eat_suspend_history_limit_validation(self):
+        # The limit is a public read parameter (it comes from
+        # Planner construction, not the HTTP query string, but
+        # the same never-trust-it rule applies): a non-int or
+        # below-1 limit raises ValueError, and a huge limit is
+        # clamped to the read cap.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            for bad in (True, "10", 0, -1):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        journal.eat_suspend_history(limit=bad)
+            self.assertEqual(journal.eat_suspend_history(limit=5000),
+                             [])
+            journal.close()
+
     def test_unserialisable_kwargs_never_fails_the_write(self):
         # json.dumps(default=str) stringifies the value instead
         # of raising; a kwargs that cannot be serialised at all
@@ -6554,6 +6600,125 @@ class PlannerEatSuspensionTests(unittest.TestCase):
                 planner.tick(hungry, manager=True, sites=_sites())
                 self.assertEqual(planner._eat_suspended, {})
             planner.journal.close()
+
+    def _log_eat(self, journal, action, goal_key, kwargs, ok,
+                 tick=11780):
+        decision = Decision(
+            1, "needs", f"{action} for Edëm Ulzesttulon",
+            "Edëm Ulzesttulon is hungry (hunger 45840) and is "
+            "mid-PickupEquipment job 15471", action, kwargs,
+            goal_key=goal_key)
+        journal.log_decision(decision, tick=tick, year=125, ok=ok,
+                             fallback_reason="decider_rule")
+
+    def test_restart_rebuilds_eat_suspended_from_journal(self):
+        # Run-review item 6 (live S2, 2026-12-06): the daemon
+        # restarted 5x in the review window and each fresh
+        # Planner started with an empty map — so the resume
+        # could never fire after a restart. The map is rebuilt
+        # from the durable journal at construction: the latest
+        # landed eat-suspend per unit survives the restart.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": 15471, "unit": 947}, ok=True)
+            journal.close()
+            planner = self._planner(tmp)
+            try:
+                self.assertEqual(planner._eat_suspended,
+                                 {947: 15471})
+            finally:
+                planner.journal.close()
+
+    def test_rebuild_ignores_failed_suspend(self):
+        # A suspend that did not land (ok=False) never suspended
+        # anything — the rebuilt map stays empty.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": 15471, "unit": 947}, ok=False)
+            journal.close()
+            planner = self._planner(tmp)
+            try:
+                self.assertEqual(planner._eat_suspended, {})
+            finally:
+                planner.journal.close()
+
+    def test_rebuild_clears_on_resume(self):
+        # A landed resume after the suspend: the unit's record
+        # is gone, so a fresh Planner does not resume a job
+        # that is already resumed.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": 15471, "unit": 947}, ok=True,
+                          tick=11780)
+            self._log_eat(journal, "resume_job",
+                          "needs:eat-resume:947",
+                          {"job_id": 15471, "unit": 947}, ok=True,
+                          tick=11800)
+            journal.close()
+            planner = self._planner(tmp)
+            try:
+                self.assertEqual(planner._eat_suspended, {})
+            finally:
+                planner.journal.close()
+
+    def test_rebuild_ignores_other_goal_keys(self):
+        # Only the eat rule's own suspends rebuild the eat map:
+        # a model suspend (its own goal key) and a construction
+        # suspend (the VG-34 map's key) are other rules' records.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self._log_eat(journal, "suspend_job", "model:hold",
+                          {"job_id": 15471, "unit": 947}, ok=True)
+            self._log_eat(journal, "suspend_job",
+                          "needs:construction-suspend:947",
+                          {"job_id": 15472, "unit": 947}, ok=True)
+            journal.close()
+            planner = self._planner(tmp)
+            try:
+                self.assertEqual(planner._eat_suspended, {})
+            finally:
+                planner.journal.close()
+
+    def test_rebuild_skips_malformed_rows(self):
+        # A suspend row whose kwargs are missing or unparseable
+        # (a str job id, a NULL kwargs) is dropped, never raised
+        # over — one corrupt row must not lose the good records.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": "15471", "unit": 947},
+                          ok=True, tick=11780)
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:1292",
+                          {"job_id": 15572, "unit": 1292},
+                          ok=True, tick=11781)
+            journal.close()
+            planner = self._planner(tmp)
+            try:
+                self.assertEqual(planner._eat_suspended,
+                                 {1292: 15572})
+            finally:
+                planner.journal.close()
+
+    def test_rebuild_survives_broken_journal(self):
+        # A journal that cannot be read (a stub raising here)
+        # rebuilds to an empty map, never kills construction:
+        # the rule re-derives the map from the next suspend.
+        class _BrokenJournal:
+            def eat_suspend_history(self, limit=200):
+                raise RuntimeError("journal unreadable")
+
+        planner = Planner(client=object(),
+                          journal=_BrokenJournal(),
+                          backoff_s=60.0, max_actions_per_tick=2)
+        self.assertEqual(planner._eat_suspended, {})
 
 
 class PlannerThreatSealTests(unittest.TestCase):

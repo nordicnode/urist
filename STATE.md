@@ -88,9 +88,74 @@ Edëm Ulzesttulon (unit #947), PickupEquipment job #15471:
 - Quicksave the fort just below the suspend line (hunger ~29000,
   mid-gather) so both runs start from identical state.
 
-## Resume point
+## Progress 2026-12-06 (live scratch, run 4 in progress)
 
-- Worktree created, base 3aeb09b. No code changes yet.
-- Next: start the scratch stack (proof/edem-suspend-never-resume/
-  start_scratch.py, adapted from frozen-tick-guard), load the
-  clean base, measure FPS, drive hunger up.
+- Tests written (TDD red confirmed): 7 in tests/test_lp13_survival.py
+  (TestEatBoundary) + 8 in tests/test_planner.py (PlannerEatSuspensionTests
+  + JournalDecisionLogTests). NO src edits yet. Baseline daemon still on
+  baseline code.
+- Scratch triple :114/5014/8798. Stack re-recorded: daemon 3675809,
+  DF 3653263, Xvfb 3147072 (stack.json). Daemon restarted 22:25 UTC
+  after a wedge (see below); loop resumed.
+- THREE DF SIGABRT crashes on this stack (13:40, 13:47, 14:03 PST),
+  part of a machine-wide crash storm (6 DFs in ~36 min, incl. the
+  crash-cluster's own DF and frozen-tick-guard's). Crash-cluster
+  track owns it; noted in PROOF.md, not root-caused here. The
+  FREE run (daemon stopped, game unpaused, only Lua tick reads)
+  survived the migrant wave (ticks 116664-120500) with no crash.
+- Baseline suspend FIRED live: decision 99, tick 182189, suspend_job
+  ok=1, "suspend GatherPlants so Mestthos Zassezuk can eat", job #364
+  GatherPlants, unit #5412, hunger ~32200. Mestthos was on a far
+  gather (box [150,30,175,191,60,175], 42 shrubs, then NE+SE boxes
+  for 257 more jobs). He is the only HERBALIST holder.
+- KEY FINDING — GatherPlants is the WRONG vehicle: suspended job
+  #364 VANISHED from the jobs list by tick 191304 (suspended count
+  0; 94 GatherPlants jobs remain). The game cancels a suspended
+  gather, so there is nothing to resume and no job_stuck. The live
+  bug is PickupEquipment-shaped (job #15471 PERSISTED suspended).
+  The proof must use a job class whose suspended job persists:
+  PickupEquipment (proven live) or a haul job (persistence
+  UNVERIFIED — must be observed live). Migrants arrive at hunger
+  ~0, so their PickupEquipment (5000 ticks) never meets hunger
+  30000; an original dwarf re-equipping is the source to watch for.
+- Daemon WEDGE: after tick 1 (22:22:14) the planner never ticked
+  again (busy=true, 3+ min, SIGTERM ignored — main thread stuck
+  in tick 2). Likely starved by dense manual full collects + the
+  watch's polls on the unfair RLock (daemon.py _planner_loop
+  comment; planner-first-tick-deadlock track proved the same
+  mechanism). SIGKILL was needed. LESSON: during the scenario,
+  NO manual full collects and NO watch polls — journal sqlite
+  reads + lightweight Lua reads (tick + one unit's hunger/job)
+  only. The watch is OFF.
+- Checkpoint saved: presuspend-save/ (20M copy of
+  region2-00125-04-01 at tick ~177821, Mestthos SLEEPING, hunger
+  27832). Restore route for the fixed run: copy back over the
+  DF save dir + load via start_scratch.py (which restores the
+  PRISTINE save — needs a checkpoint-restore variant or a manual
+  copy before load).
+- scratch_client.py `act` is STALE: it POSTs /v1/act (404). The
+  real endpoint is POST /v1/actions/{name} with the kwargs dict
+  as the body. Used curl directly for designate_gather.
+- Food 124, drink 19 at tick 150300 (drink is low — the still/brew
+  matters for later cycles, not this track). Two migrants (Bembul
+  5575, Kosoth 3735) vanished from the citizens list between ticks
+  137490 and 150300 — unexplained, not chased (not this track).
+
+## Resume point (DONE — ready to push, 2026-12-06 ~23:25 UTC)
+
+- Branch track/edem-suspend-never-resume, base 7054d3c.
+  Fixes 1-3 implemented (survival.py, planner.py) + 15 new
+  tests (7 survival, 8 planner). Full suite green (7260
+  passed, 2 skipped, 13 deselected, 1605 subtests; teardown
+  file 29 passed with the daemon down). Ruff check clean.
+  PROOF.md + SELF-REVIEW.md written (pre-push gate passed,
+  1 stale comment fixed).
+- Live proof: baseline re-suspends after a restart (Litast
+  112 -> 126 -> 132); fixed daemon tick 1 after a restart
+  has NO re-suspend (Mestthos in the rebuilt map). No
+  persisting-job live resume (gathers vanish; see PROOF.md
+  "Honest gaps") — follow-up needs a PickupEquipment trigger.
+- Scratch stack: DF crashed (5th SIGABRT, 15:17 PST); daemon
+  stopped. Teardown pending (see PROOF.md teardown section).
+- Next: commit, fetch, push, tear down the stack, report to
+  the coordinator.

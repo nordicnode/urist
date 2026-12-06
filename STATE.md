@@ -96,7 +96,17 @@ before/after. Raw data: `proof/m1-clock-advance-overshoot/`
   the direct advance proof, which is recorded); the day-complete
   path itself is unchanged.
 
-## Scratch teardown
+## Scratch teardown (done 2026-12-06 ~07:55 UTC)
 
-TBD — daemon stop, scratch DF kill by PID after cwd check, Xvfb
-:103 stop, after the gates. Live S2 untouched throughout.
+- Scratch daemon 8788 stopped (`dfh.py stop`, pid 2277124).
+- Scratch DF killed by PID (2276140) after cwd check
+  (`.../m1-clock-advance-overshoot/scratch/m1-clock-advance/df`);
+  live DF 2132383 and the other track's DF 2261459 untouched.
+- Xvfb :103 stopped by PID; :99/:98/:102 still running.
+- Scratch ports 8788/5003 free. Live daemon verified healthy
+  afterwards (`/v1/health` ok:true, df_reachable:true — via the
+  Tailscale IP; it binds 100.73.234.47, not loopback).
+
+Note for merge: `origin/main` moved while this track ran (now
+`a4b13a6`, diary-rejected-text-logging merged); this branch is
+based on `15b5ab3` and will need a rebase at merge time.

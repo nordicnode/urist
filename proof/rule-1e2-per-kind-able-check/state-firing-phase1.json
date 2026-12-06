@@ -1,0 +1,103 @@
+{
+  "tick": 120596,
+  "pending": [
+    {
+      "job_id": 13672,
+      "pos": [
+        101,
+        97,
+        65
+      ],
+      "subtype": "Clothiers",
+      "building_id": 43,
+      "stage": 0
+    },
+    {
+      "job_id": 13673,
+      "pos": [
+        110,
+        89,
+        65
+      ],
+      "subtype": "Carpenters",
+      "building_id": 44,
+      "stage": 0
+    }
+  ],
+  "holders": {
+    "13525": {
+      "name": "B\u00ebmbul Ustuthv\u00fash",
+      "job": "GatherPlants",
+      "job_id": 13549,
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "BUTCHER",
+        "CLEAN",
+        "CLEAN_FISH",
+        "CLOTHESMAKER",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "LEATHER",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "TANNER",
+        "WEAVER"
+      ]
+    },
+    "13524": {
+      "name": "Kib Rakustzim",
+      "job": null,
+      "job_id": null,
+      "labors": [
+        "BOWYER",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CARPENTER",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    }
+  },
+  "idle_holder_idle": true,
+  "base": [],
+  "fixed": [
+    {
+      "action": "suspend_job",
+      "kwargs": {
+        "job_id": 13549,
+        "unit": 13525
+      },
+      "goal_key": "needs:construction-suspend:13525"
+    }
+  ],
+  "fixed_reasons": [
+    "a workshop construction job (13672) is pending unworked and no sane citizen able to take it is idle \u2014 B\u00ebmbul Ustuthv\u00fash is mid-GatherPlants job 13549, a long job the game never preempts (VG-34: workshop #22 sat unbuilt ~16,000 ticks across a PickupEquipment job; VG-35: a new long job taken at the created boundary is suspended again) \u2014 suspend it so he goes idle and takes the construction job \u2014 holder-first: clothier needs CLOTHESMAKER; carpenter needs CARPENTER; only a holder can claim the job, so only a holder's job is suspended"
+  ]
+}

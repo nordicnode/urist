@@ -1,0 +1,639 @@
+{
+  "phase1": {
+    "busy_uid": 13525,
+    "busy_kind": "clothier",
+    "idle_uid": 13524,
+    "idle_kind": "carpenter",
+    "busy_pos": [
+      100,
+      96,
+      65
+    ],
+    "idle_pos": [
+      109,
+      88,
+      65
+    ],
+    "firing": {
+      "tick": 120596,
+      "paused": true,
+      "citizens": 31,
+      "idle_all": 15,
+      "holders": {
+        "13525": {
+          "name": "B\u00ebmbul Ustuthv\u00fash",
+          "job": "GatherPlants",
+          "job_id": 13549,
+          "labors": [
+            "BUILD_CONSTRUCTION",
+            "BUILD_ROAD",
+            "BUTCHER",
+            "CLEAN",
+            "CLEAN_FISH",
+            "CLOTHESMAKER",
+            "FEED_WATER_CIVILIANS",
+            "HANDLE_VEHICLES",
+            "HAUL_ANIMALS",
+            "HAUL_BODY",
+            "HAUL_FOOD",
+            "HAUL_FURNITURE",
+            "HAUL_ITEM",
+            "HAUL_REFUSE",
+            "HAUL_STONE",
+            "HAUL_TRADE",
+            "HAUL_WATER",
+            "HAUL_WOOD",
+            "HERBALIST",
+            "LEATHER",
+            "PULL_LEVER",
+            "RECOVER_WOUNDED",
+            "REMOVE_CONSTRUCTION",
+            "TANNER",
+            "WEAVER"
+          ]
+        },
+        "13524": {
+          "name": "Kib Rakustzim",
+          "job": null,
+          "job_id": null,
+          "labors": [
+            "BOWYER",
+            "BUILD_CONSTRUCTION",
+            "BUILD_ROAD",
+            "CARPENTER",
+            "CLEAN",
+            "FEED_WATER_CIVILIANS",
+            "HANDLE_VEHICLES",
+            "HAUL_ANIMALS",
+            "HAUL_BODY",
+            "HAUL_FOOD",
+            "HAUL_FURNITURE",
+            "HAUL_ITEM",
+            "HAUL_REFUSE",
+            "HAUL_STONE",
+            "HAUL_TRADE",
+            "HAUL_WATER",
+            "HAUL_WOOD",
+            "PULL_LEVER",
+            "RECOVER_WOUNDED",
+            "REMOVE_CONSTRUCTION"
+          ]
+        }
+      },
+      "pending": [
+        {
+          "job_id": 13672,
+          "pos": [
+            101,
+            97,
+            65
+          ],
+          "subtype": "Clothiers",
+          "building_id": 43,
+          "stage": 0
+        },
+        {
+          "job_id": 13673,
+          "pos": [
+            110,
+            89,
+            65
+          ],
+          "subtype": "Carpenters",
+          "building_id": 44,
+          "stage": 0
+        }
+      ],
+      "workshops": {
+        "2": {
+          "subtype": "Kitchen",
+          "stage": 3,
+          "jobs": 0
+        },
+        "3": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "5": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "6": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "7": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "8": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "9": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "10": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "12": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "14": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "15": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "16": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "17": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "18": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "19": {
+          "subtype": "Craftsdwarfs",
+          "stage": 3,
+          "jobs": 0
+        },
+        "20": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "21": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "22": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "23": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "24": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "25": {
+          "subtype": "Still",
+          "stage": 3,
+          "jobs": 1
+        },
+        "26": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "27": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "28": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "29": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "30": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "31": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "32": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "33": {
+          "subtype": "Carpenters",
+          "stage": 3,
+          "jobs": 0
+        },
+        "40": {
+          "subtype": "Still",
+          "stage": 3,
+          "jobs": 0
+        },
+        "41": {
+          "subtype": "Loom",
+          "stage": 3,
+          "jobs": 0
+        },
+        "42": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "43": {
+          "subtype": "Clothiers",
+          "stage": 0,
+          "jobs": 1
+        },
+        "44": {
+          "subtype": "Carpenters",
+          "stage": 0,
+          "jobs": 1
+        }
+      },
+      "gp_unassigned": 51,
+      "base": [],
+      "fixed": [
+        {
+          "action": "suspend_job",
+          "kwargs": {
+            "job_id": 13549,
+            "unit": 13525
+          },
+          "goal_key": "needs:construction-suspend:13525"
+        }
+      ],
+      "fixed_reasons": [
+        "a workshop construction job (13672) is pending unworked and no sane citizen able to take it is idle \u2014 B\u00ebmbul Ustuthv\u00fash is mid-GatherPlants job 13549, a long job the game never preempts (VG-34: workshop #22 sat unbuilt ~16,000 ticks across a PickupEquipment job; VG-35: a new long job taken at the created boundary is suspended again) \u2014 suspend it so he goes idle and takes the construction job \u2014 holder-first: clothier needs CLOTHESMAKER; carpenter needs CARPENTER; only a holder can claim the job, so only a holder's job is suspended"
+      ],
+      "phase": "phase1",
+      "step": "firing_poll_paused",
+      "t_wall": 1796576582.3351161
+    },
+    "idle_holder_idle": true,
+    "base_silent": true,
+    "fixed_fired": true,
+    "suspended_executed": [
+      13549
+    ],
+    "taken": {
+      "tick": 122747,
+      "job_id": 13672,
+      "evidence": "job",
+      "suspended": [
+        13549
+      ]
+    },
+    "idle_taken": {
+      "tick": 121712,
+      "job_id": 13673,
+      "evidence": "job"
+    },
+    "pending_cleared": true,
+    "resumed": []
+  },
+  "phase2": {
+    "busy_uid": 13524,
+    "busy_kind": "carpenter",
+    "idle_uid": 13525,
+    "idle_kind": "clothier",
+    "busy_pos": [
+      109,
+      88,
+      65
+    ],
+    "idle_pos": [
+      100,
+      96,
+      65
+    ],
+    "firing": {
+      "tick": 114271,
+      "paused": true,
+      "citizens": 32,
+      "idle_all": 15,
+      "holders": {
+        "13525": {
+          "name": "B\u00ebmbul Ustuthv\u00fash",
+          "job": null,
+          "job_id": null,
+          "labors": [
+            "BUILD_CONSTRUCTION",
+            "BUILD_ROAD",
+            "BUTCHER",
+            "CLEAN",
+            "CLEAN_FISH",
+            "CLOTHESMAKER",
+            "FEED_WATER_CIVILIANS",
+            "HANDLE_VEHICLES",
+            "HAUL_ANIMALS",
+            "HAUL_BODY",
+            "HAUL_FOOD",
+            "HAUL_FURNITURE",
+            "HAUL_ITEM",
+            "HAUL_REFUSE",
+            "HAUL_STONE",
+            "HAUL_TRADE",
+            "HAUL_WATER",
+            "HAUL_WOOD",
+            "LEATHER",
+            "PULL_LEVER",
+            "RECOVER_WOUNDED",
+            "REMOVE_CONSTRUCTION",
+            "TANNER",
+            "WEAVER"
+          ]
+        },
+        "13524": {
+          "name": "Kib Rakustzim",
+          "job": "GatherPlants",
+          "job_id": 13352,
+          "labors": [
+            "BOWYER",
+            "BUILD_CONSTRUCTION",
+            "BUILD_ROAD",
+            "CARPENTER",
+            "CLEAN",
+            "FEED_WATER_CIVILIANS",
+            "HANDLE_VEHICLES",
+            "HAUL_ANIMALS",
+            "HAUL_BODY",
+            "HAUL_FOOD",
+            "HAUL_FURNITURE",
+            "HAUL_ITEM",
+            "HAUL_REFUSE",
+            "HAUL_STONE",
+            "HAUL_TRADE",
+            "HAUL_WATER",
+            "HAUL_WOOD",
+            "HERBALIST",
+            "PULL_LEVER",
+            "RECOVER_WOUNDED",
+            "REMOVE_CONSTRUCTION"
+          ]
+        }
+      },
+      "pending": [
+        {
+          "job_id": 13459,
+          "pos": [
+            110,
+            89,
+            65
+          ],
+          "subtype": "Carpenters",
+          "building_id": 43,
+          "stage": 0
+        },
+        {
+          "job_id": 13460,
+          "pos": [
+            101,
+            97,
+            65
+          ],
+          "subtype": "Clothiers",
+          "building_id": 44,
+          "stage": 0
+        }
+      ],
+      "workshops": {
+        "2": {
+          "subtype": "Kitchen",
+          "stage": 3,
+          "jobs": 0
+        },
+        "3": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "5": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "6": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "7": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "8": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "9": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "10": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "12": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "14": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "15": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "16": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "17": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "18": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "19": {
+          "subtype": "Craftsdwarfs",
+          "stage": 3,
+          "jobs": 0
+        },
+        "20": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "21": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "22": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "23": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "24": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "25": {
+          "subtype": "Still",
+          "stage": 3,
+          "jobs": 1
+        },
+        "26": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "27": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "28": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "29": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "30": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "31": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "32": {
+          "subtype": null,
+          "stage": 3,
+          "jobs": 0
+        },
+        "33": {
+          "subtype": "Carpenters",
+          "stage": 3,
+          "jobs": 0
+        },
+        "40": {
+          "subtype": "Still",
+          "stage": 3,
+          "jobs": 0
+        },
+        "41": {
+          "subtype": "Loom",
+          "stage": 3,
+          "jobs": 0
+        },
+        "42": {
+          "subtype": null,
+          "stage": 1,
+          "jobs": 0
+        },
+        "43": {
+          "subtype": "Carpenters",
+          "stage": 0,
+          "jobs": 1
+        },
+        "44": {
+          "subtype": "Clothiers",
+          "stage": 0,
+          "jobs": 1
+        }
+      },
+      "gp_unassigned": 46,
+      "base": [],
+      "fixed": [
+        {
+          "action": "suspend_job",
+          "kwargs": {
+            "job_id": 13352,
+            "unit": 13524
+          },
+          "goal_key": "needs:construction-suspend:13524"
+        }
+      ],
+      "fixed_reasons": [
+        "a workshop construction job (13459) is pending unworked and no sane citizen able to take it is idle \u2014 Kib Rakustzim is mid-GatherPlants job 13352, a long job the game never preempts (VG-34: workshop #22 sat unbuilt ~16,000 ticks across a PickupEquipment job; VG-35: a new long job taken at the created boundary is suspended again) \u2014 suspend it so he goes idle and takes the construction job \u2014 holder-first: carpenter needs CARPENTER; clothier needs CLOTHESMAKER; only a holder can claim the job, so only a holder's job is suspended"
+      ],
+      "phase": "phase2",
+      "step": "firing_poll_paused",
+      "t_wall": 1796576912.3148878
+    },
+    "idle_holder_idle": true,
+    "base_silent": true,
+    "fixed_fired": true,
+    "suspended_executed": [
+      13352
+    ],
+    "taken": {
+      "tick": 116504,
+      "job_id": 13459,
+      "evidence": "job",
+      "suspended": [
+        13321,
+        13352
+      ]
+    },
+    "idle_taken": {
+      "tick": 120642,
+      "job_id": 13460,
+      "evidence": "job"
+    },
+    "pending_cleared": true,
+    "resumed": []
+  }
+}

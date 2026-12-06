@@ -172,6 +172,18 @@ class TestCatalogOffline(unittest.TestCase):
         self.assertIn("not FARMING or FARMER", about)
         self.assertIn("HERBALIST, not PLANT_GATHERER", about)
 
+    def test_build_farm_plot_names_plant_as_farming_labor(self):
+        # 2026-12-06 (build-farm-plot-plant): follow-up to
+        # labor-toggle-catalog-plant — build_farm_plot still
+        # said "a dwarf with the Farming labor", the same
+        # UI-name trap: df.unit_labor has no FARMING/FARMER;
+        # the farming labor is PLANT. The catalog must name it,
+        # in the same form as the labor_toggle note.
+        desc = catalog.describe("build_farm_plot")
+        text = str(desc["constraints"])
+        self.assertIn("farming labor is PLANT", text)
+        self.assertIn("not FARMING or FARMER", text)
+
     def test_every_example_matches_declared_params(self):
         # Every example's keys must be declared params (from the
         # real function signature), and every string example value

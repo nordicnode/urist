@@ -1,93 +1,87 @@
-# STATE — catalog: name PLANT as the farming labor in labor_toggle
+# STATE \u2014 catalog: name PLANT as the farming labor in build_farm_plot
 
-Branch `track/labor-toggle-catalog-plant`, from origin/main `5355be9`
-(the brief said 48cc76c; origin/main had moved by the time the
-worktree was cut — 5355be9 is the proof commit for the refutation
-this track builds on, and includes 48cc76c).
+Branch `track/build-farm-plot-plant`, from origin/main `7c97652`
+(labor-toggle-catalog-plant merge).
 
 ## The fix (one line)
 
-`src/dfagent_harness/catalog.py`, `labor_toggle` entry, labor param
-— in the same form as the existing HERBALIST-vs-PLANT_GATHERER
-warning:
+`src/dfagent_harness/catalog.py`, `build_farm_plot` constraints[0]
+\u2014 in the same form as the `labor_toggle` note:
 
-> (The farming labor is PLANT, not FARMING or FARMER — the UI
+> (The farming labor is PLANT, not FARMING or FARMER \u2014 the UI
 > calls it 'Farming'; FARMING/FARMER fail with 'unknown labor'.)
 
-This is the actual fix for the affordance Arm A `labor_toggle`
-3/4 ok=0: the model guessed FARMING/FARMER (the in-game UI calls
-the labor "Farming"), which are not `df.unit_labor` names — the
-farming labor is PLANT. Provenance:
-`proof/labor-toggle-stale-names/` on main (all 5 A/B failures are
-`(lua command):426: unknown labor: FARMING/FARMER`; zero name
-failures; neither snapshot contains FARMING/FARMER). No other
-UI-name trap in the `labor_toggle` entry: the example labors
-(MINER, CARPENTER, MASON, BREWER, CUTWOOD, HERBALIST) are all
-real `df.unit_labor` tokens (83-entry fixture). No full labor
-audit — out of scope per the brief.
+The entry said "a dwarf with the Farming labor" \u2014 the same
+UI-name trap class as the `labor_toggle` 3/4 ok=0 (proof
+`proof/labor-toggle-stale-names/`): the in-game UI calls the labor
+"Farming", but `df.unit_labor` has no FARMING/FARMER; the farming
+labor is PLANT. No other UI-name trap in the same entry: the
+params (x/y/z) and example (width/height) match the real
+`build_farm_plot` signature, and the soil/light/biome wording
+names no labor or token. No full catalog audit \u2014 out of scope
+per the brief.
 
 ## The cap (the part that bit)
 
-The tree sat at driver 43,260 / cap 43,300 at base — 40 chars of
-headroom. The first full-note draft (+218 chars, with the
-2026-12-06 affordance-run citation) breached the cap: the
-compactor dropped `unlock_door` and 4 suite tests failed
-(`test_decision_llm` completeness + size + live-scope, and
-`test_m1_driver_helpers` completeness). Fix, per the repo's own
-documented procedure ("the cap choice must be re-measured, not
-silently kept"): tightened the note to 123 chars (kept every
-teaching bit — token, wrong tokens, UI trap, failure mode; dropped
-only the date citation) and moved `CATALOG_MAX_CHARS` one +100
-step, 43300 -> 43400, with the re-measurement recorded in the
-cap history comment (`decision_llm.py`) and the size test
-(`test_decision_llm.py`). Re-measured: driver 43,388, live 37,433,
-omitted [] both. Live pin (37,500) needed no move.
+The tree sat at driver 43,388 / cap 43,400 at base \u2014 12 chars
+of headroom. The note is 123 chars but 128 serialized (its em dash
+escapes as `\u2014` in JSON), landing the driver at 43,516 and
+the live catalog at 37,561 (was 37,433), omitted [] both. One +100
+step to 43,500 still breaches by 16, so the driver cap moved TWO
++100 steps, 43400 -> 43600, and the live pin moved one +100 step,
+37500 -> 37600 \u2014 both re-measured, not silently kept, with
+the history recorded in the cap comment (`decision_llm.py`) and
+the size tests (`test_decision_llm.py`). Before the cap move the
+compactor dropped `unlock_door` (driver read 42,933 with omitted
+['unlock_door']); the two-step move was caught that way, not
+assumed.
 
 ## Offline pin test
 
-`tests/test_catalog.py::test_labor_toggle_names_plant_as_farming_labor`
-asserts the entry names "farming labor is PLANT", "not FARMING or
-FARMER", and keeps the HERBALIST note.
+`tests/test_catalog.py::test_build_farm_plot_names_plant_as_farming_labor`
+asserts the entry names "farming labor is PLANT" and
+"not FARMING or FARMER" in the `build_farm_plot` constraints.
 
 ## Gates
 
-- Offline suite (exact AGENTS.md invocation): 6874 passed,
-  2 skipped, 13 deselected, 1506 subtests passed.
-- The 4 catalog-cap tests that failed on the first draft pass
-  after the tightening + cap move (8 passed in their classes).
+- Offline suite (exact AGENTS.md invocation): 6875 passed,
+  2 skipped, 13 deselected, 1506 subtests passed (prior track:
+  6874 passed; +1 is the new pin test).
 - Ruff: clean (`ruff check` on all 4 touched files).
 - Pre-push self-review done and logged in SELF-REVIEW.md.
 - Scratch live check: the served catalog path the model reads
-  (GET /v1/catalog/labor_toggle and GET /v1/catalog on a scratch
-  daemon running this worktree's code) names PLANT — full record
-  in proof/labor-toggle-catalog-plant/live-proof.md, responses in
-  catalog-labor-toggle.json / catalog-full.json.
-- Scratch `labor_toggle` PLANT call: not re-run (action path
-  untouched); cited from proof/labor-toggle-stale-names/.
+  (GET /v1/catalog/build_farm_plot and GET /v1/catalog on a
+  scratch daemon running this worktree's code) names PLANT \u2014
+  full record in proof/build-farm-plot-plant/live-proof.md,
+  responses in catalog-build-farm-plot.json / catalog-full.json.
+- Scratch `build_farm_plot` action: not re-run (catalog text +
+  caps only, action path untouched); see live-proof.md.
 
 ## Scratch
 
 Display :97, RPC 5007, HTTP 8799, state dir
-/tmp/labor-toggle-catalog-plant/state, DF copy
-scratch/labor-toggle-catalog-plant/df (copied from the
-labor-toggle-stale-names farm; data/ + dfhack-config/ real dirs,
-pristine A/B save gen2-region7-00332-0-00337-04-08 restored).
-Loaded paused, 32 citizens, drink 828. Cleaned up: daemon stopped,
-DF killed by PID after cwd check, Xvfb :97 stopped. Live S2
-(DF pid 2132383, daemon 8766) verified healthy afterwards.
+/tmp/build-farm-plot-plant/state, DF copy
+scratch/build-farm-plot-plant/df (copied from the
+labor-toggle-catalog-plant scratch copy; pristine A/B save
+gen2-region7-00332-0-00337-04-08). Loaded paused, 32 citizens,
+tick 109713. Cleaned up: daemon SIGTERMed, DF killed by PID
+after cwd check, Xvfb :97 stopped. Live S2 (DF pid 2132383)
+alive, live daemon healthy afterwards (new pid 2229841; see
+live-proof.md note on the pid change, not by this track).
 
-## Follow-ups (for the coordinator — NOT built here, per the brief)
+## Follow-ups (for the coordinator \u2014 NOT built here, per the brief)
 
-1. **build_farm_plot says "a dwarf with the Farming labor"**
-   (`catalog.py`, build_farm_plot constraints) — the same UI-name
-   trap class in a different entry: a model reading it could guess
-   FARMING there too. One-line fix, left out because the brief
-   scopes this track to the `labor_toggle` entry.
-2. **Driver catalog headroom is 12 chars** (43,388 / 43,400).
+1. **Driver catalog headroom is now 84 chars** (43,516 / 43,600).
    The next catalog prose addition will breach the cap again and
    need another +100 re-measurement (or prose tightening
    elsewhere). Nothing to do now; the tests fail loudly if it
    happens.
-3. **Affordance-ab-rerun** should now expect the FARMING
-   failures to stop recurring once this lands (its brief's
-   follow-ups note the opposite until then).
+2. **Live pin headroom is 39 chars** (37,561 / 37,600) \u2014
+   tighter than the driver headroom. A future note that fits the
+   driver cap can still breach the live pin; the live size test
+   fails loudly if it happens, and the pin moves by the same
+   re-measurement procedure.
+3. The live daemon restarted mid-window (pid 2221057 -> 2229841
+   ~21:40, cause unknown, not by this track). Worth a glance if
+   the coordinator is tracking daemon restarts, but live is
+   healthy now.

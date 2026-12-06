@@ -493,13 +493,16 @@ NOTES: dict[str, dict[str, Any]] = {
         },
         "constraints": [
             "A farm plot needs soil (or muddied stone) and a dwarf "
-            "with the Farming labor. The build result names the "
-            "site's soil/light/biome summary: all-soil + all-light "
-            "grows above-ground crops, all-soil + all-dark grows "
-            "subterranean crops (plump helmets). A plot on a soil "
-            "layer yields 75% less (poor soil); muddied stone "
-            "yields full. Set the crop afterwards with "
-            "set_farm_crop — a plot with no crop set grows nothing.",
+            "with the Farming labor (The farming labor is PLANT, "
+            "not FARMING or FARMER — the UI calls it 'Farming'; "
+            "FARMING/FARMER fail with 'unknown labor'.). The "
+            "build result names the site's soil/light/biome "
+            "summary: all-soil + all-light grows above-ground "
+            "crops, all-soil + all-dark grows subterranean crops "
+            "(plump helmets). A plot on a soil layer yields 75% "
+            "less (poor soil); muddied stone yields full. Set the "
+            "crop afterwards with set_farm_crop — a plot with no "
+            "crop set grows nothing.",
         ],
         "example": {"x": 90, "y": 90, "z": 175, "width": 3,
                     "height": 3},

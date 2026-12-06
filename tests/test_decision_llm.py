@@ -261,7 +261,13 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # labor-toggle-catalog-plant re-measured 2026-12-06 at
         # 43388 (PLANT note added, its prose tightened; live
         # 37433, omitted []); the cap moved 43300 -> 43400.
-        self.assertLess(len(text), 43400)
+        # build-farm-plot-plant re-measured 2026-12-06 at
+        # 43516 (same PLANT note added to build_farm_plot; live
+        # 37561, omitted []); the note is 123 chars but 128
+        # serialized (the em dash escapes as \u2014 in JSON), so
+        # one +100 step to 43500 still breaches by 16 — the cap
+        # moved two +100 steps, 43400 -> 43600.
+        self.assertLess(len(text), 43600)
         self.assertGreater(len(text), 20000)
 
 
@@ -592,7 +598,10 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # already sat in the make_weapon task note), against the
         # 37500 pin: stripping tasks + query routes bought
         # headroom over the driver catalog.
-        self.assertLess(len(text), 37500)
+        # build-farm-plot-plant re-measured 2026-12-06 at
+        # 37561 (same PLANT note in build_farm_plot); the live
+        # pin moves one +100 step, 37500 -> 37600.
+        self.assertLess(len(text), 37600)
         self.assertGreater(len(text), 20000)
 
     def test_driver_catalog_unchanged(self):

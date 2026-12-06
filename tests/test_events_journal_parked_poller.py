@@ -324,6 +324,18 @@ class TestDrainerInitialOffset(unittest.TestCase):
             self.assertEqual(d2.drain(), [])
 
     def test_replaced_log_file_does_not_resume(self):
+        # A fresh DF copy at the same path: ANOTHER FORT's history,
+        # so the content differs from the old file's — the old
+        # offset belongs to the old file and must not resume into
+        # the new one. (The previous version of this test replaced
+        # the file with byte-identical content; no content check
+        # can distinguish that from the same file — the bytes
+        # before the offset are identical, so the hash matches and
+        # resuming is correct — and identity alone is broken by
+        # inode reuse after unlink, which CI proved (307 != 0).
+        # A real fresh copy always differs in content, so the
+        # test uses differing content, which the hash rejects on
+        # every filesystem.)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             log = tmp / "dfh-events.jsonl"
@@ -331,10 +343,19 @@ class TestDrainerInitialOffset(unittest.TestCase):
             off = tmp / "drain-offset.json"
             d1 = WatcherDrainer(log, offset_path=off)
             self.assertEqual(len(d1.drain()), 3)
-            # A fresh DF copy at the same path: same content, new
-            # inode — the old offset belongs to the old file.
             log.unlink()
-            log.write_text(LOG_LINES, encoding="utf-8")
+            log.write_text(
+                "".join((
+                    '{"kind": "REPORT", "text": "other fort",'
+                    ' "tick": 1, "year": 306, "time": 1,'
+                    ' "index": 1}\n'
+                    '{"kind": "REPORT", "text": "other fort 2",'
+                    ' "tick": 2, "year": 306, "time": 2,'
+                    ' "index": 2}\n'
+                    '{"kind": "REPORT", "text": "other fort 3",'
+                    ' "tick": 3, "year": 306, "time": 3,'
+                    ' "index": 3}\n')),
+                encoding="utf-8")
             d2 = WatcherDrainer(log, offset_path=off)
             self.assertEqual(d2.offset, 0)
             self.assertEqual(len(d2.drain()), 3)
@@ -367,6 +388,10 @@ class TestDrainerInitialOffset(unittest.TestCase):
         # history, whatever the filesystem does with the inode.
         # Passes on every filesystem — an identity mismatch
         # rejects, and inode reuse is caught by the tail hash.
+        # (The replacement must differ in the bytes BEFORE the
+        # offset: lines appended after an identical prefix are
+        # an append, not a replacement, and resuming past them
+        # is correct.)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             log = tmp / "dfh-events.jsonl"
@@ -376,13 +401,22 @@ class TestDrainerInitialOffset(unittest.TestCase):
             self.assertEqual(len(d1.drain()), 3)
             log.unlink()
             log.write_text(
-                "".join(LOG_LINES) + "".join((
+                "".join((
                     '{"kind": "REPORT", "text": "other fort",'
                     ' "tick": 1, "year": 306, "time": 1,'
                     ' "index": 1}\n'
                     '{"kind": "REPORT", "text": "other fort 2",'
                     ' "tick": 2, "year": 306, "time": 2,'
-                    ' "index": 2}\n')),
+                    ' "index": 2}\n'
+                    '{"kind": "REPORT", "text": "other fort 3",'
+                    ' "tick": 3, "year": 306, "time": 3,'
+                    ' "index": 3}\n'
+                    '{"kind": "REPORT", "text": "other fort 4",'
+                    ' "tick": 4, "year": 306, "time": 4,'
+                    ' "index": 4}\n'
+                    '{"kind": "REPORT", "text": "other fort 5",'
+                    ' "tick": 5, "year": 306, "time": 5,'
+                    ' "index": 5}\n')),
                 encoding="utf-8")
             d2 = WatcherDrainer(log, offset_path=off)
             self.assertEqual(d2.offset, 0)

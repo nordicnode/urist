@@ -3120,10 +3120,30 @@ class Daemon:
         (non-map focus, failed reads, unreadable clock, spent
         budget) keep the old shape: counted, resolved only at
         threshold, loud failure otherwise.
+
+        Race closed 2026-12-06: the early check above is not
+        enough. ``set_loop_paused(True)`` sets the flag BEFORE it
+        takes ``self.lock`` to pause the game, so a tick that read
+        the flag false can still be waiting for the lock while the
+        pause request pauses the game; the tick then takes the
+        lock and unpauses it, and the paused loop never runs again
+        to put it back (the 2026-12-05 scratch fort ran unpaused
+        for ~40 minutes after exactly this interleaving). The flag
+        is therefore re-read INSIDE the lock: if the pause request
+        won the lock first, this read sees the flag set and leaves
+        the game alone; if the tick won it first, the pause
+        request's own pause runs after and wins. Either order ends
+        paused.
         """
         if self._loop_paused:
             return
         with self.lock:
+            # The authoritative check: the pause request sets the
+            # flag before it waits for this lock (see the docstring
+            # race note), so a pause that landed between the early
+            # check and here is visible now.
+            if self._loop_paused:
+                return
             if get_paused(self.client):
                 try:
                     set_paused(self.client, False, send_space=False)

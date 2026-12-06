@@ -40,6 +40,7 @@ a burn rate from a single snapshot.
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Callable, Optional
 
@@ -4984,6 +4985,21 @@ def assemble(state: dict[str, Any],
                      lambda: _history_short_form(decisions),
                      history_text)),
     ]
+
+    # DFH_NO_AFFORDANCES=1 (affordance A/B re-run, 2026-12-05):
+    # the control arm omits the section entirely — the same code
+    # with the section off, so the only rendered difference
+    # between arms is the section itself. Filtered here, after
+    # the list is built: the _affordances computation above is
+    # pure (state in, text out — no probes, no store writes),
+    # so computing it and dropping the entry costs nothing, and
+    # no baseline is recorded for it while disabled (re-enabling
+    # renders the section in full, never a stale "unchanged"
+    # one-liner). Read in assemble() so every call site — tick
+    # path, HTTP peek, routes — honors it the same way.
+    if os.environ.get("DFH_NO_AFFORDANCES") == "1":
+        sections = [s for s in sections
+                    if s["name"] != "affordances"]
 
     # Diffing: an unchanged section renders as a one-liner. The
     # full text is still stored as the next baseline. Threats,

@@ -1,215 +1,130 @@
-# STATE.md — daemon poller can unpause the game under an in-progress task
+# STATE — affordance A/B re-run (equal decisions) + farm biome detail (2026-12-05)
 
-Branch: `track/daemon-poller-unpause` (from `origin/main` 69657e1).
-Worktree: `/home/mikey/urist-worktrees/daemon-poller-unpause`.
-Scratch only. Live S2 fort/daemon never touched.
+Branch `track/affordance-ab-rerun`, base origin/main `69657e1`.
+(origin/main has since moved to `7723de6` — catalog PLANT labor +
+HANDOVER; NOT rebased, coordinator decides. The A/B evidence below
+was gathered on this branch's code at the `69657e1` base.)
 
-## Status
+## The change
 
-- [x] Step 1 — reproduced live on scratch (pre-fix, main 69657e1).
-- [x] Mechanism corrected (see below) and fix implemented.
-- [x] Post-fix live proof (run `run_repro.py --arm post`).
-  2026-12-06 ~21:27–21:37 PT: phase N 0 `_Fail` incidents, all
-  farm runs HTTP 200 on the known no-job reason; phase D
-  `restore_undid_pause: false`. Details in PROOF.md.
-- [x] Offline suite (exact AGENTS.md invocation) + ruff +
-  self-review. Suite: 6887 passed, 2 skipped, 13 deselected,
-  1506 subtests passed. Ruff clean. Self-review in SELF-REVIEW.md.
-- [x] Commit + handoff to coordinator (no merge — coordinator merges).
-  Commit 4095b6b on `track/daemon-poller-unpause`.
+1. **Farm biome detail** (`src/dfagent_harness/affordances.py`,
+   `_farm` no-plan path): the all-above-ground and mixed-split
+   details now name the biome constraint — an above-ground crop
+   must also grow in its plot's biome, plots in one fort can sit
+   in different biomes (live-observed on the 337-04-08 fort: plot
+   #3 is BIOME_MOUNTAIN while plots #8/#14 take prickle berries),
+   so do not guess a crop: run the farm task (POST /v1/tasks/farm),
+   which probes each plot's light and biome and plants a crop that
+   grows there. The all-below branch is unchanged (underground
+   crops skip the biome check); the plan path is unchanged (the
+   plan already enforces biome). The verdict itself stays with the
+   action's probe — the line names the constraint, never a verdict.
+2. **`DFH_NO_AFFORDANCES=1` switch** (`src/dfagent_harness/
+   assembler.py`, `assemble()`): omits the Affordances section
+   entirely — the control-arm construction. Read in `assemble()`
+   so every call site (tick path, HTTP peek, routes) honors it the
+   same way; filtered after the sections list is built, before
+   diffing, so no baseline is recorded while disabled and
+   re-enabling renders the section in full. Any value but `"1"`
+   leaves the section on. The `_affordances` computation still
+   runs (pure, discarded) — no probe, no store write.
 
-## Step 1 — reproduction (PRE arm, 2026-12-06 ~21:05-21:13 PT)
+## The arms (both on this branch's code)
 
-Scratch stack (own display/RPC/state dir): DF copy
-`~/urist/scratch/daemon-poller-unpause/df`, Xvfb :104, RPC 5004,
-daemon 8795, save `gen2-region7-00332-0-00336-05-02` (tick 146775 at
-load). Full `observe.collect` took **21.8 s** on this fort. Driver:
-`proof/daemon-poller-unpause/run_repro.py` (two phases per arm).
+Same pristine save (`scratch/snapshot-affordance-layer/pristine-save/
+gen2-region7-00332-0-00337-04-08`, 337-04-08, drink 828, 32
+citizens, start tick 109713 both arms), same model
+(`deepseek-v4.1-flash` via Free Pi), same driver flags
+(`--days 60 --window 150 --max-ticks 5`), same scratch DF (`:102`,
+RPC 5002), fresh state dirs per arm. The ONLY rendered difference
+is the section: Arm A runs the daemon with `DFH_NO_AFFORDANCES=1`,
+Arm B without it. Arm A daemon HTTP 8773, state dir
+`~/.config/df-agent-harness-scratch-ab-a`; Arm B HTTP 8774,
+`~/.config/df-agent-harness-scratch-ab-b`. Restore between arms:
+kill scratch DF by PID (cwd-confirmed), `rm -rf` the save dir,
+`cp -r` the pristine copy back, restart `./dfhack` under :102,
+load with `load-save`, verify 337-04-08 / paused / drink 828 /
+32 citizens before the arm.
 
-### Phase N — natural race, real daemon surface (loop LIVE)
+## Verdict
 
-Daemon with `loop_paused=false`, `planner_interval=20`,
-fast/paused/slow at defaults (6/10/60); three consecutive
-`POST /v1/tasks/farm` (building 8, wait 120) while a second client
-`GET`s `/v1/snapshot` every 20 s and a monitor polls `get_paused`
-every 0.2 s. Result:
+| Arm | Code | Decision ticks | Attempt records | Futile (ok=0) | Rate |
+|---|---|---|---|---|---|
+| A (control, section OFF) | branch + switch on | 5 | 11 | 6 | **54.5%** |
+| B (treatment, section ON) | branch + biome line | 5 | 7 | 1 | **14.3%** |
 
-- **The exact farm-incident signature, reproduced**: daemon log
-  `2026-12-06T05:12:17 dfh actions: set_paused Space fallback
-  suppressed (send_space=False; wanted True, got False)`, then the
-  traceback `routes_tasks.task_run -> run_task -> _run_single_task ->
-  _run_farm_task -> _wait_for_paused (actions.py:1166, the re-pause
-  set_paused(True, send_space=False)) -> _Fail("verification",
-  "pause flag did not stick: wanted True, got False")`, surfacing as
-  HTTP **502** on farm run 2 (runs 0-1 failed on the known no-job
-  state, as in the farm investigation). One distinct `_Fail`
-  incident (the daemon log carries it on two lines: the suppression
-  print + the traceback; the driver's "2" count double-counted
-  lines — the PROOF.md counts distinct incidents).
-- 43 pause transitions in ~7 min: the flag was being flipped by
-  several writers at once (task bursts, tick actions' bursts,
-  snapshot restores, tick-end unpauses). The snapshot call ending
-  05:12:14 and planner tick 2 (started ~05:10:34, 9 decisions, tick
-  1 took 235,781 ms) were both in flight around the 05:12:17 hit;
-  the 0.2 s trace cannot name which write landed in the window, and
-  the fix covers all writers rather than one.
+Both arms: 5 decision ticks, `run_end` = `max_ticks reached`
+(the 60-day cap never bound; final ticks 121557 / 120256).
 
-### Phase D — deterministic mechanism, direct RPC (no daemon)
+Per family: **farm A 6/3 (50.0%) → B 0 proposals** — all three
+A failures are biome (MOUNTAIN ×2, SWAMP_TROPICAL ×1); B proposed
+no `set_farm_crop` at all and used `task:farm` twice, citing
+light/biome in its reasoning ("Plant the 5 fallow above-ground
+plots with a crop that grows in their light/biome"). **Dig A 4/3
+→ B 5/1 — NOT attributed to the section** (n=5/arm; the dig line
+only says ready). Prompt cost: first-call **+637 tokens**
+(25,596 → 26,233, same start tick, same code, section on/off) —
+the controlled measure; the old +120 was across different ticks
+and is superseded.
 
-One thread runs `paused_read` with a slow full collect whose entry
-state is RUNNING (entry check: paused=False, tick 148213 -> 148314);
-mid-read a second thread (the "task") pauses and tight-loops
-`set_paused(True, send_space=False)`. Result:
-**`restore_undid_pause: true`** — after the reader's restore the
-game was running (`paused_after_restore: false`) although the task
-paused it and never unpaused it. The restore wrote False because its
-entry state was False. No `set_paused` failure fired in this phase
-(the narrow write->verify window did not align in one restore), so
-phase D proves the undo deterministically and phase N proves the
-`_Fail` symptom.
+What the pre-registered metric does NOT count (reported, not
+hidden): B's `task:farm` ×2 ok=0 (the plan truthfully finds no
+plantable crop on plot #3/MOUNTAIN — the plan's why doesn't name
+biome), `task:gather` ×3 ok=0 (same dead-shrub box re-gathered;
+the gather family is absent from snap0 — cold cache, no
+gather_box), `task:cook` ×1 ok=0 (no manager). B's overall ok=0
+is 7/14 vs A's 9/17 — the failures shifted to tasks. The section
+earns its keep on farm; it does not fix the task layer.
 
-## Mechanism — correction to the brief
+## Live proof
 
-**The brief's literal mechanism is wrong, and the code proves it:
-`EventPoller` never calls `set_paused` or `paused_read`** — on main
-69657e1 and on the farm branch (`track/farm-wait-reachability`,
-checked). It only collects when the game is already paused
-(`events.py: _poll_once_locked`, `get_paused` check, early return
-while running). There is no poller restore to fix, and no 20 s
-poller default exists anywhere (defaults are fast 6 / paused 10 /
-slow 60 / planner 30; the farm daemon's configs on disk all show
-those defaults). The "poller at 20 s" in the farm note is loose
-language for the periodic loop; the periodic actor that writes pause
-state is the **planner tick** (full collect ~22 s here, tick-end
-unpause) plus any `paused_read(restore=True)` caller.
+- Arm A `/v1/snapshot` (tick 109713, `proof/affordance-ab-rerun/
+  armA_snap0.json`): **no Affordances section** — the switch works
+  on the real game.
+- Arm B `/v1/snapshot` (tick 109713, `proof/affordance-ab-rerun/
+  armB_snap0.json`): section renders 5 ready families + BLOCKED
+  garments/slab/smelt/forge/charcoal with exact blockers, and the
+  farm line carries the new biome sentence in full.
+- Gate (worktree): suite **6874 passed, 2 skipped, 13 deselected,
+  1506 subtests** (exact AGENTS.md offline invocation), ruff
+  clean, SELF-REVIEW.md on the branch. Token pin unchanged (1490)
+  — the fixture has no fallow plot, so the pin does not cover the
+  new sentence; the live +637 stands in its place (see
+  SELF-REVIEW.md finding).
 
-The defect class is real and is what reproduced: **concurrent pause
-writers with no ownership, and task actions run outside the daemon
-lock.** Verified in code:
+## Teardown
 
-- `_run_step` (action kind) and `_run_single_task` collect state
-  under `self.lock`, then call `act(...)` — whose `_wait_for_paused`
-  burst loop does all its `set_paused` calls — with **no lock held**
-  (daemon.py:10939-10982, 11573-11576 vs the `act` call sites).
-- The planner tick-end `_unpause_at_tick_end` writes
-  `set_paused(False)` under the lock, so it can land between a
-  task's `SetPauseState(True)` write and its verify read -> the
-  `wanted True, got False` `_Fail`.
-- Any `paused_read(restore=True)` (HTTP `/v1/snapshot` via
-  `server/context.py:85`, task step state collects, site search)
-  whose entry state was running restores False at the end, undoing
-  a task's pause made mid-read (phase D).
-- `_wait_for_paused`'s own `finally` restores its entry state
-  blindly — same stale-entry shape.
+Scratch DF (both arms), both scratch daemons, and Xvfb :102 all
+stopped; scratch ports (8773/8774/5002) free. Live untouched (DF
+2132383; live daemon pid moved 2175799 → 2229841 mid-run — the
+user supervisor restarted it, not mine). Other tracks' scratch
+setups observed coming and going (:103/:104 poller DF + Xvfb) —
+never touched. State dirs left on disk (run records, not in the
+repo): `~/.config/df-agent-harness-scratch-ab-a`,
+`~/.config/df-agent-harness-scratch-ab-b`.
 
-Per the brief ("if the reproduction does not show it, say so and
-stop; do not build on an assumed mechanism"): the poller-restore
-mechanism does not reproduce because it does not exist. The race
-that DOES reproduce is this same-class race via the tick-end
-unpause and `paused_read` restores, so the fix targets those writers
-instead of the poller. Nothing was built on the assumed mechanism.
+## Process notes (for the next track on this rig)
 
-## The fix
+- Fish: no `VAR=value`, no `$?` (use `$status`), no bare
+  `pgrep -f <pattern>` (it matches the fish command itself —
+  use the `grep "[X]vfb"` bracket trick or a `ps | grep` form).
+- `load_pristine.py`'s first collect hits the `loadgame` screen
+  (date 0-01-01, 0 citizens) — that is not the loaded state.
+  `verify_pristine.py` polls until `dwarfmode/Default` at
+  337-04-08; run it after every load.
+- SSH proxy hiccup: one exec (writing the analysis txts) died
+  with ssh exit 255 after ~17 min with no output; the files were
+  already written and a re-check showed SSH fine. A hung ssh is
+  not a failed run — check the files before re-running.
+- `/v1/wiki` returns 503 in both arms (wiki query tool path
+  `/home/mikey/workspace/df-wiki-export/` not found on this
+  machine) — same both arms, out of scope.
 
-Pause-state ownership, three parts (all minimal, `set_paused`
-semantics untouched — a `send_space=False` caller still fails
-loudly by itself, VG-42; `_vg46_space_retry` and
-`actions.unpause_with_guard` untouched). The first draft was
-generation-aware restores (a registry of verified writes); it was
-replaced before any test ran, because it misses the phase-D case:
-the task's `set_paused(True)` there is a *redundant* write (the
-game is already paused by the reader), so it changes no state and
-bumps no generation, yet the reader's restore still undoes the
-task's pause. The correct restore rule is active ownership, not
-generation — and a generation check can also wrongly skip a
-correct restore when a short foreign task finishes mid-read. The
-generation code was reverted (`git checkout` of `actions.py` +
-`read_safety.py`) and the design below applied instead
-(`apply_fix2.py`, plus `apply_fix2b.py` — the read-safety restore
-moved inside the lock).
+## Files
 
-1. **Mutual exclusion for the write->verify window**
-   (`actions.py`). A second `ContextVar` carries the daemon's RPC
-   lock (`pause_rpc_lock`, installed alongside `pause_owner` at
-   the three scopes below). `set_paused` is a thin wrapper that
-   acquires it for the whole write+verify (body moved to
-   `_set_paused_inner`), so *every* pause write is serialized —
-   all writers go through `set_paused`. `_wait_for_paused` holds
-   it across each [ensure-paused + predicate-read] triple and
-   across the finally's [get + active-check + set]; the burst
-   sleep stays outside the lock, and the lock is never held across
-   a sleep. `paused_read`'s finally holds it across [get +
-   active-check + restore]. The lock is the daemon's own RLock
-   (re-entrant: callers that already hold it — the tick collect,
-   the snapshot route, the quicksave worker — re-enter it), and it
-   is a leaf lock (daemon-lock -> client-lock order only, no
-   inversion). With no lock installed (plain CLI, scripts, tests)
-   every call is a bare write exactly as before.
-2. **Active-owner restore check** (`actions.py` +
-   `read_safety.py`). `pause_owner(name)` mints a unique token
-   per scope (`"task"` around `run_task`, `"tick"` around
-   `_planner_tick` in `_planner_loop`, `"action"` around the
-   direct-action route in `server/routes_actions.py`,
-   `"snapshot"` around the HTTP snapshot/state reads in
-   `server/context.py` `get_state`/`collect_section`), kept in a
-   process-wide active set and on the thread's own stack
-   (ContextVar, same shape as the existing `popup_resolver`).
-   `paused_read` and `_wait_for_paused` finally skip their
-   restore — with one log line — when a *foreign* owner is
-   currently active (a token in the active set that is not on this
-   thread's stack). This covers the redundant-write phase-D case;
-   same-owner nested writes (an `act()` inside a `paused_read`)
-   do not block the restore; concurrent same-kind tasks get
-   distinct tokens; nested sub-tasks exit before the outer
-   restore; and the last scope out performs its restore, so
-   deferred restores compose and nothing is left paused by a
-   skip. With no owner installed the active set is empty and
-   behaviour is exactly the old one. Game-side flag flips (a
-   popup force-pause) are not `set_paused` writes and are not
-   tracked — out of scope, owned by the LP-17/guard paths.
-3. **Tick-end unpause respects task ownership** (`daemon.py`
-   `_unpause_at_tick_end`): inside the lock, after the
-   `_loop_paused` re-read, skip the unpause when
-   `self._task_depth > 0` (same stand-down shape `_pause_guard`
-   already uses), with one log line. Defense in depth alongside
-   (1): the task's own wait restores its entry pause state when
-   it ends, so the game is not left paused; the next tick-end
-   unpause runs normally. A nested task run by the planner itself
-   finishes before the tick end, so `_task_depth` is back to 0
-   and the tick still unpauses.
-
-Known remaining direct writers, NOT touched here (follow-up, see
-below): `dialogs.advance` (`set_paused(False/True)`) and the
-advance-clock route (`routes_events.py:196,203`) — deliberate
-control transfers, not stale-entry restores. The M1 pre-flight
-pause starvation item is the same lock-contention class but is
-queued separately and was NOT taken here.
-
-## Verification (uniform bar)
-
-- `proof/daemon-poller-unpause/run_repro.py --arm pre|post`: same
-  scratch save, same phases. Pre: phase N 1 distinct `_Fail`
-  incident + farm run 2 HTTP 502; phase D `restore_undid_pause:
-  true`. Post (to run): phase N 0 `_Fail` incidents, all farm runs
-  ending on the no-job reason (no 502); phase D
-  `restore_undid_pause: false` (game still paused after the
-  reader's restore).
-- Offline suite with the EXACT AGENTS.md invocation, ruff clean,
-  pre-push self-review in SELF-REVIEW.md.
-- No regression: poller still collects, tasks still run,
-  pause/unpause otherwise unchanged (the post arm's phase N is the
-  live check: farm tasks run, ticks run, snapshots answer).
-
-## Follow-ups (for the coordinator)
-
-- `dialogs.advance` and the advance-clock route write pause state
-  outside the ownership check: a dialog advance racing a task wait
-  can still land in a write->verify window (narrow, unproven live).
-  Candidate: route those writes through the same owner registry, or
-  hold the daemon lock across the advance.
-- The phase-N `_Fail` attribution (tick-end vs snapshot restore)
-  could not be pinned from the 0.2 s trace; a writer-tagged pause
-  trace (log the owner token with each verified write) would pin
-  the next one. The owner tokens added here make that cheap.
-- The farm task still fails on the no-PlantSeeds-job state (game
-  side, known); unrelated to this race.
+`proof/affordance-ab-rerun/`: `armA.jsonl`, `armB.jsonl`,
+`armA_analysis.txt`, `armB_analysis.txt`, `armA_snap0.json`,
+`armB_snap0.json`, `analyze.py` (same family mapping as the
+fixed-baseline A/B's `/tmp/sa_analyze.py`, plus decision-tick
+count and run_end reason), `load_pristine.py`,
+`verify_pristine.py`, `check_snapshot.py`.

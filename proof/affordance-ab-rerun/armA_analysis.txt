@@ -1,0 +1,48 @@
+=== Arm A (control, section OFF): 17 executed proposals, 5 decision ticks [1, 2, 3, 4, 5], run_end='max_ticks reached' ===
+first-call prompt tokens: 25596 (all: [25596, 26727, 26335, 26380, 26133])
+covered families: 11 proposals, 6 ok=0 -> futile rate 54.5%
+overall: 17 proposals, 9 ok=0
+--- per covered family (proposals / ok=0 / rate) ---
+  brew             0 /   0 /   0.0%
+  build            0 /   0 /   0.0%
+  carpenter        0 /   0 /   0.0%
+  charcoal         0 /   0 /   0.0%
+  cook             0 /   0 /   0.0%
+  craft            0 /   0 /   0.0%
+  depot            0 /   0 /   0.0%
+  dig              4 /   3 /  75.0%
+  farm             6 /   3 /  50.0%
+  forge            0 /   0 /   0.0%
+  garments         0 /   0 /   0.0%
+  gather           1 /   0 /   0.0%
+  manager-order    0 /   0 /   0.0%
+  slab             0 /   0 /   0.0%
+  smelt            0 /   0 /   0.0%
+  weave            0 /   0 /   0.0%
+--- other actions with ok=0 ---
+  other:ensure_manager_office: 1 ok=0 of 1
+  other:task:cook: 2 ok=0 of 2
+--- covered ok=0 reasons ---
+  [dig] x2: not all tiles are a valid shape for DownStair
+  [farm] x1: BERRIES_PRICKLE does not grow in this plot's biome (BIOME_MOUNTAIN). It grows in: BIOME_DESERT_BADLAND, BIOME_DESERT_ROC
+  [farm] x1: FINGER_MILLET does not grow in this plot's biome (BIOME_MOUNTAIN). It grows in: BIOME_FOREST_TEMPERATE_BROADLEAF, BIOME_
+  [farm] x1: FINGER_MILLET does not grow in this plot's biome (BIOME_SWAMP_TROPICAL_FRESHWATER). It grows in: BIOME_FOREST_TEMPERATE_
+  [dig] x1: dig site refused: this would open a new entrance to the surface — the fort has an entrance already at (x95, y95)
+--- all proposals (tick, family, ok, model_reason) ---
+  t1 dig            ok=True  Dig the deep stone site the harness derived — stone is 0 and both the mason's workshop (for ghost me
+  t2 task:cook      ok=False Kitchen bldg_2 is idle and 17 raw food stacks are in stock — cooking stretches them into meals befor
+  t2 task:gather    ok=True  Zero brewable plants and almost no edible food; three herbalists are idle and surface shrubs are the
+  t2 dig            ok=False Stone is 0 and the ghosts need a mason's workshop plus slabs — dig the deep stair site the harness d
+  t2 farm           ok=False Plot is fallow and we hold 103 prickle-berry seeds; planting turns an idle plot into a renewable foo
+  t2 farm           ok=True  Second fallow plot, same seed stock — more planted tiles means more food per season.
+  t2 farm           ok=True  Third fallow plot planted with the other seed we hold (77 finger millet seeds) so the crop is not al
+  t3 dig            ok=False The observation names a down-stair site at (92,93) into the stone below the dug room and says to pro
+  t3 farm           ok=False This plot is fallow; FINGER_MILLET was just proven to grow in this plot's mountain biome and 77 seed
+  t3 farm           ok=False Fallow plot — plant the proven mountain-biome crop to add to the food supply.
+  t3 farm           ok=True  Fallow plot — plant the proven mountain-biome crop to add to the food supply.
+  t3 gather         ok=True  Gathered plants are the only immediate edible/brewable source with 1 edible unit left; this box cove
+  t3 labor_toggle   ok=True  14 adults are idle and gathering is the fastest food route; giving an idle dwarf the HERBALIST labor
+  t4 ensure_manager_office ok=False Manager orders (the only way cooking works) do not validate on a 31-dwarf fort without an office; ne
+  t4 task:cook      ok=False 18 raw food stacks are available and edible food is critically low at 2u — cooking stretches them in
+  t4 dig            ok=False Dig the derived deep down-stair to reach stone; stone is 0 and a mason's workshop plus slabs are nee
+  t5 task:gather    ok=True  Gathering surface plants yields edible raw food immediately, the fastest route around the blocked ki

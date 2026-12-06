@@ -833,8 +833,8 @@ class TestEatBoundary(unittest.TestCase):
 
 
 def _construction_citizen(uid=5073, name="Logem Uzolònul",
-                          labors=("CARPENTER",), job=None,
-                          mood=-1, mood_name="none"):
+                          labors=("CARPENTER", "WOOD_CRAFT"),
+                          job=None, mood=-1, mood_name="none"):
     return {"id": uid, "name": name, "profession": "Farmer",
             "job": job, "mood": mood, "mood_name": mood_name,
             "labors": list(labors),
@@ -885,14 +885,46 @@ def _construction_job(job_id=6001, pos=(106, 106, 175),
             "pos": list(pos), "suspend": suspend}
 
 
+def _still_workshop(bid=23, center=(106, 106, 175), stage=0):
+    # VG-55, genuinely unmapped kind (workshop-construction-
+    # labors-map, 2026-12-06, PROOF.md): Cog #5075 built still
+    # #45 with no BREWER, stage 3 in 2747 ticks — no labor
+    # gates a still's construction, so the rule keeps its old
+    # behaviour (any sane citizen able) for this pending job.
+    return {"id": bid, "type": "Workshop", "subtype": "Still",
+            "x1": 105, "y1": 105, "x2": 107, "y2": 107, "z": 175,
+            "center": list(center), "construction_stage": stage,
+            "jobs": 1, "contained_items": 0}
+
+
+def _mason_workshop(bid=24, center=(120, 120, 175), stage=0):
+    # Mapped kind (workshop-construction-labors-map, 2026-12-06,
+    # PROOF.md): mason -> MASON — phase A expired unclaimed 3277
+    # ticks with MASON off; phase B Bembul #13525 claimed in 418
+    # ticks, built stage 3 in 6227 ticks.
+    return {"id": bid, "type": "Workshop", "subtype": "Masons",
+            "x1": 119, "y1": 119, "x2": 121, "y2": 121, "z": 175,
+            "center": list(center), "construction_stage": stage,
+            "jobs": 1, "contained_items": 0}
+
+
 class TestConstructionBoundary(unittest.TestCase):
     """VG-34: create an idle boundary for a pending workshop
     construction no dwarf takes. Live shape: Logem #5073, sole
-    citizen, CARPENTER held (decision 1682 ok=1), craftsdwarf's
-    workshop #22 placed (decision 1686, tick 173774) and still
-    under construction at tick 189527 (~16,000 ticks later),
-    Logem on PickupEquipment continuously (ticks 179249-183773,
-    hunger 30041) — he never took the ConstructBuilding job."""
+    citizen, craftsdwarf's workshop #22 placed (decision 1686,
+    tick 173774) and still under construction at tick 189527
+    (~16,000 ticks later), Logem on PickupEquipment continuously
+    (ticks 179249-183773, hunger 30041) — he never took the
+    ConstructBuilding job. The fixture citizen holds WOOD_CRAFT:
+    the VG-34 placement held CARPENTER (decision 1682 ok=1), but
+    the construction labor for craftsdwarf is WOOD_CRAFT, live-
+    grounded 2026-12-06 (workshop-construction-labors-map,
+    proof/workshop-construction-labors-map/PROOF.md: phase A
+    expired unclaimed 3255 ticks with all four craft labors off
+    on all 9 holders; phase B Bembul #13525 claimed in 477
+    ticks, built stage 3 in 4455 ticks) — and rule 1e2's holder-
+    first scoping (42f3889) suspends only a holder for a mapped
+    kind, so only the WOOD_CRAFT holder is the able dwarf here."""
 
     def _live(self, citizen=None, jobs=None, buildings=None,
               **kw):
@@ -920,10 +952,27 @@ class TestConstructionBoundary(unittest.TestCase):
         self.assertIn("5754", d["reason"])
 
     def test_mason_holder_suspends(self):
-        got = self._live(citizen=_construction_citizen(
-            labors=("MASON",), job=_pickup()))
+        # Holder-first, per-kind: mason is mapped to MASON
+        # (workshop-construction-labors-map, live 2026-12-06,
+        # PROOF.md: phase A expired unclaimed 3277 ticks with
+        # MASON off; phase B Bembul #13525 claimed in 418 ticks,
+        # built stage 3), so a MASON holder is suspended for a
+        # mason's workshop — he is the only dwarf who can take
+        # that construction job.
+        got = self._live(
+            citizen=_construction_citizen(
+                labors=("MASON",), job=_pickup()),
+            jobs=[_pickup_job(),
+                  _construction_job(pos=(120, 120, 175))],
+            buildings=[_mason_workshop()])
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["action"], "suspend_job")
+        # And the per-kind contract the other way: the same
+        # MASON holder is NOT suspended for a craftsdwarf
+        # workshop — its labor is WOOD_CRAFT, not MASON.
+        got = self._live(citizen=_construction_citizen(
+            labors=("MASON",), job=_pickup()))
+        self.assertEqual(got, [])
 
     def test_clothier_suspends_holder_only(self):
         # Holder-first (this track): a pending clothier
@@ -1126,12 +1175,17 @@ class TestConstructionBoundary(unittest.TestCase):
                 self.assertEqual(got[0]["action"], "suspend_job")
 
     def test_no_suspend_when_any_citizen_idle(self):
-        # VG-55: an idle dwarf takes the construction job at the
-        # next boundary — the boundary already exists. The idle
-        # citizen need hold NO construction labor: Kogan, who
-        # holds neither CARPENTER nor MASON, built workshops
-        # #21-#24 live on Udibendok.
-        for labors in (("CARPENTER",), ("MINE", "BREWER")):
+        # An idle ABLE dwarf takes the construction job at the
+        # next boundary — the boundary already exists. For the
+        # mapped craftsdwarf kind "able" is the WOOD_CRAFT
+        # holder (holder-first, 42f3889): the idle citizen must
+        # hold WOOD_CRAFT to count. (The old shape let any idle
+        # dwarf count — the VG-55 premise Kogan built workshops
+        # #21-#24 with no labor — refuted for craftsdwarf by the
+        # live grounding: phase A expired unclaimed 3255 ticks
+        # with all four craft labors off.)
+        for labors in (("WOOD_CRAFT",),
+                       ("WOOD_CRAFT", "MINE")):
             with self.subTest(labors=labors):
                 idle = _construction_citizen(
                     uid=5074, name="Idun Idle", labors=labors,
@@ -1142,14 +1196,36 @@ class TestConstructionBoundary(unittest.TestCase):
                     [_craftsdwarf_workshop()])
                 self.assertEqual(got, [])
 
+    def test_idle_non_holder_does_not_block_holder(self):
+        # Holder-first idle scoping for the mapped craftsdwarf
+        # kind: an idle non-holder cannot take the job, so he
+        # does not count as an idle boundary — the busy
+        # WOOD_CRAFT holder is still suspended.
+        holder = _construction_citizen(job=_pickup())
+        idle = _construction_citizen(
+            uid=5074, name="Idun Idle", labors=("MINE",),
+            job=None)
+        got = construction_boundary_actions(
+            [holder, idle], [_pickup_job(), _construction_job()],
+            [_craftsdwarf_workshop()])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5754, "unit": 5073})
+
     def test_suspends_without_construction_labor(self):
-        # VG-55: the labor never gated uptake, so a dwarf
-        # WITHOUT it is suspended all the same — the rule
-        # suspends whoever is on the long job. Live: Kogan
-        # (neither CARPENTER nor MASON) built workshop #21
-        # while Minkot, the sole labor-holder, was mid-job.
-        got = self._live(citizen=_construction_citizen(
-            labors=("MINE", "BREWER"), job=_pickup()))
+        # VG-55, genuinely unmapped kind: the still was built by
+        # a labor-less dwarf live (workshop-construction-labors-
+        # map, 2026-12-06, PROOF.md: Cog #5075 built still #45
+        # with no BREWER, stage 3 in 2747 ticks), so a dwarf
+        # WITHOUT any construction labor is suspended all the
+        # same — for an unmapped kind the rule suspends whoever
+        # is on the long job. (The old shape used the craftsdwarf
+        # workshop here; craftsdwarf is now mapped to WOOD_CRAFT,
+        # so that shape no longer fires.)
+        got = self._live(
+            citizen=_construction_citizen(
+                labors=("MINE", "BREWER"), job=_pickup()),
+            buildings=[_still_workshop()])
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["action"], "suspend_job")
         self.assertEqual(got[0]["kwargs"],

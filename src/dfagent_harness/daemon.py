@@ -43,7 +43,8 @@ from typing import Any, Optional
 from dfhack_rpc import DFHackClient
 
 from . import farm_plan, observe
-from .actions import act, get_paused, set_paused, space_fallback_count
+from .actions import (act, get_paused, popup_resolver, set_paused,
+                     space_fallback_count)
 from .blocked_sites import BlockedSites, PickedOutAreas
 from .cancel_names import _cancel_names_job, _display_name_from_code
 from .death_backfill import (RefutedDeath, journal_refuted_death,
@@ -2830,7 +2831,15 @@ class Daemon:
         while not self._stop.is_set():
             try:
                 self._pause_guard()
-                self._planner_tick()
+                # The existing LP-17 capture/dismiss resolver is
+                # available to every action wait this tick runs: a
+                # fresh announcement that blocks SetPauseState(False)
+                # is captured and dismissed by the same resolver the
+                # tick-end unpause uses, instead of failing the
+                # action's wait. Scoped here, not global — concurrent
+                # HTTP task/action threads install their own.
+                with popup_resolver(self._resolve_announcement_popup):
+                    self._planner_tick()
             except Exception as exc:  # noqa: BLE001 - loop must not die
                 # LP-20 (2026-11-29): the bare "{exc}" hid the
                 # failing site — every tick died with "'NoneType'
@@ -10783,6 +10792,13 @@ class Daemon:
         its reason: the mock runs of 2026-11-27 drove task:brew
         three times and the run log recorded reason "None", because
         these returns had no "reason" key at all.
+
+        The daemon's existing LP-17 resolver is installed for the
+        whole task (``actions.popup_resolver``): a wait blocked by a
+        fresh announcement popup now captures/dismisses that popup
+        and proceeds, instead of failing the task on the frozen
+        game-tick age. The resolver records the announcement text
+        before Enter; no second dismiss mechanism is introduced.
         """
         started = time.monotonic()
         spec = TASK_DEFS.get(name)
@@ -10806,28 +10822,29 @@ class Daemon:
         # run_task must not clear the outer task's cover.
         with self.lock:
             self._task_depth += 1
-        try:
-            if steps is not None:
-                if _depth > _MAX_RECIPE_DEPTH:
-                    msg = (f"recipe {name!r} nests deeper than "
-                           f"{_MAX_RECIPE_DEPTH} levels")
-                    return {"ok": False, "action": f"task:{name}",
-                            "reason": msg, "detail": msg,
-                            "evidence": None,
-                            "took_ms": round((time.monotonic() - started)
-                                             * 1000)}
-                if not isinstance(steps, list) or not steps:
-                    msg = f"task {name!r} has no steps"
-                    return {"ok": False, "action": f"task:{name}",
-                            "reason": msg, "detail": msg,
-                            "evidence": None, "took_ms": 0}
-                return self._run_steps(name, steps, started, wait,
-                                       kwargs, _depth)
-            return self._run_single_task(name, spec, started, wait,
-                                         count, kwargs)
-        finally:
-            with self.lock:
-                self._task_depth -= 1
+        with popup_resolver(self._resolve_announcement_popup):
+            try:
+                if steps is not None:
+                    if _depth > _MAX_RECIPE_DEPTH:
+                        msg = (f"recipe {name!r} nests deeper than "
+                               f"{_MAX_RECIPE_DEPTH} levels")
+                        return {"ok": False, "action": f"task:{name}",
+                                "reason": msg, "detail": msg,
+                                "evidence": None,
+                                "took_ms": round(
+                                    (time.monotonic() - started) * 1000)}
+                    if not isinstance(steps, list) or not steps:
+                        msg = f"task {name!r} has no steps"
+                        return {"ok": False, "action": f"task:{name}",
+                                "reason": msg, "detail": msg,
+                                "evidence": None, "took_ms": 0}
+                    return self._run_steps(name, steps, started, wait,
+                                           kwargs, _depth)
+                return self._run_single_task(name, spec, started, wait,
+                                             count, kwargs)
+            finally:
+                with self.lock:
+                    self._task_depth -= 1
 
     def _run_steps(self, name: str, steps: list[Any],
                    started: float, wait: float,

@@ -11563,5 +11563,31 @@ class TestTickWatch(unittest.TestCase):
             self.assertFalse(daemon._tw_save_in_flight)
             self.assertEqual(calls, [False, True])
 
+
+class TestTaskPopupResolverScope(unittest.TestCase):
+    """2026-12-06: run_task installs the daemon's existing LP-17
+    capture/dismiss resolver for the whole task, so an action wait
+    blocked by a fresh announcement popup resolves it instead of
+    failing the task on the paused frozen game-tick age. The scope
+    is reset on exit (no leak into later calls)."""
+
+    def test_run_task_installs_the_resolver_and_resets_it(self):
+        from types import SimpleNamespace
+        seen = {}
+
+        def fake_single(name, spec, started, wait, count, kwargs):
+            seen["resolver"] = actions._POPUP_RESOLVER.get()
+            return {"ok": True, "action": f"task:{name}"}
+
+        resolver = lambda: True  # noqa: E731 - identity only
+        fake = SimpleNamespace(
+            client=object(), lock=threading.RLock(), _task_depth=0,
+            _run_single_task=fake_single,
+            _resolve_announcement_popup=resolver)
+        out = Daemon.run_task(fake, "brew", wait=1.0)
+        self.assertTrue(out.get("ok"))
+        self.assertIs(seen.get("resolver"), resolver)
+        self.assertIsNone(actions._POPUP_RESOLVER.get())
+
 if __name__ == "__main__":
     unittest.main()

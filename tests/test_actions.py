@@ -4779,6 +4779,22 @@ class TestUnpauseWithGuard(unittest.TestCase):
     _BLOCKED = {"allowed": False, "blocked": "focus",
                 "focus": "dwarfmode/UnitList", "reports_empty": None,
                 "newest_age": None, "now": None}
+    _FRESH = {"allowed": False, "blocked": "fresh-announcement",
+              "focus": "dwarfmode/Default", "reports_empty": False,
+              "newest_age": 5, "now": (333, 38790)}
+
+    def _fail_then_stick(self):
+        """set_paused raises the load-flake _Fail once, then sticks."""
+        calls = []
+
+        def fake_set(c, paused, send_space=True):
+            calls.append((paused, send_space))
+            if len(calls) == 1:
+                raise actions._Fail(
+                    "verification",
+                    "pause flag did not stick: wanted False, got True")
+
+        return calls, fake_set
 
     def test_space_fires_only_with_the_guard_allowed(self):
         client = _PauseToggleClient(paused=True)
@@ -4834,6 +4850,125 @@ class TestUnpauseWithGuard(unittest.TestCase):
                     client, lambda: None,
                     timeout=30.0, burst=0.01)
         self.assertEqual(actions.space_fallback_count(), before)
+
+    def test_fresh_announcement_is_resolved_by_the_installed_resolver(self):
+        client = mock.Mock()
+        calls, fake_set = self._fail_then_stick()
+        resolver = mock.Mock(return_value=True)
+        with mock.patch.object(actions, "set_paused",
+                               side_effect=fake_set), \
+                mock.patch("dfagent_harness.announcement_popup."
+                           "space_recovery_guard",
+                           return_value=self._FRESH), \
+                actions.popup_resolver(resolver):
+            actions.unpause_with_guard(client)
+        resolver.assert_called_once_with()
+        # The retry is the plain no-keypress unpause, once.
+        self.assertEqual(calls, [(False, False), (False, False)])
+
+    def test_fresh_announcement_without_a_resolver_still_raises(self):
+        client = mock.Mock()
+        calls, fake_set = self._fail_then_stick()
+        with mock.patch.object(actions, "set_paused",
+                               side_effect=fake_set), \
+                mock.patch("dfagent_harness.announcement_popup."
+                           "space_recovery_guard",
+                           return_value=self._FRESH):
+            with self.assertRaises(actions._Fail):
+                actions.unpause_with_guard(client)
+        self.assertEqual(len(calls), 1)
+
+    def test_fresh_announcement_resolver_refusal_still_raises(self):
+        client = mock.Mock()
+        calls, fake_set = self._fail_then_stick()
+        resolver = mock.Mock(return_value=False)
+        with mock.patch.object(actions, "set_paused",
+                               side_effect=fake_set), \
+                mock.patch("dfagent_harness.announcement_popup."
+                           "space_recovery_guard",
+                           return_value=self._FRESH), \
+                actions.popup_resolver(resolver):
+            with self.assertRaises(actions._Fail):
+                actions.unpause_with_guard(client)
+        resolver.assert_called_once_with()
+        self.assertEqual(len(calls), 1)
+
+    def test_fresh_announcement_resolver_error_still_raises(self):
+        client = mock.Mock()
+        calls, fake_set = self._fail_then_stick()
+        resolver = mock.Mock(side_effect=RuntimeError("journal down"))
+        with mock.patch.object(actions, "set_paused",
+                               side_effect=fake_set), \
+                mock.patch("dfagent_harness.announcement_popup."
+                           "space_recovery_guard",
+                           return_value=self._FRESH), \
+                actions.popup_resolver(resolver):
+            with self.assertRaises(actions._Fail):
+                actions.unpause_with_guard(client)
+        resolver.assert_called_once_with()
+
+    def test_non_fresh_block_never_calls_the_resolver(self):
+        client = mock.Mock()
+        calls, fake_set = self._fail_then_stick()
+        resolver = mock.Mock(return_value=True)
+        with mock.patch.object(actions, "set_paused",
+                               side_effect=fake_set), \
+                mock.patch("dfagent_harness.announcement_popup."
+                           "space_recovery_guard",
+                           return_value=self._BLOCKED), \
+                actions.popup_resolver(resolver):
+            with self.assertRaises(actions._Fail):
+                actions.unpause_with_guard(client)
+        resolver.assert_not_called()
+
+    def test_wait_recovers_from_a_fresh_announcement_popup(self):
+        client = _FreshAnnouncementClient()
+
+        def resolve():
+            client.popup_up = False
+            return True
+
+        values = [None, "done"]
+        with mock.patch("dfagent_harness.announcement_popup."
+                        "space_recovery_guard",
+                        return_value=self._FRESH), \
+                actions.popup_resolver(resolve):
+            result = actions._wait_for_paused(
+                client, lambda: values.pop(0),
+                timeout=30.0, burst=0.01)
+        self.assertEqual(result, "done")
+        self.assertFalse(client.popup_up)
+
+    def test_resolver_scope_is_reset(self):
+        self.assertIsNone(actions._POPUP_RESOLVER.get())
+        resolver = lambda: True  # noqa: E731 - identity only
+        with actions.popup_resolver(resolver):
+            self.assertIs(actions._POPUP_RESOLVER.get(), resolver)
+        self.assertIsNone(actions._POPUP_RESOLVER.get())
+
+
+class _FreshAnnouncementClient:
+    """A fresh announcement popup force-pauses: SetPauseState(False)
+    does not stick while the popup is up; the installed resolver
+    clears it (popup_up=False), after which the flag sticks."""
+
+    def __init__(self):
+        self.paused = True
+        self.popup_up = True
+        self.calls = []
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        self.calls.append(method)
+        if method == "GetPauseState":
+            return _SingleBool(self.paused), ""
+        if method == "SetPauseState":
+            value = getattr(msg, "Value", None)
+            if value is True:
+                self.paused = True
+            elif not self.popup_up:
+                self.paused = False
+            return None, ""
+        raise AssertionError(f"unexpected RPC {method!r}")
 
 
 class _PauseLoadFlakeClient:

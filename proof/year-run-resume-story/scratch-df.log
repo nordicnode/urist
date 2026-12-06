@@ -1,0 +1,10 @@
+Loading bindings from data/init/interface.txt
+New window size: 640x300
+Font size: 8x12
+Resizing grid to 80x25
+Resizing font to 8x12
+
+Resetting textures
+./dfhack: line 89: 2878116 Killed                     setarch "$setarch_arch" -R env LD_PRELOAD="$PRELOAD_LIB" ./libs/Dwarf_Fortress "$@"
+tput: No value for $TERM and no -T specified
+

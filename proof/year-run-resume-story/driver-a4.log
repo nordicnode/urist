@@ -1,0 +1,32 @@
+m1: resume — game paused after crash, continuing /home/mikey/urist-worktrees/year-run-resume-story/proof/year-run-resume-story/m1-resume-7d.jsonl
+m1: cleared 0 snapshot baselines
+[m1 tick 8 run_resume] {"resumed_from": "/home/mikey/urist-worktrees/year-run-resume-story/proof/year-run-resume-story/m1-resume-7d.jsonl", "prev_last_tick": 103565, "resume_tick": 103565, "tick_gap": 0, "days_planned": 7.0, "start_tick": 101323, "end_tick": 109723, "model": "deepseek-v4.1-flash-1017"}
+m1: resumed — original start_tick 101323, end_tick 109723, tick continuity 103565 -> 103565 (gap 0)
+m1: cleared 0 snapshot baselines (post-snap0)
+[m1 tick 8 preflight_fresh] {"drink": 33, "citizens": 7}
+m1: pre-flight OK — game paused, drink >= 10, citizens > 0, daemon loop paused
+[m1 tick 8 regrounding] {"text": "--- WHERE THE LAST RUN LEFT OFF (re-grounding) ---\nWhat the journal and the store say about the fort before this run started. Treat this as prior context, not as today's news: do not re-report it as something that just happened, and check the observation before acting on a problem \u2014 
+[m1 tick 9 snapshot] {"text": "Erushtathtat, 125-04-03 (tick 103565) paused: True focus: dwarfmode/Default.\n\nSuggested action: gather the brewing materials first \u2014 need 4 in total (1 brewable plant stack each), have 3 \u2014 gather plants first (designate_gather on a shrub-rich box \u2014 needs a dwarf with the H
+[m1 tick 9 model_call] {"model": "deepseek-v4.1-flash-1017", "requested_model": "deepseek-v4.1-flash-1017", "temperature": 0.2, "response_id": "chatcmpl_95541b4e2f9ae12bd332bc4a08dd5b3c", "prompt_tokens": 17943, "completion_tokens": 1255, "cached_tokens": 17814, "latency_s": 32.227}
+[m1 tick 9 model_turn] {"reasoning": "Drink is the binding constraint: brewing is blocked on 3/4 plant stacks and 3/4 barrels. The gather box has 102 unmarked brewable shrubs, and one more barrel at the carpenter unblocks the fourth brew.", "actions": ["designate_gather", "queue_job"]}
+[m1 tick 9 action] {"name": "designate_gather", "ok": true, "reason": "marked 8 shrub(s) in [172, 133, 175, 182, 143, 175]; 8 GatherPlants job(s) spawned", "model_reason": "Mark the 102 unmarked brewable shrubs for gathering to supply the missing plant stack for brewing.", "params": {"box": [172, 133, 175, 182, 143, 1
+[m1 tick 9 action] {"name": "queue_job", "ok": true, "reason": "queued make_barrel x1 on building #7 (jobs [147])", "model_reason": "One more empty barrel reaches the 4 needed to brew the queued batches.", "params": {"building_id": "bldg_7", "job": "make_barrel", "count": 1}, "phrase": "queue make_barrel x1 at the Car
+[m1 tick 9 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.275, "tick_before": 103679, "tick_after": 103793, "advanced": 114, "rate": 414.5}
+[m1 tick 9 clock_advance] {"sleep_s": 0.25, "unpaused_s": 0.275, "tick_before": 103679, "tick_after": 103793, "advanced": 114, "rate": 414.5, "slices": 1, "stuck": false}
+[m1 tick 10 snapshot] {"text": "Erushtathtat, 125-04-03 (tick 103793) paused: True focus: dwarfmode/Default.\n\nSuggested action: gather the brewing materials first \u2014 need 4 in total (1 empty barrel each), have 3 \u2014 queue make_barrel at the carpenter #7 (queue_job job=make_barrel \u2014 1 wood each). Only then r
+[m1 tick 10 model_call] {"model": "deepseek-v4.1-flash-1017", "requested_model": "deepseek-v4.1-flash-1017", "temperature": 0.2, "response_id": "chatcmpl_1329dddee4d8365266e0b344de1992ce", "prompt_tokens": 17831, "completion_tokens": 3555, "cached_tokens": 12800, "latency_s": 15.411}
+[m1 tick 10 model_turn] {"reasoning": "Drink and food are adequate, so the priority is the growth chain: dig the derived stair to reach stone, mark the remaining surface shrubs for the brewing stock, and lay down a farm plot with a farmer ", "actions": ["designate_dig", "designate_gather", "build_farm_plot", "labor_toggle"
+[m1 tick 10 action] {"name": "designate_dig", "ok": true, "reason": "1 tiles designated DownStair in rect [95, 95, 175, 95, 95, 175]", "model_reason": "Dig the derived down-stair at (95,95,175) \u2014 the fort has zero stone, which blocks mason, smelter, forge and furnace.", "params": {}, "phrase": "dig"}
+[m1 tick 10 action] {"name": "designate_gather", "ok": true, "reason": "marked 7 shrub(s) in [89, 107, 175, 99, 117, 175]; 7 GatherPlants job(s) spawned", "model_reason": "96 unmarked brewable shrubs in that box; gathering is the input for brewing drink.", "params": {"box": [89, 107, 175, 99, 117, 175]}, "phrase": "gat
+[m1 tick 10 action] {"name": "build_farm_plot", "ok": false, "reason": "farm plot #9 placed but construction did not finish within 120.0s", "model_reason": "Verified free soil site with the right light for the crop; a plot is the first step toward the blocked farm task.", "params": {"x": 95, "y": 110, "z": 175, "width"
+[m1 tick 10 stale_tick] {"decision_tick": 103793, "moved_tick": 114937, "after": "build_farm_plot", "elapsed_s": 120.4, "skipped": ["labor_toggle"]}
+[m1 tick 10 action_skipped] {"name": "labor_toggle", "reason": "clock moved 103793 -> 114937 while build_farm_plot ran \u2014 the action was planned against the old state"}
+[m1 tick 10 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.276, "tick_before": 114937, "tick_after": 114964, "advanced": 27, "rate": 97.8}
+[m1 tick 10 clock_advance] {"sleep_s": 0.25, "unpaused_s": 0.276, "tick_before": 114937, "tick_after": 114964, "advanced": 27, "rate": 97.8, "slices": 1, "stuck": false}
+[m1 tick 11 snapshot] {"text": "Erushtathtat, 125-04-12 (tick 114964) paused: True focus: dwarfmode/Default.\n\nSuggested action: run the brew task (POST /v1/tasks/brew) \u2014 the still is built and drink is finite; brewing turns plants into drink before the stock runs out.\n\nAttention (most urgent first):\n  [P2] MASS
+[m1 tick 11 run_end] {"reason": "day complete", "tick": 114964, "end_tick": 109723, "actions_taken": 14, "idle_ticks": 0}
+[m1 tick 11 wealth] {"when": "end", "fortress_value": 5549, "created_value": 154, "item_count": 202}
+[m1 tick 11 diary_citizens] {"when": "end", "count": 7}
+[m1 tick 11 diary] {"error": "timed out"}
+m1: exit — game verified PAUSED
+m1: exit — quicksave requested (progress persisted)

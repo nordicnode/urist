@@ -51,9 +51,30 @@ unpaused with no driver):
 Usage:
     .venv/bin/python scripts/m1_driver.py [--days 1] [--window 150]
         [--max-ticks N] [--mock] [--model ID] [--out logs/m1-<ts>.jsonl]
-        [--resume] [--noop] [--scripted] [--guidance-off {a,b,c,d}]
+        [--resume LOG] [--noop] [--scripted] [--guidance-off {a,b,c,d}]
         [--provider {freepi,freeinference}]
         [--daemon-url URL] [--token-path PATH] [--state-dir DIR]
+
+Resume mode (--resume LOG, year-tier resume story 2026-12-06): a
+long run split across driver restarts (crash, machine sleep) is
+ONE run, not several. --resume re-opens LOG, keeps the ORIGINAL
+run_start (days_planned, original start_tick) and extends only
+the end: no second run_start, no second start_tick record, no
+re-logged run-start wealth/citizens. The driver resumes deciding
+on the live fort (DF still holds it in memory — a DF crash is
+the save-strategy follow-up's problem, not this mode's) and
+verifies tick continuity (the
+resume snapshot's tick must be >= the previous segment's last
+observed tick — a rewind means the fort was reloaded to an older
+state, and the resume is refused). --days must match the log's
+days_planned (or be omitted); --out must name the same file (or
+be omitted). A run that already reached its planned end, or
+whose fort died, cannot be resumed. Known limitation: the
+diary's run-start per-dwarf sample and opening stocks come from
+the resume-time snapshot, not the original run start — the
+original full records were never in the log (only the counts
+were); the scored fields (wealth_start, citizens_start counts)
+are preserved by the no-relog rule.
 """
 import argparse
 import json
@@ -231,6 +252,149 @@ def observation_text(snap: dict | None, strip: frozenset = frozenset()
 def log_line(path: Path, obj: dict) -> None:
     with open(path, "a") as f:
         f.write(json.dumps(obj) + "\n")
+
+
+def load_resume_state(path: str | Path) -> dict[str, Any]:
+    """Read a run log back as resume state for --resume.
+
+    Returns the original run's identity (days_planned, model,
+    window, start_tick, end_tick), the last tick the previous
+    segment observed, and the counters the resumed segment must
+    continue (tick_no, actions_taken, idle_ticks, the diary's
+    decision list rebuilt from the log's action records) so the
+    joined log parses as ONE run: parse_run_log takes the LAST
+    run_start / start_tick, and a resumed log carries exactly
+    one of each — the originals.
+
+    Raises ValueError on anything that is not a single resumable
+    run: missing/unreadable file, no records, no run_start, more
+    than one run_start or start_tick (the file already holds two
+    runs), missing/non-numeric days, or no observed tick at all.
+    already_complete is True when the run already reached its
+    planned end (run_end tick >= end_tick) or the fort died — such
+    a run cannot be resumed. Any other run_end (max_ticks, a
+    crash-free error end) leaves the run resumable; a killed run
+    has no run_end at all. The last tick is the max over run_end
+    ticks, noop_tick ticks and clock_advance tick_after values
+    (snapshot records carry no tick field), so a killed run's
+    last observed tick still counts.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError as exc:
+        raise ValueError(f"cannot read resume log {path}: {exc}") from exc
+    records: list[dict[str, Any]] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            records.append(obj)
+    if not records:
+        raise ValueError(f"resume log {path} holds no records")
+    run_starts = [r for r in records if r.get("kind") == "run_start"]
+    if not run_starts:
+        raise ValueError(f"resume log {path} has no run_start record")
+    if len(run_starts) > 1:
+        raise ValueError(
+            f"resume log {path} has {len(run_starts)} run_start "
+            "records — it already holds two runs")
+    start_ticks = [r for r in records if r.get("kind") == "start_tick"]
+    if not start_ticks:
+        raise ValueError(f"resume log {path} has no start_tick record")
+    if len(start_ticks) > 1:
+        raise ValueError(
+            f"resume log {path} has {len(start_ticks)} start_tick "
+            "records — it already holds two runs")
+    days = run_starts[0].get("days")
+    if (days is None or isinstance(days, bool)
+            or not isinstance(days, (int, float)) or days <= 0):
+        raise ValueError(
+            f"resume log {path} has no usable days_planned: "
+            f"{days!r}")
+    start_tick = start_ticks[0].get("start_tick")
+    end_tick = start_ticks[0].get("end_tick")
+    if (not isinstance(start_tick, int)
+            or isinstance(start_tick, bool)
+            or not isinstance(end_tick, int)
+            or isinstance(end_tick, bool)):
+        raise ValueError(
+            f"resume log {path} has no usable start/end tick: "
+            f"start_tick={start_tick!r} end_tick={end_tick!r}")
+    last_tick: int | None = None
+    for r in records:
+        # Only run_end / noop_tick carry the game tick under
+        # "tick" and clock_advance under "tick_after". Snapshot
+        # records carry no tick field (analyze_pilot.py), so a
+        # run killed mid-model-call reports its last tick from
+        # the previous tick's clock_advance — at most one tick
+        # behind the true clock, which the >= check below
+        # tolerates (the unobserved span is recorded as the
+        # resume gap).
+        kind = r.get("kind")
+        val = None
+        if kind in ("run_end", "noop_tick"):
+            val = r.get("tick")
+        elif kind == "clock_advance":
+            val = r.get("tick_after")
+        if isinstance(val, int) and not isinstance(val, bool):
+            last_tick = val if last_tick is None else max(
+                last_tick, val)
+    if last_tick is None:
+        raise ValueError(
+            f"resume log {path} records no observed tick — nothing "
+            "to continue from")
+    tick_no = 0
+    for r in records:
+        val = r.get("tick_no")
+        if isinstance(val, int) and not isinstance(val, bool):
+            tick_no = max(tick_no, val)
+    actions_taken = sum(1 for r in records if r.get("kind") == "action")
+    idle_ticks = sum(1 for r in records if r.get("kind") == "idle_tick")
+    diary_decisions: list[dict[str, Any]] = []
+    for r in records:
+        if r.get("kind") != "action" or r.get("phrase") is None:
+            continue
+        diary_decisions.append({
+            "decision": r.get("phrase"),
+            "reason": r.get("model_reason", ""),
+            "action": r.get("name"),
+            "ok": bool(r.get("ok")),
+            "result": str(r.get("reason") or "")[:300],
+        })
+    run_end = None
+    for r in records:
+        if r.get("kind") == "run_end":
+            run_end = r
+    already_complete = False
+    if run_end is not None:
+        end_reason = str(run_end.get("reason", "") or "").lower()
+        end_tick_seen = run_end.get("tick")
+        if (isinstance(end_tick_seen, int)
+                and not isinstance(end_tick_seen, bool)
+                and end_tick_seen >= end_tick):
+            already_complete = True
+        elif "fort dead" in end_reason:
+            already_complete = True
+    return {
+        "days_planned": days,
+        "model": run_starts[0].get("model"),
+        "window": run_starts[0].get("window"),
+        "start_tick": start_tick,
+        "end_tick": end_tick,
+        "last_tick": last_tick,
+        "tick_no": tick_no,
+        "actions_taken": actions_taken,
+        "idle_ticks": idle_ticks,
+        "diary_decisions": diary_decisions,
+        "run_end": run_end,
+        "already_complete": already_complete,
+    }
 
 
 def resolve_target(args) -> tuple[str, Path]:
@@ -839,6 +1003,14 @@ class M1Driver:
         self.start_tick: int | None = None
         self.end_tick: int | None = None
         self.tick_no = 0
+        # The first tick_no this run decides on: 1 for a fresh
+        # run, the continued tick_no + 1 for a --resume run (the
+        # re-grounding text renders on the run's FIRST tick, not
+        # tick 1 of the log). Set in run(); 1 until then.
+        self._first_tick_no = 1
+        # True once run() has taken the --resume branch: the
+        # run-start wealth/citizens samples are not re-logged.
+        self._resumed = False
         self.stall_ticks = 0
         self.consecutive_model_failures = 0
         self.consecutive_snapshot_failures = 0
@@ -1121,7 +1293,8 @@ class M1Driver:
         # The other groups keep the driver-added guidance that
         # is not the ablated layer (A strips only the suggestion).
         if group != "d":
-            if self.tick_no == 1 and self.regrounding_text:
+            if self.tick_no == getattr(self, "_first_tick_no", 1) \
+                    and self.regrounding_text:
                 user_parts.append(self.regrounding_text)
             if self.query_results:
                 user_parts.append(
@@ -1576,6 +1749,53 @@ class M1Driver:
         # The daemon loop is paused so the rule-based planner does
         # not also act; the model is the sole decision-maker.
         self.daemon.pause_daemon_loop()
+        # Resume mode (--resume LOG): the log is read back BEFORE
+        # anything is written to it, and the run is refused
+        # (exit 2, nothing appended) when the log is not a single
+        # resumable run, the run already ended, or --days disagrees
+        # with the log's days_planned. main() already validated
+        # the same conditions; run() re-checks because the file
+        # may have changed since, and because tests call run()
+        # directly. A killed driver never runs its exit path, so
+        # the game may be left unpaused mid-advance — resume is
+        # recovery, so it pauses the game first and verifies the
+        # pause stuck before preflight gates as usual.
+        resume_state = None
+        resume_path = getattr(self.args, "resume", None)
+        if resume_path:
+            try:
+                resume_state = load_resume_state(resume_path)
+            except ValueError as exc:
+                print(f"m1: RESUME REFUSED — {exc}", flush=True)
+                return 2
+            if resume_state["already_complete"]:
+                print("m1: RESUME REFUSED — the run in "
+                      f"{resume_path} already ended "
+                      f"({resume_state['run_end'].get('reason')}); "
+                      "nothing left to resume", flush=True)
+                return 2
+            if self.args.days != resume_state["days_planned"]:
+                print("m1: RESUME REFUSED — --days "
+                      f"{self.args.days} != the resumed run's "
+                      "days_planned "
+                      f"{resume_state['days_planned']}",
+                      flush=True)
+                return 2
+            paused_ok = False
+            try:
+                self.daemon.set_paused(True)
+                paused = self.daemon.get("/v1/pause",
+                                         timeout=15).get("paused")
+                paused_ok = paused is True
+            except Exception as exc:
+                print(f"m1: resume pause failed: {exc}", flush=True)
+            if not paused_ok:
+                print("m1: RESUME REFUSED — could not pause the "
+                      "game after the crash; refusing to resume on "
+                      "a running fort", flush=True)
+                return 2
+            print("m1: resume — game paused after crash, "
+                  f"continuing {resume_path}", flush=True)
         # Clear the snapshot diff baselines so the model's FIRST
         # observation is the whole fort in full, not "unchanged"
         # one-liners left over from earlier sessions. Later ticks
@@ -1587,29 +1807,76 @@ class M1Driver:
         except Exception as exc:
             print(f"m1: baseline clear failed (continuing): {exc}",
                   flush=True)
-        # The run manifest's reproducibility record (EVALUATION.md
-        # driver emission spec): the harness commit and protocol
-        # version the run actually ran under, plus the variant
-        # (noop / guidance-off group) so a baseline or ablation
-        # run is attributable from the log alone. The commit is
-        # best-effort (None when git cannot answer); it is never
-        # inferred from the checkout at scoring time.
-        self._log("run_start", days=self.args.days,
-                  window=self.args.window, model=self.args.model,
-                  mock=self.args.mock,
-                  noop=getattr(self.args, "noop", False),
-                  scripted=getattr(self.args, "scripted", False),
-                  guidance_off=self._guidance_off(),
-                  harness_commit=current_harness_commit(),
-                  protocol_version=PROTOCOL_VERSION)
+        if resume_state is None:
+            # The run manifest's reproducibility record
+            # (EVALUATION.md driver emission spec): the harness
+            # commit and protocol version the run actually ran
+            # under, plus the variant (noop / guidance-off group)
+            # so a baseline or ablation run is attributable from
+            # the log alone. The commit is best-effort (None when
+            # git cannot answer); it is never inferred from the
+            # checkout at scoring time. A resumed run writes NO
+            # second run_start: parse_run_log takes the LAST
+            # run_start, and the original is the run's identity.
+            self._log("run_start", days=self.args.days,
+                      window=self.args.window, model=self.args.model,
+                      mock=self.args.mock,
+                      noop=getattr(self.args, "noop", False),
+                      scripted=getattr(self.args, "scripted", False),
+                      guidance_off=self._guidance_off(),
+                      harness_commit=current_harness_commit(),
+                      protocol_version=PROTOCOL_VERSION)
         try:
             snap0 = self.daemon.snapshot()
         except Exception as exc:
             self._log("fatal", error=f"first snapshot failed: {exc}")
             return 2
         self.snap0 = snap0
-        self.start_tick = snap0.get("tick") or 0
-        self.end_tick = self.start_tick + int(self.args.days * TICKS_PER_DAY)
+        if resume_state is not None:
+            # Tick continuity: the resumed fort must not have gone
+            # backwards (a reload to an older save loses ticks).
+            # Forward is expected — the game may have run
+            # unobserved between the kill and the re-pause — and
+            # the gap is recorded, not hidden. The ORIGINAL
+            # start/end ticks stand: the run is scored from them.
+            resume_tick = snap0.get("tick") or 0
+            if resume_tick < resume_state["last_tick"]:
+                print("m1: RESUME REFUSED — tick went backwards: "
+                      f"previous segment ended at "
+                      f"{resume_state['last_tick']}, the fort now "
+                      f"reads {resume_tick} (reloaded to an older "
+                      "state?)", flush=True)
+                return 2
+            self._resumed = True
+            self.start_tick = resume_state["start_tick"]
+            self.end_tick = resume_state["end_tick"]
+            self.tick_no = resume_state["tick_no"]
+            self._first_tick_no = resume_state["tick_no"] + 1
+            self.actions_taken = resume_state["actions_taken"]
+            self.idle_ticks = resume_state["idle_ticks"]
+            self.diary_decisions = list(
+                resume_state["diary_decisions"])
+            self._log("run_resume",
+                      resumed_from=str(resume_path),
+                      prev_last_tick=resume_state["last_tick"],
+                      resume_tick=resume_tick,
+                      tick_gap=resume_tick
+                      - resume_state["last_tick"],
+                      days_planned=resume_state["days_planned"],
+                      start_tick=self.start_tick,
+                      end_tick=self.end_tick,
+                      model=resume_state["model"])
+            print(f"m1: resumed — original start_tick "
+                  f"{self.start_tick}, end_tick {self.end_tick}, "
+                  f"tick continuity {resume_state['last_tick']} -> "
+                  f"{resume_tick} "
+                  f"(gap {resume_tick - resume_state['last_tick']})",
+                  flush=True)
+        else:
+            self.start_tick = snap0.get("tick") or 0
+            self.end_tick = (self.start_tick
+                             + int(self.args.days * TICKS_PER_DAY))
+            self._first_tick_no = 1
         # snap0 itself stores a fresh baseline, so the tick-1
         # snapshot would diff against it and come back mostly
         # "unchanged" one-liners (the model stalled on exactly that,
@@ -1659,19 +1926,31 @@ class M1Driver:
         # fetched: the no-op baseline's score needs it.
         if not self.args.mock and not getattr(self.args, "noop", False) \
                 and not getattr(self.args, "scripted", False):
-            if self.citizens_start_fresh is None:
+            if (self.citizens_start_fresh is None
+                    and not getattr(self, "_resumed", False)):
                 self.citizens_start_fresh = self._fetch_fresh_citizens(
                     "start")
-        if not self.args.mock:
+        if not self.args.mock and not getattr(self, "_resumed", False):
             # The scoring system's run-start fortress value: a fresh
             # collect now, while the game is paused at the run's
             # start tick (same moment as the citizen sample). A
             # noop run still fetches it: the no-op baseline's score
-            # needs the wealth change.
+            # needs the wealth change. A resumed run does NOT
+            # re-fetch it: parse_run_log takes the LAST "start"
+            # wealth, and a mid-run value would overwrite the
+            # run's true start wealth.
             self._fetch_wealth("start")
-        self._log("start_tick", start_tick=self.start_tick,
-                  end_tick=self.end_tick,
-                  date=snap0.get("date"))
+        # getattr: offline tests build the driver with __new__
+        # and never run __init__, so _resumed may not exist yet
+        # — it is False (a fresh run) until run() sets it.
+        if not getattr(self, "_resumed", False):
+            # A resumed run writes NO second start_tick record:
+            # parse_run_log takes the LAST one, and the original
+            # is the run's identity. The run_resume record above
+            # carries the resume tick instead.
+            self._log("start_tick", start_tick=self.start_tick,
+                      end_tick=self.end_tick,
+                      date=snap0.get("date"))
         while True:
             self.tick_no += 1
             if (self.args.max_ticks and
@@ -1982,7 +2261,7 @@ class M1Driver:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--days", type=float, default=1.0)
+    ap.add_argument("--days", type=float, default=None)
     ap.add_argument("--window", type=int, default=DEFAULT_WINDOW)
     ap.add_argument("--max-ticks", type=int, default=0)
     ap.add_argument("--mock", action="store_true")
@@ -1995,6 +2274,13 @@ def main() -> int:
     ap.add_argument("--provider", default="freepi",
                     choices=["freepi", "freeinference"])
     ap.add_argument("--out", default=None)
+    # Resume mode (year-tier resume story): re-open an existing
+    # run log and continue it as ONE run — the original run_start
+    # (days_planned, start_tick) stands, only the end extends.
+    # --out must name the same file (or be omitted: it defaults
+    # to the resume log). --days must match the log (or be
+    # omitted: it defaults to the log's days_planned).
+    ap.add_argument("--resume", default=None)
     # The no-op baseline (EVALUATION.md): never call the model,
     # never act — the fort runs on its own for the day. Takes
     # precedence over --mock (a mock that never acts is a noop).
@@ -2020,6 +2306,43 @@ def main() -> int:
     ap.add_argument("--token-path", default=None)
     ap.add_argument("--state-dir", default=None)
     args = ap.parse_args()
+    if args.resume is not None:
+        # --resume appends to the existing log: --out must name
+        # the same file, and --days must match the log (an
+        # explicit --days that disagrees is a refusal, not a
+        # silent override). Validated here, before the driver
+        # starts, and again in run(). An omitted --days means
+        # "the log's days_planned", so the default is resolved
+        # AFTER this block.
+        if args.out is not None and Path(args.out) != Path(
+                args.resume):
+            print("m1: --resume and --out name different files — "
+                  "a resume appends to its own log; pass --out "
+                  f"{args.resume} or omit --out", file=sys.stderr)
+            return 2
+        args.out = str(args.resume)
+        try:
+            _resume_state = load_resume_state(args.resume)
+        except ValueError as exc:
+            print(f"m1: cannot resume {args.resume}: {exc}",
+                  file=sys.stderr)
+            return 2
+        if _resume_state["already_complete"]:
+            print(f"m1: cannot resume {args.resume}: the run "
+                  "already ended "
+                  f"({_resume_state['run_end'].get('reason')})",
+                  file=sys.stderr)
+            return 2
+        if (args.days is not None
+                and args.days != _resume_state["days_planned"]):
+            print(f"m1: --days {args.days} != the resumed run's "
+                  "days_planned "
+                  f"{_resume_state['days_planned']} — omit --days "
+                  "to resume the run as planned", file=sys.stderr)
+            return 2
+        args.days = _resume_state["days_planned"]
+    if args.days is None:
+        args.days = 1.0
     if args.out is None:
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         args.out = str(HARNESS / "logs" / f"m1-{ts}.jsonl")

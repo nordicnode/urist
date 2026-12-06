@@ -1,106 +1,76 @@
-# SELF-REVIEW — diary-rejected-text-logging (pre-push gate)
+# SELF-REVIEW.md — m1-clock-advance-overshoot (pre-push gate)
 
-Re-read the full diff as a critic (2 files, +243/-1). Branch
-`track/diary-rejected-text-logging` @ origin/main `b80f357`.
+Re-read the full diff as a critic (2026-12-06). Branch
+`track/m1-clock-advance-overshoot`, base `origin/main` @ `15b5ab3`.
 
-## What the diff does
+## Findings (all fixed before commit)
 
-- `src/dfagent_harness/diary.py`: three additions, all in the
-  diary writer. `_rejected_excerpt` picks the failing sentence
-  or a capped excerpt; `_rejected_entry_error` builds the
-  enriched error; `write_ai_entry` collects one (error, kind,
-  excerpt) per rejected attempt and raises the enriched error
-  instead of `last_exc`. The validator (`_validate_ai_entry`
-  and every `_check_*`), the retry prompt, and the retry count
-  are untouched.
-- `tests/test_diary_feed.py`: 6 new tests in `TestAIWriter`.
+1. **Duplicated comment block in `test_malformed_response_table`.**
+   The method's opening comment and the comment before `cases`
+   said the same thing. Removed the second block.
+2. **Duplicated fake `post()` simulation.** `_ScriptedAdvanceDaemon`
+   copy-pasted `_AdvanceClockDaemon.post`'s whole simulation
+   fallback. Refactored: it now subclasses `_AdvanceClockDaemon`
+   and overrides only the scripted-first-response branch,
+   delegating everything else to `super().post()`.
+3. **"Never over" overstatement.** The constants comment and the
+   `_advance_clock` docstring said the tail "is landed short, never
+   over". A slice can still overshoot its own chunk by a few ticks
+   when the rate jitters (live post-fix worst window is +4.0%).
+   Reworded in both places: the tail is landed short when the
+   remainder is within one minimum slice; a slice can still
+   overshoot its chunk by a few ticks, but the re-read bounds the
+   total.
+4. **Tolerance comment precision.** The comment claimed the
+   tolerance is `ceil(rate / 4)`; the code computes it on the
+   truncated rate (`(int(rate) + 3) // 4`), which can differ by 1
+   tick. Comment corrected to say so. The 1-tick difference is
+   immaterial (the tolerance is a heuristic bound), but the
+   comment must not claim more than the code does.
 
-## Critic checks
+## Checks
 
-- **Untrusted input:** the retained text IS model output
-  (untrusted), and it flows into a raised exception that the
-  daemon logs to journal.db and the M1 route returns in a 503
-  body. That is the point of the change, and it is bounded:
-  every retained sentence/excerpt is capped at 500 chars
-  (`_cap_rejected_text`, cut named), at most one line per
-  distinct rejection (max_attempts lines), identical repeats
-  collapse with a count. No unbounded text reaches the
-  journal. The helpers are defensive about the shape of
-  model output: non-string/empty text returns the "(empty —
-  no text returned)" excerpt, `_split_sentences` and
-  `_find_numbers` already tolerate non-strings, and the
-  matcher only reads the error string and the text — it never
-  evaluates, formats, or executes either. No SQL, no shell,
-  no HTML is built from the text; the diary_error detail is
-  a plain-text journal column and the 503 body is a plain
-  error string.
-- **Error paths:** the first line of the raised error is
-  byte-identical to the old `str(last_exc)` (test asserts
-  it), so `failure_reason` (first line only) and every
-  existing message check keep working — the gap marker for a
-  failed day is unchanged. A model failure (`client.chat`
-  raising) has no text and re-raises unchanged (test
-  asserts `RuntimeError("model unavailable")` verbatim).
-  `max_attempts=0` (no attempts, `last_exc` None) used to
-  raise `TypeError` from `raise last_exc`; it now raises a
-  plain `ValueError("diary AI entry produced no output")` —
-  a deliberate small hardening of a dead path, not a
-  behavior change for any real caller (default 3).
-- **The matcher can misattribute a sentence.** The strong
-  rule needs a quoted fragment OR a shared number AND a
-  shared topical word; a bare number alone is not enough
-  (the quiet-day error names "two or three" lines). The
-  residual risk is a sentence that shares a number and a
-  topical word with the error without being the failing one
-  (e.g. a stock sentence when the error is about a different
-  stock number). Consequence is low: the line is still a
-  sentence from the rejected entry, labeled "failing
-  sentence", and the validator error on the same line says
-  what actually failed. The fallback (excerpt) covers the
-  classes with no single failing sentence (too short, list,
-  quiet-day shape, no-featured-dwarf). Live evidence: all
-  four AFTER rejections named the right sentence (wound
-  list, ledger-echo drink line, idle counts).
-- **Duplication:** none new. The number parsing reuses
-  `_find_numbers` (digits and word numbers alike — that is
-  how the wound case matches "four" against "4"); the
-  sentence split reuses `_split_sentences`. The stopword set
-  is new and local to the matcher.
-- **Stale comments/docs:** the `write_ai_entry` docstring
-  gains the retention paragraph; the helpers carry the
-  d13ee23f provenance and the boundedness contract. No other
-  doc names the old `raise last_exc` behavior (grepped:
-  `last_exc` appears only in `write_ai_entry` and
-  `_rejected_entry_error`). README/HANDOVER updates are the
-  coordinator's, not this track's.
-- **Scope:** no validator change, no retry change, no new
-  feed count (the brief's explicit prohibition is honored —
-  no "newly wounded today" count anywhere in the diff), no
-  daemon or route change (both callers pick the text up
-  through `str(exc)` with no edits), no catalog change.
-- **Tests:** the 6 new tests pin the contract at the
-  boundary that matters (the raised error's text), not the
-  helpers in isolation — except the two `_rejected_excerpt`
-  unit tests, which pin the wound-count sentence and the
-  500-char cap directly. The `failure_reason` assertion pins
-  the gap-marker behavior. Existing tests that assert on
-  `write_ai_entry` raising `ValueError` still pass unchanged
-  (the suite is green).
-- **Live proof:** the BEFORE/AFTER diary_error rows are from
-  a real scratch daemon on a real scratch fort running this
-  worktree's code (BEFORE on base code, AFTER after a daemon
-  restart on the new code — the AFTER traceback names
-  `_rejected_entry_error`), not from a unit test alone. Full
-  transcript in
-  `proof/diary-rejected-text-logging/scratch-journal-diary-errors.txt`.
+- **Untrusted input:** the only new untrusted-input surface is the
+  advance-clock HTTP response body. Every coercion is pinned by
+  the malformed-response table: non-int/bool `advanced` → 0
+  (stuck path), non-int/bool `tick_after` → slice not counted,
+  advance stops (a lying response can never drive the loop through
+  all 40 slices while the game runs), non-int/bool `tick_before`
+  → chained-tick fallback, non-numeric/<=0 `unpaused_s` → sleep_s
+  fallback. No new endpoint, no new public surface.
+- **Error paths:** a `post()` transport exception still propagates
+  (callers end the tick/run as before — verified: all three
+  call sites ignore the return value and day-complete is decided
+  from the next snapshot's tick). A zero-advance slice runs the
+  advance check once and stops (was: once per call; now once per
+  stuck slice, then break — same once, earlier). A bad `tick_after`
+  stops the advance without the check (the old code also did not
+  run the check for a bad tick_after).
+- **Loop bounds:** `CLOCK_MAX_SLICES` (40) bounds a frozen or
+  lying clock; the tolerance bounds the tail; the summary record
+  always logs (`slices`, `stuck`, totals) even when the loop never
+  runs.
+- **No duplicated blocks** remain (findings 1–2 fixed).
+- **No stale comments or docs:** the old single-window docstring
+  is replaced, not left alongside; the CLOCK_* comment records the
+  live numbers (M1 run +45%, scratch re-measurement +17.3%).
+  `docs/` untouched: the `clock_advance` log kind keeps its fields
+  (plus additive `slices`/`stuck`); the new `clock_advance_slice`
+  kind is additive and no code consumer reads either kind (only
+  docs list them and a fixture contains old-format records).
+- **Guards/semantics:** pre-flight guards untouched; day-window
+  semantics untouched (window still 150, end_tick unchanged);
+  pause-state ownership untouched (same endpoint, same RPC-lock
+  hold per unpause — the c9af8c4 scopes are not crossed).
+- **Tests:** 5 new tests, all deterministic (simulated game, no
+  live dependency); the two exact-value assertions (109847,
+  109876) are pinned to the simulation's arithmetic, and the range
+  assertions ([-25, +10]) pin the property. The earlier test
+  failures during development were test bugs (fake start tick
+  mismatch; wrong expectation for bad-`advanced` with valid
+  `tick_after`; shared log file across cases) — all fixed in the
+  tests, not by weakening the fix.
 
-## Findings
+## Gate result
 
-One nit found and fixed during development: the first draft of
-`_rejected_excerpt` computed the token overlap in two
-branches (duplicated `re.findall`); simplified to compute
-overlap once before the strong check. No behavior change —
-the simplification is in the shipped diff and the suite
-passes on it. No other issues found.
-
-Pre-push review done.
+Pre-push review done, 4 findings, all fixed. No open issues.

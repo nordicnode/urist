@@ -1116,5 +1116,265 @@ class TestClockMoved(unittest.TestCase):
                 f"{decision!r}/{fresh!r} must not report a move")
 
 
+class TestAdvanceClockSlicing(unittest.TestCase):
+    """_advance_clock advances in slices (M1 clock overshoot,
+    live 2026-12-06).
+
+    One open-loop sleep for the whole window overshoots: the rate
+    it is computed from is read off a short, ramp-affected first
+    window (the M1 day run's tick-2 advance slept 1.803 s on an
+    83/s estimate and ran 218 ticks for a 150 target, +45%).
+    The sliced advance re-reads the tick after every slice, so a
+    bad estimate can only overshoot its own slice, never the whole
+    window — and the tail is landed short, never over, because a
+    further slice would spend the endpoint's 0.25 s floor.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def _driver(self, daemon, rate=400.0):
+        drv = m1_driver.M1Driver.__new__(m1_driver.M1Driver)
+        drv.args = SimpleNamespace(mock=True)
+        drv.daemon = daemon
+        # A fresh log per driver: _log appends, and several tests
+        # build more than one driver in one test method.
+        self._n = getattr(self, "_n", 0) + 1
+        drv.out = Path(self._tmp.name) / f"log-{self._n}.jsonl"
+        drv.tick_no = 0
+        drv._tick_rate = rate
+        return drv
+
+    def _log_records(self, drv):
+        out = Path(drv.out)
+        if not out.exists():
+            return []
+        return [json.loads(line)
+                for line in out.read_text().splitlines() if line]
+
+    def test_slices_a_150_window_and_lands_near_target(self):
+        # Fresh driver (rate 400, as a real M1 run starts) against
+        # a game ticking at a steady 100/s: the old code made ONE
+        # call sleeping 150/400 = 0.375 s and then one call at the
+        # misread rate; the sliced advance makes 3 calls of at
+        # most 0.5 s and lands 16 short (the tail stops inside the
+        # 25-tick tolerance rather than spending a 0.25 s minimum
+        # slice on it).
+        daemon = _AdvanceClockDaemon(true_rate=100.0)
+        drv = self._driver(daemon)
+        reached = drv._advance_clock(109863, 109713)
+        self.assertEqual(len(daemon.calls), 3)
+        # No slice sleeps more than ~0.5 s (50 ticks at 100/s);
+        # the 0.01 slack is float wobble on 50/rate, not a
+        # longer window.
+        self.assertLessEqual(max(daemon.calls), 0.51)
+        self.assertEqual(reached, 109847)
+        self.assertGreaterEqual(reached, 109863 - 25)
+        self.assertLessEqual(reached, 109863 + 10)
+        recs = self._log_records(drv)
+        summary = [r for r in recs if r["kind"] == "clock_advance"]
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0]["slices"], 3)
+        self.assertEqual(summary[0]["advanced"], 134)
+        self.assertFalse(summary[0]["stuck"])
+        self.assertEqual(summary[0]["tick_before"], 109713)
+        self.assertEqual(summary[0]["tick_after"], 109847)
+        slices = [r for r in recs
+                  if r["kind"] == "clock_advance_slice"]
+        self.assertEqual(len(slices), 3)
+        self.assertEqual([s["tick_before"] for s in slices],
+                         [109713, 109741, 109794])
+
+    def test_m1_day_shape_bad_initial_rate_is_bounded(self):
+        # The M1 day run's exact shape: the rate going in is 83/s
+        # (read off the short first window) while the game really
+        # ticks at 121/s. The old single-window call slept
+        # 150/83 = 1.807 s and ran ~222 ticks (+48%). The sliced
+        # advance still overshoots its FIRST slice (77 for a
+        # 50-tick chunk) — but the re-read absorbs it: the total
+        # lands 20 short, and no single sleep exceeds 0.75 s.
+        daemon = _AdvanceClockDaemon(true_rate=121.0,
+                                     start_tick=109746)
+        drv = self._driver(daemon, rate=83.0)
+        reached = drv._advance_clock(109896, 109746)
+        self.assertGreaterEqual(len(daemon.calls), 2)
+        self.assertLess(max(daemon.calls), 0.75)
+        self.assertGreaterEqual(reached, 109896 - 25)
+        self.assertLessEqual(reached, 109896 + 10)
+        self.assertEqual(reached, 109876)
+
+    def test_stuck_clock_runs_advance_check_once_and_stops(self):
+        # A modal freezes the tick: the first slice advances 0,
+        # the advance check runs once, and the advance stops
+        # instead of burning all 40 slices against a frozen clock.
+        daemon = _AdvanceClockDaemon(stuck_after=0)
+        drv = self._driver(daemon)
+        reached = drv._advance_clock(109863, 109713)
+        self.assertEqual(reached, 109713)
+        self.assertEqual(len(daemon.calls), 1)
+        self.assertEqual(daemon.advance_checks, 1)
+        recs = self._log_records(drv)
+        summary = [r for r in recs if r["kind"] == "clock_advance"]
+        self.assertEqual(len(summary), 1)
+        self.assertTrue(summary[0]["stuck"])
+        self.assertEqual(summary[0]["slices"], 1)
+        self.assertEqual(summary[0]["advanced"], 0)
+
+    def test_zero_or_tiny_window_makes_no_call(self):
+        daemon = _AdvanceClockDaemon()
+        drv = self._driver(daemon)
+        self.assertEqual(drv._advance_clock(109713, 109713), 109713)
+        # An 8-tick window is inside the 25-tick tail tolerance:
+        # a 0.25 s minimum slice would run ~25 ticks and overshoot
+        # it, so the advance is a no-op (the run loop re-checks
+        # day-complete from the snapshot next tick).
+        self.assertEqual(drv._advance_clock(109721, 109713), 109713)
+        self.assertEqual(daemon.calls, [])
+
+    def test_malformed_response_table(self):
+        # The advance-clock response is an HTTP body: every
+        # coercion is pinned. A bad `advanced` counts as 0 (stuck
+        # path: advance check, stop); a bad `tick_after` cannot be
+        # chained (the slice is not counted, no advance check —
+        # the clock may not be stuck, the response is just
+        # unusable); a bad `tick_before` falls back to the chained
+        # tick; a bad `unpaused_s` falls back to sleep_s.
+        start = 109713
+        cases = [
+            # (response, advance_checks, reached, bad_tick_logged)
+            # A bad `advanced` counts as 0 (stuck path: advance
+            # check, stop) — but the server's tick_after is still
+            # authoritative for the tick reached, so the advance
+            # returns start + 50 with the check run. A bad
+            # `tick_after` cannot be chained (the slice is not
+            # counted, no advance check — the clock may not be
+            # stuck, the response is just unusable).
+            ({"tick_before": start, "tick_after": start + 50,
+              "advanced": True, "unpaused_s": 0.5},
+             1, start + 50, False),
+            ({"tick_before": start, "tick_after": start + 50,
+              "advanced": "50", "unpaused_s": 0.5},
+             1, start + 50, False),
+            ({"tick_before": start, "tick_after": start + 50,
+              "advanced": None, "unpaused_s": 0.5},
+             1, start + 50, False),
+            ({"tick_before": start, "tick_after": "119964",
+              "advanced": 50, "unpaused_s": 0.5}, 0, start, True),
+            ({"tick_before": start, "tick_after": True,
+              "advanced": 50, "unpaused_s": 0.5}, 0, start, True),
+            ({"tick_before": start, "tick_after": None,
+              "advanced": 50, "unpaused_s": 0.5}, 0, start, True),
+        ]
+        for res, checks, want, bad_tick in cases:
+            daemon = _ScriptedAdvanceDaemon([res])
+            drv = self._driver(daemon)
+            reached = drv._advance_clock(start + 150, start)
+            self.assertEqual(daemon.advance_checks, checks,
+                             f"{res} must run {checks} advance checks")
+            self.assertEqual(reached, want,
+                             f"{res} must reach {want}")
+            recs = self._log_records(drv)
+            bad = [r for r in recs
+                   if r["kind"] == "clock_advance_bad_tick"]
+            self.assertEqual(len(bad), 1 if bad_tick else 0,
+                             f"{res} bad-tick logging")
+            summary = [r for r in recs
+                       if r["kind"] == "clock_advance"]
+            self.assertEqual(len(summary), 1)
+            if bad_tick:
+                self.assertEqual(summary[0]["slices"], 0)
+            else:
+                # A bad `advanced` never calibrates the rate: the
+                # slice record still reads the initial 400/s.
+                self.assertTrue(summary[0]["stuck"])
+                self.assertEqual(summary[0]["slices"], 1)
+                slices = [r for r in recs
+                          if r["kind"] == "clock_advance_slice"]
+                self.assertEqual(slices[0]["rate"], 400.0)
+        # tick_before True falls back to the chained tick, and a
+        # bad unpaused_s falls back to sleep_s for calibration:
+        # both advances still land near target.
+        daemon = _ScriptedAdvanceDaemon([
+            {"tick_before": True, "tick_after": start + 50,
+             "advanced": 50, "unpaused_s": 0.5}])
+        drv = self._driver(daemon)
+        reached = drv._advance_clock(start + 150, start)
+        self.assertGreaterEqual(reached, start + 150 - 25)
+        self.assertLessEqual(reached, start + 150 + 10)
+        recs = self._log_records(drv)
+        first_slice = [r for r in recs
+                       if r["kind"] == "clock_advance_slice"][0]
+        self.assertEqual(first_slice["tick_before"], start)
+        daemon = _ScriptedAdvanceDaemon([
+            {"tick_before": start, "tick_after": start + 50,
+             "advanced": 50, "unpaused_s": "fast"}])
+        drv = self._driver(daemon)
+        reached = drv._advance_clock(start + 150, start)
+        self.assertGreaterEqual(reached, start + 150 - 25)
+        self.assertLessEqual(reached, start + 150 + 10)
+
+
+class _AdvanceClockDaemon(_StubDaemon):
+    """Simulates POST /v1/control/advance-clock against a game
+    ticking at a fixed true rate: each call advances
+    true_rate * (sleep_s + overhead_s) ticks, rounded, and
+    reports unpaused_s = sleep_s + overhead_s. `stuck_after`
+    freezes the clock from that slice on (a modal dialog)."""
+
+    def __init__(self, true_rate=100.0, overhead_s=0.03,
+                 start_tick=109713, stuck_after=None):
+        super().__init__()
+        self.true_rate = true_rate
+        self.overhead_s = overhead_s
+        self.tick = start_tick
+        self.stuck_after = stuck_after
+        self.calls = []
+        self.advance_checks = 0
+
+    def post(self, path, body):
+        self.posted.append((path, body))
+        if path == "/v1/control/advance":
+            self.advance_checks += 1
+            return {"ok": True, "dismissed": None}
+        if path != "/v1/control/advance-clock":
+            return {"ok": True}
+        sleep_s = body["sleep_s"]
+        n = len(self.calls)
+        if self.stuck_after is not None and n >= self.stuck_after:
+            advanced = 0
+        else:
+            advanced = int(round(
+                self.true_rate * (sleep_s + self.overhead_s)))
+        before = self.tick
+        self.tick += advanced
+        self.calls.append(sleep_s)
+        return {"ok": True, "tick_before": before,
+                "tick_after": self.tick, "advanced": advanced,
+                "sleep_s": sleep_s,
+                "unpaused_s": round(sleep_s + self.overhead_s, 3)}
+
+
+class _ScriptedAdvanceDaemon(_AdvanceClockDaemon):
+    """_AdvanceClockDaemon with scripted first responses (for the
+    malformed-response table): each advance-clock call pops one
+    scripted response, then falls back to the simulation."""
+
+    def __init__(self, responses, **kw):
+        super().__init__(**kw)
+        self.responses = list(responses)
+
+    def post(self, path, body):
+        if path == "/v1/control/advance-clock" and self.responses:
+            self.posted.append((path, body))
+            res = dict(self.responses.pop(0))
+            after = res.get("tick_after")
+            if isinstance(after, int) \
+                    and not isinstance(after, bool):
+                self.tick = after
+            return res
+        return super().post(path, body)
+
+
 if __name__ == "__main__":
     unittest.main()

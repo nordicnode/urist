@@ -1889,6 +1889,21 @@ class Daemon:
         self._loop_paused = self.config.loop_paused
         self.started_at = time.time()
         self._last_quicksave = time.time()
+        # Async quicksave (2026-12-05): the HTTP route used to call
+        # _quicksave_if_due under rpc_lock in the request thread, so
+        # a save (30-200 s) made every sane client time out with no
+        # answer. request_quicksave starts this worker and returns;
+        # the worker takes the SAME lock the old route held, so the
+        # save still blocks every concurrent RPC reader. The gate is
+        # a separate lock (never self.lock): the request must be able
+        # to check/dedupe while the worker holds self.lock for the
+        # whole save.
+        self._quicksave_gate = threading.Lock()
+        self._quicksave_worker: Optional[threading.Thread] = None
+        self._quicksave_state = "idle"
+        self._quicksave_started_at: Optional[float] = None
+        self._quicksave_finished_at: Optional[float] = None
+        self._quicksave_error: Optional[str] = None
         # NB: initialised to "now", not 0.0 — with 0.0 the first
         # planner tick thinks a quicksave is ~1.7e9 s overdue and
         # fires one immediately (observed live 2026-11-26: a save
@@ -2519,6 +2534,11 @@ class Daemon:
     # so tests can shrink them.
     _STOP_JOIN_PLANNER_S = 60.0
     _STOP_JOIN_TICK_WATCH_S = 5.0
+    # Async quicksave (2026-12-05): stop must let an in-flight
+    # endpoint save finish before deciding whether a stop-time save
+    # is needed; the save's own poll is bounded by the 165 s stop
+    # budget, so this join leaves room for teardown.
+    _STOP_JOIN_QUICKSAVE_S = 150.0
 
     def stop(self) -> None:
         """Graceful shutdown: stop the planner + poller, drain once,
@@ -2561,6 +2581,26 @@ class Daemon:
                     "daemon_error",
                     f"shutdown: {_name} thread did not exit within "
                     f"{_timeout:.0f}s; shutdown continues")
+        # Async quicksave (2026-12-05): an HTTP endpoint may have a
+        # save in flight. Join it (bounded) BEFORE the stop-time
+        # quicksave: calling _quicksave_if_due now would block on the
+        # worker's lock and then duplicate the save. If it is still
+        # running at the bound, skip the stop-time save — one is
+        # already in flight — and say so; a stuck worker is not made
+        # worse by a second one queued behind it.
+        with self._quicksave_gate:
+            _quick = self._quicksave_worker
+        quicksave_busy = False
+        if _quick is not None \
+                and _quick is not threading.current_thread():
+            _quick.join(timeout=self._STOP_JOIN_QUICKSAVE_S)
+            quicksave_busy = _quick.is_alive()
+            if quicksave_busy:
+                self.journal.log_event(
+                    "daemon_error",
+                    "shutdown: async quicksave still running after "
+                    f"{self._STOP_JOIN_QUICKSAVE_S:.0f}s; stop-time "
+                    "quicksave skipped (one is already in flight)")
         # Fortress history (wiring point 2): the run-end partial
         # record for the current season, from the last full collect.
         # Best-effort — a failed write never aborts shutdown.
@@ -2580,7 +2620,7 @@ class Daemon:
                 self.journal.log_event(
                     "history_error",
                     f"run-end partial record failed: {exc}")
-        if self.planner is not None:
+        if self.planner is not None and not quicksave_busy:
             # VG-43/LP-16: skip the stop-time quicksave when no
             # fort is loaded (menu-state game). Fall 17 hung ~2
             # min here: the flag-set + poll against a
@@ -11948,6 +11988,85 @@ class Daemon:
                                 if ignored else {})},
                 "took_ms": took_ms}
 
+    def request_quicksave(self) -> dict[str, Any]:
+        """Accept a forced quicksave and run it on a worker thread.
+
+        The HTTP route calls this and returns at once; the worker
+        calls :meth:`_quicksave_if_due` under ``self.lock`` (the
+        server's ``rpc_lock``), so the save still blocks every other
+        RPC reader exactly as the old synchronous route did. A
+        second request while one is running is deduped — it returns
+        ``already_running`` instead of queueing a second save (a
+        second save would block on the lock and then duplicate the
+        work).
+        """
+        with self._quicksave_gate:
+            worker = self._quicksave_worker
+            if worker is not None and worker.is_alive():
+                return {"accepted": True, "already_running": True,
+                        "state": "running",
+                        "started_at": self._quicksave_started_at}
+            self._quicksave_state = "running"
+            self._quicksave_started_at = time.time()
+            self._quicksave_finished_at = None
+            self._quicksave_error = None
+            worker = threading.Thread(
+                target=self._quicksave_worker_main,
+                name="dfh-quicksave", daemon=True)
+            self._quicksave_worker = worker
+            try:
+                worker.start()
+            except Exception as exc:  # noqa: BLE001 - a worker that
+                # never started must not read as "running" forever:
+                # the route 503s, and the status says error.
+                self._quicksave_state = "error"
+                self._quicksave_error = (
+                    f"quicksave worker failed to start: {exc}")
+                self._quicksave_finished_at = time.time()
+                raise
+            return {"accepted": True, "already_running": False,
+                    "state": "running",
+                    "started_at": self._quicksave_started_at}
+
+    def _quicksave_worker_main(self) -> None:
+        """The async quicksave worker: hold the RPC lock, save,
+        record the outcome. Never raises into the thread."""
+        try:
+            with self.lock:
+                self._quicksave_if_due(force=True)
+        except Exception as exc:  # noqa: BLE001 - worker must not die
+            with self._quicksave_gate:
+                self._quicksave_state = "error"
+                self._quicksave_error = str(exc)
+                self._quicksave_finished_at = time.time()
+            try:
+                self.journal.log_event(
+                    "daemon_error", f"async quicksave failed: {exc}")
+            except Exception:
+                pass
+            return
+        with self._quicksave_gate:
+            self._quicksave_state = "done"
+            self._quicksave_finished_at = time.time()
+
+    def quicksave_status(self) -> dict[str, Any]:
+        """The async quicksave's state, for `/v1/control/daemon`.
+
+        ``running`` is derived from the thread being alive, not from
+        a flag written at start, so a worker that died unexpectedly
+        can never read as still running. ``state`` is one of idle /
+        running / done / error; ``error`` carries the worker's
+        failure text (None otherwise).
+        """
+        with self._quicksave_gate:
+            worker = self._quicksave_worker
+            running = worker is not None and worker.is_alive()
+            return {"state": ("running" if running
+                              else self._quicksave_state),
+                    "started_at": self._quicksave_started_at,
+                    "finished_at": self._quicksave_finished_at,
+                    "error": self._quicksave_error}
+
     # -- status ----------------------------------------------------------
     def status(self) -> dict[str, Any]:
         return {
@@ -11959,6 +12078,7 @@ class Daemon:
             "event_seq": self.bus.latest_seq if self.bus else 0,
             "events_buffered": len(self.bus) if self.bus else 0,
             "planner": self.planner.status() if self.planner else None,
+            "quicksave": self.quicksave_status(),
             "journal_decisions": self.journal.decision_counts(),
         }
 

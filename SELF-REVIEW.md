@@ -1,63 +1,64 @@
-# Self-review — affordance farm light from live state (pre-push gate, 2026-12-05)
+# SELF-REVIEW — labor-toggle-stale-names (pre-push gate)
 
-Change: `affordances._farm_light` (new) + `_farm`'s no-plan branch;
-`affordance_items` takes `surface_z`; `assembler._affordances` /
-`_affordances_compact` take it; the assembler falls back to
-`spatial.ground_building_z` over the state's own building list when the
-caller's surface_z is None; 12 new tests; the assembler token pin moves
-1465 → 1490 (+25, documented in place).
+Branch `track/labor-toggle-stale-names`, from origin/main `69657e1`.
+No code change: the diff is STATE.md, SELF-REVIEW.md, and
+`proof/labor-toggle-stale-names/` (repro script + output, A/B
+records, A/B evidence note). Review read as a critic, not the author.
 
-Why: the fixed-baseline A/B's dominant failure. With the planner loop
-paused (the arm configuration and the HTTP snapshot route) no season
-plan exists, so the farm family was omitted — and the treatment arm's
-model proposed MUSHROOM_HELMET_PLUMP on sunlit plots twice, both
-refused. The A/B verdict queued this fix with its live proof.
+## Checked
 
-## Critic pass (not author)
+1. **Every factual claim in STATE.md traces to cited evidence.**
+   - "3/4 ok=0, all `unknown labor`" — verified against the five
+     run logs re-read locally; the per-log table matches
+     `proof/labor-toggle-stale-names/ab-labor-toggle-records.json`
+     (7 calls, 2 ok, 5 ok=0, all five `unknown labor`, zero name
+     failures). The "3/4" identification as sa_armA_run is exact
+     (4 calls, 3 fail).
+   - "Zero occurrences of FARMING/FARMER in the snapshot JSONs" —
+     counted on the fetched files (0 in both).
+   - "PLANT in the live enum fixture, FARMING/FARMER absent" —
+     checked `tests/fixtures/runtime-enums-0.47.05-r8.json`
+     (`unit_labors`, 83 entries: PLANT present, FARMING/FARMER
+     absent; `profession_types` contains FARMER).
+   - "docs/LABOR.md:85 states PLANT (farming)" — read in the file.
+   - "Catalog entry lists examples without PLANT, carries the
+     HERBALIST note" — read in `catalog.py:415-426`.
+   - Repro results quoted in STATE.md match
+     `proof/labor-toggle-stale-names/repro-output.txt` verbatim
+     (reasons, ok flags, the PLANT on/off verifications, the
+     `no citizen matching 'Nobody Here'` contrast).
+   - Scratch load state (337-04-08, paused, 32 citizens, drink
+     828) matches the probe output; the A/B STATE.md pre-run
+     verification is the same tuple.
+2. **No claim beyond the evidence.** The verdict is scoped to the
+   A/B logs + the scratch replay: it says the A/B failures were
+   labor tokens, not that stale names can never fail. The insane-
+   dwarf `no such citizen` mode is named as a real but different
+   latent exposure, explicitly not the A/B cause (no such string
+   in the records).
+3. **No untrusted-input surface.** No code, no new endpoint, no
+   parser, no Lua change. Nothing to validate.
+4. **No weakening anywhere.** No validation loosened, no test
+   altered, no docs claim softened to force a result. The stop
+   decision follows the brief's own stop condition, and the
+   follow-ups are queued as separate work, not smuggled in.
+5. **Identifiers.** PIDs (scratch DF 2187603, Xvfb :103 2187555,
+   live DF 2132383, live daemon 2175799), ports (:103 / 5003),
+   save name, commit `69657e1`, and citizen names/ids are copied
+   from tool output, not recalled. The scratch DF kill is recorded
+   in STATE.md as done by PID after cwd check; the live PIDs are
+   stated as never touched.
+6. **No stale comments/docs.** No code comments touched. STATE.md
+   does not present the stopped track as a fix; the title and the
+   verdict line say investigation + stop.
 
-1. **Truth, not a guess.** The plot's z against the fort's surface is
-   the one light signal the collect already carries (buildings.lua's
-   FarmPlot z; LP-10/VG-53 define surface as the highest corroborated
-   building z). A plot at or above the surface is sunlit; below it is
-   underground. The biome half of the action's check (which
-   above-ground crops a tile supports) is NOT derivable from the
-   collect, so the family does not claim it: the detail names the
-   constraint and the action's own probe stays the backstop. The
-   family is deliberately NOT marked BLOCKED on an all-above-ground
-   fort — an above-ground crop can still be valid there, and a
-   BLOCKED line promises failure.
-2. **Unknown never becomes a verdict.** No surface_z → omit; unreadable
-   building list → omit (never "no farm plot"); a plot with a missing
-   `crop_index` is skipped, never read as fallow (buildings.lua's
-   contract); a missing z is skipped; planted plots (crop_index >= 0)
-   are skipped; no fallow plot known → omit.
-3. **The paused-loop path is the point.** The route's surface_z comes
-   from the areas cache, which is empty without a planner tick. The
-   fallback derives it from the state's own building list via
-   `ground_building_z` — no probe, no pause, same definition the areas
-   use. A readable list with no FarmPlot yields the build step; an
-   unreadable list yields nothing.
-4. **The daemon's empty plan.** The route passes the cached
-   `_farm_plan`, which can be `{}` (the planner found nothing to
-   plant). `{}` is treated as no plan CONTENT, so the light line still
-   renders — otherwise the fix would vanish on exactly the daemon
-   route it was built for. A non-empty plan still wins unchanged
-   (crop named / plan's own why).
-5. **One mechanism.** One `_farm`, one `_farm_light`; the renderer and
-   the other families are untouched; no new catalog prose.
-6. **Cost is honest.** +25 tokens on the assembler fixture pin
-   (1465 → 1490), explained at the pin. Catalog untouched.
+## Findings
 
-## Verification
+None. No issues found; nothing to fix before push.
 
-- Offline suite (AGENTS.md invocation, worktree): see the HANDOVER
-  entry's gate line; ruff clean.
-- Live before/after, same pristine fort (337-04-08, 5 fallow plots at
-  z 65, surface 65), same tick, two daemons:
-  - main (merged layer): the Affordances section has **no farm line**.
-  - this branch: `farm: all 5 fallow plot(s) are above ground (sunlit)
-    — only above-ground crops can be planted there; underground crops
-    (plump helmets, …) need a plot below the surface (build_farm_plot
-    underground)`.
-  Saved at /tmp/farm_before.json, /tmp/farm_fix.json,
-  /tmp/farm_ab.txt.
+## Note on gates
+
+No code change means the uniform bar's suite + ruff gates do not
+apply to this push (they gate code changes). The tree is
+origin/main plus docs/proof. No suite run was spent to prove a
+no-op.

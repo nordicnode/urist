@@ -1,0 +1,102 @@
+{
+ "sa_armA_run.jsonl": {
+  "label": "first A/B, Arm A (baseline, main)",
+  "labor_toggle_calls": [
+   {
+    "tick": 3,
+    "ok": true,
+    "params": {
+     "unit": "Tirist Rigòthnóton",
+     "labor": "CARPENTER",
+     "on": true
+    },
+    "reason": "labor CARPENTER enabled on Tirist Rigòthnóton",
+    "model_reason": "The only carpenter (Kib) is oblivious at breaking point; enabling carpentry on an idle dwarf keeps the bed/barrel jobs actually getting worked."
+   },
+   {
+    "tick": 4,
+    "ok": false,
+    "params": {
+     "unit": "Kib Rakustzim",
+     "labor": "FARMING",
+     "on": true
+    },
+    "reason": "(lua command):426: unknown labor: FARMING",
+    "model_reason": "36 PlantSeeds jobs are queued but idle dwarves without the farming labor won't take them; enabling it puts an idle dwarf to work growing food."
+   },
+   {
+    "tick": 4,
+    "ok": false,
+    "params": {
+     "unit": "Aban Godensat",
+     "labor": "FARMING",
+     "on": true
+    },
+    "reason": "(lua command):426: unknown labor: FARMING",
+    "model_reason": "A second idle dwarf with farming labor helps clear the 36 queued seed jobs and raise food supply."
+   },
+   {
+    "tick": 5,
+    "ok": false,
+    "params": {
+     "unit": "Obok Sholididen",
+     "labor": "FARMER",
+     "on": true
+    },
+    "reason": "(lua command):426: unknown labor: FARMER",
+    "model_reason": "Enable farming on an idle dwarf so the 36 queued PlantSeeds jobs can be worked and food production resumes."
+   }
+  ]
+ },
+ "sa_armA_fixed.jsonl": {
+  "label": "first A/B, Arm A after truth fixes",
+  "labor_toggle_calls": [
+   {
+    "tick": 4,
+    "ok": false,
+    "params": {
+     "unit": "Tirist Rigòthnóton",
+     "labor": "FARMING",
+     "on": true
+    },
+    "reason": "(lua command):426: unknown labor: FARMING",
+    "model_reason": "Idle peasant with no labors; enabling FARMING lets him work the 27 queued PlantSeeds jobs and keeps him occupied (stress relief)."
+   },
+   {
+    "tick": 15,
+    "ok": false,
+    "params": {
+     "unit": "Tirist Rigòthnóton",
+     "labor": "FARMING",
+     "on": true
+    },
+    "reason": "(lua command):426: unknown labor: FARMING",
+    "model_reason": "36 PlantSeeds jobs are queued but idle dwarves lack the labor to work them; enable FARMING on this idle peasant so the fields actually get planted."
+   }
+  ]
+ },
+ "sa_armA2d.jsonl": {
+  "label": "fixed-baseline re-run, Arm A2d (baseline, main)",
+  "labor_toggle_calls": [
+   {
+    "tick": 1,
+    "ok": true,
+    "params": {
+     "unit": "Kib Rakustzim",
+     "labor": "BREWER",
+     "on": true
+    },
+    "reason": "labor BREWER enabled on Kib Rakustzim",
+    "model_reason": "Mass idleness: 15 adults idle and jobs go unclaimed because nobody holds the labor — giving an idle dwarf the brewing labor lets the queued brews actually get worked."
+   }
+  ]
+ },
+ "sa_armB_run.jsonl": {
+  "label": "first A/B, Arm B (treatment)",
+  "labor_toggle_calls": []
+ },
+ "sa_armB2.jsonl": {
+  "label": "fixed-baseline re-run, Arm B2 (treatment)",
+  "labor_toggle_calls": []
+ }
+}

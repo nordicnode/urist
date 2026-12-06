@@ -1,0 +1,19 @@
+== A/B exact replays (names as the model had them from the snapshot) ==
+  'Kib Rakustzim' FARMING -> _Fail kind=verification msg='(lua command):426: unknown labor: FARMING'
+  'Aban Godensat' FARMING -> _Fail kind=verification msg='(lua command):426: unknown labor: FARMING'
+  'Obok Sholididen' FARMER -> _Fail kind=verification msg='(lua command):426: unknown labor: FARMER'
+== armA_fixed replay ==
+  'Tirist Rigòthnóton' FARMING -> _Fail kind=verification msg='(lua command):426: unknown labor: FARMING'
+== control: same names, real labor token PLANT ==
+  'Tirist Rigòthnóton' PLANT -> ok=True reason='labor PLANT enabled on Tirist Rigòthnóton'
+  'Kib Rakustzim' PLANT -> ok=True reason='labor PLANT enabled on Kib Rakustzim'
+== control: genuinely unknown name (what stale-name failure looks like) ==
+  'Nobody Here' PLANT -> _Fail kind=precondition msg="no citizen matching 'Nobody Here'"
+== verify PLANT landed on re-read ==
+  'Kib Rakustzim' labors now include PLANT: True (labors=['BOWYER', 'BUILD_CONSTRUCTION', 'BUILD_ROAD', 'CARPENTER', 'CLEAN', 'FEED_WATER_CIVILIANS', 'HANDLE_VEHICLES', 'HAUL_ANIMALS', 'HAUL_BODY', 'HAUL_FOOD', 'HAUL_FURNITURE', 'HAUL_ITEM', 'HAUL_REFUSE', 'HAUL_STONE', 'HAUL_TRADE', 'HAUL_WATER', 'HAUL_WOOD', 'PLANT', 'PULL_LEVER', 'RECOVER_WOUNDED', 'REMOVE_CONSTRUCTION'])
+  'Tirist Rigòthnóton' labors now include PLANT: True (labors=['PLANT'])
+== cleanup: turn PLANT back off on both ==
+  'Tirist Rigòthnóton' PLANT -> ok=True reason='labor PLANT disabled on Tirist Rigòthnóton'
+  'Kib Rakustzim' PLANT -> ok=True reason='labor PLANT disabled on Kib Rakustzim'
+  'Kib Rakustzim' PLANT after cleanup: False
+  'Tirist Rigòthnóton' PLANT after cleanup: False

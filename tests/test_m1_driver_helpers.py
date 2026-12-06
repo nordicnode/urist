@@ -316,8 +316,10 @@ class _StubDaemon:
         self.drink = drink
         self.loop_paused = loop_paused
         self.fail_stocks = fail_stocks
+        self.get_timeouts: list = []
 
     def get(self, path, timeout=120):
+        self.get_timeouts.append((path, timeout))
         if path == "/v1/pause":
             return {"paused": self.paused}
         raise AssertionError(f"unexpected GET {path}")
@@ -506,6 +508,24 @@ class TestPreflight(unittest.TestCase):
         drv = self._driver(self._healthy(loop_paused=False))
         failures = drv._preflight({})
         self.assertTrue(any("loop not paused" in f for f in failures))
+
+    def test_pause_read_timeout_survives_a_collect(self):
+        # The pause read waits on rpc_lock, and a collect in flight
+        # holds it longer than a short timeout: poller collects run
+        # ~17 s and a full snapshot collect 26-63 s (measured live
+        # 2026-12-06 on the scratch fort, default 10 s paused
+        # interval). The old 15 s timeout starved 5/20 natural
+        # reads and 3/3 reads fired inside a collect, refusing a
+        # healthy fort as "game not paused (paused=None)". The
+        # timeout matches the sibling fresh reads in this function
+        # (stocks, citizens, 120 s); pin it, so a shorter timeout
+        # cannot silently reintroduce the starvation.
+        daemon = self._healthy()
+        drv = self._driver(daemon)
+        self.assertEqual(drv._preflight({}), [])
+        pause_timeouts = [t for p, t in daemon.get_timeouts
+                          if p == "/v1/pause"]
+        self.assertEqual(pause_timeouts, [120])
 
 
 class TestParseSnapshotStocksAny(unittest.TestCase):

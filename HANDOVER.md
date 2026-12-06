@@ -14,8 +14,8 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~08:30 UTC (2026-12-06 ~00:30 PT). HEAD = origin/main = `c6d96b4` (year-tier-scoping merged c6d96b4, no deploy; gather-family-cold-cache backfill spawned).
-- Sources: git history (`git log --merges`, 256 merges, 1017 commits),
+- Last updated: 2026-12-06 ~08:45 UTC (2026-12-06 ~00:45 PT). HEAD = origin/main = `c6d96b4` (stuck-job-suppress-reconcile closed as superseded, already merged; farm-fix-biome backfill spawned).
+- Sources: git history (`git log --merges`, 256 merges, 1018 commits),
   the coordinator log (15,298 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-06 ~00:30 PT / 2026-12-06 ~08:30 UTC)
+## Current state (2026-12-06 ~00:45 PT / 2026-12-06 ~08:45 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -37,7 +37,7 @@ numbers); this file is the internal record and may carry them.
   Diary writing ON, DeepSeek writer. Thinking ON on decision calls;
   max_tokens cap 8192, budget 90/75/15. FreeInference $2/day
   allowance reset 16:00 PT; LLM decisions flowing again this evening
-  (latest 2307, tick 329539, rule ok=1 at 08:15:24 UTC; 2306 was llm
+  (latest 2314, tick 339217, llm ok=1 at 08:35:30 UTC; 2313 was rule
   ok=1) after the daytime quota exhaustion (last-30 was 9 LLM / 21
   rule at ~20:40 PT). The year rolled 337 → 338 during the evening
   — ticks are year-relative, so the pre-deploy MAX(tick) 403168 was
@@ -288,6 +288,51 @@ numbers); this file is the internal record and may carry them.
   branch check, merged from main instead; tree hash identical to
   the tested tree. Running tracks: 3 (build-workshop-timeout,
   stuck-job-suppress-reconcile, gather-family-cold-cache).
+- **Stuck-job-suppress-reconcile CLOSED as superseded — no rebase, no
+  merge, no deploy.** The v1 was already on main: `0b2678b` (same
+  message/author/date as `a33a5f0`; added/removed lines
+  patch-identical, same 5 files +1085/−24) + `1b27066`
+  (suppression registry to the snapshot route), merged Dec 3
+  --ff-only — the coordinator log confirms it twice (Dec 3 merge-gate
+  ran, main = 1b27066; Dec 4 "confirmed merged (no gate)... The
+  branch pointer a33a5f0 is stale"). The brief's premise ("no
+  suppress merge exists in git history") was wrong; the log's
+  24af990 was stale. The track's rebase attempt conflicted in
+  daemon.py + assembler.py only because main already contains the
+  code; it aborted cleanly and the reconcile branch was deliberately
+  NOT pushed. Live S2 journal (read-only check): **10
+  `job_suppressed` rows**, all cause `not_taken` — Still #1 jobs
+  4536, 6285–6287 (three in one tick, cap 3 working) and Still #25.
+  **U-1 closed on scratch** (the last open item from the Dec 3 live
+  proof, then 1/5): brew ×2 @ Still #40 (jobs 13284+13285), suspend
+  13284 (re-read True), loop resumed, 13285 claimed by worker
+  12520, game advanced 109713→112715, `job_completed` seq 40386
+  (job 13285, CustomReaction, worker 12520, tick 112998, year 337).
+  Honest caveat: the completion row's `pos` reads [111,95,65]
+  (Still #25's centre) vs the job's [114,96,65] (Still #40) — the
+  verdict stands on the unique id+type+worker+tick match (other
+  hits are job-id reuse), recorded in the track notes. Auto-suppress
+  firing on current main was NOT re-manufactured: zero suppressions
+  is the correct outcome on that scratch fort (both jobs
+  suspended-cause, ineligible), and the diagnose/prune/suppress
+  steps ran error-free every tick; the firing path is unchanged
+  since the merge and covered offline (drive-through 7/7) plus the
+  10 live S2 rows. Re-verified on current main (43866e6): suite
+  **6931 passed, 2 skipped, 13 deselected, 1519 subtests**
+  (213.66 s); `ruff check src tests` clean (`ruff format` flags the
+  three suppress files — pre-existing on main, not part of the
+  `ruff check` gate, noted not fixed). Follow-ups (not built):
+  registry-drop observation (v1.1 candidate — after a daemon
+  restart the per-run registry drops and a still-suspended job
+  never re-enters it, so the Suppressed line silently drops it;
+  design §6.5 accepts this); live S2 U-1 remains opportunistic
+  (may close on its own — S2 already has suspended brews at Still
+  #1/#25). Notes: STATE.md/SELF-REVIEW.md live in the verify
+  worktree (`stuck-job-suppress-verify`), not a reconcile worktree
+  (the track's phrasing was loose); proof record at
+  `/home/mikey/urist/scratch/stuck-job-suppress-reconcile/`
+  (`u1-proof.log`). Running tracks: 3 (build-workshop-timeout,
+  gather-family-cold-cache, farm-fix-biome).
 - **DeepSeek's day (2026-12-05, d4aba1b → 69657e1, 55 commits):**
   affordance layer MERGED `4fa80ba` (A/B verdict inconclusive on
   futility at n=1 — 2 decisions vs 1; equal-decision re-run owed,
@@ -551,7 +596,7 @@ Findings:
 
 Disposition: the section earns its keep on farm — the biome line plus the farm-task pointer eliminated guessed-crop proposals in this sample. Keep the mechanism, the section, and the switch (it is the control-arm construction for any future A/B). Proof: `proof/affordance-ab-rerun/` (armA/B.jsonl, analysis txts, snap0s). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6890 passed, 2 skipped, 13 deselected, 1506 subtests** (235 s); ruff clean; SELF-REVIEW.md on the branch. **Merged `e40a3a3`, deployed 2026-12-05 ~22:35 PT (daemon 2263345, fresh decision 2247).** Follow-ups (not fixed): the farm plan's fallow `why` doesn't name biome; the gather family is absent on a cold cache (B re-gathered the same dead shrubs 3×); the token pin doesn't cover the new sentence (fixture has no fallow plot; pin stays 1490) — a test-improvement candidate. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-06 ~00:30 PT)
+## In progress — running tracks (2026-12-06 ~00:45 PT)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -560,7 +605,7 @@ coordinator merges; scratch verification only, never the live fort.
 |-------|-------|----------|---------|
 | build-workshop-timeout | `build-workshop-timeout-brief.md` | `/home/mikey/urist-worktrees/build-workshop-timeout` | 2026-12-05 ~23:02 PT |
 | gather-family-cold-cache | `gather-family-cold-cache-brief.md` | `/home/mikey/urist-worktrees/gather-family-cold-cache` | 2026-12-06 ~00:30 PT |
-| stuck-job-suppress-reconcile | `stuck-job-suppress-reconcile-brief.md` | `/home/mikey/urist-worktrees/stuck-job-suppress-reconcile` | 2026-12-06 ~00:15 PT |
+| farm-fix-biome | `farm-fix-biome-brief.md` | `/home/mikey/urist-worktrees/farm-fix-biome` | 2026-12-06 ~00:45 PT |
 
 ## Queued — every owed item, in priority order
 
@@ -651,7 +696,7 @@ the reason logged).
 | Clear-other-regions-fort-saves | **DONE** — merged as `4dfdfe1` (see Implemented) |
 | H9 merge-gate + pruner enablement | **MERGED `15b5ab3` 2026-12-05 ~22:45 PT; NO DEPLOY** (no daemon code changed). Timer installed and running (weekly Sun 04:00, dry-run only). First live deletion run is coordinator-owned, NOT due yet: the dry-run proposes 0 (whole population <7 days old). When it first proposes a non-empty list: review the exact `to_delete` list, run once with `--delete`, verify pinned/newest/crash-evidence survive, then arm the timer (add `--delete` to the service's `ExecStart` in the installed copy AND the repo copy, daemon-reload). |
 | Quicksave probe-guard completion; H2 1800s step | `quicksave-probe-guard-brief.md`, `reliability-h2-1800-brief.md`. H2's 1800s step is BLOCKED on the probe-guard fix + a re-measurement |
-| Stuck-job suppress v1 | **RUNNING — reconcile track `stuck-job-suppress-reconcile`, brief `stuck-job-suppress-reconcile-brief.md`, spawned 2026-12-06 ~00:15 PT** (backfill for the merged diary-wound-date-attribution track). The v1 implementation was built Dec 3 (branch `track/stuck-job-suppress`, tip `a33a5f0`, single commit on base `171d753`) and reported merge-ready, but no suppress merge exists in git history. The reconcile track rebases it onto current main, re-verifies the full proof sequence (fixture + U-1/U-6 on scratch), and hands it to the coordinator for the merge gate. Live fort is S2 now (S3 fell); live proof targets S2 |
+| Stuck-job suppress v1 | **DONE — SUPERSEDED, already merged Dec 3 as `0b2678b` + `1b27066`** (see Current state). The reconcile track (spawned 2026-12-06 ~00:15 PT) found the v1 patch-identical on main, aborted its rebase cleanly, and closed the last open proof item instead: **U-1 proven on scratch** (brew ×2 @ Still #40, suspend one, the sibling completes — `job_completed` seq 40386, job 13285, CustomReaction, worker 12520, tick 112998). Live S2 journal holds 10 `job_suppressed` rows (Still #1/#25, all `not_taken`). No Implemented row: the Dec 3 merge predates the curated Dec 4–5 era table (and `0b2678b`/`1b27066` are regular commits, not merges, so they are correctly absent from the merge inventory). Follow-ups: registry-drop observation (v1.1 candidate); live S2 U-1 opportunistic |
 | Reliability H7 | `reliability-h7-brief.md` |
 | Watcher-install + supervisor repoint to S2 | `supervisor-s2-repoint-brief.md`. recover.sh re-installed urist-stack.target with the OLD region2 config; the S2 loop is MANUAL and a VM reboot would start the wrong fort |
 | Phase 4 M3+M4 scoping | `error-surfacing-m3m4-brief.md` (also m5/m6, m8/m9/m10, phase1-m2, phase2-m7, phase3-m1 briefs exist). After the M1 proof |

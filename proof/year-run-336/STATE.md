@@ -78,3 +78,17 @@ Brief: `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_
   queue_job make_barrel x2 ok; build_workshop failed "site not
   free: stale building occupancy" — game state, not provider).
   Tick 4 snapshot at 103266, date 125-04-03.
+- 2026-12-06 ~15:52 PT: run healthy at tick 115639, date 125-04-13
+  (~12.7 days covered in ~10 min wall, ~47 s/day early pace —
+  long waits, not representative; re-forecast at day ~100).
+  0 model failures, Free Pi healthy. First periodic quicksave
+  fired tick 114599 verdict ok, dated backup
+  `region2-00125-04-01-00125-04-12` verified ON DISK.
+  Journal FEEDING (unlike the pilot): 100 rows, 69 during the run
+  (job_completed 43, unit_death 15, new_arrival 7, dwarf_distress
+  2, report 2). All 7 citizens alive (1 idle, 0 wounded); the 15
+  unit_death rows are non-citizens (animals 25 -> 17, cavern
+  wildlife). Drink 32 (38 at start, 5 brews queued/in progress),
+  food 52. NOTE: background `sleep` monitor was SIGTERMed when the
+  turn ended — long background waits do not survive turn end;
+  monitoring continues via per-check-in foreground polls.

@@ -1,0 +1,23 @@
+2026-12-06T21:51:42 dfh daemon: starting on http://127.0.0.1:8791 (DFHack 127.0.0.1:5006, auth=token)
+2026-12-06T21:51:42 dfh daemon: d_init AUTOSAVE=NONE AUTOBACKUP=YES (/home/mikey/urist/scratch/planner-first-tick-deadlock/df/data/init/d_init.txt)
+2026-12-06T21:51:55 dfh daemon: running (Ctrl-C / SIGTERM to stop)
+2026-12-06T21:52:59 dfh planner: tick 1 done: 7 decision(s), 1 ok, game tick 133798, 31123ms, rss 56MB
+2026-12-06T21:53:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:53:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:54:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:54:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:55:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:55:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:56:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:56:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:57:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:57:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:58:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:58:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:59:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T21:59:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T22:00:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T22:00:59 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T22:01:29 dfh planner: focus probe failed: could not connect to DFHack RPC at 127.0.0.1:5006: [Errno 111] Connection refused
+2026-12-06T22:01:44 dfh actions: set_paused Space fallback fired (wanted True; count 1)
+2026-12-06T22:01:44 dfh daemon: stopped

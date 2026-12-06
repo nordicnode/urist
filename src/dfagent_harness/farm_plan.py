@@ -269,7 +269,8 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
                        workshops: Any,
                        biomes: Optional[Any] = None,
                        remaining: Optional[dict[str, int]] = None
-                       ) -> list[tuple[str, str]]:
+                       ) -> tuple[list[tuple[str, str]],
+                                  tuple[str, ...]]:
     """Crops a plot of this light may grow, ranked by need.
 
     Each entry is (raw, why). Ranking: role tier first (staple,
@@ -285,7 +286,13 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
     is the seed stock left after earlier plots took theirs (the
     plan deducts a plot's tiles from the crop it assigns, so 9
     seeds never plan two 9-tile plots of one crop); when it is
-    None the raw seed counts are used.
+    None the raw seed counts are used. Returns (ranked,
+    biome_biomes): biome_biomes is the plot's BIOME_* names
+    (sorted) when the biome gate is the reason no seeded crop is
+    plantable — a seeded in-season crop exists, but none of the
+    seeded in-season crops grows in the plot's biome — else
+    empty. The fallow why names the biome only from this tuple,
+    never by re-deriving the gate.
     """
     cands = (UNDERGROUND_CANDIDATES if underground
              else SURFACE_CANDIDATES)
@@ -294,6 +301,14 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
         want_biomes = {f"BIOME_{b}" for b in biomes
                        if isinstance(b, str)}
     ranked: list[tuple[int, int, str, str]] = []
+    # Whether the plot's biome is the reason no seeded crop is
+    # plantable: a seeded in-season crop exists, but none of the
+    # seeded in-season crops grows in the plot's biome. A seeded
+    # crop that passes the biome gate but fails a later check
+    # (workshop, days left) is not a biome failure, so it must
+    # not set the flag.
+    seeded_in_season = False
+    seeded_passes_biome = False
     for raw in cands:
         role = CROP_ROLES.get(raw)
         if role is None:
@@ -311,12 +326,16 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
             continue
         if (depth_min >= 1) != underground:
             continue
+        have_seeds = (_seed_units(seeds, raw) if remaining is None
+                      else remaining.get(raw, 0))
+        if have_seeds >= 1:
+            seeded_in_season = True
         if want_biomes is not None:
             have_flags = set(fact.get("biome_flags") or [])
             if not want_biomes <= have_flags:
                 continue
-        have_seeds = (_seed_units(seeds, raw) if remaining is None
-                      else remaining.get(raw, 0))
+        if have_seeds >= 1:
+            seeded_passes_biome = True
         if have_seeds < 1:
             continue
         if not _workshop_gate(role, workshops):
@@ -331,7 +350,12 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
                        -have_seeds, raw,
                        f"{role['role']}, {role['product']}"))
     ranked.sort(key=lambda r: (r[0], r[1], r[2]))
-    return [(raw, why) for _, _, raw, why in ranked]
+    biome_biomes: tuple[str, ...] = ()
+    if (want_biomes is not None and seeded_in_season
+            and not seeded_passes_biome):
+        biome_biomes = tuple(sorted(want_biomes))
+    return ([(raw, why) for _, _, raw, why in ranked],
+            biome_biomes)
 
 
 def compute_season_plan(plots: Any, crops: Any, seeds: Any,
@@ -403,7 +427,7 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
         if (isinstance(tiles, bool) or not isinstance(tiles, int)
                 or tiles < 1):
             tiles = 9
-        ranked = _ranked_candidates(
+        ranked, biome_biomes = _ranked_candidates(
             underground, crops, seeds, season, days_left, workshops,
             biomes=(plot_biomes or {}).get(pid)
             if isinstance(plot_biomes, dict) else None,
@@ -423,12 +447,18 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
                 pick = (staple[0],
                         staple[1] + " (extra plot, drink)")
         if pick is None:
-            out[pid] = {
-                "plant": None,
-                "why": ("no crop can be planted here this season: "
-                        "no seeds on hand for a crop that grows in "
-                        "this season and light, or no workshop to "
-                        "process it, or too few days left to ripen")}
+            why = ("no crop can be planted here this season: "
+                   "no seeds on hand for a crop that grows in "
+                   "this season and light, or no workshop to "
+                   "process it, or too few days left to ripen")
+            if biome_biomes:
+                # The biome gate said so (not a guess): a seeded
+                # crop exists, but none of the seeds on hand
+                # grows in this plot's biome.
+                why += (f". This plot's biome "
+                        f"({', '.join(biome_biomes)}) grows none of "
+                        f"the seeds on hand")
+            out[pid] = {"plant": None, "why": why}
             continue
         used.add(pick[0])
         remaining[pick[0]] -= min(remaining[pick[0]], tiles)

@@ -473,7 +473,9 @@ def diff_unit_samples(prev: dict[str, Any] | None,
                       ) -> list[dict[str, Any]]:
     """What changed for one dwarf between two samples, in plain
     words, most significant first. Each change: {"kind", "text",
-    "significance"}. prev None (first sighting) yields no changes
+    "significance"}; a wound_new change also carries "count" (the
+    new wound ids — the diary feed sums it into the day's
+    new-wound total). prev None (first sighting) yields no changes
     — the dwarf is simply new to the record; arrivals are covered
     by the Journal's citizen_new events, not guessed here. A field
     unknown on either side is skipped, never compared."""
@@ -483,10 +485,14 @@ def diff_unit_samples(prev: dict[str, Any] | None,
         return []
     changes: list[dict[str, Any]] = []
 
-    def add(kind: str, text: str, sig: int) -> None:
+    def add(kind: str, text: str, sig: int,
+            count: int | None = None) -> None:
         if text:
-            changes.append({"kind": kind, "text": text,
-                            "significance": sig})
+            change: dict[str, Any] = {
+                "kind": kind, "text": text, "significance": sig}
+            if count is not None:
+                change["count"] = count
+            changes.append(change)
 
     # Mood (raw df.mood_type; -1 = none). LP-8: a minor has no
     # mood — a mood on a baby/child sample is bad data, never a
@@ -545,7 +551,7 @@ def diff_unit_samples(prev: dict[str, Any] | None,
         n = len(new_w)
         add("wound_new",
             f"was wounded ({n} new wound{'s' if n > 1 else ''})",
-            SIG_MAJOR)
+            SIG_MAJOR, count=n)
     if healed_w:
         n = len(healed_w)
         add("wound_healed",
@@ -768,7 +774,10 @@ def dwarf_record(sample: dict[str, Any],
                    if isinstance(s, dict) and s.get("skill")],
         "changes": [{"kind": c.get("kind"), "text": c.get("text"),
                      "significance": _as_int_or_0(
-                         c.get("significance"))}
+                         c.get("significance")),
+                     **({"count": c["count"]}
+                        if isinstance(c.get("count"), int)
+                        else {})}
                     for c in record_changes],
         "significance": sig,
     }

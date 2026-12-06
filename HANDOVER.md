@@ -14,8 +14,8 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~23:10 UTC (2026-12-06 ~15:10 PT). HEAD = origin/main = `7e17867` (appoint-manager-followup merged 7e17867, DEPLOYED — daemon 3716174, fresh decisions 3144–3146, tick 58046; frozen-tick-guard merged 594ea6a, DEPLOYED daemon 3696988; the live appoint proof is still owed — no appoint attempt has fired yet on the new code, the next attempt is the proof; decision 3111 (22:29:16 UTC) was a single transient window-lookup failure between deploys, not a pattern; manager-office-ensure running; diary cutover still pending parent clearance; crash count ~29; HAL decider share 70% last-20 at ~13:08 PT).
-- Sources: git history (`git log --merges`, 279 merges, 1108 commits),
+- Last updated: 2026-12-06 ~23:30 UTC (2026-12-06 ~15:30 PT). HEAD = origin/main = `cfe1ff7` (live-df-crash-cluster merged cfe1ff7, DEPLOYED — daemon 3737155, fresh decisions 3161–3165, tick 66106. **Appoint live proof CLOSED: decision 3147 (23:08:00 UTC) `ui:appoint_noble` ok=1 — 'Kib Rakustzim appointed manager'.** Crash count CORRECTED: **21 live SIGABRTs verified with stacks** (20 Dec 6 + #10 Dec 5), all hash `9cafe43d50bed392` — the coordinator's ~29 was unreconciled (older cores rotated out of coredumpctl); the durable counter (`logs/df-crashes.jsonl`) goes live with the next DF service restart (the running supervisor wrapper predates the pull). Clean run #2 soak past 71 min, zero cores since 22:33 UTC. Decision 3159 (in-flight tick) make_craft postcondition failed once (jobs 0 → 0) — single occurrence, watch item, not chased. Manager-office-ensure + stuck-brew-jobs running; diary cutover still pending parent clearance; HAL decider share 70% last-20 at ~13:08 PT).
+- Sources: git history (`git log --merges`, 280 merges, 1112 commits),
   the coordinator log (15,641+ lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
@@ -1900,12 +1900,13 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 279 merges, from git log)
+## Appendix — full merge inventory (all 280 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
 curated Implemented section above where established; anything not
 there has its status in the coordinator log, not here.
+- `cfe1ff7` (2026-12-06) Merge branch 'track/live-df-crash-cluster-rebased'
 - `7e17867` (2026-12-06) Merge branch 'track/appoint-manager-followup-rebased'
 - `594ea6a` (2026-12-06) Merge branch 'track/frozen-tick-guard-rebased'
 - `59e36b2` (2026-12-06) Merge branch 'track/appoint-manager-window-rebased'

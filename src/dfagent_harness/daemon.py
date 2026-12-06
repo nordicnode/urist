@@ -8530,12 +8530,33 @@ class Daemon:
             plant = entry.get("plant")
             plan_why = entry.get("why")
             if plant is None:
+                # The plan entry carries the structured biome
+                # reason (farm_plan.compute_season_plan): when
+                # the fallow IS the biome, the fix names the
+                # biome and the useful action instead of the
+                # generic seeds/workshop/season advice — none of
+                # which helps a biome-mismatched plot. Any other
+                # fallow keeps the generic fix byte-identical.
+                # No string parsing: the tuple is the same one
+                # the why's biome sentence was built from.
+                fix = ("Fix: gather plants to get seeds, build the "
+                       "workshop the industrial crop needs, or wait "
+                       "for next season.")
+                biome_biomes = entry.get("biome_biomes")
+                if (isinstance(biome_biomes, (tuple, list))
+                        and biome_biomes
+                        and all(isinstance(b, str) and b
+                                for b in biome_biomes)):
+                    fix = (f"Fix: this plot's biome "
+                           f"({', '.join(biome_biomes)}) grows none "
+                           f"of the seeds on hand — plant on a plot "
+                           f"in a biome the seeds grow in, or gather "
+                           f"seeds for a crop that grows in this "
+                           f"plot's biome.")
                 return _fail(
                     f"no crop can be planted on farm plot "
                     f"#{plot['id']} this season: {plan_why}",
-                    "Fix: gather plants to get seeds, build the "
-                    "workshop the industrial crop needs, or wait "
-                    "for next season.")
+                    fix)
         def _crop_plants() -> list[dict[str, Any]]:
             """Crop-species plant objects on the plot rect, from
             world.plants.all via probe_farm_plants.lua. A failed

@@ -1,0 +1,15 @@
+m1: resume — game paused after crash, continuing /home/mikey/urist-worktrees/year-run-resume-story/proof/year-run-resume-story/m1-resume-7d.jsonl
+m1: cleared 0 snapshot baselines
+[m1 tick 4 run_resume] {"resumed_from": "/home/mikey/urist-worktrees/year-run-resume-story/proof/year-run-resume-story/m1-resume-7d.jsonl", "prev_last_tick": 103277, "resume_tick": 103277, "tick_gap": 0, "days_planned": 7.0, "start_tick": 101323, "end_tick": 109723, "model": "deepseek-v4.1-flash-1017"}
+m1: resumed — original start_tick 101323, end_tick 109723, tick continuity 103277 -> 103277 (gap 0)
+m1: cleared 0 snapshot baselines (post-snap0)
+[m1 tick 4 preflight_fresh] {"drink": 33, "citizens": 7}
+m1: pre-flight OK — game paused, drink >= 10, citizens > 0, daemon loop paused
+[m1 tick 4 regrounding] {"text": "--- WHERE THE LAST RUN LEFT OFF (re-grounding) ---\nWhat the journal and the store say about the fort before this run started. Treat this as prior context, not as today's news: do not re-report it as something that just happened, and check the observation before acting on a problem \u2014 
+[m1 tick 5 snapshot] {"text": "Erushtathtat, 125-04-03 (tick 103277) paused: True focus: dwarfmode/Default.\n\nSuggested action: gather the brewing materials first \u2014 need 4 in total (1 brewable plant stack each), have 3 \u2014 gather plants first (designate_gather on a shrub-rich box \u2014 needs a dwarf with the H
+[m1 tick 5 model_failure] {"error": "Free Pi chat -> HTTP 429: {\"code\":\"hourly_ceiling\",\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.\",\"error\":{\"message\":\"Our spare capacity is busy right now. Try again in a little while, or use /bu
+[m1 tick 5 clock_advance_slice] {"sleep_s": 0.25, "unpaused_s": 0.277, "tick_before": 103277, "tick_after": 103306, "advanced": 29, "rate": 104.7}
+[m1 tick 5 clock_advance_slice] {"sleep_s": 0.478, "unpaused_s": 0.517, "tick_before": 103306, "tick_after": 103356, "advanced": 50, "rate": 96.7}
+[m1 tick 5 clock_advance_slice] {"sleep_s": 0.517, "unpaused_s": 0.532, "tick_before": 103356, "tick_after": 103421, "advanced": 65, "rate": 122.2}
+[m1 tick 5 clock_advance] {"sleep_s": 1.245, "unpaused_s": 1.326, "tick_before": 103277, "tick_after": 103421, "advanced": 144, "rate": 122.2, "slices": 3, "stuck": false}
+[m1 tick 6 snapshot] {"text": "Erushtathtat, 125-04-03 (tick 103421) paused: True focus: dwarfmode/Default.\n\nSuggested action: gather the brewing materials first \u2014 need 4 in total (1 brewable plant stack each), have 3 \u2014 gather plants first (designate_gather on a shrub-rich box \u2014 needs a dwarf with the H

@@ -1,0 +1,1026 @@
+{
+  "citizens": 32,
+  "tick": 109713,
+  "holders": {
+    "bowyer": [
+      {
+        "id": 13524,
+        "name": "Kib Rakustzim",
+        "labors": [
+          "BOWYER"
+        ],
+        "job": null
+      }
+    ],
+    "carpenter": [
+      {
+        "id": 13524,
+        "name": "Kib Rakustzim",
+        "labors": [
+          "CARPENTER"
+        ],
+        "job": null
+      }
+    ],
+    "clothier": [
+      {
+        "id": 13525,
+        "name": "B\u00ebmbul Ustuthv\u00fash",
+        "labors": [
+          "CLOTHESMAKER"
+        ],
+        "job": null
+      }
+    ],
+    "craftsdwarf": [
+      {
+        "id": 8709,
+        "name": "Catten Titthalnil",
+        "labors": [
+          "WOOD_CRAFT"
+        ],
+        "job": null
+      },
+      {
+        "id": 11419,
+        "name": "Athel Telingtobul",
+        "labors": [
+          "WOOD_CRAFT"
+        ],
+        "job": "Sleep"
+      },
+      {
+        "id": 4077,
+        "name": "Obok Sholididen",
+        "labors": [
+          "WOOD_CRAFT"
+        ],
+        "job": null
+      },
+      {
+        "id": 12518,
+        "name": "Tekkud Udil\u00f9st",
+        "labors": [
+          "WOOD_CRAFT"
+        ],
+        "job": "Sleep"
+      },
+      {
+        "id": 544,
+        "name": "Zunt\u00eer Avuzsebs\u00far",
+        "labors": [
+          "WOOD_CRAFT"
+        ],
+        "job": null
+      },
+      {
+        "id": 947,
+        "name": "Ed\u00ebm Ulzesttulon",
+        "labors": [
+          "WOOD_CRAFT"
+        ],
+        "job": "Eat"
+      }
+    ],
+    "forge": [],
+    "jeweler": [],
+    "kitchen": [
+      {
+        "id": 12520,
+        "name": "Aban Godensat",
+        "labors": [
+          "COOK"
+        ],
+        "job": null
+      }
+    ],
+    "leatherworks": [
+      {
+        "id": 13525,
+        "name": "B\u00ebmbul Ustuthv\u00fash",
+        "labors": [
+          "LEATHER"
+        ],
+        "job": null
+      }
+    ],
+    "loom": [
+      {
+        "id": 13525,
+        "name": "B\u00ebmbul Ustuthv\u00fash",
+        "labors": [
+          "WEAVER"
+        ],
+        "job": null
+      }
+    ],
+    "mason": [
+      {
+        "id": 684,
+        "name": "Deg\u00ebl Idenlush\u00f4n",
+        "labors": [
+          "MASON"
+        ],
+        "job": null
+      }
+    ],
+    "mechanic": [],
+    "tanner": [
+      {
+        "id": 13525,
+        "name": "B\u00ebmbul Ustuthv\u00fash",
+        "labors": [
+          "TANNER"
+        ],
+        "job": null
+      }
+    ]
+  },
+  "sites": [
+    {
+      "pos": [
+        100,
+        96,
+        65
+      ],
+      "kind": "workshop",
+      "width": 3,
+      "height": 3,
+      "reachable": true,
+      "cover": {
+        "total_tiles": 9,
+        "outside_tiles": 9,
+        "light_tiles": 9
+      },
+      "score": 70,
+      "why": "far from any hostile, but with the other workshops",
+      "factors": {
+        "threat": "far from any hostile",
+        "shelter": "in the open",
+        "adjacency": "some way from the food stockpile",
+        "traffic": "some foot traffic nearby",
+        "z_fit": "on the fort's main level",
+        "industry_grouping": "with the other workshops"
+      }
+    },
+    {
+      "pos": [
+        109,
+        88,
+        65
+      ],
+      "kind": "workshop",
+      "width": 3,
+      "height": 3,
+      "reachable": true,
+      "cover": {
+        "total_tiles": 9,
+        "outside_tiles": 9,
+        "light_tiles": 9
+      },
+      "score": 67,
+      "why": "far from any hostile, but with the other workshops",
+      "factors": {
+        "threat": "far from any hostile",
+        "shelter": "in the open",
+        "adjacency": "some way from the food stockpile",
+        "traffic": "some foot traffic nearby",
+        "z_fit": "on the fort's main level",
+        "industry_grouping": "with the other workshops"
+      }
+    },
+    {
+      "pos": [
+        97,
+        92,
+        65
+      ],
+      "kind": "workshop",
+      "width": 3,
+      "height": 3,
+      "reachable": true,
+      "cover": {
+        "total_tiles": 9,
+        "outside_tiles": 9,
+        "light_tiles": 9
+      },
+      "score": 65,
+      "why": "far from any hostile, but with the other workshops",
+      "factors": {
+        "threat": "far from any hostile",
+        "shelter": "in the open",
+        "adjacency": "some way from the food stockpile",
+        "traffic": "some foot traffic nearby",
+        "z_fit": "on the fort's main level",
+        "industry_grouping": "with the other workshops"
+      }
+    },
+    {
+      "pos": [
+        97,
+        91,
+        65
+      ],
+      "kind": "workshop",
+      "width": 3,
+      "height": 3,
+      "reachable": true,
+      "cover": {
+        "total_tiles": 9,
+        "outside_tiles": 9,
+        "light_tiles": 9
+      },
+      "score": 64,
+      "why": "far from any hostile, but on the fort's main level",
+      "factors": {
+        "threat": "far from any hostile",
+        "shelter": "in the open",
+        "adjacency": "some way from the food stockpile",
+        "traffic": "some foot traffic nearby",
+        "z_fit": "on the fort's main level",
+        "industry_grouping": "with the other workshops"
+      }
+    },
+    {
+      "pos": [
+        96,
+        92,
+        65
+      ],
+      "kind": "workshop",
+      "width": 3,
+      "height": 3,
+      "reachable": true,
+      "cover": {
+        "total_tiles": 9,
+        "outside_tiles": 9,
+        "light_tiles": 9
+      },
+      "score": 64,
+      "why": "far from any hostile, but on the fort's main level",
+      "factors": {
+        "threat": "far from any hostile",
+        "shelter": "in the open",
+        "adjacency": "some way from the food stockpile",
+        "traffic": "some foot traffic nearby",
+        "z_fit": "on the fort's main level",
+        "industry_grouping": "with the other workshops"
+      }
+    }
+  ],
+  "cast": [
+    {
+      "id": 13524,
+      "name": "Kib Rakustzim",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "BOWYER",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CARPENTER",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 13525,
+      "name": "B\u00ebmbul Ustuthv\u00fash",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "BUTCHER",
+        "CLEAN",
+        "CLEAN_FISH",
+        "CLOTHESMAKER",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "LEATHER",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "TANNER",
+        "WEAVER"
+      ]
+    },
+    {
+      "id": 8709,
+      "name": "Catten Titthalnil",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "MILLER",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "WOOD_CRAFT"
+      ]
+    },
+    {
+      "id": 11419,
+      "name": "Athel Telingtobul",
+      "job": "Sleep",
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BONE_CARVE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "LYE_MAKING",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "WOOD_CRAFT"
+      ]
+    },
+    {
+      "id": 12177,
+      "name": "Tirist Rig\u00f2thn\u00f3ton",
+      "job": null,
+      "mood": -1,
+      "labors": []
+    },
+    {
+      "id": 4077,
+      "name": "Obok Sholididen",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "CUTWOOD",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "WOOD_CRAFT"
+      ]
+    },
+    {
+      "id": 12518,
+      "name": "Tekkud Udil\u00f9st",
+      "job": "Sleep",
+      "mood": -1,
+      "labors": [
+        "ANIMALTRAIN",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "MINE",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "TRAPPER",
+        "WOOD_CRAFT"
+      ]
+    },
+    {
+      "id": 12520,
+      "name": "Aban Godensat",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "BREWER",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "COOK",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 544,
+      "name": "Zunt\u00eer Avuzsebs\u00far",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "CUTWOOD",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PLANT",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "WOOD_CRAFT"
+      ]
+    },
+    {
+      "id": 947,
+      "name": "Ed\u00ebm Ulzesttulon",
+      "job": "Eat",
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "WOOD_CRAFT"
+      ]
+    },
+    {
+      "id": 684,
+      "name": "Deg\u00ebl Idenlush\u00f4n",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "MASON",
+        "MINE",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "SHEARER"
+      ]
+    },
+    {
+      "id": 14827,
+      "name": "Doren Cattenuzol",
+      "job": null,
+      "mood": 8,
+      "labors": []
+    },
+    {
+      "id": 14832,
+      "name": "Monom Adfeb",
+      "job": null,
+      "mood": 8,
+      "labors": []
+    },
+    {
+      "id": 14911,
+      "name": "Urdim Tad\u00efngiz",
+      "job": null,
+      "mood": 8,
+      "labors": []
+    },
+    {
+      "id": 14923,
+      "name": "Sazir Akruln\u00eblas",
+      "job": null,
+      "mood": 8,
+      "labors": []
+    },
+    {
+      "id": 1554,
+      "name": "Datan Zimkellolor",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BONE_CARVE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 4752,
+      "name": "Esht\u00e2n Olonkizbiz",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "CUTWOOD",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 4912,
+      "name": "Udib Odfath",
+      "job": "Eat",
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 1292,
+      "name": "Ed\u00ebm Lolumasmel",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "BURN_WOOD",
+        "CLEAN",
+        "CUTWOOD",
+        "DISSECT_FISH",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "MAKE_CHEESE",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 1738,
+      "name": "Id Litastavuz",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 848,
+      "name": "\u00e8rith Sigunbab",
+      "job": "Drink2",
+      "mood": -1,
+      "labors": [
+        "BONE_CARVE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 975,
+      "name": "Etur Likotsezuk",
+      "job": "Drink2",
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 7126,
+      "name": "Dod\u00f3k Ed\u00ebmathel",
+      "job": "Eat",
+      "mood": -1,
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "MINE",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 985,
+      "name": "Etur Koloddom",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 1422,
+      "name": "Fath Kadolst\u00e2kud",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "CUTWOOD",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 2436,
+      "name": "Nil Athelbardum",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "STONE_CRAFT"
+      ]
+    },
+    {
+      "id": 8657,
+      "name": "Lorbam Lolokkalur",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "ANIMALCARE",
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "HUNT",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 8572,
+      "name": "Urvad Avuzamal",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "CUTWOOD",
+        "FEED_WATER_CIVILIANS",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "HERBALIST",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION"
+      ]
+    },
+    {
+      "id": 8586,
+      "name": "L\u00f2r Tunmuzish",
+      "job": null,
+      "mood": -1,
+      "labors": [
+        "BUILD_CONSTRUCTION",
+        "BUILD_ROAD",
+        "CLEAN",
+        "FEED_WATER_CIVILIANS",
+        "GELD",
+        "HANDLE_VEHICLES",
+        "HAUL_ANIMALS",
+        "HAUL_BODY",
+        "HAUL_FOOD",
+        "HAUL_FURNITURE",
+        "HAUL_ITEM",
+        "HAUL_REFUSE",
+        "HAUL_STONE",
+        "HAUL_TRADE",
+        "HAUL_WATER",
+        "HAUL_WOOD",
+        "LYE_MAKING",
+        "PULL_LEVER",
+        "RECOVER_WOUNDED",
+        "REMOVE_CONSTRUCTION",
+        "SHEARER",
+        "SPINNER"
+      ]
+    },
+    {
+      "id": 8571,
+      "name": "D\u00eeshmab Emuthrig\u00f2th",
+      "job": null,
+      "mood": -1,
+      "labors": []
+    },
+    {
+      "id": 8569,
+      "name": "L\u00f2r Zanegimsal",
+      "job": null,
+      "mood": -1,
+      "labors": []
+    },
+    {
+      "id": 15053,
+      "name": "Urist K\u00eashshaklibash",
+      "job": null,
+      "mood": 8,
+      "labors": []
+    }
+  ]
+}

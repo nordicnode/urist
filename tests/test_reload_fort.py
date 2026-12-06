@@ -151,6 +151,35 @@ class TestDeblibsEnv(unittest.TestCase):
         self.assertTrue(env["LD_LIBRARY_PATH"].endswith(
             ":/opt/extra/lib"))
 
+    def test_launch_env_pins_x11_despite_wayland_display(self):
+        # 2026-12-06: the systemd user units inherit the KDE Plasma
+        # session, so a supervised DF gets WAYLAND_DISPLAY=wayland-1
+        # and SDL2 picks the Wayland driver — no mapped X window,
+        # df_window_id() None, appoint_noble 36/36 failed on live.
+        # WAYLAND_DISPLAY alone reproduces the collapse on scratch;
+        # SDL_VIDEODRIVER=x11 overrides it. The pin must be present
+        # even when the parent env carries the Wayland trigger.
+        with tempfile.TemporaryDirectory() as tmp:
+            self._deblibs_tree(tmp)
+            with mock.patch.dict(os.environ,
+                                 {"WAYLAND_DISPLAY": "wayland-1"}):
+                with mock.patch.object(reload_fort, "HARNESS",
+                                       Path(tmp)):
+                    env = reload_fort.launch_env()
+        self.assertEqual(env["SDL_VIDEODRIVER"], "x11")
+
+    def test_launch_env_respects_explicit_video_driver(self):
+        # setdefault, not a forced set: a caller that chose a
+        # driver explicitly keeps it.
+        with tempfile.TemporaryDirectory() as tmp:
+            self._deblibs_tree(tmp)
+            with mock.patch.dict(os.environ,
+                                 {"SDL_VIDEODRIVER": "dummy"}):
+                with mock.patch.object(reload_fort, "HARNESS",
+                                       Path(tmp)):
+                    env = reload_fort.launch_env()
+        self.assertEqual(env["SDL_VIDEODRIVER"], "dummy")
+
 
 class TestExactSavePreflight(unittest.TestCase):
     """H3: the --exact pre-flight check — a save folder is only

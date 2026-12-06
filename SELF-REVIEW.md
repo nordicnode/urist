@@ -1,130 +1,129 @@
-# SELF-REVIEW.md — hal-decider-bridge (pre-push)
+# SELF-REVIEW — hal-diary-writer (pre-push gate, 2026-12-06)
 
-Branch `track/hal-decider-bridge`, base `origin/main` @ `4394e60`.
-Reviewer: the track agent, before push. Live daemon / live fort
-S2 untouched throughout; all verification offline or on scratch.
+Re-read the full diff as a critic, not as the author, before
+pushing `track/hal-diary-writer`. Base `origin/main` @ `2bedeaa`.
 
-## What changed
+## What was reviewed
 
-Purely additive bridge, Shape B only (see STATE.md for the file
-list). The `llm` path is untouched except the config-value
-addition (`"external"`) and the `_model_decider` branch; the
-FreeInference / Free Pi provider chain stays in the tree,
-tested, and working — the trial is temporary and ends by
-flipping config back to `"llm"`. No diary-writer change. No
-Shape A. No cron created, no live deploy, no live config flip.
+- `src/dfagent_harness/daemon.py` — `diary_writer` config +
+  `__post_init__` validation + `_record_snapshot` gate.
+- `src/dfagent_harness/diary.py` — `parse_diary_date`,
+  `is_gap_body`, `_diary_entries`, `has_real_entry`,
+  `has_gap_marker`, `last_real_entry_date`,
+  `pending_diary_days`, `validate_hal_entry_body`,
+  `validate_hal_gap_body`, `store_validated_entry`.
+- `src/dfagent_harness/server/routes_diary.py` (new, 400
+  lines) — pending/feed/entry/gap.
+- `src/dfagent_harness/server/handler.py`,
+  `server/__init__.py` — registration + route docstring.
+- `scripts/hal_diary.py` (new, 232 lines) — worker CLI.
+- `tests/test_hal_diary.py` (new, 835 lines, 36 tests).
+- `docs/HAL_DIARY_WORKER.md` (new) — runner brief.
+- `STATE.md`, `proof/hal-diary-writer/PROOF.md` and the proof
+  scripts.
 
-## What was checked
+## Untrusted input — every function taking it validates types
 
-- New tests: `tests/test_hal_decider.py` — 30 passed,
-  11 subtests passed (inbox consume-once/overwrite/loop
-  counter; body-validation malformed table; decider empty /
-  fresh / idle / stale (age 3) / fresh-boundary (age 2) /
-  invalid / malformed-entry-never-raises / no-loop-tick;
-  `_is_model_decider`; config + `_model_decider` for all
-  three values; journal `hal` rows + `hal`-with-reason raises;
-  HTTP routes auth / overwrite / 400s / prompt parity
-  (byte-identical to `ModelDecider._prompt` on the same
-  snapshot) / waiting flag; worker CLI post-invalid exits 2
-  without a daemon, fetch against a test server with the
-  token never printed).
-- Zero-provider-calls is tested, not asserted: the decider
-  tests inject a transport that raises `AssertionError` if
-  ever called, and every decide() path runs against it.
-- Ruff: clean on all changed files (`ruff check src
-  tests scripts docs` to be confirmed by the full-suite run).
-- Full offline suite: running with the exact AGENTS.md
-  invocation (see `/tmp/hal-bridge-suite.log`); result to be
-  recorded in STATE.md before push. [DONE: 7072 passed,
-  2 skipped, 13 deselected, 1532 subtests; ruff clean —
-  after the `loop_tick` getattr fix below.]
-- Scratch live verification: pending (see STATE.md §Remaining).
-  [DONE — see PROOF.md.]
+- All four routes take HTTP bodies/query: `validate_hal_entry_body`
+  / `validate_hal_gap_body` reject non-dict bodies, unparseable
+  or non-DF-calendar dates, empty bodies/reasons (gap reason
+  capped at 200 chars). `parse_diary_date` rejects month 13,
+  day 29, non-ints. `_check_date` re-guards every date-taking
+  route (ended, inside sampled range, no real entry yet) — a
+  route cannot be driven to overwrite a real entry or write a
+  future day.
+- `pending_diary_days` rejects non-int/bool `now_tick` and a
+  non-int `earliest_unit_tick` (fail-closed to `[]`).
+- `store_validated_entry` validates with `_validate_ai_entry`
+  BEFORE `write_ai_body` — no entry can land unvalidated.
+- The CLI shape-checks before POSTing and never prints the
+  token; the token is read from env or the state-dir file
+  only. The daemon error detail echoed by the CLI contains no
+  token (verified by inspection: `_error` details are codes
+  and messages only).
+- No provider import anywhere in the new path: `routes_diary.py`
+  imports only `diary` helpers + context + helpers; `hal_diary.py`
+  imports only `validate_hal_entry_body`/`validate_hal_gap_body`.
+  Pinned by the AST-level `TestZeroProviderTraffic` test.
 
-## Verification findings (added after the scratch run)
+## Error paths — the right thing ends
 
-5. **`loop_tick` off-by-one, found live.** `_record_snapshot`
-   runs before `planner.tick()` increments `planner.ticks`,
-   so the cached snapshot for tick N was stamped `N-1`
-   while the decider's counter reads `N` at that tick's
-   decide(). Fixed by stamping `ticks + 1`; scratch then
-   showed loop_tick 1 for tick 1 and 2 for tick 2, matching
-   the decider counter. Without the fix every HAL decision
-   would have aged one tick faster than designed.
-6. **Mid-tick journal reads undercount.** A read taken while
-   a tick is still in its postcondition phase shows only
-   the deferred rows — executed rows land at `_finish_action`
-   after the batch collect. The first HAL tick briefly looked
-   like "only the dig landed"; the full row set was there
-   once the tick finished. All PROOF numbers come from
-   finished ticks only.
-7. **The cook trap, caught before it cost a tick.** The
-   catalog says `queue_job cook` produces nothing (live
-   2026-12-04) — cook only via a `PrepareMeal` manager
-   order. The HAL decisions used the manager order, and a
-   `PrepareMeal` job was active afterwards. Food still fell
-   57 → 37: one cook job cannot outpace 32 dwarves eating.
-   That is a fort-economy finding, not a bridge defect, and
-   it is recorded as such in PROOF.md rather than smoothed
-   over.
+- 400 malformed body/date; 409 not-ended / before-record /
+  already-written / writer-not-external; 422 thin feed or
+  rejected entry (GAP marker written first, in a try/except
+  so a marker failure never masks the 422); 503 no daemon /
+  no samples / feed build failure. Verified live: 422
+  `DIARY_ENTRY_REJECTED` (x2), 422 `DIARY_FEED_THIN`, 200 gap,
+  200 entries (x3) — each with the expected journal event.
+- `_log` swallows journal exceptions by design (logging never
+  fails a route) — deliberate and documented in the code.
+- `diary_pending` is intentionally ungated (read-only; the
+  coordinator may read it while the daemon owns the diary) —
+  documented in the route docstring and the module docstring.
+- `diary_feed` with no date and no pending day returns 200
+  with `date: null` instead of erroring, so a worker visit
+  ends cleanly.
 
-## Things I got wrong / corrected
+## Duplicated blocks
 
-1. argparse: `--daemon-url` / `--state-dir` were top-level
-   only, so `hal_decider.py fetch --daemon-url ...` failed
-   with "unrecognized arguments". Fixed with a shared parent
-   parser so the flags work before and after the subcommand.
-   (Caught by my own tests, not by review.)
-2. `test_fetch_against_test_server`: `GET /v1/snapshot`
-   503s with "no DFHack client" when the test server has no
-   client attached. Fixed by attaching a dummy client object
-   — the cached path never calls it. (Caught by my own test.)
-3. The route test's staleness proof was fragile: the shared
-   module inbox's loop counter grows across tests in one
-   process, so a hardcoded `base_loop_tick=0` could age out.
-   Fixed by basing the posted decisions on the inbox's
-   current loop tick.
-4. Full-suite first run: 7 failures in
-   `TestSnapshotLoopWarnings` — my fresh-path `loop_tick`
-   edit read `_planner.ticks` directly, and the tests' fake
-   planner stub has no `ticks`. Fixed with
-   `getattr(_planner, "ticks", None)`; the 15 warning tests
-   plus the 30 hal-decider tests then passed (45 passed).
-   The full suite was re-run after the fix.
+- One noted: the date-validation block is written out twice,
+  in `validate_hal_entry_body` and `validate_hal_gap_body`
+  (same `_date_key` + range check, different error wording).
+  Left as-is deliberately: the error messages are pinned by
+  the malformed-input test table, and a shared helper would
+  churn tested code for a 6-line dedup. Recorded, not hidden.
+- No other duplication found: feed building is shared
+  (`_build_feed`), date guards are shared (`_check_date`),
+  validation+store is one call (`store_validated_entry`).
 
-## Known gaps / honest notes
+## Stale comments / docs — one found and fixed
 
-- The brief's first draft said the decider should "raise" on
-  empty/stale/invalid; I return a fallback attempt instead,
-  because raising collapses all three cases to the planner's
-  single `"decider_error"` reason. This is deliberate and
-  documented in the code, STATE.md, and the design — it is a
-  deviation from the draft wording, not from its requirement
-  (distinct reasons preserved).
-- Staleness uses the added `base_loop_tick`, not arrival
-  time (arrival-time staleness is unreachable for a
-  pop-on-read inbox). A decision without `base_loop_tick`
-  skips the check; the worker always sends it.
-- Planner changes were required despite the brief's "no
-  planner changes" line: `log_decision` would have raised
-  `ValueError` on `"hal"` at journal write, and the
-  survival ladder would have treated HAL ticks as rule
-  ticks. Both are minimal, mechanical, and covered by tests.
-- `ExternalDecider` inherits `ModelDecider`'s transport
-  plumbing but never calls it; the inheritance is for
-  `_validate` / `_prompt` / `_catalog` reuse only. A future
-  reader could mistake it for a provider decider — the class
-  and module docstrings say otherwise.
-- Scratch live proof (HAL share, fallback cases, restart
-  drop, zero provider traffic, prompt parity on the real
-  fort) is still to run; this review covers the offline
-  gates only. Do not push before the suite is green AND the
-  scratch proof is written.
+- `STATE.md` "Shape" listed `validate_entry_text` as a
+  `diary.py` addition. No such function exists; the real one
+  is `store_validated_entry`. Fixed in this review pass.
+- Everything else checked current: the `daemon.py` config
+  comment matches the gate code; the `routes_diary.py` module
+  docstring matches the implemented codes (409/422/503);
+  `HAL_DIARY_WORKER.md` matches the CLI flags and exit codes;
+  `PROOF.md` states the honest gaps (04-10 skipped, 04-13/04-14
+  thin but unposted, featured dwarves 0 live).
 
-## What was NOT done
+## Every new public endpoint has an OFFLINE test
 
-- No merge, no deploy, no live config flip, no cron.
-- No change to the diary writer, the provider modules, or
-  any `llm`-path behavior.
-- No credential rotated, re-issued, or exposed; the scratch
-  token is its own state dir's token, never the live one.
+`TestHalDiaryRoutes` hits all four routes against a local
+test server (fake daemon with config/store/journal/state_dir):
+pending, feed (explicit date + no-pending 200 + byte-identical
+prompt), entry (lands validated with ledger, journals
+`diary_entry`, day leaves pending; broken entry 422 + GAP;
+corrected entry replaces GAP; thin-feed 422 + GAP; real entry
+never overwritten 409), gap (writes marker, real entry
+replaces it, 409 on written day), unended/pre-record/garbage
+dates, llm-mode 409s with nothing written, malformed bodies
+400. Live tests are additional, not the proof.
+
+## Live verification (scratch only)
+
+Proof in `proof/hal-diary-writer/PROOF.md`: 3 real entries
+(04-08, 04-09, 04-11), 2 deliberate 422 rejections with GAPs,
+1 explicit gap replaced by a real entry, 1 live thin-feed 422
+(04-12). Zero provider traffic (HOME scrubbed, 0 markers in
+the daemon log, only `no_hal_decision` model failures).
+`diary.html` regenerated with all four dates. One proof-tool
+bug found live and fixed: `diary_check.py`'s heading regex
+used `.*` under `re.S` and reported one merged entry;
+fixed to `[^\n]*` and re-verified (4 entries).
+
+## Findings
+
+1. STATE.md stale function name — fixed.
+2. `diary_check.py` regex bug — fixed live, re-verified.
+3. Minor date-validation duplication in the two validators —
+   noted, deliberately left (pinned messages).
+4. STATE.md overwrites the bridge track's STATE.md in this
+   diff — expected: STATE.md is the track's root state file
+   and the bridge track did the same on its branch. The
+   coordinator owns the merge.
+
+No issues blocking the push. Suite green (7142 passed, 2
+skipped, 13 deselected, 1562 subtests), ruff clean on all
+changed files.

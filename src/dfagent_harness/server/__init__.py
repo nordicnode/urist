@@ -89,6 +89,12 @@ Routes:
   completed M1 day (the driver calls it at day-complete run end;
   the daemon's own day-boundary trigger cannot fire while its loop
   is paused for an M1 run).
+* ``GET /v1/diary/pending``, ``GET /v1/diary/feed``,
+  ``POST /v1/diary/entry``, ``POST /v1/diary/gap`` — the HAL diary
+  writer (hal-diary-writer): a Muse-agent worker writes one entry
+  per in-game day through the daemon, which serves the feed and
+  validates/stores the entry. Feed/entry/gap require config
+  ``diary_writer: "external"``; the provider path is untouched.
 
 Errors follow PROTOCOL.md §6: HTTP status + ``{"error": {"code",
 "message", "detail": ...}, "request_id": ...}``. ``503

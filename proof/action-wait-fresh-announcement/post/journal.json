@@ -1,0 +1,18 @@
+[
+  {
+    "id": 74,
+    "at": 1796531498.914896,
+    "tick": 146776,
+    "year": null,
+    "kind": "world_announcement",
+    "detail": "world announcement (tick 146776, year 336, time 146776, source dfhack-announcements): capture-then-dismiss must clear this."
+  },
+  {
+    "id": 75,
+    "at": 1796531499.0833845,
+    "tick": null,
+    "year": null,
+    "kind": "dialog_dismissed",
+    "detail": "announcement popup -> dwarfmode/Default (attempts=1); text: capture-then-dismiss must clear this."
+  }
+]

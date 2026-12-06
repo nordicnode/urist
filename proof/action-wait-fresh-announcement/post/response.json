@@ -1,0 +1,68 @@
+{
+  "http_status": 200,
+  "took_s": 33.6,
+  "body": {
+    "ok": true,
+    "action": "task:gather",
+    "before": {
+      "total": 3,
+      "marked": 0
+    },
+    "after": {
+      "total": 3,
+      "marked": 3
+    },
+    "reason": "marked 3 shrub(s) in [15, 19, 65, 25, 29, 65]; 2 GatherPlants job(s) spawned",
+    "error_kind": null,
+    "detail": {
+      "box": [
+        15,
+        19,
+        65,
+        25,
+        29,
+        65
+      ],
+      "kind": "shrub",
+      "mark": true,
+      "changed": 3,
+      "job_evidence": {
+        "jobs": [
+          {
+            "suspend": false,
+            "id": 11368,
+            "worker": 13526,
+            "pos": [
+              20,
+              24,
+              65
+            ],
+            "type": "GatherPlants"
+          },
+          {
+            "suspend": false,
+            "id": 11369,
+            "worker": 13523,
+            "pos": [
+              25,
+              22,
+              65
+            ],
+            "type": "GatherPlants"
+          }
+        ]
+      }
+    },
+    "took_ms": 2245,
+    "mechanism": "lua",
+    "fix": null,
+    "box": [
+      15,
+      19,
+      65,
+      25,
+      29,
+      65
+    ]
+  }
+}

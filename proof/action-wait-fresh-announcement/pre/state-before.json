@@ -1,0 +1,33 @@
+{
+  "arm": "pre",
+  "label": "pre-fix (main, no action-wait resolver)",
+  "save": "gen2-region7-00332-0-00336-05-02",
+  "focus": "dwarfmode/Default",
+  "date": "336-05-11",
+  "paused_at_load": true,
+  "raw_unpause_refused": true,
+  "tick_before": "146775",
+  "tick_after_refused_unpause": "146776",
+  "announcement_text": "PROOF action-wait fresh announcement while paused [pre] - capture-then-dismiss must clear this.",
+  "announcement_age": 0,
+  "newest_announcement": {
+    "text": "capture-then-dismiss must clear this.",
+    "year": 336,
+    "time": 146776,
+    "announcement_type": "REACHED_PEAK",
+    "announcement_count": 1618,
+    "source": "dfhack-announcements",
+    "key": "336|146776|capture-then-dismiss must clear this."
+  },
+  "guard": {
+    "allowed": false,
+    "blocked": "fresh-announcement",
+    "focus": "dwarfmode/Default",
+    "reports_empty": false,
+    "newest_age": 0,
+    "now": [
+      336,
+      146776
+    ]
+  }
+}

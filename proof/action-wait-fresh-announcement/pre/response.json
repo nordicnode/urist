@@ -1,0 +1,24 @@
+{
+  "http_status": 200,
+  "took_s": 33.2,
+  "body": {
+    "ok": false,
+    "action": "task:gather",
+    "before": null,
+    "after": null,
+    "reason": "pause flag did not stick: wanted False, got True (Space fallback disabled on this path)",
+    "error_kind": "verification",
+    "detail": {},
+    "took_ms": 548,
+    "mechanism": "lua",
+    "fix": null,
+    "box": [
+      15,
+      19,
+      65,
+      25,
+      29,
+      65
+    ]
+  }
+}

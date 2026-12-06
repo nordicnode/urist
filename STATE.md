@@ -176,3 +176,19 @@ magmaforge (85,75,65).
 - Per-kind results: `proof/workshop-construction-labors-map/PROOF.md`
   and `verify.jsonl`. Self-review: `SELF-REVIEW.md`.
 - DONE — branch ready to push; do NOT merge or deploy.
+- 2026-12-06 ~07:30 PT: coordinator gate FIX (commit de5453f,
+  test-only): the test-merge gate failed 33 VG-34 / rule-1e2 tests
+  — fixtures stale under holder-first (42f3889) + the WOOD_CRAFT
+  mapping. Fixture citizens now hold WOOD_CRAFT; the
+  suspends-without-labor tests use a genuinely unmapped still
+  (VG-55); the mason-holder test is re-aimed at a mason workshop;
+  the idle test needs an idle WOOD_CRAFT holder. No src/ change.
+  Gate simulation (/tmp/wclm-gate, main a27598c + branch):
+  affected files 547 passed / 1 failed — the one failure is
+  test_mapped_plus_unmapped_keeps_old_behaviour, which exists
+  only on main and needs the same still swap, verified in the
+  gate tree (lp13 142 passed after the swap) but not committable
+  on this branch; the coordinator applies it on main / at merge
+  time (exact patch in the fix handoff). With the swap, the full
+  suite is green: 7040 passed, 2 skipped, 13 deselected, 1521
+  subtests passed, 0 failed. Ruff clean. No live state touched.

@@ -48,6 +48,9 @@ def health(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
     tick_stagnant = False
     stagnant_seconds = None
     last_tick = None
+    guard_engaged = False
+    guard_frozen_tick = None
+    guard_engaged_seconds = None
     status_fn = getattr(ctx.daemon, "tick_watch_status", None) \
         if ctx.daemon is not None else None
     if callable(status_fn):
@@ -58,6 +61,9 @@ def health(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
         tick_stagnant = bool(watch.get("tick_stagnant", False))
         stagnant_seconds = watch.get("stagnant_seconds")
         last_tick = watch.get("last_tick")
+        guard_engaged = bool(watch.get("guard_engaged", False))
+        guard_frozen_tick = watch.get("guard_frozen_tick")
+        guard_engaged_seconds = watch.get("guard_engaged_seconds")
     _json(handler, 200, {
         "ok": True,
         "daemon": "dfh/phase4",
@@ -67,6 +73,9 @@ def health(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
         "tick_stagnant": tick_stagnant,
         "tick_stagnant_seconds": stagnant_seconds,
         "tick_stagnant_last_tick": last_tick,
+        "tick_guard_engaged": guard_engaged,
+        "tick_guard_frozen_tick": guard_frozen_tick,
+        "tick_guard_engaged_seconds": guard_engaged_seconds,
     })
 
 def pause(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:

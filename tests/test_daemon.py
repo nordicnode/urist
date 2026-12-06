@@ -11581,6 +11581,369 @@ class TestTickWatch(unittest.TestCase):
             self.assertEqual(calls, [False, True])
 
 
+class TestFrozenTickGuard(unittest.TestCase):
+    """Frozen-tick guard (run-review 2026-12-06 item 5): when the
+    game tick has not advanced for > 10 min the alert fires AND
+    the guard engages — the planner tick then skips its decide+act
+    step until a tick completes on a different game tick (the
+    thaw). Times here are injected monotonic values, so no test
+    waits 10 minutes."""
+
+    def _daemon(self, tmp):
+        return Daemon(config=DaemonConfig(), state_dir=Path(tmp))
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _events(self, daemon, kind):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def _guard(self, daemon):
+        return self._events(daemon, "tick_stagnant_guard")
+
+    def _resumed(self, daemon):
+        return self._events(daemon, "tick_stagnant_guard_resumed")
+
+    def _note_running(self, daemon, tick=100, at=1000.0):
+        # A tick noted while the game is running: the pause read
+        # below reports unpaused (client None -> the stored value
+        # is used, so set it as a successful read would have).
+        daemon._tw_last_paused = False
+        daemon._tw_last_paused_at = at
+        daemon._tick_watch_note_tick(tick, now=at)
+
+    def _state(self, tick=100000, jobs=None, buildings=None):
+        # The year half matters: _planner_tick's collect tick is
+        # the ABSOLUTE tick (year * 403200 + year_tick), and a
+        # status without a year reads as no clock at all — the
+        # tick-end note would see None and the guard could never
+        # disengage. Year 1, so absolute == 403200 + year_tick.
+        state = {
+            "status": {"year": 1, "year_tick": tick},
+            "jobs": {"list": jobs if jobs is not None else [
+                {"id": 1, "type": "ConstructBuilding",
+                 "suspend": True, "pos": [95, 106, 175]}]},
+        }
+        if buildings is not None:
+            state["buildings"] = {"list": buildings}
+        return state
+
+    def _drive_tick(self, daemon, state, probe_result):
+        """One full _planner_tick on dwarfmode/Default with the
+        planner stubbed to capture its kwargs (mirrors
+        SuspendedConstructionReachableTests._drive_tick). Returns
+        the captured planner.tick kwargs — empty when the
+        frozen-tick guard skipped the decide step."""
+        import dfagent_harness.daemon as daemon_mod
+
+        captured = {}
+
+        class _FakePlanner:
+            ticks = 3
+
+            def tick(self, *args, **kwargs):
+                captured.update(kwargs)
+                return [{"ok": True}]
+
+        daemon.planner = _FakePlanner()
+        daemon.poller = mock.Mock()
+        daemon._compute_trading = lambda state: {}
+        daemon._record_snapshot = lambda state: None
+        daemon._manager_present = lambda: True
+        daemon._derive_sites = lambda state: []
+        daemon._derive_dig_site = lambda state: None
+        daemon._derive_gather_box = lambda state: None
+        daemon._diagnose_suspended_jobs = \
+            lambda state, recent_events=None: None
+        daemon._sweep_traps = lambda state: None
+        daemon._check_goals = lambda state: None
+        daemon._quicksave_if_due = lambda: None
+
+        def fake_paused_read(client, fn, restore=False):
+            return state
+
+        with mock.patch(
+                "dfagent_harness.ui.get_focus",
+                return_value={"ok": True,
+                              "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.ui.fort_loaded",
+                           return_value=True), \
+                mock.patch(
+                    "dfagent_harness.read_safety.paused_read",
+                    side_effect=fake_paused_read), \
+                mock.patch.object(daemon_mod, "get_paused",
+                                  return_value=False), \
+                mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value=probe_result):
+            daemon._planner_tick()
+        return captured
+
+    def test_guard_engages_with_alert_at_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            rows = self._guard(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertEqual(rows[0]["tick"], 100)
+            self.assertIn("100", rows[0]["detail"])
+            self.assertIn("660", rows[0]["detail"])
+            self.assertIn("no decisions will be made", rows[0]["detail"])
+            self.assertIn("no HAL decision waiting", rows[0]["detail"])
+            # The alert fired alongside, as before.
+            self.assertEqual(len(self._events(
+                daemon, "tick_stagnant")), 1)
+            status = daemon.tick_watch_status()
+            self.assertTrue(status["guard_engaged"])
+            self.assertEqual(status["guard_frozen_tick"], 100)
+            self.assertIsNotNone(status["guard_engaged_seconds"])
+            # A second check with no tick completing fires nothing.
+            daemon._tick_watch_check(now=1000.0 + 700.0)
+            daemon._tick_watch_check(now=1000.0 + 3600.0)
+            self.assertEqual(len(self._guard(daemon)), 1)
+
+    def test_guard_does_not_engage_before_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 540.0)
+            self.assertEqual(self._guard(daemon), [])
+            self.assertFalse(
+                daemon.tick_watch_status()["guard_engaged"])
+
+    def test_guard_does_not_engage_on_advancing_tick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_note_tick(200, now=1500.0)
+            daemon._tick_watch_check(now=1500.0 + 599.0)
+            self.assertEqual(self._guard(daemon), [])
+            self.assertFalse(
+                daemon.tick_watch_status()["guard_engaged"])
+
+    def test_guard_does_not_engage_when_game_paused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tw_last_paused = True
+            daemon._tick_watch_check(now=1000.0 + 3600.0)
+            self.assertEqual(self._guard(daemon), [])
+            self.assertFalse(
+                daemon.tick_watch_status()["guard_engaged"])
+
+    def test_guard_does_not_engage_when_loop_paused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.set_loop_paused(True)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 3600.0)
+            self.assertEqual(self._guard(daemon), [])
+            self.assertFalse(
+                daemon.tick_watch_status()["guard_engaged"])
+
+    def test_guard_disengages_when_tick_advances_and_rearms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            self.assertEqual(len(self._guard(daemon)), 1)
+            self.assertTrue(
+                daemon.tick_watch_status()["guard_engaged"])
+            # The thaw: a tick completing on a new tick.
+            daemon._tick_watch_note_tick(101, now=1700.0)
+            rows = self._resumed(daemon)
+            self.assertEqual(len(rows), 1, rows)
+            self.assertEqual(rows[0]["tick"], 101)
+            self.assertIn("100 -> 101", rows[0]["detail"])
+            self.assertIn("deciding resumes", rows[0]["detail"])
+            status = daemon.tick_watch_status()
+            self.assertFalse(status["guard_engaged"])
+            self.assertIsNone(status["guard_frozen_tick"])
+            self.assertIsNone(status["guard_engaged_seconds"])
+            # Re-arm: a second freeze fires a second episode.
+            daemon._tick_watch_check(now=1700.0 + 660.0)
+            rows = self._guard(daemon)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["tick"], 101)
+
+    def test_guard_disengages_on_rewind(self):
+        # A reload rewinds the tick: the state is fresh, so the
+        # guard disengages even though the tick went backwards.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            self.assertTrue(
+                daemon.tick_watch_status()["guard_engaged"])
+            daemon._tick_watch_note_tick(90, now=1700.0)
+            self.assertEqual(len(self._resumed(daemon)), 1)
+            self.assertFalse(
+                daemon.tick_watch_status()["guard_engaged"])
+
+    def test_disengage_never_raises_when_journal_fails(self):
+        # Self-review catch: _tick_watch_note_tick promises
+        # "Never raises", but the disengage block journaled
+        # unguarded — a locked journal DB would have raised out
+        # of the tick end. The guard state is already cleared
+        # before the journal call, so a failure loses only the
+        # record, never the disengage and never the tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            self.assertTrue(
+                daemon.tick_watch_status()["guard_engaged"])
+            with mock.patch.object(
+                    daemon.journal, "log_event",
+                    side_effect=RuntimeError("db locked")):
+                daemon._tick_watch_note_tick(101, now=1700.0)
+            self.assertFalse(
+                daemon.tick_watch_status()["guard_engaged"])
+            self.assertEqual(self._resumed(daemon), [])
+            self._close(daemon)
+
+    def test_guard_drops_waiting_hal_decision_on_engage(self):
+        from dfagent_harness.decision_llm import (
+            EXTERNAL_DECIDER_INBOX)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            EXTERNAL_DECIDER_INBOX.submit(
+                {"base_snapshot_tick": 100, "base_loop_tick": 5,
+                 "actions": [], "reasoning": "test"})
+            try:
+                self._note_running(daemon, tick=100, at=1000.0)
+                daemon._tick_watch_check(now=1000.0 + 660.0)
+                self.assertFalse(EXTERNAL_DECIDER_INBOX.waiting())
+                detail = self._guard(daemon)[0]["detail"]
+                self.assertIn("dropped 1 waiting HAL decision",
+                              detail)
+            finally:
+                EXTERNAL_DECIDER_INBOX.clear()
+
+    def test_guard_drops_decision_posted_during_freeze_on_thaw(self):
+        from dfagent_harness.decision_llm import (
+            EXTERNAL_DECIDER_INBOX)
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            try:
+                self._note_running(daemon, tick=100, at=1000.0)
+                daemon._tick_watch_check(now=1000.0 + 660.0)
+                self.assertTrue(
+                    daemon.tick_watch_status()["guard_engaged"])
+                # HAL posts while frozen, from the frozen tick.
+                EXTERNAL_DECIDER_INBOX.submit(
+                    {"base_snapshot_tick": 100, "base_loop_tick": 5,
+                     "actions": [], "reasoning": "test"})
+                self.assertTrue(EXTERNAL_DECIDER_INBOX.waiting())
+                daemon._tick_watch_note_tick(101, now=1700.0)
+                self.assertFalse(EXTERNAL_DECIDER_INBOX.waiting())
+                detail = self._resumed(daemon)[0]["detail"]
+                self.assertIn("dropped 1 waiting HAL decision",
+                              detail)
+            finally:
+                EXTERNAL_DECIDER_INBOX.clear()
+
+    def test_status_carries_guard_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            status = daemon.tick_watch_status()
+            self.assertFalse(status["guard_engaged"])
+            self.assertIsNone(status["guard_frozen_tick"])
+            self.assertIsNone(status["guard_engaged_seconds"])
+            self._note_running(daemon, tick=100, at=1000.0)
+            daemon._tick_watch_check(now=1000.0 + 660.0)
+            status = daemon.tick_watch_status()
+            self.assertTrue(status["guard_engaged"])
+            self.assertEqual(status["guard_frozen_tick"], 100)
+
+    def test_health_carries_guard_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._tw_last_paused = False
+            daemon._tw_last_tick = 100
+            daemon._tw_last_advance_at = time.monotonic() - 660.0
+            daemon._tw_guard_engaged = True
+            daemon._tw_guard_frozen_tick = 100
+            daemon._tw_guard_engaged_at = time.monotonic() - 660.0
+            server, port = _serve(EventBus(), client=_FakeClient(),
+                                  daemon=daemon, token=None)
+            try:
+                status, body = _get(port, "/v1/health")
+                self.assertEqual(status, 200)
+                self.assertTrue(body["tick_guard_engaged"])
+                self.assertEqual(body["tick_guard_frozen_tick"], 100)
+                self.assertGreaterEqual(
+                    body["tick_guard_engaged_seconds"], 600)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_health_without_guard_defaults_disengaged(self):
+        # A daemon object without tick_watch_status (older fakes)
+        # reads as "guard disengaged", never as an error.
+        server, port = _serve(EventBus(), client=_FakeClient(),
+                              daemon=object(), token=None)
+        try:
+            status, body = _get(port, "/v1/health")
+            self.assertEqual(status, 200)
+            self.assertFalse(body["tick_guard_engaged"])
+            self.assertIsNone(body["tick_guard_frozen_tick"])
+            self.assertIsNone(body["tick_guard_engaged_seconds"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_planner_tick_skipped_while_guard_engaged(self):
+        # End to end through _planner_tick: while the guard is
+        # engaged on the collect's tick, planner.tick is never
+        # called — zero decisions on the frozen tick. The thaw
+        # tick itself still skips (the guard disengages at the
+        # tick-end note, after the decide step); deciding resumes
+        # on the tick after.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = object()
+            # Absolute tick of the collect: year 1, year_tick
+            # 100000 -> 1 * 403200 + 100000.
+            frozen = 403200 + 100000
+            daemon._tw_last_tick = frozen
+            daemon._tw_guard_engaged = True
+            daemon._tw_guard_frozen_tick = frozen
+            daemon._tw_guard_engaged_at = 1000.0
+            captured = self._drive_tick(
+                daemon, self._state(tick=100000),
+                {"ok": True, "reachable": True})
+            self.assertEqual(captured, {})
+            self.assertTrue(daemon._tw_guard_engaged)
+            captured = self._drive_tick(
+                daemon, self._state(tick=100001),
+                {"ok": True, "reachable": True})
+            self.assertEqual(captured, {})
+            # The thaw tick's end note disengaged the guard.
+            self.assertFalse(daemon._tw_guard_engaged)
+            self.assertEqual(len(self._resumed(daemon)), 1)
+            captured = self._drive_tick(
+                daemon, self._state(tick=100002),
+                {"ok": True, "reachable": True})
+            self.assertNotEqual(captured, {})
+            self._close(daemon)
+
+    def test_planner_tick_runs_when_guard_disengaged(self):
+        # Control: with the guard disengaged the same drive
+        # reaches planner.tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = object()
+            captured = self._drive_tick(
+                daemon, self._state(tick=100000),
+                {"ok": True, "reachable": True})
+            self.assertNotEqual(captured, {})
+            self._close(daemon)
+
+
 class TestTaskPopupResolverScope(unittest.TestCase):
     """2026-12-06: run_task installs the daemon's existing LP-17
     capture/dismiss resolver for the whole task, so an action wait

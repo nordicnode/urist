@@ -72,12 +72,25 @@ def log(msg: str) -> None:
 
 
 def port_free(port: int) -> bool:
+    # SO_REUSEADDR mirrors what the DFHack server does: a killed DF
+    # leaves TIME_WAIT entries on the port for up to 60 s, and a plain
+    # bind would report the port busy until they expire.
     with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
             return True
         except OSError:
             return False
+
+
+def wait_port_free(port: int, timeout_s: float = 90.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if port_free(port):
+            return
+        time.sleep(2.0)
+    raise SystemExit(f"port {port} busy — another stack owns it")
 
 
 def pids_by_cwd(target: Path, comm: str | None = None) -> list[int]:
@@ -318,10 +331,8 @@ def main() -> int:
     # Stop any leftover stack from an earlier run FIRST (a failed run
     # leaves the daemon/DF up), then check the ports are free.
     stop_stack()
-    if not port_free(PORT):
-        raise SystemExit(f"port {PORT} busy — another stack owns it")
-    if not port_free(DF_PORT):
-        raise SystemExit(f"port {DF_PORT} busy — another stack owns it")
+    wait_port_free(PORT)
+    wait_port_free(DF_PORT)
     ensure_df_copy()
     start_xvfb()
     start_df()

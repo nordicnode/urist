@@ -95,9 +95,12 @@ resumed, with no human keypress.
   so the game renders the supplied `src_text`; the screen class and
   the dismissal path are the same. A real game-created liaison
   textviewer is the live S2 instance documented above.
-- The fix is **not deployed** to the live S2 daemon. Mikey's Escape
-  instruction for the live window still stands; do not restart the
-  live daemon or fort from this proof.
+- The fix was **deployed by the user's systemd supervisor restart**
+  after the live DF crash: daemon 2133323 started at 19:51:47 PT,
+  after the fix merge `e7e5d74` (19:49:34 PT), so the live daemon runs
+  the fixed gate (see the post-proof section). Mikey's Escape
+  instruction for the live window still stands: this proof did not
+  restart the live daemon or fort.
 - The pre-fix and post-fix runs are on the same save but different
   loads (the post-fix run advanced the clock); both start from a
   paused map with the same real textviewer shape.

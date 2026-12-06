@@ -1,0 +1,115 @@
+{
+  "walls": {
+    "z58": {
+      "stone_examples": [],
+      "materials": {}
+    },
+    "z62": {
+      "stone_examples": [],
+      "materials": {}
+    },
+    "z64": {
+      "stone_examples": [],
+      "materials": {
+        "SOIL": 170,
+        "ROOT": 11
+      }
+    },
+    "z60": {
+      "stone_examples": [],
+      "materials": {}
+    },
+    "z59": {
+      "stone_examples": [],
+      "materials": {}
+    },
+    "z65": {
+      "stone_examples": [],
+      "materials": {
+        "SOIL": 283,
+        "TREE": 87,
+        "ROOT": 11
+      }
+    },
+    "z63": {
+      "stone_examples": [
+        {
+          "y": 92,
+          "x": 94,
+          "z": 63
+        },
+        {
+          "y": 93,
+          "x": 91,
+          "z": 63
+        },
+        {
+          "y": 93,
+          "x": 92,
+          "z": 63
+        },
+        {
+          "y": 93,
+          "x": 93,
+          "z": 63
+        },
+        {
+          "y": 93,
+          "x": 94,
+          "z": 63
+        },
+        {
+          "y": 93,
+          "x": 95,
+          "z": 63
+        },
+        {
+          "y": 94,
+          "x": 91,
+          "z": 63
+        },
+        {
+          "y": 94,
+          "x": 93,
+          "z": 63
+        },
+        {
+          "y": 94,
+          "x": 95,
+          "z": 63
+        },
+        {
+          "y": 95,
+          "x": 91,
+          "z": 63
+        },
+        {
+          "y": 95,
+          "x": 93,
+          "z": 63
+        },
+        {
+          "y": 95,
+          "x": 95,
+          "z": 63
+        }
+      ],
+      "materials": {
+        "STONE": 26
+      }
+    },
+    "stairs_z65": [
+      {
+        "y": 95,
+        "x": 95,
+        "shape": "STAIR_DOWN",
+        "z": 65
+      }
+    ],
+    "z61": {
+      "stone_examples": [],
+      "materials": {}
+    }
+  },
+  "ok": true
+}

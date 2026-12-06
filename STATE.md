@@ -1,118 +1,178 @@
-# STATE.md — freepi-model-id-flake
+# STATE.md — workshop-construction-labors-map
 
-Track `track/freepi-model-id-flake`, base `origin/main` @ `6fd35b0`.
-Worktree `/home/mikey/urist-worktrees/freepi-model-id-flake` (Mikey's machine).
-Scratch only; live daemon (pid 2539207, :8766) and live fort S2 never touched.
+Track: extend `WORKSHOP_CONSTRUCTION_LABORS` (`src/dfagent_harness/actions.py`)
+from 2 mapped kinds (clothier, forge) to every remaining kind in the
+brief's 18 (carpenter, mason, still, kitchen, craftsdwarf, jeweler,
+magmaforge, loom, farmers, ashery, butcher, tanner, bowyer, mechanic,
+leatherworks, dyer). Furnaces (glassfurnace, smelter, kiln, woodfurnace)
+and quern/millstone are NOT in the brief's 18 — out of scope.
+Branch: `track/workshop-construction-labors-map`, base origin/main 1ed5019.
+Coordinator merges; this track does not merge or deploy.
 
-## Diagnosis (measured, not assumed)
+## Rig (scratch only — live daemon 8766 / live fort S2 untouched)
 
-- Harness sends exactly `deepseek-v4.1-flash-1017`: driver `--model` →
-  `FreePiClient.model` → body `{"model": ...}`; no aliasing, no rewrite.
-  Endpoint `https://api.freepi.ai/v1/chat/completions`, Bearer JWT,
-  temp 0.2, max_tokens 8192. No response header names the served
-  model (probe-1 headers dump) — only the body `model` field, or the
-  first SSE chunk when streaming.
-- Free Pi intermittently serves `deepseek-v4-flash-0731` (with or
-  without a `deepseek/` prefix) for that request:
-  - prior track, 2026-12-06 09:10–09:52 UTC: 4/8 calls wrong
-    (incl. run 3 tick 2 — NOT tick-1-only). Corrected record: run 4
-    tick 1 burned 6862 tokens and DID return text (PROOF.md §7's
-    "full 8192, no text" is wrong for run 4 and run 3 tick 2).
-  - this track's probe-1, 2026-12-06 11:21–11:26 UTC, tiny prompt,
-    max_tokens=32: 17/17 completed calls served 0731, 0/17 the
-    requested model; 3 more calls failed HTTP 429 concurrent
-    (transient ~40 s window). Rate is time-varying.
-  - the alias `deepseek-v4.1-flash` (the client's DEFAULT_MODEL,
-    documented route name) resolved correctly 5/5 in the same
-    window where the dated id went 0/17.
-- Mechanism: the wrong model spends ~90% of completion tokens on
-  its reasoning trace (`completion_tokens_details.reasoning_tokens`,
-  e.g. 32/32 on probe rate call 20 → no text). On a 26k-token
-  driver prompt the trace exhausts the 8192 cap → content null →
-  `model_failure`; on tiny prompts it usually still returns text —
-  so the flake is sometimes a SILENT wrong-model decision, not
-  just an empty failure.
-- Account state (read-only GET /me): handle nordicnode, tier
-  established, lane standard, $0.164/$0.30 left today,
-  2181/4000 credits. No account cause. No credential touched.
-- Response-id shape is NOT a fingerprint: wrong serves carry
-  `gen-…` ids (driver runs) AND `chatcmpl-<uuid>` ids (probe);
-  correct serves carry `chatcmpl_<hex>`. Only `model` is
-  authoritative.
+- Own scratch DF tree: `/home/mikey/urist/scratch/workshop-construction-labors-map/df`
+  (copy of `scratch/snapshot-affordance-layer/df`), pristine save
+  `gen2-region7-00332-0-00337-04-08` (337-04-08).
+- Display :102, RPC 5002, scratch daemon 8787, state dir
+  `/home/mikey/urist/scratch/workshop-construction-labors-map/state`.
+- Other tracks' rigs live alongside: rule-1e2-holder-first (:106/5006/8791),
+  poisoned-empty-areas-cache (:107/5007/8779) — never touch.
 
-## Fix (provider-side branch of the brief; requested id unchanged)
+## Method (per kind, live on scratch) — driver proof/.../verify.py
 
-The brief keeps the decider on `deepseek-v4.1-flash-1017`, so the
-alias finding (5/5 vs 0/17) is reported as a diagnosed option for
-the coordinator, NOT flipped in this track.
+Direct placement + own poller, NOT the daemon build action: the
+action's 15k-tick budget would burn the fort's food (31 units at
+run start) across 16 kinds. Same placement helpers as the action
+(probe_site, probe_material, act_build, probe_bldg_mat) and the
+same VG-34 guard (_pending_workshop_construction) — no second
+workshop is ever placed on a pending kind.
 
-1. `freepi.py`: `ModelMismatchError` (requested/served/id/tokens);
-   served-vs-requested check in `chat_full` (alias map: only the
-   verified `deepseek-v4.1-flash` → `deepseek-v4.1-flash-1017`
-   expansion; a `vendor/` prefix is stripped for comparison;
-   missing `model` field is unverifiable, never a mismatch);
-   mismatch raises AFTER the retry loop — no retry, no hammering.
-   Streaming `chat_full(..., stream=True)`: first SSE chunk's
-   `model` is checked, mismatch aborts the connection at once
-   (probe: abort after 1 chunk, 2.47 s, ~0 tokens vs 95–157 s /
-   up to 8192 tokens non-streaming). Correct streamed calls
-   assemble content + usage (`stream_options.include_usage`) +
-   finish_reason identically to the non-streaming shape.
-2. `m1_driver.py`: `_model_call` uses streaming; every
-   `model_call` record carries `requested_model`; a mismatch
-   logs a distinct `model_mismatch` record and re-raises, so
-   run() ends the tick via the existing model-failure path
-   (scoring + 5-in-a-row cap unchanged).
-3. `scoring.py`: `classify_model_failure` gains a
-   `model_mismatch` class (keyword `model_mismatch`).
-4. `decision_llm.py` (`_chat_once`, Free Pi leg only): served
-   model recorded in the `model_call_timing` detail; a mismatch
-   raises `ModelCallError("model_mismatch", "model", …)` —
-   same fallback outcome as today's `no_content`, distinct
-   label. FreeInference leg: served logged only, never failed
-   (its served-id shape is unverified; scratch must not use
-   the live key).
+1. Census (full collect): sane holders of the candidate labor(s).
+   Sane = mood not in (5,6,7); babies (mood 8) excluded from picks.
+2. Phase A: candidate labor(s) OFF on every sane holder (HTTP
+   /v1/actions/labor, toggle verified stuck) -> place at the
+   assigned free site -> unpause and poll jobs+buildings every 4 s
+   for the ConstructBuilding claim (jobs.lua worker field) and
+   completion. Window 3000 ticks. Claim by a dwarf holding none
+   of the candidates => VG-55 (kind stays unmapped). No claim in
+   3000 ticks => gated.
+3. Phase B (only if A timed out): enable ONE candidate on an idle
+   sane citizen who never held it (fallback: any eligible worker,
+   then an original holder) -> observe the SAME pending workshop.
+   Window 6000 ticks per candidate. Claim by the enabled citizen
+   => grounded to that labor. Claim by anyone else => VG-55 (late).
+   No claim => next candidate, else unmapped.
+4. After a claim, wait up to 6000 ticks for stage 3 (job clears,
+   building remains). All toggles restored after each kind; game
+   left paused. Per-kind JSONL in verify.jsonl; --resume skips
+   kinds with a recorded verdict.
+5. Multi-candidate kinds (craftsdwarf, farmers, jeweler,
+   magmaforge) test candidates in order and stop at the first
+   grounding; the map entry is the proven labor only, untested
+   candidates are named in PROOF.md (honest partial, not assumed
+   complete).
 
-## Proof plan
+Kind order (single-holder kinds first, food is the constraint):
+carpenter, still, kitchen, craftsdwarf, loom, farmers, butcher,
+tanner, bowyer, leatherworks, jeweler, mechanic, dyer, mason,
+ashery, magmaforge. Ashery pre-step: queue 4x ConstructBlocks
+(job_type 81, BOULDER item) on the mason's workshop, wait for
+blocks >= 4 (12k-tick bound). Magmaforge last.
 
-- Probe-1 (done): `proof/freepi-model-id-flake/probe-1.jsonl`
-  — /me, headers, 20x dated id, 5x alias, streaming full+abort.
-- Scratch rig (own ports — 8787/5002/:102 are in use by
-  workshop-construction-labors-map): own DF tree copy, Xvfb :103,
-  RPC 5003, daemon 8788, state /tmp/fmif-state, pristine
-  gen2-region7-00332-0-00337-04-08.
-- Driver runs with the fixed code: expect mismatches to fire
-  (current rate ~100%), each failing fast (~seconds, ~0 tokens)
-  as `model_mismatch`; repeat short runs until a correct serve
-  lands to prove the streamed correct path end-to-end.
+Candidate labors (hypotheses only, from the live runtime-enums fixture):
+carpenter CARPENTER, mason MASON, still BREWER, kitchen COOK,
+craftsdwarf WOOD_CRAFT/STONE_CRAFT/BONE_CARVE/GLASSMAKER,
+jeweler CUT_GEM/ENCRUST_GEM, loom WEAVER, farmers MILLER/PROCESS_PLANT,
+ashery POTASH_MAKING, butcher BUTCHER, tanner TANNER, bowyer BOWYER,
+mechanic MECHANIC, leatherworks LEATHER, dyer DYER,
+magmaforge FORGE_WEAPON/FORGE_ARMOR/FORGE_FURNITURE/METAL_CRAFT.
 
-## Driver runs (done, 2026-12-06 11:45–12:09 UTC)
+Sites (free, probe_site-verified, shrub tile (98,93) excluded):
+carpenter (92,96,65), still (92,97,65), kitchen (100,96,65),
+craftsdwarf (90,90,65), loom (87,102,65), farmers (88,105,65),
+butcher (88,106,65), tanner (93,82,65), bowyer (89,83,65),
+leatherworks (87,106,65), jeweler (89,82,65), mechanic (109,88,65),
+dyer (78,100,65), mason (77,100,65), ashery (110,82,65),
+magmaforge (85,75,65).
 
-- Run 1 (`run-1.jsonl`): 4/5 mismatched, 1x HTTP 429; every
-  mismatch failed fast (2.3–4.1 s, 0 tokens) as `model_mismatch`;
-  run ended tick 5 ("model failed 5 ticks in a row", exit 2),
-  game verified PAUSED. No diary call (day not complete).
-- Run 2 (`run-2.jsonl`): 5/5 mismatched (2.8–10.0 s, 0 tokens);
-  same clean end at tick 5, exit 2.
-- Run 3 alias (`run-3-alias.jsonl`, `--model
-  deepseek-v4.1-flash`, the driver's own default): 2/2 correct
-  streamed calls (ptok 26456/26962, ctok 2686/2843, lat
-  27.6/26.1 s), `model_turn` with real reasoning + actions;
-  stopped by hand mid-tick-3, game paused: True.
-- Dated-id tally this window: 0/26 correct (probe-1 17 + runs
-  1–2 9); alias 7/7 correct. Full tables in PROOF.md.
+## Progress
 
-## Gates (DONE)
-
-- [x] Offline suite, exact AGENTS.md invocation: **7016 passed,
-  2 skipped, 13 deselected, 1519 subtests passed in 236.23 s**
-  (second run; first run: 14 failed, all three `chat_full`
-  fakes rejecting the new `stream` kwarg — fixed with
-  `**kwargs`, targeted re-run 245 passed). Log
-  `/tmp/fmif-suite2.log` on Mikey's machine.
-- [x] ruff clean (`ruff check` on all 11 touched files: all
-  checks passed).
-- [x] Pre-push self-review in SELF-REVIEW.md.
-- [x] PROOF.md with per-call tables (prior track corrected,
-  probe-1, runs 1–3, before/after log lines, rates).
-- [ ] Push branch; no merge, no deploy
+- 2026-12-06 ~02:40 PT: worktree created at 1ed5019; scratch DF tree copied.
+- ~02:55 PT: rig up (DF :102 / RPC 5002 / daemon 8787, GUARD 1 OK);
+  census: 32 citizens, all sane; stone 0, wood 199, drink 828, food 59.
+- ~03:00 PT: 55 floor rects scanned, 40 verified FREE; sites assigned.
+- ~03:05 PT: stone digs: 12 tiles z=63 -> stone 3. designate_dig flake:
+  act_dig validation intermittently reports a bad tile on boxes whose
+  tiles are verified WALL; direct calls always succeed, retry succeeds.
+  Recorded as an open item; dig_more.py retries once on failure.
+- ~03:10 PT: frontier digs: 6 more tiles dug -> stone 5; singles
+  (92,93) and (94,96) designated but no Dig job in 60 s (left
+  designated, miners may clear them during the kind runs); 3 more
+  frontier singles (91,97), (92,97), (96,97) digging now.
+  Stone budget: need mason 1 + magmaforge 1 + ashery blocks 4 = 6.
+- verify.py written (direct placement + poller, tight tick windows)
+  and py_compile-clean.
+- ~03:20 PT: first driver run found TWO defects, both fixed live:
+  (a) the daemon re-pauses the game within ~30 s, so a single
+  unpause never holds — observe_build now uses the harness's own
+  _wait_for_paused bursts (read-safety: state is only read while
+  paused; polling jobs while unpaused risked the DF double-free
+  crash). (b) the site list was assigned from adjacent free rects
+  without an overlap check — still's site sat inside the new
+  carpenter #43. All remaining sites re-picked from scan.json
+  against live building footprints + each other (non-overlapping).
+  (c) a placement failure leaked the phase-A toggles off (Aban
+  BREWER) — run_kind now restores toggles before re-raising.
+- ~03:38 PT: chunk 1 DONE: carpenter GROUNDED to CARPENTER
+  (Bembul #13525 claimed 500 ticks after the labor was enabled on
+  her, built, stage 3); kitchen GROUNDED to COOK (Kib #13524
+  claimed at +3381 ticks, built); still placement_failed (site
+  overlap, being re-run with the corrected site). Phase A expired
+  unclaimed for both grounded kinds (3297 / 3240 ticks) — gated.
+  Food 1, drink 779, citizens 48 (migrant wave arrived during
+  kitchen). Stone 5: kitchen spent 1 boulder; the two designated
+  singles (92,93),(94,96) were dug during the runs but yielded 0.
+  Need 6 (mason 1 + magmaforge 1 + ashery blocks 4): 4 more
+  frontier singles digging now.
+- ~04:00 PT: chunk 2 DONE: craftsdwarf GROUNDED to WOOD_CRAFT
+  (Bembul claimed +477 ticks, built; placement used stone yet
+  WOOD_CRAFT gated it — the construction labor is the workshop's
+  own, not the material's); loom GROUNDED to WEAVER (Kib +505,
+  built); farmers VG-55 (Iden Mersethdeler #685, no MILLER or
+  PROCESS_PLANT, built) — unmapped. Runtime restart mid-chunk
+  killed the driver during craftsdwarf toggles-off; recovered by
+  restoring the 3 leaked toggles and resuming (no building had
+  been placed). Zuntir #544 went insane (mood 5); his WOOD_CRAFT
+  restore was refused — not a leak, insane dwarves hold no labors.
+- Gather designated on the gather box [181,159,65,191,169,65]
+  (485 shrubs, 18 herbalists): food 1 -> 27-37, fort is eating
+  gathered plants during the runs. Citizens 48 (migrant wave).
+- ~04:15 PT: chunk 3 DONE: butcher VG-55 (Tekkud #12518, no
+  BUTCHER, built) — unmapped; bowyer GROUNDED to BOWYER (Kib
+  claimed +501 after re-enable, built); tanner placement_failed
+  (sapling at 110,88 grew into the site); farmers re-run at
+  (109,65,65) after a sapling blocked (94,82). Stone 2 (every
+  placement spends 1 boulder — probe picks BOULDER first).
+  Digging a 36-tile z=63 block (x99-103, y93-100) for ~9-10
+  boulders before the last chunks; remaining sites being
+  re-probed for saplings in the same run.
+- ~05:00 PT: chunk 4 DONE: tanner GROUNDED to TANNER (Kib +1390,
+  built), leatherworks GROUNDED to LEATHER (Kib +419, built),
+  jeweler GROUNDED to CUT_GEM (Kib +437, built; ENCRUST_GEM
+  untested), mechanic GROUNDED to MECHANIC (Kib +329) — but the
+  phase-B wait was interrupted by an outpost-liaison meeting
+  textviewer freezing the game (tick 218082-218101, unpause guard
+  refused); resolved programmatically via
+  dialogs.resolve_topicmeeting + dismiss_current; build finished
+  stage 3 at tick 226060. Citizens 47 (one death, cause not
+  established). Stone 8.
+- ~06:00 PT: final chunk DONE: mason GROUNDED to MASON (Bembul
+  +418, built); ashery VG-55 (Lor #8586, LYE_MAKING but no
+  POTASH_MAKING, built) — blocks pre-step worked (4x
+  ConstructBlocks job_type 81 on the mason's workshop, 4 blocks
+  in 4221 ticks); dyer placement_failed (mat NONE — see below);
+  magmaforge unmapped (placed with diorite, job cancelled "Needs
+  diorite item" — no magma on this fort).
+- Dyer wood test: deconstructed the stone-placed mat-NONE dyer
+  #55, placed a wood dyer #59 (mat 420:202) — also mat NONE.
+  Dyer is unbuildable on this fort; #59 deconstructed. Verdict
+  unmapped with the cause recorded.
+- Magmaforge: mat 0:173 confirmed DIORITE, so the cancellation
+  is the missing magma, not the material. Ungroundable here.
+- Map extended (10 new entries) + 14 new tests + 11 existing
+  tests updated for the map consequences (5 test_actions,
+  5 test_affordances, 1 test_assembler token total 1569->1712).
+- Gates: offline suite 6986 passed / 0 failed (exact AGENTS.md
+  invocation); ruff check clean (format drift pre-existing on
+  base); catalog pins full 43570/43600, live 37615/37700 (no
+  breach). Live fail-fast re-verified on the restarted scratch
+  daemon (worktree code, pid 2715299): jeweler and mechanic
+  refuse fast naming CUT_GEM / MECHANIC, nothing placed.
+- Final tally (16 kinds): grounded 10 (carpenter, kitchen,
+  craftsdwarf, loom, bowyer, tanner, leatherworks, jeweler,
+  mason, mechanic); VG-55 unmapped 4 (still, farmers, butcher,
+  ashery); unmapped with cause 2 (dyer, magmaforge).
+- Per-kind results: `proof/workshop-construction-labors-map/PROOF.md`
+  and `verify.jsonl`. Self-review: `SELF-REVIEW.md`.
+- DONE — branch ready to push; do NOT merge or deploy.

@@ -1,0 +1,100 @@
+{
+  "results": [
+    {
+      "kind": "dyer",
+      "verdict": "placement_failed"
+    },
+    {
+      "phase": "kind_result",
+      "kind": "mason",
+      "verdict": "grounded",
+      "labor": "MASON",
+      "building_id": 56,
+      "claim": {
+        "job_id": 14566,
+        "worker": 13525,
+        "tick": 229755,
+        "tick_offset": 418,
+        "suspend": false
+      },
+      "claimer": {
+        "name": "B\u00ebmbul Ustuthv\u00fash",
+        "id": 13525
+      },
+      "built": true,
+      "ticks_b": 6227,
+      "t_wall": 1796566317.504739
+    },
+    {
+      "phase": "kind_result",
+      "kind": "ashery",
+      "verdict": "vg55",
+      "building_id": 57,
+      "claim": {
+        "job_id": 14828,
+        "worker": 8586,
+        "tick": 240848,
+        "tick_offset": 311,
+        "suspend": false
+      },
+      "claimer": {
+        "name": "L\u00f2r Tunmuzish",
+        "id": 8586,
+        "labors": [
+          "BUILD_CONSTRUCTION",
+          "BUILD_ROAD",
+          "CLEAN",
+          "FEED_WATER_CIVILIANS",
+          "GELD",
+          "HANDLE_VEHICLES",
+          "HAUL_ANIMALS",
+          "HAUL_BODY",
+          "HAUL_FOOD",
+          "HAUL_FURNITURE",
+          "HAUL_ITEM",
+          "HAUL_REFUSE",
+          "HAUL_STONE",
+          "HAUL_TRADE",
+          "HAUL_WATER",
+          "HAUL_WOOD",
+          "LYE_MAKING",
+          "PULL_LEVER",
+          "RECOVER_WOUNDED",
+          "REMOVE_CONSTRUCTION",
+          "SHEARER",
+          "SPINNER"
+        ]
+      },
+      "claimer_holds_candidate": [],
+      "built": true,
+      "ticks_a": 2596,
+      "t_wall": 1796566820.6026618
+    },
+    {
+      "phase": "kind_result",
+      "kind": "magmaforge",
+      "verdict": "unmapped",
+      "building_id": 58,
+      "ticks_a": 3237,
+      "t_wall": 1796567503.595502
+    }
+  ],
+  "done": {
+    "carpenter": "grounded",
+    "kitchen": "grounded",
+    "still": "vg55",
+    "craftsdwarf": "grounded",
+    "loom": "grounded",
+    "farmers": "vg55",
+    "butcher": "vg55",
+    "bowyer": "grounded",
+    "tanner": "grounded",
+    "leatherworks": "grounded",
+    "jeweler": "grounded",
+    "mechanic": "grounded",
+    "dyer": "placement_failed",
+    "mason": "grounded",
+    "ashery": "vg55",
+    "magmaforge": "unmapped"
+  }
+}

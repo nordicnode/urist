@@ -759,7 +759,16 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         # snapshot addition, not catalog drift: the catalog pins
         # are untouched (the text lands in the snapshot, not
         # the catalog).
-        self.assertEqual(uncut["tokens"], 1569)
+        # 1712 after the workshop-construction-labors-map track
+        # (2026-12-06): +143 for the five new own-labor gate
+        # clauses in the Affordances build line on this fixture
+        # state (kitchen, carpenter, mason, craftsdwarf, loom —
+        # the fixture's citizens hold no labors, so each mapped
+        # kind that is material-ready here is labor-blocked and
+        # its clause names the gate plus the labor_toggle
+        # unblock step). Same deliberate-addition class as the
+        # 1569 note, not catalog drift.
+        self.assertEqual(uncut["tokens"], 1712)
 
     def test_no_affordances_env_omits_the_section(self):
         # DFH_NO_AFFORDANCES=1 (affordance A/B re-run,

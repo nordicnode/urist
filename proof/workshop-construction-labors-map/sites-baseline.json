@@ -1,0 +1,132 @@
+[
+  {
+    "pos": [
+      100,
+      96,
+      65
+    ],
+    "kind": "workshop",
+    "width": 3,
+    "height": 3,
+    "reachable": true,
+    "cover": {
+      "light_tiles": 9,
+      "total_tiles": 9,
+      "outside_tiles": 9
+    },
+    "score": 70,
+    "why": "far from any hostile, but with the other workshops",
+    "factors": {
+      "threat": "far from any hostile",
+      "shelter": "in the open",
+      "adjacency": "some way from the food stockpile",
+      "traffic": "some foot traffic nearby",
+      "z_fit": "on the fort's main level",
+      "industry_grouping": "with the other workshops"
+    }
+  },
+  {
+    "pos": [
+      109,
+      88,
+      65
+    ],
+    "kind": "workshop",
+    "width": 3,
+    "height": 3,
+    "reachable": true,
+    "cover": {
+      "light_tiles": 9,
+      "total_tiles": 9,
+      "outside_tiles": 9
+    },
+    "score": 67,
+    "why": "far from any hostile, but with the other workshops",
+    "factors": {
+      "threat": "far from any hostile",
+      "shelter": "in the open",
+      "adjacency": "some way from the food stockpile",
+      "traffic": "some foot traffic nearby",
+      "z_fit": "on the fort's main level",
+      "industry_grouping": "with the other workshops"
+    }
+  },
+  {
+    "pos": [
+      97,
+      92,
+      65
+    ],
+    "kind": "workshop",
+    "width": 3,
+    "height": 3,
+    "reachable": true,
+    "cover": {
+      "light_tiles": 9,
+      "total_tiles": 9,
+      "outside_tiles": 9
+    },
+    "score": 65,
+    "why": "far from any hostile, but with the other workshops",
+    "factors": {
+      "threat": "far from any hostile",
+      "shelter": "in the open",
+      "adjacency": "some way from the food stockpile",
+      "traffic": "some foot traffic nearby",
+      "z_fit": "on the fort's main level",
+      "industry_grouping": "with the other workshops"
+    }
+  },
+  {
+    "pos": [
+      97,
+      91,
+      65
+    ],
+    "kind": "workshop",
+    "width": 3,
+    "height": 3,
+    "reachable": true,
+    "cover": {
+      "light_tiles": 9,
+      "total_tiles": 9,
+      "outside_tiles": 9
+    },
+    "score": 64,
+    "why": "far from any hostile, but on the fort's main level",
+    "factors": {
+      "threat": "far from any hostile",
+      "shelter": "in the open",
+      "adjacency": "some way from the food stockpile",
+      "traffic": "some foot traffic nearby",
+      "z_fit": "on the fort's main level",
+      "industry_grouping": "with the other workshops"
+    }
+  },
+  {
+    "pos": [
+      96,
+      92,
+      65
+    ],
+    "kind": "workshop",
+    "width": 3,
+    "height": 3,
+    "reachable": true,
+    "cover": {
+      "light_tiles": 9,
+      "total_tiles": 9,
+      "outside_tiles": 9
+    },
+    "score": 64,
+    "why": "far from any hostile, but on the fort's main level",
+    "factors": {
+      "threat": "far from any hostile",
+      "shelter": "in the open",
+      "adjacency": "some way from the food stockpile",
+      "traffic": "some foot traffic nearby",
+      "z_fit": "on the fort's main level",
+      "industry_grouping": "with the other workshops"
+    }
+  }
+]

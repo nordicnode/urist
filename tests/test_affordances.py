@@ -643,7 +643,14 @@ class TestFarmLight(unittest.TestCase):
     paused / the HTTP route): plot z against surface_z decides
     the light rule. Found by the fixed-baseline A/B (2026-12-05):
     the model proposed MUSHROOM_HELMET_PLUMP on sunlit plots
-    twice while the snapshot carried no farm line at all."""
+    twice while the snapshot carried no farm line at all.
+
+    Biome follow-up (affordance A/B re-run, 2026-12-05): the
+    same A/B showed plot #3 is BIOME_MOUNTAIN while plots
+    #8/#14 take prickle berries — plots in one fort sit in
+    different biomes, so the no-plan line also names the
+    biome constraint and points at the farm task instead of
+    letting the model guess a crop."""
 
     def _plots(self, *entries):
         state = _state()
@@ -663,6 +670,9 @@ class TestFarmLight(unittest.TestCase):
                       item["detail"])
         self.assertIn("underground crops", item["detail"])
         self.assertIn("below the surface", item["detail"])
+        self.assertIn("biome", item["detail"])
+        self.assertIn("different biomes", item["detail"])
+        self.assertIn("POST /v1/tasks/farm", item["detail"])
 
     def test_below_surface_plots_take_underground_crops(self):
         state = self._plots({"z": 174, "crop_index": -1})
@@ -672,6 +682,10 @@ class TestFarmLight(unittest.TestCase):
         self.assertIn("1 fallow plot(s) below the surface",
                       item["detail"])
         self.assertIn("underground crops", item["detail"])
+        # Underground crops skip the biome check (their biome is
+        # the underground, not the tile's surface biome), so the
+        # below-only line names no biome constraint.
+        self.assertNotIn("biome", item["detail"])
 
     def test_mixed_split_names_both(self):
         state = self._plots({"z": 174, "crop_index": -1},
@@ -681,6 +695,9 @@ class TestFarmLight(unittest.TestCase):
         self.assertIn("1 fallow plot(s) below the surface",
                       item["detail"])
         self.assertIn("1 above ground", item["detail"])
+        self.assertIn("biome", item["detail"])
+        self.assertIn("different biomes", item["detail"])
+        self.assertIn("POST /v1/tasks/farm", item["detail"])
 
     def test_planted_plots_are_not_counted(self):
         # crop_index >= 0 is planted this season; no fallow plot

@@ -3,6 +3,57 @@
 -- no live instance existed on a fresh fort to probe field names against,
 -- so named fields are read best-effort and the raw scalar dump is kept.
 -- Prints one JSON object: {"ok": true, "section": "jobs", ...}
+--
+-- The job's display name is DERIVED here, never read from
+-- dfhack.job.getName: getName segfaults nondeterministically
+-- (SIGABRT via libruby rb_bug, ~20 crashes/day on the live fort —
+-- proof/live-df-crash-cluster/PROOF.md). A pcall cannot catch a
+-- segfault, and no job shape or state distinguishes the fatal call
+-- (the same list walks fine dozens of times, then dies once), so
+-- there is no safe way to call it. The derived name equals the
+-- name the game prints in a cancellation announcement for every
+-- case the harness verifies by cancel:
+--   * reaction jobs: the reaction code, spaced and lowercased
+--     ("BREW_DRINK_FROM_PLANT" -> "brew drink from plant") —
+--     verified live 2026-12-05 (getName read "Brew drink from
+--     plant" / "Make wooden bed"; announcements print the same).
+--   * Make* garment/craft jobs the harness queues with a
+--     material-less job_item (mat_type -1, "any material"): DF
+--     renders "Make unknown material <Noun>" — verified live
+--     for MakeCrafts ("Make unknown material Crafts", 500x tight
+--     loop 2026-12-06, plus the discriminator). MakeShoes follows
+--     the same rendering path and job_item shape (CLOTH, mat -1);
+--     its live name is unobservable — calling getName on it
+--     crashes the DF (PROOF.md section 4k) — so it is inferred,
+--     not directly verified.
+--     Without this the derived name ("make crafts") never
+--     matches the announcement, and the cancel reads as a vanish
+--     (the make_slab defect lesson: a cancel misread as vanished
+--     hides the failure the model needs to see).
+--   * everything else: the job_type code, spaced and lowercased
+--     ("ConstructBuilding" -> "construct building"). Plain jobs
+--     with no material qualifier (Fish, Drink2, Sleep,
+--     ConstructBuilding, PullLever, ...) render exactly this.
+-- MakeCharcoal / MakeAsh are deliberately NOT in the
+-- unknown-material list: their product is a fixed substance,
+-- not a material variant, so no material qualifier is expected
+-- (unverified — do not add them without a live getName read).
+-- MakeWeapon is not either: its jobs arrive via manager order
+-- with specific materials (BAR GOLD + BAR COAL), never mat -1.
+local function display_from_code(code)
+  local s = tostring(code)
+  s = s:gsub("(%l)(%u)", "%1 %2")
+  s = s:gsub("_", " ")
+  s = s:gsub("%s+", " ")
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  return s:lower()
+end
+
+local MAKE_MATERIAL_TYPES = {
+  MakeCrafts = true, MakeShoes = true, MakeShirt = true,
+  MakeTrousers = true, MakeGloves = true, MakeHelm = true,
+}
+
 local ok, err = pcall(function()
   local list = dfh_arr()
   local by_type = {}
@@ -14,6 +65,8 @@ local ok, err = pcall(function()
     if job ~= nil then
       local tname = tostring(df.job_type[job.job_type])
       by_type[tname] = (by_type[tname] or 0) + 1
+      local reaction = dfh_try(function() return job.reaction_name end,
+                               nil)
       list[#list+1] = {
         id = job.id,
         type = tname,
@@ -25,17 +78,29 @@ local ok, err = pcall(function()
         -- (run #12): the Materials line said "enough for 2 brews"
         -- even after 2 were already queued.
         job_type = job.job_type,
-        reaction = dfh_try(function() return job.reaction_name end,
-                           nil),
-        -- The job's display name (dfhack.job.getName — the same
-        -- name the game prints in a cancellation announcement,
-        -- e.g. "Brew drink from plant", "Make wooden bed"). The
-        -- daemon matches a cancellation to the task's own job by
-        -- this name: the job_type/reaction pair cannot do it (a
-        -- brew and a bed are both CustomReaction, and the
-        -- announcement never carries the job id).
-        name = dfh_try(function() return dfhack.job.getName(job) end,
-                       nil),
+        reaction = reaction,
+        -- The job's display name, derived (see the header note):
+        -- the daemon matches a cancellation to the task's own job
+        -- by this name, and the announcement never carries the
+        -- job id, so the derived name must equal the game's
+        -- printed name for the verified cases above. Never call
+        -- dfhack.job.getName here — it segfaults (see header).
+        name = dfh_try(function()
+          if reaction ~= nil and reaction ~= "" then
+            return display_from_code(reaction)
+          end
+          if MAKE_MATERIAL_TYPES[tname] then
+            local okm, mat = pcall(function()
+              return job.job_items[0].mat_type
+            end)
+            if okm and mat == -1 then
+              local base = display_from_code(tname)
+              local noun = base:match("%s(%S+)$") or base
+              return "make unknown material " .. noun
+            end
+          end
+          return display_from_code(tname)
+        end, nil),
         pos = dfh_arr({job.pos.x, job.pos.y, job.pos.z}),
         suspend = dfh_try(function() return job.flags.suspend end, nil),
         repeat_ = dfh_try(function() return job.flags.repeat_ end, nil),

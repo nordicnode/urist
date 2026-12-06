@@ -675,30 +675,35 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # unit_labors lists.
     "make_shoes": {"job_type": 118, "reaction_name": None,
                    "skill": "CLOTHESMAKING",
+                   "resolve_material": "CLOTH",
                    "job_items": [{"item_type": "CLOTH",
                                   "quantity": 1,
                                   "mat_type": -1,
                                   "mat_index": -1}]},
     "make_shirt": {"job_type": 101, "reaction_name": None,
                    "skill": "CLOTHESMAKING",
+                   "resolve_material": "CLOTH",
                    "job_items": [{"item_type": "CLOTH",
                                   "quantity": 1,
                                   "mat_type": -1,
                                   "mat_index": -1}]},
     "make_trousers": {"job_type": 103, "reaction_name": None,
                       "skill": "CLOTHESMAKING",
+                      "resolve_material": "CLOTH",
                       "job_items": [{"item_type": "CLOTH",
                                      "quantity": 1,
                                      "mat_type": -1,
                                      "mat_index": -1}]},
     "make_gloves": {"job_type": 117, "reaction_name": None,
                     "skill": "CLOTHESMAKING",
+                    "resolve_material": "CLOTH",
                     "job_items": [{"item_type": "CLOTH",
                                    "quantity": 1,
                                    "mat_type": -1,
                                    "mat_index": -1}]},
     "make_helm": {"job_type": 102, "reaction_name": None,
                   "skill": "CLOTHESMAKING",
+                  "resolve_material": "CLOTH",
                   "job_items": [{"item_type": "CLOTH",
                                  "quantity": 1,
                                  "mat_type": -1,
@@ -4099,6 +4104,60 @@ def _resolve_job_items(spec: dict[str, Any], stocks: dict[str, Any],
     return alternatives[0]["items"]
 
 
+def _resolve_job_material(client: DFHackClient, stocks: dict[str, Any],
+                          item_type: str, timeout: float = 30.0
+                          ) -> tuple[int, int]:
+    """(mat_type, mat_index) for the most-stocked material of one
+    stocks item type (e.g. "CLOTH").
+
+    A garment job carrying a job_item with mat_type/mat_index -1
+    ("any material") crashes the game: dfhack.job.getName segfaults
+    on it, and the game's own viewscreen segfaults on it shortly
+    after unpausing (proof/live-df-crash-cluster/PROOF.md sections
+    4k, 4n). The queue path therefore resolves a specific material
+    before calling act_job. The token is the by_material entry of
+    that type with the most units (the fort's main cloth); the
+    (type, index) pair comes from the live game via
+    resolve_material.lua (dfhack.matinfo.find), never a fixture —
+    material indices vary by world. A failure is a precondition:
+    queueing with mat -1 would crash the game, so the action
+    refuses instead of falling back to it.
+    """
+    best = None
+    for entry in stocks.get("by_material") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") != item_type:
+            continue
+        units = entry.get("units")
+        if not isinstance(units, int) or isinstance(units, bool):
+            continue
+        if units <= 0:
+            continue
+        if best is None or units > best.get("units", 0):
+            best = entry
+    if best is None:
+        raise _Fail("precondition",
+                    f"cannot resolve a {item_type} material: "
+                    "no stocked material of that type")
+    token = best.get("material")
+    if not isinstance(token, str) or not token:
+        raise _Fail("precondition",
+                    f"cannot resolve a {item_type} material: "
+                    "stocked entry has no material token")
+    out = _helper_or_fail(client, "resolve_material.lua",
+                          {"token": token}, timeout=timeout)
+    mat_type = out.get("mat_type")
+    mat_index = out.get("mat_index")
+    if (not isinstance(mat_type, int) or isinstance(mat_type, bool)
+            or not isinstance(mat_index, int)
+            or isinstance(mat_index, bool)):
+        raise _Fail("precondition",
+                    f"cannot resolve material {token!r}: "
+                    "helper returned no (mat_type, mat_index)")
+    return mat_type, mat_index
+
+
 def queue_job(client: DFHackClient, building_id: int, job: str,
               count: int = 1, timeout: float = 30.0,
               do_now: bool = False) -> ActionResult:
@@ -4159,6 +4218,38 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
         raise _Fail("precondition",
                     f"cannot queue {job} x{count} on building "
                     f"#{building_id}: material shortage — {detail}")
+    job_items = _resolve_job_items(
+        spec, stocks, count, already_queued)
+    # Garment jobs (make_shoes et al.) must not carry a CLOTH item
+    # with mat -1/-1: the game segfaults rendering such a job
+    # (getName AND the viewscreen — PROOF.md sections 4k, 4n).
+    # Resolve a specific cloth material from the stocks just read
+    # (the same stocks the fail-fast used). The items list is
+    # COPIED: _resolve_job_items returns the spec's fixed list
+    # object for a fixed spec, and mutating it would poison every
+    # later queue of that job.
+    resolve_type = spec.get("resolve_material")
+    if resolve_type is not None:
+        mat_type, mat_index = _resolve_job_material(
+            client, stocks, resolve_type, timeout=timeout)
+        job_items = ([dict(it) for it in job_items]
+                     if job_items is not None else None)
+        if job_items is None:
+            raise _Fail("precondition",
+                        f"cannot queue {job} x{count} on building "
+                        f"#{building_id}: spec resolves a material "
+                        "but carries no job_items")
+        resolved = False
+        for item in job_items:
+            if item.get("item_type") == resolve_type:
+                item["mat_type"] = mat_type
+                item["mat_index"] = mat_index
+                resolved = True
+        if not resolved:
+            raise _Fail("precondition",
+                        f"cannot queue {job} x{count} on building "
+                        f"#{building_id}: spec resolves a material "
+                        f"but carries no {resolve_type} item")
     out = _helper_or_fail(client, "act_job.lua",
                           {"building_id": building_id,
                            "job_type": spec["job_type"],
@@ -4175,8 +4266,7 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
                            # at queue time from the stocks just
                            # read — the same stocks the fail-fast
                            # used, so the choice and the gate agree.
-                           "job_items": _resolve_job_items(
-                               spec, stocks, count, already_queued)},
+                           "job_items": job_items},
                           timeout=timeout)
     after = _read_section(client, "jobs", timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)

@@ -14,8 +14,8 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~15:43 UTC (2026-12-06 ~07:43 PT). HEAD = origin/main = `36f178b` (workshop-construction-labors-map merged 36f178b and deployed; rule-1e2-per-kind-able-check backfill spawned).
-- Sources: git history (`git log --merges`, 266 merges, 1049 commits),
+- Last updated: 2026-12-06 ~16:00 UTC (2026-12-06 ~08:00 PT). HEAD = origin/main = `35ea786` (build-workshop-tick-budget merged 35ea786 and deployed; DF crash #14 mid-deploy, supervisor-recovered; events-journal-parked-poller backfill spawned).
+- Sources: git history (`git log --merges`, 267 merges, 1052 commits),
   the coordinator log (15,474 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
@@ -37,9 +37,11 @@ numbers); this file is the internal record and may carry them.
   Diary writing ON, DeepSeek writer. Thinking ON on decision calls;
   max_tokens cap 8192, budget 90/75/15. FreeInference $2/day
   allowance reset 16:00 PT; LLM decisions flowing again this evening
-  (latest 2613, tick 12401, rule ok NULL at 15:42:25 UTC; 2610–2613
-  all landed after the 15:35:33 UTC resume on the `36f178b` daemon;
-  year 338 ticks now — the 15:28 pause max was 2601 at tick 8756.
+  (latest 2631, tick 11780, rule ok=1 at 15:59:37 UTC, landed
+  after the 15:55:01 UTC resume on the `35ea786` daemon following
+  DF crash #14 — decisions 2628–2630 at 15:52:17 are the old
+  daemon's in-flight tick landing after the pause; the reload
+  rewinds the tick, so 11780 < the 15410 pause max is expected.
   Decisions 2599–2600 (15:26–15:28 UTC) are
   `llm:deepseek-v4.1-flash-1017` — the Free Pi fallback leg serving,
   the designed chain, NOT a decider switch.) after the daytime quota exhaustion (last-30 was 9 LLM / 21
@@ -829,6 +831,75 @@ numbers); this file is the internal record and may carry them.
   at 15:42:25 UTC. Running tracks: 3
   (build-workshop-tick-budget, designate-dig-bad-tile-flake,
   rule-1e2-per-kind-able-check).
+- **Build-workshop-tick-budget MERGED `35ea786` and deployed ~07:55 PT**
+  (daemon 2770787, fresh decision 2631, tick 11780, rule ok=1,
+  at 15:59:37 UTC — one fresh decision ~4.5 min after the
+  resume, loop ticking on the new code). Decision: flat raise,
+  `DEFAULT_BUILD_TICK_BUDGET` 15,000 → 38,000 game ticks.
+  Distance-aware is refuted by the data. Wall backstop 600 s
+  and M1 driver timeout 660 s unchanged (38,000 ticks ≈ 490 s
+  wall at the measured live pace of ~77 ticks/s). Measurements
+  (live on scratch, pristine 337-04-08 fort, holder Bembul
+  #13525 — sole CLOTHESMAKER holder, gather-pinned,
+  holder-first suspends live): C-NEAR 10,688 (claim 4,245 /
+  walk 1,427 / build 5,016), C-FAR-NW 17,862 (5,280 / 1,330 /
+  11,252), C-MID 23,420 (8,705 / 1,179 / 13,536), C-FAR-NE
+  unfinished at cap (>40,000, censored), C-FAR-NE2 (60k cap
+  repeat) 34,405 (7,450 / 1,428 / 25,527), C-SLOWPOLL (90 s
+  poll sleep) 14,945. Mechanism: walk is 1,179–1,497 ticks
+  from any distance (cheb 79–98) — it does not drive the
+  total. Claim varies 4.2–9.7k (assignment sweep). The build
+  phase (5.0–25.5k) dominates: the holder drops the same
+  construction job to Drink/Eat, wanders idle, and re-claims
+  it; each drop costs ~2–8k ticks. C-SLOWPOLL proves dense
+  polling doesn't inflate totals. 38,000 = worst finished
+  build (34,405) + ~10% margin, same shape as the original
+  15,000 over 13,767. VG-34 guard holds under holder-first:
+  a second `build_workshop` while a clothier was pending
+  returned ok=False, `already_under_construction: true`,
+  buildings 34 → 34, no second placement. Forge not
+  measurable on the pristine fort (zero forge-labor holders
+  AND zero accessible boulders — the one boulder sits inside
+  the wagon; needs a dig first, out of scope). After-run
+  (daemon route, fixed code): POST /v1/actions/build
+  clothier → ok=True, #43 stage 3, 199.6 s wall, detail
+  `tick_budget: 38000.0`. Residual tail: 1 run in 7
+  (C-FAR-NE) never finished inside 40,000 ticks — no flat
+  bound inside the 600 s backstop covers it (PROOF.md §6;
+  VG-34 mitigation: retry waits on the pending build; the
+  build is late-observed, not lost). Honest measurement
+  note: the thread rig's wall pace (~17 ticks/s) made every
+  build thread hit the 600 s wall backstop at ~10k ticks, so
+  the totals are computed from direct-collect polls
+  (tick_place → tick_done), not from the thread's ok flag.
+  Gate: clean rebase, no conflicts; ruff clean; suite **7042
+  passed, 2 skipped, 13 deselected, 1521 subtests** (267 s)
+  on the test-merge tree (identical to the merged tree);
+  `proof/build-workshop-tick-budget/` + SELF-REVIEW.md. Gate
+  incident: the first suite run was SIGTERM-killed at ~127 s
+  and /tmp was wiped again (VM service restart) — the gate
+  worktree was recreated under ~/workspace/bwtb-gate and
+  the suite re-run clean. Deploy note: DF crash #14 hit
+  mid-deploy (see below); the pause-state read failed with
+  RPC connection refused because DF was already down; the
+  pull to `35ea786` still verified; health was empty for
+  7 tries, then OK at try 8 (~2 min) once the supervisor
+  reloaded DF; config `loop_paused: True` persisted; resumed
+  via `/v1/control/daemon/resume` 15:55:01 UTC; fresh decision
+  2631 at 15:59:37 UTC. Running tracks: 3
+  (designate-dig-bad-tile-flake, rule-1e2-per-kind-able-check,
+  events-journal-parked-poller).
+- **DF crash #14 (2026-12-06 ~15:52:24 UTC / ~07:52 PT), supervisor-recovered, save intact — hit mid-deploy of build-workshop-tick-budget.**
+  Evidence `logs/df-crashes/*-20261206-155224.log`:
+  `./dfhack: line 89: 2740063 Aborted (core dumped)`, SIGABRT
+  again (same class as #10/#12). The pause itself returned
+  ok:true, but the pause-state read failed with RPC connection
+  refused — DF was already down when the pause landed (last
+  decision 2619, tick 15410, 15:51:40 UTC). The daemon
+  restart could not connect until the supervisor reloaded the
+  pinned save; health OK at try 8 (~2 min); new daemon pid
+  2770787. NOT attributed to the deploy: the restart does not
+  touch DF. Crash count is now 14.
 - **DF crash #13 (2026-12-06 ~12:03:54 UTC / ~04:03 PT),
   supervisor-recovered, save intact.** Detected by run_df
   during the rule-1e2 deploy: the new daemon (pid 2586436)
@@ -959,7 +1030,7 @@ and 2 closed, scenarios S2–S6 verified.
 
 | Item | Status |
 |------|--------|
-| Loop resumed and stable | DONE — S2 live on his machine, deciding (latest 2613, tick 12401, 2026-12-06 ~07:43 PT; deployed `36f178b`, daemon 2752599) |
+| Loop resumed and stable | DONE — S2 live on his machine, deciding (latest 2631, tick 11780, 2026-12-06 ~08:00 PT; deployed `35ea786`, daemon 2770787; DF crash #14 at 15:52:24 UTC, SIGABRT, supervisor-recovered) |
 | M1 day passed | **DONE — the owed re-mark live proof was run and the answer is NEGATIVE.** M1 itself is the earlier merged work (`7f61a7e`); the board's pending proof (a re-mark firing the loop-pattern line in a live M1 day) was driven on a real scratch copy of 337-04-08 (32 citizens, drink 828, food 59; daemon 8787 / RPC 5002 / :102; live Free Pi `deepseek-v4.1-flash-1017`). The run logged `run_end: day complete` (10 actions, 0 idle) but the clock overshot the day window to tick 119964 (end 110913, date 337-04-16). The model repeated the same `designate_dig` on `[92,93,64]` **twice** (ticks 1 and 2), one below the detector's threshold 3; **no third re-mark and no loop-pattern line appeared**, so the detector's live intervention is **not proven**. Per the board, the negative is recorded honestly. Details, limitations and the five side findings: [proof/m1-day-live-proof/PROOF.md](proof/m1-day-live-proof/PROOF.md). |
 | Year-tier proven | OPEN — queued (scope carefully; long serial run) |
 | GLM Tier 1 and 2 closed | DONE — merged `3c11731` 2026-12-05 ~17:25 UTC (dig gates on route, stop() join, diary write bound, poller freshness, JOB_SPECS pin); deployed 2026-12-05 ~17:30 UTC (daemon 1655549, fresh decisions 1877/1878); live proof owed per item |
@@ -1093,6 +1164,7 @@ Dec 3–5 in detail.
 | `7f5b8c2` (branch `track/rule-1e2-holder-first`, rebased as `track/rule-1e2-holder-first-rebased`, **merged `42f3889`**) | **Suspend only the own-labor holder for mapped workshop kinds (2026-12-06).** Diagnosis (pinned, live): `construction_boundary_actions` suspended any eligible citizen and let any idle citizen clear its idle gate, ignoring holder scoping even though its own docstring defined "able" for mapped kinds as the own-labor holder. Live finding: on the pristine fort the base rule can essentially never fire — 4 babies, 2 children, and 1 laborless peasant are always idle, so the idle gate never clears. Fix: kind resolution (pending job pos → workshop center → subtype → kind) plus `_is_able` gating the idle check and the suspend branch on holding a mapped labor; one unmapped pending job keeps old behaviour for the whole tick. Resume, VG-35 re-suspension, skip rules, timeouts untouched; `docs/PLANNER.md` 1e2 section corrected to match. 9 new tests in `TestConstructionBoundary` with live-grounded fixtures (Bembul 13525, clothier bldg 43 at (101,97,65), forge at (110,82,65)). | **Live before/after on scratch** (same live states, BASE from `376f445` vs FIXED per poll): clothier 13 polls, BASE silent 13/13, FIXED fired 10/10 — 10 suspends executed live, all ok, Bembul took the construction at tick 125919; craftsdwarf control BASE == FIXED on 8/8 polls, both builds completed. Honest gaps: the clothier did NOT finish within build_workshop's 15000-tick budget (claim took ~6000 ticks from the NW corner) — spawned as the build-workshop-tick-budget track; no live resume executed (the 10 suspended gather jobs completed while suspended, so the prune path applied — resume-all is unit-test-only); the live control never caught a construction pending-unworked. Known corner (coordinator review): `_mapped_labors` unions labors across all pending mapped kinds, so with two mapped kinds pending at once an idle holder of the OTHER kind counts as able and can block the suspend — per-union, not per-kind. Coordinator gate on the test-merge tree (identical to the merged tree): suite **6997 passed, 2 skipped, 13 deselected, 1521 subtests** (243 s); ruff clean; `proof/rule-1e2-holder-first/` + SELF-REVIEW.md. **Merged `42f3889`, deployed 2026-12-06 ~04:00 PT (daemon 2587691, fresh decisions 2456–2465, tick 383002).** DF crash #13 hit mid-deploy — supervisor-recovered, save intact (see Current state). |
 | `99399e2` (branch `track/freepi-model-id-flake`, rebased as `track/freepi-model-id-flake-rebased`, **merged `dfc468d`**) | **Detect wrong-model serves, fail fast as model_mismatch (2026-12-06).** Diagnosis (measured, not assumed): Free Pi serves the wrong model provider-side — nothing harness-side selects it. The request path was traced end to end (driver `--model` → `FreePiClient.model` → body `{"model": "deepseek-v4.1-flash-1017"}`), no aliasing or rewrite, and no response header names the served model — only the body `model` field, or the first SSE chunk when streaming. The wrong model spends ~90% of completion tokens on its reasoning trace, so on a ~26k-token driver prompt the trace exhausts the 8192 cap → content null → `model_failure`; on tiny prompts it usually still returns text, so the flake is sometimes a silent wrong-model decision. Rates measured: m1-driver runs 09:10–09:52 UTC 4/8 wrong; probe-1 11:21–11:26 UTC 17/17 wrong (+3× HTTP 429 concurrent); driver runs 11:48–12:00 UTC 9/9 wrong; this track 0/26 correct on the dated id, while the alias `deepseek-v4.1-flash` resolved correctly 7/7. Account state read-only: nordicnode, $0.164/$0.30 left, 2181/4000 credits — no account cause. Fix (requested id unchanged, no provider switch): `freepi.py` gains `ModelMismatchError`, `FREEPI_RESOLVED_IDS` mirror, `normalize_served_model` (strips one `vendor/` prefix), `served_model_acceptable` (exact, either direction of a resolved pair; unknown id accepts only itself; missing `model` field is unverifiable, never a mismatch), `check_served_model`, and `chat_full(..., stream=)` — streaming checks the first SSE chunk and closes at once, non-streaming checks after the retry loop (never retried); `decision_llm.py` Free Pi leg check in `_chat_once` → `ModelCallError("model_mismatch", …)` (FreeInference leg never failed on mismatch); driver streams on the Free Pi route only, every `model_call` record carries `requested_model`, mismatch logs a distinct `model_mismatch` record and re-raises; `scoring.py` classification rule. | **Live proof on scratch** (own ports 8788/5003/:103): run 1, 4 mismatches failing fast at 2.3–4.1 s, 0 tokens (before: 156.6 s / 8192 tokens / no text; after: 3.9 s / 0 tokens / distinct error); run 2, 5/5 mismatches (2.8–10.0 s); run 3 (alias), 2/2 correct streamed calls with real reasoning and 6 actions. Correction to the record: the m1-driver PROOF.md §7 claim is corrected — run 4 tick 1 burned 6862 tokens (not 8192) and DID return text, as did run 3 tick 2 (7732); only run 2 tick 1 and run 3 tick 1 (both exactly 8192) returned no text. Honest gaps: the streamed correct path for the dated id itself is proven only via the alias + unit tests; streamed correct calls report `cached_tokens` 0; a missing `model` field passes through unverified by design. Coordinator decision: flip the Free Pi fallback leg and the driver default to the alias — spawned as the freepi-fallback-alias track. Coordinator gate on the test-merge tree (identical to the merged tree): suite **7025 passed, 2 skipped, 13 deselected, 1521 subtests** (244 s); ruff clean; `proof/freepi-model-id-flake/` + SELF-REVIEW.md. **Merged `dfc468d`, deployed 2026-12-06 ~04:22 PT (daemon 2605419, fresh decisions 2478–2482, tick 383002).** |
 | `7ecf418` (branch `track/workshop-construction-labors-map`, rebased as `track/workshop-construction-labors-map-rebased`, **merged `36f178b`**) | **Ground 10 workshop kinds live, 4 VG-55, 2 ungroundable (2026-12-06).** `WORKSHOP_CONSTRUCTION_LABORS` went from 2 kinds to 12 — 10 new live-grounded entries, all proven on the scratch fort (pristine 337-04-08) by phase-A expiry unclaimed + phase-B claim by the enabled citizen + stage 3 build: carpenter CARPENTER (Bembul #13525, +500), kitchen COOK (Kib #13524, +3381), craftsdwarf WOOD_CRAFT (Bembul, +477), loom WEAVER (Kib, +505), bowyer BOWYER (Kib, +501), tanner TANNER (Kib, +1390), leatherworks LEATHER (Kib, +419), jeweler CUT_GEM (Kib, +437), mason MASON (Bembul, +418), mechanic MECHANIC (Kib, +329). VG-55 deliberately unmapped (4): still (Cog #5075), farmers (Iden #685), butcher (Tekkud #12518), ashery (Lòr #8586) — each built to stage 3 by a labor-less dwarf. Ungroundable here (2): dyer (mat NONE with stone and wood), magmaforge (no magma on the fort). Catalog pins re-measured, unchanged: full 43570/43600, live 37615/37700. | **Live proof on scratch** (pristine 337-04-08 fort, `proof/workshop-construction-labors-map/verify.jsonl`): all 16 kind verdicts verified by the coordinator directly from the raw log (10 grounded with the exact claimers, 4 VG-55 labor-less, dyer + magmaforge unmapped). **Gate BLOCKED first, then fixed:** the first test-merge tree failed the suite 33 (11 FAILED + 22 SUBFAILED, all VG-34/rule-1e2 tests) — one root cause: the track mapped craftsdwarf → WOOD_CRAFT, but the VG-34 fixtures' pending building is a craftsdwarf's workshop and their citizens hold CARPENTER/MASON, not WOOD_CRAFT, so under holder-first no suspend fires. Fix `ddb6863` (tests only, no src/): fixture defaults now include WOOD_CRAFT, `_still_workshop` / `_mason_workshop` fixtures added, the "suspends without labor" tests use the still, `test_mason_holder_suspends` re-aimed at mason with a negative half, new `test_idle_non_holder_does_not_block_holder`. One test existed only on main (`test_mapped_plus_unmapped_keeps_old_behaviour`), so the track could not fix it — coordinator gate commit `d1b0229` on the rebased branch swaps its unmapped half from craftsdwarf to the still (assertions unchanged). Re-gate on the test-merge tree (identical to the merged tree): suite **7040 passed, 2 skipped, 13 deselected, 1521 subtests** (243 s); ruff clean; `proof/workshop-construction-labors-map/` + SELF-REVIEW.md. Honest gaps: multi-candidate kinds stop at the first grounding — STONE_CRAFT/BONE_CARVE/GLASSMAKER (craftsdwarf), ENCRUST_GEM (jeweler) untested, so a fort holding only an untested labor will fail-fast a kind the game might allow; the `designate_dig` bad-tile flake (3 occurrences, retry succeeds) is now its own track. **Merged `36f178b`, deployed 2026-12-06 ~07:35 PT (daemon 2752599, fresh decisions 2610–2613, tick 12401).** |
+| `1c35cb5` (branch `track/build-workshop-tick-budget`, rebased as `track/build-workshop-tick-budget-rebased`, **merged `35ea786`**) | **Raise build_workshop tick budget 15,000 → 38,000 from the measured distribution (2026-12-06).** Decision: flat raise. Distance-aware is refuted by the data. Wall backstop 600 s and M1 driver timeout 660 s unchanged (38,000 ticks ≈ 490 s wall at the measured live pace of ~77 ticks/s). Measurements (live on scratch, pristine 337-04-08 fort, holder Bembul #13525 — sole CLOTHESMAKER holder, gather-pinned, holder-first suspends live): C-NEAR 10,688 (claim 4,245 / walk 1,427 / build 5,016), C-FAR-NW 17,862 (5,280 / 1,330 / 11,252), C-MID 23,420 (8,705 / 1,179 / 13,536), C-FAR-NE unfinished at cap (>40,000, censored), C-FAR-NE2 (60k cap repeat) 34,405 (7,450 / 1,428 / 25,527), C-SLOWPOLL (90 s poll sleep) 14,945. Mechanism: walk is 1,179–1,497 ticks from any distance (cheb 79–98) — it does not drive the total. Claim varies 4.2–9.7k (assignment sweep). The build phase (5.0–25.5k) dominates: the holder drops the same construction job to Drink/Eat, wanders idle, and re-claims it; each drop costs ~2–8k ticks. C-SLOWPOLL proves dense polling doesn't inflate totals. 38,000 = worst finished build (34,405) + ~10% margin, same shape as the original 15,000 over 13,767. | **Live proof on scratch** (`proof/build-workshop-tick-budget/runs-summary.jsonl`, phase table verified by the coordinator directly from the raw log — the phase sums check out: 4245+1427+5016=10688, 7450+1428+25527=34405): VG-34 guard holds under holder-first (second `build_workshop` while a clothier was pending returned ok=False, `already_under_construction: true`, buildings 34 → 34, no second placement). Forge not measurable on the pristine fort (zero forge-labor holders AND zero accessible boulders — the one boulder sits inside the wagon; needs a dig first, out of scope). After-run (daemon route, fixed code): POST /v1/actions/build clothier → ok=True, #43 stage 3, 199.6 s wall, detail `tick_budget: 38000.0`. Residual tail: 1 run in 7 (C-FAR-NE) never finished inside 40,000 ticks — no flat bound inside the 600 s backstop covers it (PROOF.md §6; VG-34 mitigation: retry waits on the pending build). Honest measurement note: the thread rig's wall pace (~17 ticks/s) made every build thread hit the 600 s wall backstop at ~10k ticks, so the totals are computed from direct-collect polls (tick_place → tick_done), not from the thread's ok flag. Coordinator gate on the test-merge tree (identical to the merged tree): suite **7042 passed, 2 skipped, 13 deselected, 1521 subtests** (267 s); ruff clean; `proof/build-workshop-tick-budget/` + SELF-REVIEW.md. Gate incident: the first suite run was SIGTERM-killed at ~127 s and /tmp was wiped again (VM service restart) — the gate worktree was recreated under ~/workspace/bwtb-gate and the suite re-run clean. **Merged `35ea786`, deployed 2026-12-06 ~07:55 PT (daemon 2770787, fresh decision 2631, tick 11780; DF crash #14 mid-deploy, SIGABRT, supervisor-recovered).** |
 
 Proof-only tracks (no code change, nothing merged): breaking-dwarf-proof
 (1h/1g/1e0 fire on scratch; breaking dwarf never handed labor; relief
@@ -1144,14 +1216,14 @@ Findings:
 
 Disposition: the section earns its keep on farm — the biome line plus the farm-task pointer eliminated guessed-crop proposals in this sample. Keep the mechanism, the section, and the switch (it is the control-arm construction for any future A/B). Proof: `proof/affordance-ab-rerun/` (armA/B.jsonl, analysis txts, snap0s). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6890 passed, 2 skipped, 13 deselected, 1506 subtests** (235 s); ruff clean; SELF-REVIEW.md on the branch. **Merged `e40a3a3`, deployed 2026-12-05 ~22:35 PT (daemon 2263345, fresh decision 2247).** Follow-ups: the farm plan's fallow `why` now names the biome (merged `8231629`) and the `task:farm` fix names it too (merged `ca19236`); the gather family cold-cache gap is fixed (merged `dc0aec9` — the A/B's dead-shrub re-gather is explained: `task:gather` anchors on shrubs[0], dead on this fort, and the refusal's remedy, the snapshot gather box, was absent); the token pin doesn't cover the new sentence (fixture has no fallow plot; pin stays 1490) — a test-improvement candidate. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-06 ~07:43 PT)
+## In progress — running tracks (2026-12-06 ~08:00 PT)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
 
 | Track | Brief | Worktree | Spawned |
 |-------|-------|----------|---------|
-| build-workshop-tick-budget | `build-workshop-tick-budget-brief.md` | `/home/mikey/urist-worktrees/build-workshop-tick-budget` | 2026-12-06 ~04:11 PT |
+| events-journal-parked-poller | `events-journal-parked-poller-brief.md` | `/home/mikey/urist-worktrees/events-journal-parked-poller` | 2026-12-06 ~08:00 PT |
 | designate-dig-bad-tile-flake | `designate-dig-bad-tile-flake-brief.md` | `/home/mikey/urist-worktrees/designate-dig-bad-tile-flake` | 2026-12-06 ~07:00 PT |
 | rule-1e2-per-kind-able-check | `rule-1e2-per-kind-able-check-brief.md` | `/home/mikey/urist-worktrees/rule-1e2-per-kind-able-check` | 2026-12-06 ~07:35 PT |
 

@@ -14,8 +14,8 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~06:00 UTC (2026-12-05 ~22:00 PT). HEAD = origin/main = `b80f357` (poller track finished, merge gate BLOCKED on execution-risk check — see Current state; diary backfill spawned).
-- Sources: git history (`git log --merges`, 245 merges, 981 commits),
+- Last updated: 2026-12-06 ~06:15 UTC (2026-12-05 ~22:15 PT). HEAD = origin/main = `c9af8c4` (build-farm-plot-plant merged 7723de6 + deployed; daemon-poller-unpause merged c9af8c4 + deployed after Mikey's explicit go-ahead; check-task-farm STOPPED at scope; H9 backfill spawned).
+- Sources: git history (`git log --merges`, 247 merges, 986 commits),
   the coordinator log (15,298 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
@@ -23,7 +23,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## Current state (2026-12-05 ~21:00 PT / 2026-12-06 ~05:00 UTC)
+## Current state (2026-12-05 ~22:09 PT / 2026-12-06 ~06:09 UTC)
 
 - **Live fort:** S2 **Mörulethad** (aquifer scenario, seed 110276,
   region 7, gen2 save `gen2-region7-00332-01-15`) on Mikey's machine
@@ -31,14 +31,14 @@ numbers); this file is the internal record and may carry them.
   Xvfb :99, DF `/home/mikey/urist/third_party/df_47_05`, repo
   `/home/mikey/urist`, state dir
   `/home/mikey/.config/df-agent-harness-scratch-s2`.
-- **Daemon:** healthy, pid **2229841** (deployed `7c97652` 2026-12-05
-  ~21:45 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
+- **Daemon:** healthy, pid **2252908** (deployed `c9af8c4` 2026-12-05
+  ~22:09 PT), NRestarts=0. Decider deepseek-v4-flash (GLM tried and
   reverted 2026-12-03 — too slow: median 42s vs DeepSeek 1.3–2.9s).
   Diary writing ON, DeepSeek writer. Thinking ON on decision calls;
   max_tokens cap 8192, budget 90/75/15. FreeInference $2/day
   allowance reset 16:00 PT; LLM decisions flowing again this evening
-  (2218/2219 llm ok=1) after the daytime quota exhaustion (last-30
-  was 9 LLM / 21 rule at ~20:40 PT).
+  (last-30 at decision 2243: 19 LLM / 11 rule) after the daytime quota
+  exhaustion (last-30 was 9 LLM / 21 rule at ~20:40 PT).
 - **Live numbers** (snapshot ~21:46 PT, tick 270409, date 337-09-02):
   drink **997** (falling 3.2/day, 313.1 days left), food **167 total
   (edible raw 33)**, food stacks 59 — up sharply from 59 total at
@@ -47,8 +47,9 @@ numbers); this file is the internal record and may carry them.
   brews possible, 333 brewable shrubs in the field (gather box
   [133,93,65,143,103,65]), 4 empty barrels. Population **58 living
   citizens (49 idle, 23 wounded)**, 11 ghosts, 7 dead, 94 animals, 0
-  hostiles. Latest decisions 2235 (rule ok=1) at 05:38:21 UTC and 2236
-  (llm, ok=None) at 05:45:21 UTC, tick 270409. The snapshot carries
+  hostiles. Latest decision 2243 (rule ok=1) tick 279352 at ~22:09 PT; a
+  snapshot read at ~22:09 PT timed out (tick in flight, known
+  pattern) — the fort stats above are the 21:46 PT read. The snapshot carries
   the **affordances** section live (16 families, ready/BLOCKED with
   unblock steps). diary_error 398 (+4). daemon_error 52 (+1).
 - **RESUMED (Mikey, 2026-12-05 ~20:39 PT):** "pick up development
@@ -58,6 +59,20 @@ numbers); this file is the internal record and may carry them.
   backlog, and spawned three tracks (see In progress). The no-stop
   mandate is back in force; progress cron (5m) and periodic push
   cron (4h) re-enabled on resume.
+- **Coordinator since resume (2026-12-05 ~22:09 PT):** build-farm-plot-plant
+  MERGED `7723de6` and deployed ~21:54 PT (daemon 2243545, fresh
+  decision 2240, tick 276243); daemon-poller-unpause MERGED `c9af8c4`
+  and deployed ~22:09 PT (daemon 2252908, fresh decision 2243, tick
+  279352, rule ok=1). The poller gate was initially BLOCKED on an
+  execution-risk check (nothing merged, nothing on main or live);
+  Mikey approved it explicitly 2026-12-05 ~21:54 PT — "Yes, gate and
+  merge it" and "Well, as long as it didn't fuck everything up" —
+  merge only if the gate passes clean; it did (suite 6889 passed).
+  check-task-farm-honest-failure STOPPED at scope (see Queued): no
+  honest signal exists without a plants signal in state. H9
+  pruner-enablement spawned as backfill. Running tracks: 3
+  (affordance-ab-rerun, diary-rejected-text-logging,
+  h9-pruner-enablement).
 - **DeepSeek's day (2026-12-05, d4aba1b → 69657e1, 55 commits):**
   affordance layer MERGED `4fa80ba` (A/B verdict inconclusive on
   futility at n=1 — 2 decisions vs 1; equal-decision re-run owed,
@@ -167,6 +182,8 @@ Dec 3–5 in detail.
 | Commit | What it does | Live-proof status |
 |--------|--------------|-------------------|
 | `04e6e02` (branch `track/labor-toggle-catalog-plant`, **merged `7c97652`**) | **Catalog names PLANT as the farming labor in labor_toggle (2026-12-06).** The labor param now reads "(The farming labor is PLANT, not FARMING or FARMER — the UI calls it 'Farming'; FARMING/FARMER fail with 'unknown labor'.)" in the same form as the HERBALIST-vs-PLANT_GATHERER warning. No other UI-name trap in that entry. The tree sat at driver 43,260/cap 43,300 (40 headroom); the first draft breached the cap and the compactor dropped `unlock_door` (4 suite failures), so the note was tightened to 123 chars and `CATALOG_MAX_CHARS` moved one +100 step, 43300 → 43400, with the re-measurement recorded in the cap history comment and the size test. New offline pin test `test_labor_toggle_names_plant_as_farming_labor`. | **Live-proved on scratch** (this worktree, real game): scratch daemon (Xvfb :97, RPC 5007, HTTP 8799, pristine A/B save 337-04-08) served the PLANT note via `GET /v1/catalog/labor_toggle` and `GET /v1/catalog` (31 actions, no omissions); sizes re-measured driver 43,388, live 37,433, omitted []. Scratch `labor_toggle` PLANT call not re-run (action path untouched — already proven by the labor-toggle-stale-names track). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6874 passed, 2 skipped, 13 deselected, 1506 subtests** (235 s); ruff clean; `proof/labor-toggle-catalog-plant/` + SELF-REVIEW.md. **Deployed 2026-12-05 ~21:45 PT as `7c97652` (daemon 2229841, fresh decision 2236).** Driver headroom now 12 chars. Follow-up: `build_farm_plot` still says "a dwarf with the Farming labor" (same trap class) — spawned as a track. |
+| `a8551e58` (branch `track/build-farm-plot-plant`, **merged `7723de6`**) | **Catalog names PLANT as the farming labor in build_farm_plot (2026-12-06).** Same PLANT note as labor_toggle, added to the build_farm_plot constraints. The note is 123 chars but 128 serialized (em dash escapes as `\u2014` in JSON); one +100 cap step to 43,500 still breached by 16 (compactor dropped `unlock_door`, caught live), so `CATALOG_MAX_CHARS` moved two +100 steps, 43400 → 43600, and the live pin one step, 37500 → 37600, both with history lines. New offline pin test `test_build_farm_plot_names_plant_as_farming_labor`. | **Live-proved on scratch** (real game): scratch daemon (Xvfb :97, RPC 5007, HTTP 8799, pristine A/B save 337-04-08) served the PLANT note via `GET /v1/catalog/build_farm_plot` and `GET /v1/catalog` (31 actions, no omissions); sizes re-measured driver 43,516, live 37,561, omitted []. Action not re-run (action path untouched). Coordinator gate on the test-merge tree (identical to the merged tree): suite **6875 passed, 2 skipped, 13 deselected, 1506 subtests** (241 s); ruff clean; `proof/build-farm-plot-plant/` + SELF-REVIEW.md. **Deployed 2026-12-05 ~21:54 PT as `7723de6` (daemon 2243545, fresh decision 2240, tick 276243).** Driver headroom now 84 chars; live pin headroom 39 — the live pin is now the tighter budget. Small correction: the track's live-proof claims S2 plots "grow crops" — false per `c4dea55` (PlantSeeds completes but the plant is never created); the plots exist, crops do not grow. |
+| `a76a460` (branch `track/daemon-poller-unpause`, rebased as `track/daemon-poller-unpause-rebased`, **merged `c9af8c4`**) | **Pause-state ownership between task, tick and snapshot reads (2026-12-06).** The poller never writes the pause flag (verified in code — no poller restore exists, no 20 s poller default); the real race is planner tick-end unpause + `paused_read` restores vs task actions outside the daemon lock. Fix: pause-state ownership scopes (task/tick/action/snapshot) + `set_paused` write+verify under the daemon RPC lock + tick-end unpause skips while a task is in flight. 14 new tests in `tests/test_pause_ownership.py`. | **Live before/after on scratch** (real game): pre-fix 1 distinct `_Fail` + farm run 502, phase D `restore_undid_pause: true`; post-fix 0 `_Fail`, all farm runs 200, phase D `false`, both mechanisms seen firing live. Coordinator gate on the test-merge tree (identical to the merged tree): suite **6889 passed, 2 skipped, 13 deselected, 1506 subtests** (258 s); ruff clean; `proof/daemon-poller-unpause/` + SELF-REVIEW.md. Gate initially BLOCKED on an execution-risk check; Mikey's explicit go-ahead 2026-12-05 ~21:54 PT cleared it. **Deployed 2026-12-05 ~22:09 PT as `c9af8c4` (daemon 2252908, fresh decision 2243, tick 279352, rule ok=1).** Follow-ups not taken: `dialogs.advance` + advance-clock route still write pause state outside ownership; writer-tagged pause trace; farm task still fails on no-PlantSeeds-job state (known, unrelated). |
 | `b79964f` (branch `track/action-wait-fresh-announcement`; base `09310f3`) | **Action wait recovers a fresh-announcement block through the existing LP-17 resolver (2026-12-06).** `unpause_with_guard` re-raised whenever `space_recovery_guard` returned `fresh-announcement`: the verdict's age is measured in game ticks, which freeze while paused, so a report fresh at the pause stayed fresh for the whole wait (the farm-wait BLOCKED record: `newest_age: 5` then `wanted False, got True`). New `actions.popup_resolver` ContextVar; `Daemon.run_task`, `Daemon._planner_loop` around `_planner_tick`, and the raw action route install `Daemon._resolve_announcement_popup` — the same capture-then-dismiss resolver the daemon's tick-end unpause already uses. A fresh block delegates to it, the text is recorded BEFORE Enter, the popup clears, and the wait retries the plain `set_paused(False, send_space=False)` once; a refused/raising resolver still re-raises the original failure. No second mechanism, no wall-clock age change, no `set_paused` semantics change; outside a resolver scope the old loud failure stands. Tests: resolver success/refusal/error/absent/non-fresh, wait recovery, scope reset, task-scope install/reset. | **Live before/after on the same scratch force-paused state** (05-02, 336-05-11, tick 146775; raw `SetPauseState(False)` refused; a real `showAnnouncement` at the paused tick → guard `{blocked: fresh-announcement, newest_age: 0}`; daemon 8791/8792, RPC 5002, :102): pre-fix (main) `POST /v1/tasks/gather` → `ok:false`, `error_kind: verification`, `"pause flag did not stick: wanted False, got True (Space fallback disabled on this path)"`, **journal empty**, still paused, no job; post-fix (this worktree) the same state → `ok:true`, 3 shrubs marked in `[15,19,65,25,29,65]`, **2 GatherPlants jobs (11368/11369)**, journal `world_announcement` (text first, tick 146776) then `dialog_dismissed` (`attempts=1`), guard after `allowed:true`, clock **146776→146881**. Proof: [proof/action-wait-fresh-announcement/PROOF.md](proof/action-wait-fresh-announcement/PROOF.md). | Gate (worktree): suite **6873 passed, 2 skipped, 13 deselected, 1506 subtests passed** (227 s); ruff clean; SELF-REVIEW.md in the proof; live S2 untouched. |
 | `14fa81d` (branch `track/textviewer-recovery`; base `eb7d10e`) | **Textviewer-held fort recovers without a human keypress (2026-12-06).** Root cause: `dialogs.textviewer_gate_decision` ignored a positively identified report textviewer whenever the dialog-tick baseline was absent, treating `baseline=none` as proof of advancement. The baseline's wall-clock max age (`_DIALOG_TICK_MAX_AGE_S`) expires in seconds while a real planner tick takes minutes, so every sighting was a first sighting; the live S2 fort sat at tick 222241 behind a liaison textviewer for ~30 min (journal gate rows 7536/7547/7552, all `baseline=none`, `ignore`). Fix: the gate ignores ONLY with a valid integer baseline and `game_tick > baseline` (observed advancement); a first sighting or malformed baseline engages the existing `dialogs.advance` path, and the existing VG-46 tick-end unpause/Space guard clears the post-dismiss pause. Tests updated (`test_textviewer_gate_decision_table`, `TestVG51ReportTextviewer`); `docs/DIALOGS.md` and the VG-51 integration records corrected. | **Live before/after on the same scratch save (337-04-08, real `viewscreen_textviewerst`, 0 actions):** main code/daemon 8788 logged `gate: ignore — baseline=none`, tick done at 114120, focus `textviewer`, paused, year_tick unchanged; fixed code/daemon 8787 logged `gate: engage — first sighting`, `dialog_dismissed` (`removed=True`), VG-46 `Space retry fired` (`newest age 4124`), focus `dwarfmode/Default`, paused False, **year_tick 113100 → 113359**; DF alive. Proof: [proof/textviewer-recovery/PROOF.md](proof/textviewer-recovery/PROOF.md). The first attempt used a missing page filename and DF aborted (`Text generation failed`), disclosed in the proof; the proof run uses an empty page. **Deployed live by the supervisor restart (see Known gaps):** the live DF aborted at 19:49:37 PT (SIGABRT in libruby); the **user** systemd supervisor relaunched the pinned save at 19:50:32 and the daemon at 19:51:47, after the fix merge (`e7e5d74`, 19:49:34), so the live daemon runs the fixed gate. Live state: 337-07-18, paused on load, 46 citizens, drink 849, food 93; health ok, busy false. No live textviewer event yet; the live post-load unpause did recover through the shared guard at 19:57:30 PT (`vg46_guard`: Space retry fired, newest age 1802, clock 337/222222, focus `dwarfmode/Default`), so the live loop is healthy after the supervisor restart (that is the guard branch, not the textviewer engage branch). Announcement-age check: the guard read stale age 4124 and fired; the frozen-fresh case was not reproduced, and it is not the same root cause (gate baseline is wall-clock; announcement age is game ticks) — the announcement-age row stays queued. | Gate (worktree): suite **6865 passed, 2 skipped, 13 deselected, 1506 subtests**; ruff clean; catalog untouched; self-review logged in the proof. |
 | `62d07be` (branch `track/brew-false-block`; base `f022559`) | **Brew "false block" on 337-04-08 — REFUTED, and the real cause fixed (2026-12-06).** The M1 side finding 3 was a misread: on the pristine 337-04-08 state the same route accepts `queue_job brew x2` (jobs 13284/13285; need 3 vs 6 stacks / 8 plants / 4 barrels, 1 held). The M1 refusal was truthful at action time: the 120 s `build_workshop` (Clothiers bldg_43) wait ran the fort from tick 109773 to 119746 (M1 journal: `pause_guard` re-paused at 119746, newcomers arriving then), and the brew at 02:28:50 ran against 337-04-16 with 0 brewable. The real defect was the driver executing the tick's remaining actions after the clock moved. Fix in `scripts/m1_driver.py`: `STALE_ACTION_S = 45.0`; `clock_moved()` (fail-open on an unreadable tick); after any action that ran ≥ 45 s the driver fetches a fresh snapshot and, if the tick moved, logs `stale_tick` plus one `action_skipped` per remaining action and breaks; `_advance_clock` now logs the server's `tick_before`, so the record is consistent. Tests: `TestClockMoved` (moved/backward, same, and the fail-open table). | **Live before/after on the same reloaded pristine 337-04-08 state** (real game, daemon, routes; only the model reply is scripted): Arm A (pre-fix `f022559`): the real `task:brew` ran 120 s, then the stale `queue_job brew x2` **executed** (jobs 13300/13301); Arm B (fixed): the same `task:brew` completed in 119.9 s, then `stale_tick {"decision_tick": 109713, "moved_tick": 113058, "elapsed_s": 119.9, "skipped": ["queue_job"]}` and one `action_skipped` — **no queue_job record**; `clock_advance` 113058→113100 (advanced 42) consistent. Proof: [proof/brew-false-block/PROOF.md](proof/brew-false-block/PROOF.md). Gate: offline suite + ruff on this worktree (see the commit); catalog untouched; scratch DF/Xvfb/daemon torn down; live S2 untouched. |
@@ -291,7 +308,7 @@ Findings:
 
 Disposition: **keep the mechanism and the section** — it is the requested information layer, its blocker text is correct wherever it renders, and the single treatment decision shows the model using it; the A/B is **inconclusive on futility (n=1)**, not a negative result. The farm family defect is fixed (`afda601`); the remaining farm gap is biome, which the light line does not cover. Next: re-run with equal decision counts (long window + `--max-ticks N`) and add the biome detail before making any effect claim. Do not re-run day-window arms for this comparison. **2026-12-05 ~21:00 PT: track spawned** (`affordance-ab-rerun-brief.md`, worktree `/home/mikey/urist-worktrees/affordance-ab-rerun`).
 
-## In progress — running tracks (2026-12-05 ~21:00 PT, resume refresh)
+## In progress — running tracks (2026-12-05 ~22:09 PT)
 
 Verified via the coordinator's child list. One worktree per track;
 coordinator merges; scratch verification only, never the live fort.
@@ -300,7 +317,7 @@ coordinator merges; scratch verification only, never the live fort.
 |-------|-------|----------|---------|
 | affordance-ab-rerun | `affordance-ab-rerun-brief.md` | `/home/mikey/urist-worktrees/affordance-ab-rerun` | 2026-12-05 ~21:00 PT |
 | diary-rejected-text-logging | `diary-rejected-text-logging-brief.md` | `/home/mikey/urist-worktrees/diary-rejected-text-logging` | 2026-12-05 ~22:00 PT |
-| build-farm-plot-plant | `build-farm-plot-plant-brief.md` | `/home/mikey/urist-worktrees/build-farm-plot-plant` | 2026-12-05 ~21:29 PT |
+| h9-pruner-enablement | `h9-pruner-enablement-brief.md` | `/home/mikey/urist-worktrees/h9-pruner-enablement` | 2026-12-05 ~22:05 PT |
 
 ## Queued — every owed item, in priority order
 
@@ -341,7 +358,7 @@ the reason logged).
 | Farm-wait reachability (from farm-plant-guard finding 4) | **BLOCKED — not fixed, not merged.** The defect is real and was reproduced live: the driver-shaped farm call at the old 120 s timeout aborted while the daemon still had **6 live PlantSeeds jobs on plot #8** (a 180 s retry also outlived the task's appear+finish waits). The proposed fix (farm task default wait 480 s, farm-call budget 660 s, per-task route default) is code-complete and offline-tested on the **unmerged** local branch `track/farm-wait-reachability` (commit `837ab68`), but its post-fix live proof is not obtainable on the reloadable save tested: on the 05-02 save and its 05-28 continuation, with a live PLANT farmer (unit 544, Zuntîr) and the crop in the correct summer slot (`plant_id[1]=23`; 9 finger-millet seed items in plot #8), the crop set spawned **no PlantSeeds job** — 0 after the task's 60 s burst wait and 0 after 10 s of continuous unpause — and at 05-28 all five plots held **0 plants** (`probe_farm_plants.lua` ok, empty). With no live job to wait on, a call that waits >120 s and finishes cannot be produced, so no post-fix live proof exists. `proof/farm-wait-reachability/BLOCKED.md` on the branch records the routes and artifacts. The farm crop-set keystroke question (UI struct route) remains **flagged for Mikey**; nothing was decided or acted on. |
 | Daemon poller can unpause the game under an in-progress task (from the farm-wait investigation) | **FINISHED — track `daemon-poller-unpause` @ `0ad2824`, merge gate BLOCKED (see Current state). Mechanism CORRECTED: `EventPoller` never writes the pause flag — no poller restore exists, and no 20 s poller default exists (defaults: fast 6 / paused 10 / slow 60 / planner 30). The race that reproduces is the same class via the other writers (planner tick-end unpause + `paused_read` restores, task actions outside the daemon lock). Fix: pause-state ownership scopes (task/tick/action/snapshot) + `set_paused` write+verify under the daemon RPC lock + tick-end unpause skips while a task is in flight. Live before/after on scratch (pre: 1 distinct `_Fail` + farm 502, phase D `restore_undid_pause: true`; post: 0 `_Fail`, phase D `false`, both mechanisms seen firing live). Suite 6887 passed, ruff clean, 14 new tests, proof `proof/daemon-poller-unpause/`. The original symptom (repeated `set_paused(True): wanted True, got False` at `_wait_for_paused`, 01:19:54/01:23:08/01:24:07) stands; the poller-restore explanation is withdrawn. |
 | Post-load announcement age freezes while paused, so the Space guard refuses forever (from the farm-wait investigation) | **QUEUED — recorded, not started**. Evidence (2026-12-06 scratch): after `load-save`, `space_recovery_guard` read `{allowed:false, blocked:'fresh-announcement', newest_age:5, now:(336,136768)}` while the game was paused; the age is in game ticks, which freeze while paused, so `unpause_with_guard` re-raised `wanted False, got True` (01:38:09) on every attempt. One manual Space unpause moved the clock and the guard then read `newest_age:36, allowed:true`. Candidate fix to scope later: age the announcement by paused wall time (or exempt the load announcement) and verify no modal is up, with live proof. **2026-12-06 check:** not the same root cause as the textviewer gate (`14fa81d`); in that track's live scratch run the guard read `newest age 4124` (stale) and fired, so this frozen-fresh case was not reproduced. The tick-end caller already recovers a fresh-announcement block via `_resolve_announcement_popup` (LP-17 capture+dismiss); the gap is the action wait's `unpause_with_guard`, which re-raises. **2026-12-05 ~21:00 PT: action-wait half CLOSED by `69657e1` (`b79964f`)** — the wait now recovers a fresh-announcement block through the LP-17 resolver instead of re-raising; the wall-time-ageing candidate is superseded by that route. Deployed 2026-12-05 ~20:48 PT (daemon 2175799); S2 live proof of a fresh-announcement recovery still owed. |
-| _check_task_farm honest failure (from farm-plant-guard finding 3) | Unbriefed candidate. `_check_task_farm` (postcondition.py) still passes on seeds-consumed — it can't see plants (states carry no plants section). If the eval layer should fail honestly too, that's a follow-up |
+| _check_task_farm honest failure (from farm-plant-guard finding 3) | **STOPPED at scope, 2026-12-05 ~22:00 PT (track check-task-farm-honest-failure, no branch, no code).** No honest FAIL exists: the check is a pure function of (kwargs, before, after) and states carry no plants section; FAIL on seeds-consumed would false-fail successes (seeds-decrease + jobs-gone is exactly what a successful planting looks like), and downgrading to UNVERIFIABLE is the weaken-the-check the brief forbids. The false pass is currently unreachable in both live paths: the daemon never calls `_verify_task_postcondition` for farm (it returns `_run_farm_task`'s result directly), and the planner verifies only ok actions while the farm-plant-guard gates ok on `plants_found >= 1` — so the failure is already surfaced honestly where it matters (task ok:false, `farm_no_plant` journal event). Latent exposure only: direct `verify("task:farm", ...)` consumers and the offline test `test_farm_seeds_decrease_passes` (expects PASS). Bigger change owed: a plants signal in state (e.g. plot-scoped plant count in `observe.collect` built on `probe_farm_plants.lua`), with the REA `d37de22` question settled first — if the working farm path never creates a `df.plant`, a `world.plants.all`-based signal could never confirm success either. Coordinator decision owed: bigger change vs accepting UNVERIFIABLE for the seeds branch as the documented honest limit. |
 | Diary-brew-completion-feed (investigation) | **DONE** — merged as `bc6351a` (see Implemented). The break was a day-attribution mismatch, not a missing feed: brew completions DO reach the feed under the right kind; the ledger spans into the next day while completions are day-exact |
 | Diary stock-interval errors will shrink, not vanish (from diary-brew-feed finding) | Watch item. Catch-up observation can bleed a move up to a full planner tick past the ledger's next-day reach, and those will still fail honestly. The 336-05-12/05-13 GAP markers stay — the daemon does not backfill failed days |
 | Scratch bus carries no job_completed rows (from diary-brew-feed finding) | Unbriefed candidate. At proof time the scratch bus (`state/events.jsonl`) carried NO `job_completed` rows at all — the watch log is the feed's source here; the bus drain lags or only carries rows the daemon processed. Not investigated further; the feed reads both |
@@ -388,7 +405,7 @@ the reason logged).
 |------|----------------|
 | Screen-method-rebaseline | **DONE** — merged as `b67fcc8` (see Implemented). Coordinator decisions on the track's findings (2026-12-05): (1) ACCEPT_BAR stays 5 — S2 screens 4 at true 250y (below the bar) yet verifies at 6, so the bar is unvalidated at true 250y, but no marginal (1-3) seed has been verification-genned, so lowering it would be guessing; the next screen hitting 4 gets verification gens rather than being walked past. (2) 28-70 stays as the FLAG 1 precedent (judgment for entering verification, not a script bar) — its endpoints are fallback-era counts (S2 70, S3 28); true-250y accepted range is 4-55, full-history verified range 6-55; do not cite 28-70 as a measured range. (3) Trivial: the `screen_seeds.py` comment says the control was "measured independently four times" but lists five measurements — fix on a future touch. |
 | Clear-other-regions-fort-saves | **DONE** — merged as `4dfdfe1` (see Implemented) |
-| H9 merge-gate + pruner enablement | `reliability-h9-brief.md`. Policy approved 2026-12-03 (keep N=24, prune anything older than 7 days past that, 10 GiB disk threshold, one weekly keep; deletions authorized under that policy only). Completion not recorded — verify before claiming done |
+| H9 merge-gate + pruner enablement | **Spawned 2026-12-05 ~22:05 PT as h9-pruner-enablement** (`h9-pruner-enablement-brief.md`; the old `reliability-h9-brief.md` is VM-era and superseded). Policy approved 2026-12-03 (keep N=24, prune anything older than 7 days past that, 10 GiB disk threshold, one weekly keep; deletions authorized under that policy only). Verify-first: does the pruner exist and is it enabled? No deletion run on the live save dir in the track — the coordinator owns the first live deletion run. |
 | Quicksave probe-guard completion; H2 1800s step | `quicksave-probe-guard-brief.md`, `reliability-h2-1800-brief.md`. H2's 1800s step is BLOCKED on the probe-guard fix + a re-measurement |
 | Stuck-job suppress v1 | `stuck-job-part-b-v1-brief.md`. Track completed Dec 3, merge-ready per the log — but no suppress merge exists in git history; **verify in the coordinator log before claiming merged or queued** |
 | Reliability H7 | `reliability-h7-brief.md` |
@@ -455,7 +472,7 @@ live machine; out of scope). Both declined by Mikey.
   line; see `proof/m1-day-live-proof/PROOF.md`).
 
 ## Known gaps and open questions
-- **M1 pre-flight pause read starves behind the daemon poller (M1 day run finding, 2026-12-06):** with the default 10 s paused interval, a full collect (~37 s) holds `rpc_lock` and the driver's fresh `/v1/pause` read times out; the first M1 attempt refused `game not paused (paused=None)` at 02:17:06. Parking the intervals fixed the retry. Same lock-contention class as the poller-unpause row; queued, not fixed here.
+- **M1 pre-flight pause read starves behind the daemon poller (M1 day run finding, 2026-12-06):** with the default 10 s paused interval, a full collect (~37 s) holds `rpc_lock` and the driver's fresh `/v1/pause` read times out; the first M1 attempt refused `game not paused (paused=None)` at 02:17:06. Parking the intervals fixed the retry. Same lock-contention class as the poller-unpause row; queued, not fixed here. The poller fix deployed as `c9af8c4` (2026-12-05 ~22:09 PT) — re-measurement against the new ownership mechanism is now possible once a track slot frees.
 - **M1 clock advance overshoots the day window (M1 day run finding, 2026-12-06):** the driver's `_advance_clock` unpaused for 1.803 s and the game ran 10,191 ticks (109773 → 119964) because the unpause window outlived the 150-tick target at ~120.9 tick/s; the one-day run ended at 337-04-16 and only had two re-mark chances. Queued, not fixed here.
 - **Brew `queue_job` "false block" on the 337-04-08 state — REFUTED; the real cause fixed (2026-12-06).** The M1 refusal was truthful at action time. The 120 s `build_workshop` (Clothiers bldg_43) wait ran the fort from tick 109773 to 119746 (M1 journal: `pause_guard` re-paused at 119746; newcomers at 119746), and the brew action at 02:28:50 ran against 337-04-16, whose snapshot has 0 brewable. On the pristine 337-04-08 state the same route accepts `queue_job brew x2` (jobs 13284/13285; need 3 ≤ 6 stacks / 8 plants / 4 barrels, 1 held). The real defect was the driver running the tick's remaining actions after the clock moved; fixed by the stale-plan guard in `scripts/m1_driver.py` (see Implemented). Proof: [proof/brew-false-block/PROOF.md](proof/brew-false-block/PROOF.md).
 - **Live S2 crash and automatic recovery (2026-12-06 19:49:37 PT).** The live DF (pid 25808) aborted while the textviewer-recovery scratch proof was being written; the coredump `core.Dwarf_Fortress.1000.7dde52929e2d48089500b4fdf9461b30.25808.1796528977000000.zst` shows `SIGABRT`, with thread 1 in `rb_bug`/`abort` from `hack/libruby.so` — a DFHack Ruby-plugin abort, not the dialog path. The live daemon's next planner tick logged `could not connect to DFHack RPC at 127.0.0.1:5000` (journal row 7819); at 19:50:29 it logged `daemon_stopping`, failed the stop-time quicksave, and `daemon_stopped: graceful` (rows 7822–7825). **The user systemd supervisor** (`systemctl --user`, `urist-*` units — the system-level `systemctl` has no such units, which is why my first read missed them) relaunched DF **2132383 at 19:50:32**, reloaded `gen2-region7-00332-01-15` (337-07-18, paused, 46 citizens, drink 849, food 93), and started daemon **2133323 at 19:51:47** — after the textviewer fix merge `e7e5d74` (19:49:34), so the live daemon now runs the fixed gate. Health: `ok:true`, `df_reachable:true`, `busy:false`; ports 5000/8766 listen. I did not kill or restart any live process; live health read `df_reachable:true` at 19:48:01, one minute before the crash, and the scratch teardown named only scratch PIDs whose cwd was confirmed. The crash is not claimed as fixed by the textviewer change; the live stack simply recovered through its own supervisor. No live textviewer has appeared since the restart, so the scratch proof remains the fix's live evidence.
@@ -938,12 +955,82 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 244 merges, from git log)
+## Appendix — full merge inventory (all 247 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
 curated Implemented section above where established; anything not
 there has its status in the coordinator log, not here.
+- `c9af8c4` (2026-12-06) Merge track/daemon-poller-unpause-rebased: pause-state ownership between task, tick and snapshot reads
+- `7723de6` (2026-12-06) Merge track/build-farm-plot-plant: catalog names PLANT as the farming labor in build_farm_plot
+- `7c97652` (2026-12-06) Merge track/labor-toggle-catalog-plant: catalog names PLANT as the farming labor
+- `69657e1` (2026-12-05) Merge track/action-wait-fresh-announcement: action wait recovers fresh announcement
+- `e402d60` (2026-12-05) Merge track/textviewer-recovery: HANDOVER correction (user supervisor restart)
+- `a01c709` (2026-12-05) Merge branch 'track/textviewer-recovery': record the live S2 crash
+- `e7e5d74` (2026-12-05) Merge branch 'track/textviewer-recovery': recover forts held by a textviewer
+- `eb7d10e` (2026-12-05) Merge branch 'track/brew-false-block': refute the brew block, guard stale plans
+- `f022559` (2026-12-05) Merge branch 'track/m1-day-live-proof': cite the proof commit
+- `ae94c65` (2026-12-05) Merge branch 'track/m1-day-live-proof': M1 day re-mark negative
+- `d8a0b50` (2026-12-05) Merge track/quicksave-async-ack: ack quicksaves before the save runs
+- `f695948` (2026-12-05) Merge track/paused-loop-unpause: close the paused-loop unpause race
+- `a80d6fa` (2026-12-05) Merge track/brew-short-live-proof: live-proved brew-shortage gather injection
+- `0900eb6` (2026-12-05) Merge track/brews-held-double-count: count a claimed brew once + live 337-07-18 proof
+- `afda601` (2026-12-05) Merge track/affordance-farm: derive the farm affordance light from live state (paused-loop snapshots)
+- `4fa80ba` (2026-12-05) Merge track/snapshot-affordance-clean: per-family AVAILABLE/BLOCKED affordances + fixed-baseline A/B verdict
+- `37f600e` (2026-12-05) Merge track/suggest-drink-kind-gate: gate the brew/cook suggestions on the attention item's kind
+- `90d23e8` (2026-12-05) Merge track/task-wait-pause-truth: recover a stuck unpause behind the VG-46 guard, end it as a task failure
+- `6e81e9c` (2026-12-05) Merge track/typed-ids-macros: audit the missed create_burrow.citizen_ids typed parameter
+- `8effe74` (2026-12-05) Merge track/dig-no-box: honour the snapshot's no-box designate_dig on the HTTP route
+- `33639b1` (2026-12-05) Merge track/daemon-cumulative-row-reconciliation: fix job-completion dedup key + bound _event_counted_ids by age (events-cancels finding 1)
+- `7406932` (2026-12-05) Merge track/logs-cleanup-diag: ignore diag/ diagnostic scratch (1.09 GB core dump was one broad add away from git); 54 eval logs already untracked by e27107a
+- `2e6eb7f` (2026-12-05) Merge track/snapshot-endpoint-intermittent-failure: GET /v1/snapshot answers from the tick's cached snapshot (fresh:false + age), ?fresh=1 forces the old path
+- `3c11731` (2026-12-05) Merge track/glm-tier1-tier2-rebased-3: GLM Tier 1+2 (dig gates on route, stop() join, diary write bound, poller freshness, JOB_SPECS pin) with events.py attribution kept as merged d10f437
+- `2654068` (2026-12-05) Merge track/daemon-startup-zombie-stale-pid: stale pid files can no longer block a start
+- `3b08468` (2026-12-05) Merge track/horizontal-surface-dig-vanishing: refuse digs on tree trunks (fix commit only; proof evidence stays on the branch at 68117c2)
+- `d10f437` (2026-12-05) Merge track/events-cancels-same-heuristic: attribute cancels to the job they name, not the whole batch
+- `b87b245` (2026-12-05) Merge track/diary-wound-count-validation: per-dwarf wound counts in the diary validator + wound total in the prompt
+- `6e8bc3a` (2026-12-05) Merge track/live-test-dig-to-completion-stale: test digs the derived entrance (LP-1), gate not weakened
+- `f94c031` (2026-12-05) Merge track/death-cause-misattribution: death cause from the unit's own evidence only, never another dwarf's announcement
+- `8e0d999` (2026-12-05) Merge track/liaison-tick-check-year-tick: shared clear_liaison_meeting with absolute tick (year_tick, not status.tick)
+- `d37de22` (2026-12-05) Merge track/farm-plantseeds-rea: PlantSeeds completion found (0xdb673f) — registers seed in contained_items, never creates df.plant
+- `4dfdfe1` (2026-12-05) Merge track/clear-other-regions-fort-saves: clear fort saves from gen copies by world file, not name
+- `17cce5a` (2026-12-05) Merge track/task-brew-cancel-misattribution: cancel only on the task's own job (name match + year-aware scan)
+- `d569d81` (2026-12-05) Merge track/verify-dig-down-stair: confirm the carve by tiletype shape, not column class
+- `4eef0d1` (2026-12-05) Merge track/noble-appointment-insane: appoint sane manager, fail fast on insane target, dismiss stuck chooser
+- `b35d83f` (2026-12-05) Merge track/rotten-brewable: rotten/forbidden plants no longer count as brewable
+- `b67fcc8` (2026-12-05) Merge track/screen-method-rebaseline: control is a determinism smoke check (56), screen is a dead-seed filter only
+- `c4dea55` (2026-12-05) Merge track/farm-root-cause-hunt: job completes, plant never created (docs)
+- `cac4292` (2026-12-05) Merge track/craft-toggle-no-citizen: craft-relief toggle skips insane dwarves
+- `714f06a` (2026-12-05) Merge track/clothing-weave-reachability: reachable thread signal, stairwell extension, honest chain line
+- `5a78ec4` (2026-12-05) Merge track/plants-action-mislabel: a consumed mark with no job is a failure, not a harvest
+- `bc6351a` (2026-12-05) Merge track/diary-brew-feed: count next-day completions in stock-interval check
+- `4fc5dc9` (2026-12-05) Merge track/daemon-task-brew-guard: guard counts held brews, not queued only
+- `44200c8` (2026-12-05) Merge track/audit-vanishing-craft: neediest-based craft-labor toggle + futile-craft backoff
+- `61f55a2` (2026-12-05) Merge track/dig-site-tick1: derive the dig site before the first snapshot after a restart
+- `ef5dcb6` (2026-12-05) Merge track/sterile-shrub-gather: fail fast on dead shrubs
+- `fc19146` (2026-12-05) Merge track/cold-cache-gather: derive the gather box before the first snapshot after a restart
+- `588f54a` (2026-12-05) Merge track/death-re-diagnosis: re-diagnose stale need-deaths through live diagnose_death
+- `14ad01b` (2026-12-05) Merge track/held-brews-count: planner brew arithmetic counts HELD brews (queued + in flight)
+- `758ebf1` (2026-12-05) Merge track/audit-stocks-gloss: gloss Stocks food as total with edible-raw subset (audit #13)
+- `9d96e97` (2026-12-05) Merge track/audit-ghost-mason-prereq: ghost names the slab prerequisite chain when no mason's workshop exists (audit #11)
+- `4bff74b` (2026-12-05) Merge track/scoring-classify-death: insanity wins over thirst/hunger in classify_death
+- `c54898a` (2026-12-05) Merge track/audit-loop-escalation: escalate severity on sustained repetition in one episode (audit #5)
+- `23f3c19` (2026-12-05) Merge track/audit-probe-site-kind: probe_site names the blocking plant kind (audit #7)
+- `17ad559` (2026-12-05) Merge track/audit-diagnose-by-job: route queue_job failures by kwargs[job] (audit #2-general)
+- `7799bb8` (2026-12-05) Merge track/audit-forbidden-routes: strip forbidden query-route pointers from the live snapshot (audit #9)
+- `9ba60a3` (2026-12-05) Merge track/audit-resume-name: resolve dwarf name to unit id in _set_job_suspended (audit #6)
+- `94eb035` (2026-12-05) Merge track/audit-gather-box-line: Gather section names the derived gather box every tick (audit #8)
+- `ca6139c` (2026-12-05) Merge track/audit-loop-key: loop detector keys failures on the failure cause (audit #4)
+- `19bb8ca` (2026-12-05) Merge track/ladder-futile-proposals: ladder counts landings, not proposals
+- `a871d5a` (2026-12-05) Merge track/scenario-s4-verify: S4 verified (metal-poor, seed 410031, region 9)
+- `37e6a04` (2026-12-05) Merge track/brew-shortage-gather-injection: rule 2/2d inject a gather when no brew can land for lack of plants
+- `d873b74` (2026-12-05) Merge track/audit-death-diagnosis-insanity: insane need-deaths are not supply failures (audit #1+#10)
+- `19c86e8` (2026-12-05) Merge track/farm-plant-guard: farm task fails honestly, F2 stuck-job recovery
+- `4632f1d` (2026-12-05) Merge track/audit-history-outcome-cap: promote verified alternative before History/Blocked caps (audit finding #3)
+- `b4302f0` (2026-12-05) Merge track/display-default: plumb the UI display from daemon config, fail loud without one
+- `ac0152a` (2026-12-05) Merge track/scenario-s6-verify: S6 held-out VERIFIED (seed 610279, two live gens agree)
+- `ce3b7d6` (2026-12-04) Merge origin/main into track/scenario-s6-verify
+- `4dbceaa` (2026-12-04) Merge origin/main (S5 VERIFIED) into track/scenario-s6-verify
 - `c86b6b5` (2026-12-05) Merge track/brewable-stock-truth: stacks-led Stocks head, live field count, gather-first brew tail, in-flight brews held
 - `ab9ecb5` (2026-12-05) Merge track/block-rung-visibility: SURVIVAL block names the eat-suspend rung trigger
 - `396e4fb` (2026-12-05) Merge track/thirst-death-diagnosis: route the suggestion to the slab step and gather when cooking is impossible

@@ -1,208 +1,193 @@
-# STATE — gather-family-cold-cache
+# STATE.md — dig-site-loop-paused
 
-Branch `track/gather-family-cold-cache`, base origin/main `c6d96b4`.
-Worktree `/home/mikey/urist-worktrees/gather-family-cold-cache`.
-Status: fix implemented + live-proved BEFORE/AFTER + tests green
-(full suite pending at write time — see "Gate" below).
+Track: `track/dig-site-loop-paused`
+Worktree: `/home/mikey/urist-worktrees/dig-site-loop-paused`
+Base: origin/main `dc0aec9` (farm-fix-biome `ca19236` + gather-family-cold-cache `dc0aec9`)
+Status: **done, awaiting coordinator gate** — branch pushed, proof complete.
+Note: origin/main has since moved to `376f445` (affordance-own-labor-gate
+merged after this track started). This branch stays on `dc0aec9` as
+briefed; the coordinator decides on rebase at merge. No code conflicts
+are expected (this track touches one function in `routes_observe.py`
+plus one new test file).
 
-## Diagnosis (from evidence, before any code change)
+## Symptom
 
-Two bundled symptoms, two different causes. Neither is what the
-follow-up first guessed.
+The gather track's SELF-REVIEW named it: its AFTER snapshot also
+showed `BLOCKED dig: no derived dig site` — the dig-site tick-1 fix
+(`61f55a2`) has the same loop-paused limitation the gather family
+had. The gather family is derived in the snapshot route when the
+loop is paused; the dig site was not, so in driver mode (m1_driver,
+loop paused) the snapshot reported dig BLOCKED for lack of a derived
+site even when a site exists.
 
-### Symptom 1 — gather family absent on a cold cache
+## Diagnosis (three layers, each found live)
 
-**Cause: the A/B arms ran with the daemon loop PAUSED, and the
-fc19146 warm-up lives inside `_planner_tick`, which never runs
-while the loop is paused.**
-
-Evidence:
-- A/B arms ran 2026-12-05 21:09–21:40 PT on commit `69657e1`.
-  `fc19146` (merged 02:33 PT) and `ef5dcb6` (merged 03:07 PT) are
-  both ancestors of `69657e1` — the A/B did NOT predate either
-  fix. "A/B predated fc19146" is ruled out.
-- Both A/B arm configs have `"loop_paused": true`
-  (`~/.config/df-agent-harness-scratch-ab-{a,b}/config.json`).
-  `m1_driver.py:1220` requires the loop paused. `_planner_tick`
-  (`daemon.py:3418`) returns immediately when `_loop_paused`.
-- Both A/B journals (`daemon_events` census): 106 rows each,
-  zero `gather_box_diag` rows, zero `decisions` rows, zero
-  planner-tick rows of any kind. `_derive_gather_box` NEVER ran
-  in either arm — not once per tick, not even once.
-- Consequence: `_gather_box` / `_gather_brewable_unmarked`
-  stayed `None` for the whole run. The HTTP `/v1/snapshot`
-  route (the only snapshot producer in driver mode —
-  `_last_http_snapshot` is only populated by `_record_snapshot`,
-  which only runs in `_planner_tick`) falls through to a fresh
-  collect every fetch and assembles with the daemon's cached
-  (None) gather values. `affordances._gather` returns None on a
-  None box / non-int count, so:
-- Arm B snap0 (`armB_snap0.json`, tick 109713, fresh=True):
-  Affordances section present, 5 ready + BLOCKED
-  garments/slab/smelt/forge/charcoal + build + farm — NO gather
-  line at all. No `Gather:` line in the snapshot text either.
-- Arm B tick snapshots 1–5 (armB.jsonl): Affordances section
-  present in all five, gather line in NONE of them. The absence
-  is not a snap0-only / tick-1-only hole — it lasts the whole run
-  in driver mode.
-- The fc19146 warm-up is therefore NOT sufficient for driver
-  mode: it fixes the live-loop (planner-tick) path only. The
-  follow-up is NOT closed by fc19146 as a side effect for
-  loop-paused operation — a fix was needed.
-
-### Symptom 2 — arm B re-gathered the same dead shrubs 3x
-
-**Cause: `task:gather` anchors deterministically on the first
-shrub in probe world order, which on this fort is dead — and the
-ef5dcb6 refusal fired correctly every time, but its remedy (the
-snapshot's gather box) was absent (symptom 1), so the model had
-nowhere else to go.**
-
-Evidence (armB.jsonl):
-- t1, t3, t5 `task:gather` all ok=False, identical reason:
-  "all 2 shrub(s) in [15, 19, 65, 25, 29, 65] are dead (POTATO,
-  SOYBEAN) — dead shrubs never yield a GatherPlants job; gather
-  live shrubs instead (the snapshot's gather box) or pick a
-  different site".
-- The refusal (ef5dcb6) worked exactly as designed: it fired
-  BEFORE marking, named the species, burned no 60 s timeout,
-  spawned no jobs. It is NOT the bug — untouched.
-- The task handler (`daemon.py` `_run_task`, gather branch)
-  does NOT use `_derive_gather_box`: it probes the surface and
-  builds "a 10x10 box around the first shrub found (the probe
-  returns them in world order, so this is deterministic for a
-  given fort state)". On the pristine 337-04-08 fort that first
-  shrub is dead, so every `task:gather` re-derives the same dead
-  box. (Arm A, at a later tick with a changed field, derived a
-  different first shrub and its task:gather succeeded — the
-  handler CAN find live shrubs; the pristine start state just
-  happens to lead with a dead one.)
-- The refusal's remedy points at the snapshot's gather box,
-  which symptom 1 removed. The model re-proposed the identical
-  task because it had no live box in view.
-- Fix target is symptom 1, not this handler: with the gather
-  family rendering (live box + count), the refusal's remedy
-  becomes actionable and the model can `designate_gather` the
-  snapshot's box instead of re-running `task:gather`. The task
-  handler's shrubs[0] anchoring and the refusal itself are
-  out of scope for this track (brief: dead-shrub re-gather is
-  evidence, not the fix target). The family fix does not change
-  `task:gather`'s own behaviour — it still anchors on shrubs[0]
-  and still refuses a dead box; what changes is that the model
-  now sees a live box to use instead.
+1. **The tick-path warm-up never runs while paused.** `_dig_site`
+   is warmed only inside `_planner_tick` (`61f55a2`: derive once
+   before `_record_snapshot` while the cache is cold). With the loop
+   paused, `_planner_tick` returns at once, so `_derive_dig_site`
+   never runs and the snapshot renders the fail-closed line.
+   `_derive_dig_site` itself is route-safe: it reads only tile
+   classes (`digging.column_classes_at` probes, plus
+   `derive_room_box` / `_deep_advance`, which are also read-only)
+   and sets `self._dig_site`; it designates nothing and journals
+   nothing.
+2. **The derivation needs the areas cache, which is cold too.**
+   `_derive_dig_site` early-returns `None` while
+   `daemon.server.spatial_cache` holds no areas, and that cache is
+   itself warmed only in the tick path (`_warm_areas` at daemon
+   start runs before any fort is loaded, so it finds nothing; the
+   tick-time warm never runs while paused). First live AFTER run
+   proved it: Areas (0), derivation a no-op — even with the route
+   derivation in place. (Contrast the gather derivation, which
+   degrades gracefully without areas via a min-citizen-z fallback.)
+   Fix: warm the areas first through the daemon's own best-effort
+   `_warm_areas` (no-op when warm; the ~10–15 s scan runs once per
+   restart). The warm sits AFTER the gather block on purpose, so
+   the gather derivation keeps the exact inputs its proof ran under.
+3. **The start-time warm can POISON the cache.** Run before any
+   fort is loaded, `get_areas` caches the empty derivation
+   (0 areas, surface_z −1) as a truthy dict, and `_warm_areas`
+   treats any truthy dict as warm, so it no-ops forever while the
+   derivation still finds no Surface. Live: `GET /v1/areas`
+   returned the cached 0 areas in 1.4 s;
+   `GET /v1/areas?refresh=true` re-scanned in 19 s and found
+   29 areas, surface_z 65, fort_centre [106, 97, 65]. Fix: when
+   the cached area list is empty AND a fort is loaded (status
+   focus `dwarfmode/Default`), refresh once through
+   `ctx.get_areas(refresh=True)`. No fort loaded means no refresh
+   (a title-screen fetch must not pay a futile scan per fetch).
+   The tick path is untouched — the poison also affects the tick's
+   on-demand warms (`if not areas:` on the truthy empty dict),
+   but that is the tick path's existing behaviour and out of this
+   track's scope; flagging it here for a follow-up, not fixing it.
 
 ## Fix
 
-`src/dfagent_harness/server/routes_observe.py::snapshot`,
-fresh-collect path, before `assembler.assemble(...)` (+31 lines):
-when the daemon's loop is paused, derive the gather box once per
-fetch from the just-collected state (`_derive_gather_box`, under
-`ctx.rpc_lock` + `paused_read`), storing it on the daemon like
-the tick does. Precedents: fc19146 (derive before the first
-snapshot; one derivation per tick; None renders no line, never a
-guessed box) and VG-16 ghosts (same gap class — cache warmed
-only in the tick path, cold when the loop is paused — derived
-LIVE from the just-collected state in the route).
+`src/dfagent_harness/server/routes_observe.py::snapshot`, fresh-collect
+path, immediately after the gather block, before
+`assembler.assemble(...)` (+87 lines: comment + one guarded block):
 
-Rules kept:
-- Never derived when the loop is running — the tick owns the one
-  derivation per tick, and a pre-first-tick peek keeps today's
-  cold read (the tick warms it moments later).
-- One derivation per fetch while paused (each fetch is one
-  decision tick in driver mode) — freshness, not cold-only: a
-  frozen cache would keep reporting a picked-out box after the
-  model gathers from it. Live proof of freshness below (box
-  moved after designate).
-- A failed derivation (probe error, ReadRefused) leaves the
-  cache cold: no family, never a guessed box. `getattr` guards
-  (`_loop_paused` default False, `_derive_gather_box` callable
-  check) keep older stub daemons working — the existing
-  `test_snapshot_passes_gather_box_and_count` pass-through is
-  untouched.
-- `paused_read`: the probe is a world-state read, so it runs
-  verified-paused like the collect (the route's collect already
-  restored the entry pause state, so the derivation re-verifies
-  it). No timeout lengthened, no guard weakened.
+- Loop-paused only (`ctx.daemon._loop_paused`), under `ctx.rpc_lock`
+  + `paused_read`, exactly the gather precedent.
+- Per fetch: `_warm_areas()` → conditional `get_areas(refresh=True)`
+  (empty cached list + fort loaded) → `_derive_dig_site(state)`,
+  result assigned to `ctx.daemon._dig_site`.
+- Any failure (warm, refresh, derivation) leaves the cache cold:
+  the fail-closed line, never a guessed site. No timeout lengthened,
+  no guard weakened, no change to which site the derivation picks,
+  no change to the tick path, no change to the gather derivation,
+  no change to `task:dig` behaviour.
+- Recorded side effect: the snapshot's Areas section populates too
+  (Areas (0) → Areas (29)) — the same data the live decider sees
+  after tick 1.
 
-## Live proof (scratch, same fort, true restarts)
+## Live proof (same scratch fort, true restarts, tick 109713)
 
-Rig (own only): display :104, RPC 5004, HTTP 8776, state dir
-`~/.config/df-agent-harness-scratch-gfcc`, DF copy
-`scratch/gather-family-cold-cache/df`, pristine save
+Rig: display :105, DFHack RPC 5005, daemon HTTP 8777, state dir
+`~/.config/df-agent-harness-scratch-dslp`, DF copy
+`/home/mikey/urist/scratch/dig-site-loop-paused/df`, pristine save
 `gen2-region7-00332-0-00337-04-08` (337-04-08, 32 citizens,
-drink 828). Bring-up/teardown: `proof/gather-family-cold-cache/
-rig_up.py` / `rig_down.py`. Live daemon (8766) / S2 untouched.
-Daemon started with `loop_paused=true` pre-seeded in config.json
-so no planner tick could warm the cache before the check.
+drink 828, food 59, wood 199, paused, loop paused). Full
+`proof/dig-site-loop-paused/README.md` has the run log.
 
-- BEFORE (origin/main code, full rig restart):
-  `proof/gather-family-cold-cache/snap_before.json` —
-  tick 109713, date 337-04-08, fresh=True. Affordances section
-  present, NO gather line; no `Gather:` line in the text.
-  Journal: 0 `gather_box_diag` rows, 0 decisions,
-  `loop_paused=True` from boot. Fetch took 79.4 s.
-- AFTER (this branch, full rig restart, same fort/tick):
-  `proof/gather-family-cold-cache/snap_after.json` —
-  tick 109713, date 337-04-08, fresh=True. Affordances:
-  `ready: brew, craft, carpenter, weave, gather`. Gather line:
-  `Gather: gather plants at [181, 159, 65, 191, 169, 65]
-  (designate_gather) — 501 unmarked brewable shrubs there.`
-  Fetch took 92.2 s (derivation ≈ +13 s on the first fetch,
-  against a 30–40 s+ collect). Journal: exactly 1
-  `gather_box_diag` row:
-  `levels=[65, -1] centre=(106, 97); z65: ok=True total=1061
-  unmarked=1061 brewable_unmarked=501 dead=769; z-1: ok=True
-  total=0 unmarked=0 brewable_unmarked=0 dead=0;
-  box=(181, 159, 65, 191, 169, 65)`.
-  The Gather line still carries the box on tick 1 — no
-  regression on fc19146 (same assemble inputs, same line).
-- Bonus end-to-end (`designate_check.py`,
-  `snap_after_gather.json`): `designate_gather` on the AFTER
-  box → ok=true, "marked 21 shrub(s) in [181, 159, 65, 191,
-  169, 65]; 18 GatherPlants job(s) spawned". A second snapshot
-  fetch then renders `Gather: gather plants at [31, 58, 65, 41,
-  68, 65] — 493 unmarked brewable shrubs there`, family still
-  `ready: ... gather` — the per-fetch derivation re-runs and the
-  box moves once the shrubs are marked/jobbed (501 → 493).
-  The family box is actionable, and the remedy the sterile-shrub
-  refusal names now exists in the snapshot.
+- **BEFORE** (`proof/dig-site-loop-paused/snap_before.json`,
+  origin/main `dc0aec9` code, true restart):
+  `Dig: no derived dig site — the harness has not derived one (or the
+  site is exhausted). Do not propose a dig.` Areas (0). Loop paused,
+  0 decisions. Gather line present and identical to AFTER
+  (`[181, 159, 65, 191, 169, 65]`, 501 unmarked brewable).
+- **AFTER, warm-only fix** (`snap_after2.json`): still fail-closed,
+  Areas (0) — the poisoned-cache layer. This is the evidence for
+  layer 3, kept, not hidden.
+- **AFTER, final fix** (`snap_after.json`, true restart, final code,
+  fetch 125 s vs BEFORE 99 s — the ~19 s refresh scan, no timeout
+  lengthened):
+  `Dig (deep): down-stair at (92,93) into the stone below the dug
+  room — the shallow room is dug out, so the fort digs deeper for
+  stone. To dig, propose designate_dig with no box or mode — the
+  harness digs this site.` Areas (29). Same tick 109713, same
+  gather line. The pristine fort's shallow room is already dug out,
+  so the derivation goes deep — a deep site, not the shallow
+  (7,87,50) fixture in the offline tests (see below).
+- **Freshness** (proven): `designate_dig` with no box designated
+  the derived stair (CarveDownwardStaircase job id 13284 at
+  (92,93,64)). The still-paused re-fetch
+  (`snap_fresh_designated.json`, tick 111184) re-derived the same
+  site — `Dig (deep): down-stair at (92,93)...` unchanged,
+  designation alone correctly does not move the stage. Game
+  unpaused: the stair class went `floor` → `passage` (dug), and
+  the re-fetch (`snap_fresh.json`, tick 111844) advanced the
+  stage: `Dig (deep): up-stair at (92,93) one level below the
+  deep room — ...`. The per-fetch re-derivation reads live tile
+  classes. (First attempt: 10 min unpaused was only ~1471 ticks
+  at the game's ~2.5 ticks/s on this box, with all 3 miners
+  asleep/eating — inconclusive, job still queued; the 30-min
+  wait completed the dig. Both attempts are in
+  `proof/dig-site-loop-paused/README.md`.)
+- **Live S2 untouched.** Every port/display/path is the scratch
+  stack (:105/5005/8777, `~/urist/scratch/dig-site-loop-paused`,
+  `~/.config/df-agent-harness-scratch-dslp`). DF was killed by cwd
+  match only; the daemons by exact PID after a cmdline check; Xvfb
+  by display match. No other track's rig was touched (:104/5004/8776
+  gather rig, :102/5002/8787 m1-driver rig, live 8766 all left alone).
+  One footgun, recorded: `pkill`-style matching was avoided after
+  the farm track's note; all kills in `rig_down.py` match on
+  cwd/cmdline exactly.
 
-## Gate
+## Tests
 
-- New tests `tests/test_snapshot_gather_cold_cache.py`: 6 passed
-  (loop-paused cold derives once; loop-running cold never
-  derives; loop-paused warm re-derives fresh; derivation failure
-  keeps the cold cache; rendered family present / absent).
-  Fixture box/count are the live-observed AFTER values
-  ((181, 159, 65, 191, 169, 65) / 501).
+- New `tests/test_snapshot_dig_site_cold_cache.py` — 9 tests pinning
+  the fix AT THE ROUTE (stubbed ServerContext + stubbed daemon with
+  `_warm_areas` / `_derive_dig_site` spies + recording fake for
+  `ServerContext.get_areas`; wiring tests spy on
+  `assembler.assemble`'s `dig_site` kwarg; rendering tests run
+  assemble for real): paused-cold derives (warm 1, refresh 1,
+  derive 1); running never warms/refreshes/derives; warm cache
+  re-derives with no refresh; derivation failure / warm failure /
+  refresh failure all keep the cold cache with 200; no refresh
+  without a fort loaded; rendered Dig section names the stair when
+  paused, fail-closed line when running.
+- Site fixture is live-observed: the 61f55a2 cold-cache
+  proof-before tick 393642 down-stair at (7,87,50) with a 7x7 room
+  one level below. This track's own live site is a deep site
+  (down-stair at (92,93)); its full dict is not observable from
+  the snapshot text, so the fixture keeps the shallow shape and
+  the module docstring records the live deep line verbatim.
 - Full offline suite (exact AGENTS.md invocation):
-  **6937 passed, 2 skipped, 13 deselected, 1519 subtests passed
-  in 219.71 s** (2026-12-06 ~00:46 PT, worktree).
-- Ruff: `ruff check src scripts tests` (the CI scope) — clean;
-  `ruff check` also passed on the two changed files earlier.
-  `ruff format --check` is NOT the gate and fails repo-wide on
-  pre-existing style (ruff.toml: F rules only, no format
-  enforcement).
+  **6956 passed, 2 skipped, 13 deselected, 1519 subtests passed
+  in 236.27 s** (base `dc0aec9` + this track's 9 new tests; the
+  gather track's 6937 was measured on its older base).
+  Ruff: `ruff check src/ tests/` clean.
+- No LLM legs in this track (no model calls); the live
+  FreeInference key was never touched. No spending, nothing
+  sent/posted as Mikey, nothing deleted.
 
-## Files
+## Files changed
 
-- `src/dfagent_harness/server/routes_observe.py` (the fix)
-- `tests/test_snapshot_gather_cold_cache.py` (6 tests)
-- `proof/gather-family-cold-cache/`: `snap_before.json`,
-  `snap_after.json`, `snap_after_gather.json`, `rig_up.py`,
-  `rig_down.py`, `snap_check.py`, `before_state_check.py`,
-  `after_state_check.py`, `designate_check.py`,
-  `load_pristine.py`, `verify_pristine.py` (copies of the A/B
-  proof scripts), `snap0_inspect.py`, `ab_gather_rows.py`,
-  `ab_tick_snaps.py`, `ab_journal.py`, `ab_journal_census.py`
-  (A/B diagnosis evidence scripts).
+- `src/dfagent_harness/server/routes_observe.py` — +87 lines, one
+  guarded block in `snapshot` (fresh-collect path, after the gather
+  block, before `assembler.assemble`).
+- `tests/test_snapshot_dig_site_cold_cache.py` — new, 9 tests.
+- `proof/dig-site-loop-paused/` — rig scripts (`rig_up.py`,
+  `rig_down.py`, `load_pristine.py`, `verify_pristine.py`,
+  `snap_check.py`, `state_check.py`, `designate_check.py`,
+  `wait_dig.py`), `README.md`, `snap_before.json`,
+  `snap_after.json`, `snap_after2.json`, `snap_fresh*.json`
+  (as produced by the freshness wait).
+- `STATE.md`, `SELF-REVIEW.md` — this track's state/review
+  (per-track convention: root STATE.md belongs to the worktree's
+  track).
 
-## Teardown
+## Open items for the coordinator
 
-Scratch rig torn down after proof (daemon 8776, DF :104, Xvfb
-:104 stopped via `proof/gather-family-cold-cache/rig_down.py`).
-State dir `~/.config/df-agent-harness-scratch-gfcc` left on disk
-(run record: 2 `gather_box_diag` rows — one per fetch, AFTER
-snapshot + post-designate snapshot). The DF copy + pristine save
-remain under `scratch/gather-family-cold-cache/`; re-bring-up
-with `proof/gather-family-cold-cache/rig_up.py`.
+- Rebase onto current origin/main (`376f445`) at merge time, or
+  merge as-is — the only src change is the one route block.
+- Follow-up (not this track): the poisoned empty-areas cache also
+  affects the tick path's on-demand warms (`if not areas:` on a
+  truthy empty dict) on any daemon started before its fort loads.
+  Worth a track of its own; this track deliberately did not touch
+  the tick path.
+- `snap_check.py`'s "Dig line in text" regex (`^\s*Dig\s*:`) does
+  not match the deep rendering (`Dig (deep):`) — cosmetic, the
+  section text is the evidence; left as-is.

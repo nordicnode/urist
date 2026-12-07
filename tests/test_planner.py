@@ -7980,6 +7980,286 @@ class SafetyNetTests(unittest.TestCase):
                 {"queue_job:deadbeef", "needs:meeting-area",
                  "idle:labor:HERBALIST:0"})
             planner.journal.close()
+class TestManagerOfficeChain(unittest.TestCase):
+    """The appoint -> office -> order chain (2026-12-06, decision
+    3040): the loop appointed no manager, HAL posted the office
+    ensure and created orders with no manager, and the orders sat
+    unvalidated while _meal_in_flight suppressed the cook rule.
+    The Planner chains the office ensure onto a successful
+    manager appoint (_manager_office_pending): the order of
+    appoint -> office lives in the loop, not in the model. The
+    fake decider stands in for the model and the ui appoint is
+    stubbed: the live closed-loop navigation is proven on
+    scratch (PROOF.md), not here — what is proven here is the
+    CHAINING (arm -> inject -> clear), which needs no game.
+    """
+
+    def _citizen(self, cid):
+        return {"id": cid, "name": f"Dwarf {cid}",
+                "profession": "Peasant", "idle": False,
+                "pos": [90 + cid, 90, 175],
+                "stress": {"level": 0, "category": 3},
+                "labors": [], "mood_name": "none"}
+
+    def _state(self, citizens):
+        return {
+            "status": {"year_tick": 200000, "year": 334,
+                       "paused": True,
+                       "population": {"animals": 0}},
+            "stocks": {"drink_units": 100, "food_units": 100,
+                       "edible_raw_units": 100, "wood_units": 50,
+                       "stone_units": 10, "seeds_units": 10,
+                       "food_stacks": 10},
+            "units": {"citizens": citizens, "hostiles": []},
+            "buildings": {"list": [], "summary": [], "count": 0},
+            "jobs": {"list": [], "manager_orders": []},
+            "items": {"by_type": [], "picks": {}},
+        }
+
+    class _StubDecider:
+        def __init__(self, decisions):
+            self._decisions = decisions
+
+        def decide(self, snapshot_text, *, tick=None,
+                   dig_site=None, buildings=None, jobs=None):
+            return ModelAttempt(decisions=list(self._decisions),
+                                decider="llm:stub-model",
+                                fallback_reason=None)
+
+    def _ok_appoint(self, client, position, unit_id, display=None):
+        return {"ok": True,
+                "reason": f"appointed {unit_id} as {position}"}
+
+    def _ok_office(self):
+        return ActionResult(ok=True, action="ensure_manager_office",
+                            reason="manager already has an office")
+
+    def _planner(self, tmp, decider):
+        journal = Journal(Path(tmp) / "j.db")
+        planner = Planner(
+            client=object(), journal=journal, backoff_s=0.0,
+            max_actions_per_tick=5, max_other_actions_per_tick=5,
+            display=":98", model_decider=decider,
+            ui_appoint=self._ok_appoint)
+        return journal, planner
+
+    def _rows_for(self, journal, goal_key):
+        return [r for r in journal.recent_decisions(limit=200)
+                if r["goal_key"] == goal_key]
+
+    def test_appoint_arms_office_and_next_tick_ensures(self):
+        # Tick 1 (no manager): the safety net appoints via the
+        # stubbed ui call; the arm is set and NO office ensure
+        # fires yet — there is no manager to ensure one for.
+        # Tick 2 (manager True): the chain injects the office
+        # ensure, it executes ok, and the arm clears. Both rows
+        # credit the rule engine as safety-net rows.
+        state = self._state([self._citizen(5073),
+                             self._citizen(5074)])
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._StubDecider([]))
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()):
+                first = planner.tick(state, manager=False,
+                                     sites=_sites(),
+                                     snapshot_text="SNAPSHOT")
+            appts = [r for r in first
+                     if r["goal_key"] == "nobles:manager"]
+            self.assertEqual(len(appts), 1)
+            self.assertTrue(appts[0]["ok"])
+            self.assertTrue(planner._manager_office_pending)
+            self.assertFalse([r for r in first
+                              if r["goal_key"]
+                              == "nobles:manager-office"])
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()):
+                second = planner.tick(state, manager=True,
+                                      sites=_sites(),
+                                      snapshot_text="SNAPSHOT")
+            office = [r for r in second
+                      if r["goal_key"] == "nobles:manager-office"]
+            self.assertEqual(len(office), 1)
+            self.assertTrue(office[0]["ok"])
+            self.assertEqual(office[0]["action"],
+                             "ensure_manager_office")
+            self.assertFalse(planner._manager_office_pending)
+            rows = self._rows_for(journal, "nobles:manager-office")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["decider"], "rule")
+            self.assertEqual(rows[0]["fallback_reason"],
+                             "safety_net")
+            journal.close()
+
+    def test_model_office_ensure_is_not_doubled(self):
+        # The arm is set and the model posts its own office
+        # ensure on the same tick: the injection is skipped (one
+        # execution, the model's), and the landed ensure clears
+        # the arm — the office exists whichever row asked for it.
+        model_ensure = Decision(
+            1, "needs", "ensure the manager's office",
+            "the model ensures the office", "ensure_manager_office",
+            {}, "food:cook")
+        state = self._state([self._citizen(5073)])
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._StubDecider([model_ensure]))
+            planner._manager_office_pending = True
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="SNAPSHOT")
+            ensured = [r for r in records
+                       if r["action"] == "ensure_manager_office"]
+            self.assertEqual(len(ensured), 1)
+            self.assertEqual(ensured[0]["goal_key"], "food:cook")
+            self.assertFalse([r for r in records
+                              if r["goal_key"]
+                              == "nobles:manager-office"])
+            self.assertFalse(planner._manager_office_pending)
+            journal.close()
+
+    def test_failed_office_ensure_stays_pending(self):
+        # A failed office ensure leaves the arm set, so the loop
+        # retries on the next tick instead of forgetting the
+        # office (the failure itself is journaled with its cause).
+        def _act(client, action, **kwargs):
+            if action == "ensure_manager_office":
+                return ActionResult(
+                    ok=False, action=action,
+                    reason=("cannot ensure the manager's office: "
+                            "no chair on the fort and no "
+                            "Carpenter's workshop to make one at"),
+                    error_kind="precondition")
+            return ActionResult(ok=True, action=action, reason="ok")
+
+        state = self._state([self._citizen(5073)])
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._StubDecider([]))
+            planner._manager_office_pending = True
+            with mock.patch("dfagent_harness.planner.act",
+                            side_effect=_act):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="SNAPSHOT")
+                office = [r for r in records
+                          if r["goal_key"]
+                          == "nobles:manager-office"]
+                self.assertEqual(len(office), 1)
+                self.assertFalse(office[0]["ok"])
+                self.assertTrue(planner._manager_office_pending)
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="SNAPSHOT")
+            office = [r for r in records
+                      if r["goal_key"] == "nobles:manager-office"]
+            self.assertEqual(len(office), 1)
+            self.assertTrue(planner._manager_office_pending)
+            journal.close()
+
+    def test_no_injection_without_manager_or_without_arm(self):
+        # Arm set but the manager verdict is False: no office
+        # row, and the stale arm clears (there is no office to
+        # ensure for a manager who is gone). Arm clear but the
+        # manager present: no office row either.
+        state = self._state([self._citizen(5073)])
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._StubDecider([]))
+            planner._manager_office_pending = True
+            # The safety net is stubbed out here: with a live net
+            # the tick's own appoint would re-arm the chain (its
+            # office ensure is the next tick's job), which is the
+            # behaviour test_appoint_arms_office proves — this
+            # test is only that a False verdict clears a stale arm
+            # instead of injecting.
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()), \
+                    mock.patch("dfagent_harness.planner"
+                               "._safety_net_decisions",
+                               return_value=[]):
+                records = planner.tick(state, manager=False,
+                                       sites=_sites(),
+                                       snapshot_text="SNAPSHOT")
+            self.assertFalse([r for r in records
+                              if r["goal_key"]
+                              == "nobles:manager-office"])
+            self.assertFalse(planner._manager_office_pending)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="SNAPSHOT")
+            self.assertFalse([r for r in records
+                              if r["goal_key"]
+                              == "nobles:manager-office"])
+            journal.close()
+
+    def test_first_tick_with_manager_does_not_inject(self):
+        # Regression: a first-tick arm from the manager verdict
+        # alone injected an unasked office ensure into every
+        # fresh Planner's first tick with a manager present (44
+        # offline tick tests broke on the extra row). The arm is
+        # earned ONLY by an appoint this run observes: a fresh
+        # Planner on a fort that already has a manager fires no
+        # office ensure on tick 1 or tick 2.
+        state = self._state([self._citizen(5073)])
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._StubDecider([]))
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()):
+                first = planner.tick(state, manager=True,
+                                     sites=_sites(),
+                                     snapshot_text="SNAPSHOT")
+            self.assertFalse([r for r in first
+                              if r["goal_key"]
+                              == "nobles:manager-office"])
+            self.assertFalse(planner._manager_office_pending)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()):
+                second = planner.tick(state, manager=True,
+                                      sites=_sites(),
+                                      snapshot_text="SNAPSHOT")
+            self.assertFalse([r for r in second
+                              if r["goal_key"]
+                              == "nobles:manager-office"])
+            self.assertFalse(planner._manager_office_pending)
+            journal.close()
+
+    def test_non_manager_appoint_does_not_arm(self):
+        # Only a MANAGER appoint arms the chain — another noble's
+        # appointment (here a sheriff, posted by the stub
+        # decider) leaves the arm clear. The safety net is
+        # stubbed out so its own manager appoint cannot arm the
+        # chain under test.
+        sheriff = Decision(
+            2, "nobles", "appoint a sheriff",
+            "appoint a sheriff", "ui:appoint_noble",
+            {"position": "sheriff", "unit_id": 5073},
+            "justice:sheriff")
+        state = self._state([self._citizen(5073)])
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, planner = self._planner(
+                tmp, self._StubDecider([sheriff]))
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_office()), \
+                    mock.patch("dfagent_harness.planner"
+                               "._safety_net_decisions",
+                               return_value=[]):
+                records = planner.tick(state, manager=False,
+                                       sites=_sites(),
+                                       snapshot_text="SNAPSHOT")
+            appts = [r for r in records
+                     if r["goal_key"] == "justice:sheriff"]
+            self.assertEqual(len(appts), 1)
+            self.assertTrue(appts[0]["ok"])
+            self.assertFalse(planner._manager_office_pending)
+            journal.close()
+
+
 class TestSurvivalEscalationTick(unittest.TestCase):
     """The survival escalation ladder end to end through
     Planner.tick (2026-12-04): a model that keeps ignoring a

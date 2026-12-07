@@ -4321,6 +4321,52 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
         took_ms=took_ms, detail=base)
 
 
+def _tick_start_job_ids(state: Any) -> Optional[frozenset]:
+    """The job ids in a tick-start observe state, or None when
+    the state carries no usable jobs list. The evidence for the
+    stale-suspend reclassification (live S2 decisions 3174/3202/
+    3204/3205): a suspend whose job id is in this set existed
+    when the tick began, so a fresh read that cannot find it
+    means the job finished or was cancelled since — its purpose
+    is already achieved. A missing / malformed jobs section
+    degrades to None (no evidence), never to an empty set: an
+    empty set would read as "no job ever existed" and fail a
+    suspend the tick-start collect simply never recorded. Only
+    int ids count; a bool / string / missing id is skipped, so
+    one malformed entry never poisons the whole set."""
+    if not isinstance(state, dict):
+        return None
+    jobs = state.get("jobs")
+    if not isinstance(jobs, dict):
+        return None
+    lst = jobs.get("list")
+    if not isinstance(lst, list):
+        return None
+    ids = {j.get("id") for j in lst
+           if isinstance(j, dict)
+           and isinstance(j.get("id"), int)
+           and not isinstance(j.get("id"), bool)}
+    # An empty list degrades to None, not to an empty set: the
+    # reclassification fires only on POSITIVE evidence (the id
+    # was seen), and a failed or partial collect can surface as
+    # an empty list — the harness's unknown-means-abstain rule.
+    # Either way a job id in no set fails closed; the None only
+    # keeps "no evidence" unambiguous for the caller.
+    return frozenset(ids) if ids else None
+
+
+def _was_seen_job(job_id: int,
+                  known_jobs: Optional[frozenset]) -> bool:
+    """Positive-evidence check for the already-gone
+    reclassification: True only when ``known_jobs`` is a real
+    set of tick-start job ids and ``job_id`` is in it. Any other
+    shape (None, a non-set a caller smuggled in) reads as no
+    evidence — fail closed, never reclassify on unreadable
+    state."""
+    return (isinstance(known_jobs, (set, frozenset))
+            and job_id in known_jobs)
+
+
 def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
                               unit: int,
                               timeout: float = 30.0) -> None:
@@ -4381,7 +4427,9 @@ def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
 def _set_job_suspended(client: DFHackClient, job_id: int,
                        suspend: bool,
                        unit: Optional[int | str] = None,
-                       timeout: float = 30.0) -> ActionResult:
+                       timeout: float = 30.0,
+                       known_jobs: Optional[frozenset] = None
+                       ) -> ActionResult:
     """Set a job's suspend flag (``job.flags.suspend``) and verify
     it on re-read — the shared body of :func:`suspend_job` and
     :func:`resume_job` (VG-23).
@@ -4411,6 +4459,22 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     fired one, and the decision retries next tick from fresh
     state. Resume has no dwarf check: a suspended dwarf is idle
     by design, so only the job's existence is re-verified.
+    Stale-suspend reclassification (live S2 decisions 3174/3202/
+    3204/3205): when ``known_jobs`` — the tick-start jobs
+    list act() derived from the tick's observe state — contains
+    this job id, the job EXISTED when the tick began, so a fresh
+    read that cannot find it means it finished or was cancelled
+    since (a suspended gather is cancelled by the game once the
+    dwarf abandons it), and the suspend's purpose is already
+    achieved: the dwarf is no longer on that job. That shape
+    returns ok=True "already gone" (detail ``already_gone``)
+    instead of the precondition failure, so it neither reads as
+    a failure nor poisons the goal with backoff. The test is the
+    positive evidence, not the reason text: a job id in no list
+    the harness saw (a hallucinated id, or a caller with no
+    state — ``known_jobs`` None) still fails closed exactly
+    as before. Resume never reclassifies: a vanished job cannot
+    be resumed, so its purpose is NOT achieved.
     ``unit`` is the citizen the job was suspended for (planner
     bookkeeping — the resume map keys on it); it is validated and
     carried in the result detail, and on suspend it is also the
@@ -4457,6 +4521,28 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
         (j for j in jobs_before.get("list") or []
          if j.get("id") == job_id), None)
     if target_before is None:
+        if suspend and _was_seen_job(job_id, known_jobs):
+            # The job was in this tick's jobs list at collect and
+            # is gone now: finished or cancelled since, purpose
+            # already achieved — ok, not a failure (see the
+            # docstring). No flag was written; none is needed.
+            took_ms = round((time.monotonic() - started) * 1000)
+            _detail: dict[str, Any] = {
+                "job_id": job_id, "job_type": None,
+                "suspend": True, "unit": unit,
+                "already_gone": True}
+            if unit_name is not None:
+                _detail["unit_name"] = unit_name
+            return ActionResult(
+                ok=True, action="suspend_job",
+                before={"suspend": None}, after={"suspend": None},
+                reason=(f"job #{job_id} already gone — it was in "
+                        f"this tick's jobs list at collect but is "
+                        f"no longer in the world jobs list (it "
+                        f"finished or was cancelled between the "
+                        f"decision and the action); nothing left "
+                        f"to suspend"),
+                took_ms=took_ms, detail=_detail)
         raise _Fail(
             "precondition",
             f"stale {verb} (VG-26 race): no job #{job_id} in the "
@@ -4482,6 +4568,22 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     if unit_name is not None:
         base["unit_name"] = unit_name
     if target_after is None:
+        if suspend and _was_seen_job(job_id, known_jobs):
+            # The flag was written and then the game cancelled
+            # the job (the suspended-gather vanish): the job is
+            # gone either way, purpose already achieved — ok,
+            # not a verification failure.
+            return ActionResult(
+                ok=True, action="suspend_job",
+                before={"suspend": before},
+                after={"suspend": None},
+                reason=(f"job #{job_id} already gone — it was in "
+                        f"this tick's jobs list at collect and "
+                        f"vanished from the world jobs list on "
+                        f"re-read after suspend (the game "
+                        f"cancelled it); nothing left to suspend"),
+                took_ms=took_ms,
+                detail={**base, "already_gone": True})
         return ActionResult(
             ok=False, action=("suspend_job" if suspend
                               else "resume_job"),
@@ -4516,12 +4618,20 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
 
 def suspend_job(client: DFHackClient, job_id: int,
                 unit: Optional[int | str] = None,
-                timeout: float = 30.0) -> ActionResult:
+                timeout: float = 30.0,
+                known_jobs: Optional[frozenset] = None
+                ) -> ActionResult:
     """Suspend a job by id (set ``job.flags.suspend``).
 
     ``unit`` is the citizen's int id or a name (a name resolves
     to its id from a fresh units read; an unknown name fails
-    closed).
+    closed). ``known_jobs`` is daemon-owned evidence — the
+    tick-start job ids act() derived from the tick's observe
+    state — and is never supplied by a decision: when the job
+    is in it but gone from the fresh jobs read, the suspend
+    reports ok "already gone" (detail ``already_gone``) instead
+    of the VG-26 precondition failure; without it a missing job
+    fails closed as before.
 
     Verification: the flag reads set on the jobs-section re-read.
     The dwarf working the job abandons it and goes idle; the job
@@ -4533,7 +4643,8 @@ def suspend_job(client: DFHackClient, job_id: int,
     "stale suspend (VG-26 race)" text and writes nothing.
     """
     return _set_job_suspended(client, job_id, True, unit=unit,
-                              timeout=timeout)
+                              timeout=timeout,
+                              known_jobs=known_jobs)
 
 
 def resume_job(client: DFHackClient, job_id: int,
@@ -6530,7 +6641,13 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     ``state`` (an observe state, popped from kwargs and NOT forwarded
     to the action) lets a failed action carry its fix (GOAL.md step 5,
     layer 4): the corrective catalog action + what it needs, with the
-    current numbers. Without it the result has no fix.
+    current numbers. Without it the result has no fix. The one
+    exception is suspend_job's ``known_jobs``: the tick-start job
+    ids derived from ``state`` (see :func:`_tick_start_job_ids`),
+    forwarded only to that action so a job that existed at collect
+    but is gone by execution reports ok "already gone" instead of
+    the VG-26 precondition failure. A model-supplied
+    ``known_jobs`` kwarg is dropped, never forwarded.
     """
     fn = ACTIONS.get(name)
     if fn is None:
@@ -6539,7 +6656,16 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
             f"{', '.join(sorted(ACTIONS))})")
     # The observe state, for failure diagnosis only — never forwarded
     # to the action function (it takes only its own parameters).
+    # One exception: suspend_job's tick-start job evidence
+    # (stale-suspend reclassification) is derived from it below
+    # and forwarded as known_jobs, never taken from kwargs.
     state = kwargs.pop("state", None)
+    # Daemon-owned evidence (never model-supplied): a decision
+    # that smuggles known_jobs in would forge the already-gone
+    # evidence, so any caller value is dropped here — the
+    # validator strips it too (_DAEMON_KWARGS) — and only the
+    # state-derived set ever reaches the action.
+    kwargs.pop("known_jobs", None)
     # Placement context (the daemon's verified-site cache + the
     # walkable origin): forwarded only to the actions that accept
     # them (the placement-aware builds). The build actions name a
@@ -6575,6 +6701,11 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
         _extra["entrance"] = entrance
     if "buildings" in _sig.parameters:
         _extra["buildings"] = buildings
+    if "known_jobs" in _sig.parameters:
+        # Only suspend_job takes it (resume never reclassifies):
+        # the tick-start job ids, or None when the state carries
+        # no usable jobs list — no evidence, fail closed.
+        _extra["known_jobs"] = _tick_start_job_ids(state)
     started = time.monotonic()
     # Harness-side memory (verified-sites-and-gather): the
     # daemon's BlockedSites / PickedOutAreas, popped like

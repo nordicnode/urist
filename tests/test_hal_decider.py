@@ -622,5 +622,215 @@ class TestHalDeciderScript(unittest.TestCase):
             server.server_close()
 
 
+
+
+def _load_hal_decider():
+    """Load scripts/hal_decider.py as a module (it has no .py
+    package import path — the CLI tests run it via subprocess)."""
+    import importlib.util
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "hal_decider", root / "scripts" / "hal_decider.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_HAL_DECIDER = _load_hal_decider()
+
+
+class TestDropAlreadySuspendedActions(unittest.TestCase):
+    """hal_decider post guard: a suspend_job whose job the recent
+    journal already shows suspended ok=1 (with no resume since)
+    is dropped before posting — the live 3171 -> 3174 shape
+    (the rule suspended GatherPlants #16426 for unit #4912 ok=1;
+    HAL re-posted the same suspend minutes later and it failed
+    stale). A resume-since, a failed suspend, or no history
+    keeps the action; other actions are never dropped."""
+
+    def _row(self, row_id, action, job_id, ok):
+        return {"id": row_id, "action": action,
+                "kwargs": {"job_id": job_id},
+                "ok": ok, "goal_key": "needs:eat-suspend"}
+
+    def test_drops_repost_of_rule_suspended_job(self):
+        recent = [self._row(3171, "suspend_job", 16426, True)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": 16426, "unit": 4912},
+                    "reason": "hungry dwarf on a gather"}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(kept, [])
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(dropped[0]["kwargs"]["job_id"], 16426)
+
+    def test_keeps_suspend_after_resume(self):
+        recent = [self._row(3200, "resume_job", 16426, True),
+                  self._row(3171, "suspend_job", 16426, True)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": 16426, "unit": 4912}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(dropped, [])
+
+    def test_keeps_suspend_after_failed_suspend(self):
+        recent = [self._row(3202, "suspend_job", 16991, False)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": 16991, "unit": 14911}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(dropped, [])
+
+    def test_keeps_suspend_with_no_history(self):
+        # Live 3202/3204/3205: no prior journal row for the job —
+        # the daemon-side already-gone reclassification is the
+        # backstop for these, not the worker guard.
+        recent = [self._row(3171, "suspend_job", 16426, True)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": 17164, "unit": 4752}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(dropped, [])
+
+    def test_never_drops_other_actions(self):
+        recent = [self._row(3171, "suspend_job", 16426, True)]
+        actions = [{"action": "manager_order_create",
+                    "kwargs": {"job_type": "PrepareMeal",
+                               "amount": 10}},
+                   {"action": "resume_job",
+                    "kwargs": {"job_id": 16426, "unit": 4912}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(dropped, [])
+
+    def test_malformed_rows_are_ignored_not_fatal(self):
+        recent = [None, "nope", {"action": "suspend_job"},
+                  {"action": "suspend_job", "kwargs": "nope",
+                   "ok": True},
+                  {"action": "suspend_job",
+                   "kwargs": {"job_id": "16426"}, "ok": True}]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": 16426, "unit": 4912}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(dropped, [])
+
+    def test_drops_repost_with_live_wire_shapes(self):
+        # Live guard check 2026-12-06: the journal returns ok as
+        # JSON 1 (int), not a bool, and a posted action carries
+        # the TYPED id ("job_144") while the journal stores the
+        # bare int (144). Both shapes must drop — the first
+        # version used ``is True`` and bare-int comparison, so it
+        # dropped nothing live.
+        recent = [self._row(31, "suspend_job", 144, 1)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": "job_144",
+                               "unit": "unit_5412"}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(kept, [])
+        self.assertEqual(len(dropped), 1)
+
+    def test_keeps_after_failed_suspend_int_ok(self):
+        # A failed suspend is ok 0 (int) on the wire, not False.
+        recent = [self._row(100, "suspend_job", 345, 0)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": "job_345",
+                               "unit": "unit_5412"}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(dropped, [])
+
+    def test_keeps_after_backoff_row_ok_none(self):
+        # A backoff row has ok None on the wire — it is not an
+        # ok suspend and must not drop a retry.
+        recent = [self._row(101, "suspend_job", 354, None)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": "job_354",
+                               "unit": "unit_5412"}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(dropped, [])
+
+    def test_row_job_id_typed_string_normalised(self):
+        # Either side may carry the typed form; normalise both.
+        recent = [self._row(31, "suspend_job", "job_144", 1)]
+        actions = [{"action": "suspend_job",
+                    "kwargs": {"job_id": 144, "unit": 5412}}]
+        kept, dropped = _HAL_DECIDER.drop_already_suspended(
+            actions, recent)
+        self.assertEqual(kept, [])
+        self.assertEqual(len(dropped), 1)
+
+
+class TestCliFlagResolution(unittest.TestCase):
+    """main()'s argparse: --daemon-url/--state-dir must keep the
+    caller's values whether given before or after the subcommand.
+    Regression (live 2026-12-06): the subparsers shared the
+    parent parser, so their defaults clobbered pre-subcommand
+    values and the CLI silently used the live S2 daemon + token
+    even when the scratch stack was named — four scratch
+    decisions went to the live daemon (one failed suspend row
+    live, the rest replaced/stale)."""
+
+    def _parse(self, argv):
+        import argparse
+        from pathlib import Path
+        common = argparse.ArgumentParser(add_help=False)
+        common.add_argument("--daemon-url",
+                            default=_HAL_DECIDER.DAEMON_URL)
+        common.add_argument(
+            "--state-dir", type=Path,
+            default=_HAL_DECIDER.default_state_dir())
+        common_sub = argparse.ArgumentParser(add_help=False)
+        common_sub.add_argument(
+            "--daemon-url", default=argparse.SUPPRESS)
+        common_sub.add_argument(
+            "--state-dir", type=Path, default=argparse.SUPPRESS)
+        parser = argparse.ArgumentParser(parents=[common])
+        sub = parser.add_subparsers(dest="command", required=True)
+        sub.add_parser("fetch", parents=[common_sub])
+        post = sub.add_parser("post", parents=[common_sub])
+        post.add_argument("--file", required=True)
+        return parser.parse_args(argv)
+
+    def test_flags_before_subcommand_survive(self):
+        args = self._parse([
+            "--daemon-url", "http://127.0.0.1:8799",
+            "--state-dir",
+            "/home/mikey/.config/df-agent-harness-stale-suspend",
+            "post", "--file", "/tmp/x.json"])
+        self.assertEqual(args.daemon_url, "http://127.0.0.1:8799")
+        self.assertEqual(
+            str(args.state_dir),
+            "/home/mikey/.config/df-agent-harness-stale-suspend")
+
+    def test_flags_after_subcommand_survive(self):
+        args = self._parse([
+            "post",
+            "--daemon-url", "http://127.0.0.1:8799",
+            "--state-dir",
+            "/home/mikey/.config/df-agent-harness-stale-suspend",
+            "--file", "/tmp/x.json"])
+        self.assertEqual(args.daemon_url, "http://127.0.0.1:8799")
+        self.assertEqual(
+            str(args.state_dir),
+            "/home/mikey/.config/df-agent-harness-stale-suspend")
+
+    def test_defaults_are_live_when_omitted(self):
+        args = self._parse(["post", "--file", "/tmp/x.json"])
+        self.assertEqual(args.daemon_url,
+                         _HAL_DECIDER.DAEMON_URL)
+        self.assertEqual(str(args.state_dir),
+                         str(_HAL_DECIDER.default_state_dir()))
+
+
 if __name__ == "__main__":
     unittest.main()

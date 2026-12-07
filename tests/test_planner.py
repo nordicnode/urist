@@ -6603,6 +6603,78 @@ class PlannerEatSuspensionTests(unittest.TestCase):
                 self.assertEqual(planner._eat_suspended, {})
             planner.journal.close()
 
+    def test_already_gone_suspend_records_no_map_entry(self):
+        # Stale-suspend reclassification (live 3174: job #16426
+        # GatherPlants, unit #4912 — here the fixture citizen
+        # #15196 on the same live shape): an ok suspend whose
+        # detail says already_gone (the job vanished between the
+        # tick-start collect and the action) must NOT land in the
+        # eat map — the job is gone, so a resume entry for it
+        # would make the resume rule chase a ghost. ok=True still
+        # means no backoff: blocked_goals() stays empty and the
+        # journal row reads ok.
+        hungry = _eat_state(
+            job={"type": "GatherPlants", "id": 16426,
+                 "pos": [150, 30, 175]},
+            jobs=[{"id": 16426, "type": "GatherPlants",
+                   "pos": [150, 30, 175], "suspend": False}],
+            sole=True)
+
+        def _act(client, name, **kwargs):
+            if name == "suspend_job":
+                return ActionResult(
+                    ok=True, action=name,
+                    reason=("job #16426 already gone (was in this "
+                            "tick's jobs list at collect; it finished "
+                            "or was cancelled between the decision "
+                            "and the action — nothing left to "
+                            "suspend)"),
+                    detail={"already_gone": True, "job_id": 16426,
+                            "job_type": "GatherPlants",
+                            "suspend": True, "unit": 15196})
+            return ActionResult(ok=True, action=name, reason="ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            side_effect=_act):
+                records = planner.tick(hungry, manager=True,
+                                       sites=_sites())
+            self.assertEqual(planner._eat_suspended, {})
+            self.assertEqual(planner.blocked_goals(), [])
+            # The tick may run a second ok action alongside the
+            # suspend (the fixture state's other rule rows); the
+            # point is the suspend counted ok and nothing failed.
+            self.assertGreaterEqual(planner.actions_ok, 1)
+            self.assertEqual(planner.actions_failed, 0)
+            susp = [r for r in records
+                    if r["action"] == "suspend_job"]
+            self.assertEqual(len(susp), 1)
+            self.assertTrue(susp[0]["ok"])
+            self.assertIn("already gone", susp[0]["result"])
+            planner.journal.close()
+
+    def test_plain_ok_suspend_still_records_map_entry(self):
+        # The control: a normal landed suspend (no already_gone
+        # marker) still records the map entry, as before.
+        hungry = _eat_state(
+            job={"type": "GatherPlants", "id": 16426,
+                 "pos": [150, 30, 175]},
+            jobs=[{"id": 16426, "type": "GatherPlants",
+                   "pos": [150, 30, 175], "suspend": False}],
+            sole=True)
+        ok_result = ActionResult(
+            ok=True, action="suspend_job", reason="suspended",
+            detail={"job_id": 16426, "job_type": "GatherPlants",
+                    "suspend": True, "unit": 15196})
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result):
+                planner.tick(hungry, manager=True, sites=_sites())
+            self.assertEqual(planner._eat_suspended, {15196: 16426})
+            planner.journal.close()
+
     def _log_eat(self, journal, action, goal_key, kwargs, ok,
                  tick=11780):
         decision = Decision(
@@ -8422,6 +8494,98 @@ class TestManagerOfficeChain(unittest.TestCase):
             self.assertEqual(len(appts), 1)
             self.assertTrue(appts[0]["ok"])
             self.assertFalse(planner._manager_office_pending)
+            journal.close()
+
+
+class TestValidatorReceivesSectionDicts(unittest.TestCase):
+    """Stale-suspend root cause (2026-12-06): tick() passed the
+    SUMMARY's jobs/buildings (flat lists) to _decide_tick, but
+    _bad_job_id / _building_by_id expect the section DICTS
+    ({"list": [...]}), so both existence checks skipped silently
+    live — a hallucinated job id sailed through validation to
+    act(). tick() now passes the raw section dicts, so a HAL
+    suspend for a job the tick-start collect never listed is
+    rejected at validation instead of failing at act()."""
+
+    def _hal_planner(self, tmp, actions):
+        from dfagent_harness.decision_llm import (
+            ExternalDecider, ExternalDecisionInbox)
+        inbox = ExternalDecisionInbox()
+        inbox.submit({"base_snapshot_tick": 200000,
+                      "base_loop_tick": 1, "actions": actions,
+                      "reasoning": "test"})
+        journal = Journal(Path(tmp) / "j.db")
+        decider = ExternalDecider(journal, inbox=inbox)
+        planner = Planner(client=object(), journal=journal,
+                          backoff_s=0.0, max_actions_per_tick=2,
+                          model_decider=decider)
+        return planner, journal
+
+    def _suspend(self, job_id):
+        return {"action": "suspend_job",
+                "kwargs": {"job_id": f"job_{job_id}",
+                           "unit": "unit_5412"},
+                "reason": "hungry dwarf on a gather"}
+
+    def _state(self):
+        citizens = [{"id": 5412, "name": "Dwarf 5412",
+                     "profession": "Peasant", "idle": False,
+                     "pos": [91, 90, 175],
+                     "stress": {"level": 0, "category": 3},
+                     "labors": ["HERBALIST"], "mood_name": "none",
+                     "job": {"type": "GatherPlants", "id": 5816}}]
+        return {
+            "status": {"year_tick": 200000, "year": 334,
+                       "paused": True,
+                       "population": {"animals": 0}},
+            "stocks": {"drink_units": 100, "food_units": 100,
+                       "edible_raw_units": 100, "wood_units": 50,
+                       "stone_units": 10, "seeds_units": 10,
+                       "food_stacks": 10},
+            "units": {"citizens": citizens, "hostiles": []},
+            "buildings": {"list": [], "summary": [], "count": 0},
+            "jobs": {"list": [{"id": 5816, "type": "GatherPlants",
+                               "pos": [1, 2, 3], "suspend": False}],
+                     "manager_orders": []},
+            "items": {"by_type": [], "picks": {}},
+        }
+
+    def test_hal_suspend_for_missing_job_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner, journal = self._hal_planner(
+                tmp, [self._suspend(9999)])
+            state = self._state()
+            decisions, decider, _fb = planner._decide_tick(
+                state, sites=_sites(),
+                snapshot_text="SNAPSHOT",
+                buildings=state["buildings"],
+                jobs=state["jobs"])
+            self.assertEqual(
+                [d for d in decisions
+                 if d.action == "suspend_job"], [])
+            self.assertEqual(decider, "rule")
+            rejected = [e for e in journal.recent_events()
+                        if e.get("kind") == "model_action_rejected"]
+            self.assertEqual(len(rejected), 1)
+            self.assertIn("job_9999",
+                          rejected[0].get("detail", ""))
+            journal.close()
+
+    def test_hal_suspend_for_listed_job_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner, journal = self._hal_planner(
+                tmp, [self._suspend(5816)])
+            state = self._state()
+            decisions, decider, _fb = planner._decide_tick(
+                state, sites=_sites(),
+                snapshot_text="SNAPSHOT",
+                buildings=state["buildings"],
+                jobs=state["jobs"])
+            got = [d for d in decisions
+                   if d.action == "suspend_job"]
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0].kwargs["job_id"], 5816)
+            self.assertEqual(decider, "hal")
             journal.close()
 
 

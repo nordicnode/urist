@@ -387,6 +387,16 @@ class TestResumeDriverRun(unittest.TestCase):
             ends = [r for r in recs if r.get("kind") == "run_end"]
             self.assertEqual(len(ends), 1)
             self.assertEqual(ends[0]["reason"], "day complete")
+            # Resume's post-crash pause read and pre-flight's read
+            # both outlast a collect (the old resume read was 15 s
+            # and could refuse a healthy resume behind a collect).
+            pause_timeouts = [
+                kwargs["timeout"]
+                for args, kwargs in driver.daemon.get.call_args_list
+                if args and args[0] == "/v1/pause"]
+            self.assertGreaterEqual(len(pause_timeouts), 2)
+            self.assertEqual(set(pause_timeouts),
+                             {m1_driver.PAUSE_READ_TIMEOUT_S})
             self.assertEqual(ends[0]["tick"], END_TICK)
             self.assertEqual(ends[0]["actions_taken"], 2)
             self.assertEqual(ends[0]["idle_ticks"], 1)

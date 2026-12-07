@@ -45,8 +45,9 @@ unpaused with no driver):
      (GUARD 3) before the model is consulted: game paused (fresh
      RPC read), drink >= 10, citizens > 0, daemon loop paused.
      Any failure refuses the run (exit 2). On exit — normal, error, or crash — the driver
-     re-pauses the game and verifies the pause stuck. It never
-     exits with the game running, and never resumes the daemon loop.
+     re-pauses the game and verifies the pause stuck; if the
+     verification fails it warns loudly (the run's exit status is
+     unchanged). It never resumes the daemon loop.
 
 Usage:
     .venv/bin/python scripts/m1_driver.py [--days 1] [--window 150]
@@ -473,6 +474,14 @@ def resolve_world_db_path(args) -> Path:
 #: this — ends the tick like any other action error, never the
 #: run (the tick loop's except branch + the stale-plan guard).
 ACTION_POST_TIMEOUT_S = 660
+
+#: Pause reads wait on the daemon's rpc_lock, which a poller
+#: collect holds ~17 s and a full snapshot collect 26-63 s
+#: (measured live 2026-12-06, default 10 s paused interval).
+#: Every pause verification -- pre-flight, resume-after-crash and
+#: the exit guard -- must outlast a collect; the old 15 s reads
+#: starved behind one.
+PAUSE_READ_TIMEOUT_S = 120
 
 
 class _QuicksaveUnverified(Exception):
@@ -1419,8 +1428,9 @@ class M1Driver:
         # longer for the lock. A genuinely wedged daemon still
         # reports "pause flag unreadable", on the failure path.
         try:
-            paused = self.daemon.get("/v1/pause",
-                                     timeout=120).get("paused")
+            paused = self.daemon.get(
+                "/v1/pause",
+                timeout=PAUSE_READ_TIMEOUT_S).get("paused")
         except Exception as exc:
             failures.append(f"pause flag unreadable: {exc}")
             paused = None
@@ -1937,8 +1947,9 @@ class M1Driver:
             paused_ok = False
             try:
                 self.daemon.set_paused(True)
-                paused = self.daemon.get("/v1/pause",
-                                         timeout=15).get("paused")
+                paused = self.daemon.get(
+                    "/v1/pause",
+                    timeout=PAUSE_READ_TIMEOUT_S).get("paused")
                 paused_ok = paused is True
             except Exception as exc:
                 print(f"m1: resume pause failed: {exc}", flush=True)
@@ -2444,6 +2455,24 @@ class M1Driver:
         return 0
 
 
+def verify_exit_pause(daemon) -> bool:
+    """GUARD 3 at run exit: ask the daemon to pause, read it back,
+    retry once. The read uses PAUSE_READ_TIMEOUT_S so a collect in
+    flight does not turn a successful pause into a false warning.
+    Returns True only when a fresh read says paused."""
+    for _ in range(2):
+        try:
+            daemon.set_paused(True)
+            paused = daemon.get(
+                "/v1/pause",
+                timeout=PAUSE_READ_TIMEOUT_S).get("paused")
+            if paused is True:
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=None)
@@ -2567,17 +2596,7 @@ def main() -> int:
         # game paused and the loop paused; the parent decides when
         # to resume. GUARD 3 — verify the pause stuck (read it back
         # via GET /v1/pause); retry once if it did not.
-        paused_ok = False
-        for attempt in range(2):
-            try:
-                driver.daemon.set_paused(True)
-                paused = driver.daemon.get("/v1/pause",
-                                           timeout=15).get("paused")
-                if paused is True:
-                    paused_ok = True
-                    break
-            except Exception:
-                pass
+        paused_ok = verify_exit_pause(driver.daemon)
         if paused_ok:
             print("m1: exit — game verified PAUSED", flush=True)
         else:

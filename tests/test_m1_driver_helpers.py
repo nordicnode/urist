@@ -525,7 +525,57 @@ class TestPreflight(unittest.TestCase):
         self.assertEqual(drv._preflight({}), [])
         pause_timeouts = [t for p, t in daemon.get_timeouts
                           if p == "/v1/pause"]
-        self.assertEqual(pause_timeouts, [120])
+        self.assertEqual(pause_timeouts,
+                         [m1_driver.PAUSE_READ_TIMEOUT_S])
+        self.assertEqual(m1_driver.PAUSE_READ_TIMEOUT_S, 120)
+
+
+class _PauseDaemon:
+    """Answers the exit guard's pause write and countdown reads.
+    A reply may be an exception: it is raised from get()."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.posts = 0
+        self.gets = []
+
+    def set_paused(self, paused):
+        self.posts += 1
+        return {"ok": True}
+
+    def get(self, path, timeout=120):
+        self.gets.append((path, timeout))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return {"paused": reply}
+
+
+class TestExitPause(unittest.TestCase):
+    """GUARD 3 at run exit. The read must outlast a collect: an
+    exit fired inside a full snapshot collect (~26-63 s) used to
+    time out at 15 s and warn even though the pause had stuck.
+    """
+
+    def test_exit_pause_read_waits_out_a_collect(self):
+        daemon = _PauseDaemon([True])
+        self.assertTrue(m1_driver.verify_exit_pause(daemon))
+        self.assertEqual(daemon.posts, 1)
+        self.assertEqual(daemon.gets,
+                         [("/v1/pause",
+                           m1_driver.PAUSE_READ_TIMEOUT_S)])
+
+    def test_exit_pause_retries_once_after_a_failed_read(self):
+        daemon = _PauseDaemon([RuntimeError("timed out"), True])
+        self.assertTrue(m1_driver.verify_exit_pause(daemon))
+        self.assertEqual(daemon.posts, 2)
+        self.assertEqual([t for _, t in daemon.gets],
+                         [m1_driver.PAUSE_READ_TIMEOUT_S] * 2)
+
+    def test_exit_pause_false_is_not_verified(self):
+        daemon = _PauseDaemon([False, False])
+        self.assertFalse(m1_driver.verify_exit_pause(daemon))
+        self.assertEqual(daemon.posts, 2)
 
 
 class TestParseSnapshotStocksAny(unittest.TestCase):

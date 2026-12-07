@@ -210,3 +210,30 @@ Brief: `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_
   ~19:57 PT; if it also mismatches, STOP probing and report back
   to the coordinator (needs Mikey's input: switch model vs
   accept served model vs keep waiting).
+
+- 2026-12-06 ~19:57 PT: LEG-2 PROBE #4 (~60 min after probe #3,
+  same minimal completion — LAST PROBE IN THE BUDGET). Result:
+  MISMATCH PERSISTS — Free Pi still serving
+  `deepseek-v4-flash-0731` for requested
+  `deepseek-v4.1-flash-1017` (response
+  `chatcmpl-b2770db30a0547d9a80c175c`, 2.16 s latency,
+  3 completion tokens). No resume. Run still parked (tick
+  120338, 15.85/336 days, log unchanged at 218 rows). No driver
+  running. Daemon 8790 healthy (ok, df_reachable true, busy
+  false).
+- 2026-12-06 ~19:57 PT: PROBING STOPPED per the leg-2 brief
+  (~4 probes / ~4 hours). Tally: 4 leg-2 probes, all mismatch
+  (16:56, 17:57, 18:57, 19:57 PT); 5 driver segments, 25 model
+  failures, 0 successful model calls since tick_no 5 at 15:47 PT
+  — 4 h 10 min without a correct serve. Free Pi has served
+  `deepseek-v4-flash-0731` for every `deepseek-v4.1-flash-1017`
+  request since ~16:01 PT. This is a persistent provider-side
+  routing condition, not a blip, hourly-boundary, or rolling-
+  hour ceiling. RUN REMAINS PARKED: log resumable via the same
+  `--resume` invocation, game paused, daemon healthy, stack
+  intact. COORDINATOR DECISION NEEDED (needs Mikey's input):
+  switch model (breaks M1-precedent comparability), accept the
+  served model (defeats the mismatch guard), or keep waiting
+  (no further probes scheduled — a successor would need a fresh
+  probe budget). Day-100 pace re-measurement still BLOCKED.
+  Monitor leg 2 ends here.

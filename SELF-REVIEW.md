@@ -1,105 +1,97 @@
-# SELF-REVIEW — edem-suspend-never-resume (pre-push gate)
+# SELF-REVIEW — hal-decider-worker-timeout (pre-push gate)
 
-Re-read the full diff as a critic (2026-12-06 ~23:20 UTC).
-Branch `track/edem-suspend-never-resume`, 6 files, +496/−9.
+Branch `track/hal-decider-worker-timeout`, tip `cbecc55` (code commit)
++ this review + `proof/hal-decider-worker-timeout/` (second commit).
+Reviewer stance: critic, not author. Re-read the full diff of
+`cbecc55` (`scripts/hal_decider.py` + `tests/test_hal_decider.py`)
+against the repo's standing rules.
 
-## Files
+## Checked
 
-- `src/dfagent_harness/survival.py` — Fix 1 (skip already-suspended
-  in the suspend branch), Fix 2 (re-adoption in the resume path),
-  `rebuild_eat_suspended()` (new pure function), docstring update.
-- `src/dfagent_harness/planner.py` — `Journal.eat_suspend_history()`
-  (new read method), `Planner.__init__` journal rebuild (Fix 3).
-- `tests/test_lp13_survival.py` — 7 new tests (TestEatBoundary).
-- `tests/test_planner.py` — 8 new tests (PlannerEatSuspensionTests
-  + JournalDecisionLogTests).
-- `proof/edem-suspend-never-resume/start_scratch.py` —
-  `--save-src` option (default: pristine clean base, unchanged
-  behaviour) so a checkpoint save can be restored instead.
-- `STATE.md` — progress + resume point.
-- New (untracked, to be added): `proof/.../PROOF.md`,
-  `proof/.../scratch_client.py`, `proof/.../watch.py`.
-  (`watch.jsonl` is a 5 KB poll log — NOT committed; its numbers
-  are cited in PROOF.md.)
+1. **Untrusted input.** The only new untrusted-input consumer is
+   `_error_code` (the daemon's error body) and the retry loop's
+   reading of `_request` results. `_error_code` guards every level
+   with `isinstance` and degrades to None (fail fast) on any
+   non-daemon shape — a malformed body can never raise, and can
+   never be mistaken for a retryable code. `FetchError` carries
+   only strings/ints. No model replies, Lua JSON, or HTTP bodies
+   are parsed anywhere else in the diff.
+2. **Error paths end the right thing.** Fail-fast paths raise
+   `SystemExit(str(exc))` with the exact legacy message and exit
+   1, identical to the old `_request` behaviour (verified: the
+   existing CLI tests pass unchanged, and the live
+   connection-refused check exits 1 with the daemon-down
+   message). Budget exhaustion exits 1 with a message naming the
+   cold cache and the next visit. The journal guard in `post`
+   still fails open (posts unguarded) and prints the same text.
+   A timeout is retried, never mistaken for daemon-down; a
+   refusal is never retried. No path can hang: every loop
+   iteration returns, raises, or sleeps a bounded interval, and
+   the sleep is capped by the remaining budget (a 0 s sleep falls
+   through to the loop-top exhaustion raise). `last_error` is
+   always set before any iteration that could reach the
+   exhaustion message (every non-returning path either sets it
+   or raises).
+3. **No duplicated blocks.** The retry decision (timeout /
+   retryable-code / else-fail-fast) appears twice — once for the
+   prompt probe, once for the snapshot fetch — with different
+   code sets and different timeouts; collapsing them into one
+   helper would hide the per-endpoint difference. The two
+   timeout-message constructions in `_request` (bare
+   `TimeoutError` vs `URLError`-wrapped) are the two distinct
+   urllib failure shapes, not a copy-paste.
+4. **No stale comments or docs.** Every new comment states a
+   measured grounding (30–40 s warm collect, 4–7 min live cold
+   window, 300 s cadence, 900 s cron timeout) with its source.
+   The module docstring's fetch paragraph matches the new
+   behaviour. The 240 s budget comment's "overshoot by more than
+   one attempt's timeout" is a loose upper bound — the real
+   overshoot is at most the 5 s snapshot floor — true as written,
+   left as is. `docs/HAL_DECIDER_WORKER.md` needs no change: the
+   CLI's flags, output JSON shape, and exit codes are unchanged;
+   the cron body ("retry once after 30s") is the worker agent's
+   instruction, not this CLI's, and the CLI now retries
+   internally — the cron-level retry is redundant but harmless.
+5. **New behaviour has OFFLINE tests that hit it.** 9 new tests
+   in `TestFetchRetry` exercise `_fetch_context` and the real CLI
+   via subprocess against a scripted stub daemon — including the
+   31 s slow-collect CLI test, which fails on the old code
+   (mutation-checked via `git stash`). No new public endpoint
+   (worker-side only; no daemon change).
+6. **Timeout values are grounded, not guessed.** 120 s = 3x the
+   measured 30–40 s warm collect; 240 s covers the last 4 min of
+   the measured 4–7 min live cold window; 10 s poll interval vs
+   the 30 s planner interval and minute-scale window; 30 s kept
+   for prompt/journal/post. The cron overlap check was done
+   first (`cron.view`: 5-min interval, `timeout_secs: 900`).
+7. **No scope creep.** No daemon code, no planner changes, no
+   config changes, no cron changes, no provider imports, no
+   token handling changes (the token is never printed; the new
+   code paths print only the legacy messages, which contain no
+   token — verified: the existing test asserts the token is
+   absent from fetch stdout, and it passes).
+8. **Live claims.** Every live number in PROOF.md is cited from
+   the recorded timelines/summaries or the coordinator log, not
+   from memory. The honest gaps are named there (§3e): the 120 s
+   value is stub-proven, not live-proven; the scratch cold
+   window (~90 s) is shorter than live S2's (~4–7 min); the
+   ms-wide restart-between-probe-and-fetch barge residual.
 
-## Critic checks
+## Findings
 
-- Untrusted input (model replies, HTTP bodies, Lua JSON):
-  `eat_boundary_actions` already validates every field it reads
-  (int hunger, dict job, int job id, bool exclusion) and the new
-  code follows the same pattern — the re-adoption block checks
-  `isinstance(_cur_job, dict)`, int (non-bool) `_rid`, membership
-  in `EAT_SUSPENDABLE_JOBS`, and a dict `_listed` before reading
-  the flag. `rebuild_eat_suspended` validates every row field
-  (ok==1, str goal_key, dict kwargs, int unit/job_id) and skips
-  malformed rows, never raises. `eat_suspend_history` validates
-  `limit` (non-int/bool/<1 raises ValueError; huge clamps to the
-  read cap) and the SQL uses only literal patterns plus a bound
-  parameter — no injection surface. The `__init__` rebuild wraps
-  the whole call in `except Exception` -> {} so a broken journal
-  never kills startup (pinned by
-  `test_rebuild_survives_broken_journal`).
-- Flag check strictness: the new code uses `is True` for the
-  `suspend`/`suspended` flag, matching `actions.py:2205/3319/4387`
-  and the `jobs.lua` bool. Both keys are checked because the
-  fixture and the live records use `suspend` while the design
-  named `suspended` as well; the real key is `suspend`.
-- Error paths end the right thing: Fix 1's skip `continue`s to
-  the next citizen (no decision for a hungry dwarf on an
-  already-suspended job — correct, he goes idle and eats).
-  The re-adoption `continue`s after appending the resume (it
-  never falls through to the suspend branch). The `other`
-  (VG-34) skip precedes the re-adoption, so a construction
-  suspension is never resumed by the eat rule (pinned by
-  `test_no_readopt_when_other_rule_owns_the_suspension`).
-  A job absent from the jobs list does NOT skip the suspend
-  (the action fails its precondition loudly) — pinned by
-  `test_malformed_jobs_list_blocks_resume_not_suspend`.
-- Duplicated blocks: the re-adoption resume dict repeats the
-  existing resume dict's shape (same fields, same goal_key
-  form) — intentional, it IS the same decision, with a reason
-  that names the re-adoption. No logic duplicated.
-- Stale comments/docs: the `eat_boundary_actions` docstring
-  was updated (flag check + re-adoption paragraphs). The
-  `Planner.__init__` comment above `_eat_suspended` still says
-  "a restart loses it, and a job suspended by us then stays
-  suspended until the R2-3 diagnosis" — now STALE: the rebuild
-  below it changes exactly that. Flagged (see below); the
-  comment should be updated to name the rebuild.
-- New public endpoint: none. `eat_suspend_history` is a
-  Journal read method (offline-tested), not an HTTP route.
-- The deferred import in `__init__` (`from .survival import
-  rebuild_eat_suspended`) cannot go circular: survival.py has
-  no harness imports at top level ("Pure functions only").
-- `rebuild_eat_suspended` sort: rows without a valid int id
-  sort to 0 (processed first). Their id is only used for
-  ordering, never for the map — harmless.
-- `start_scratch.py --save-src`: default is PRISTINE, so
-  existing invocations are unchanged. The arg is a plain
-  path; no new failure mode (missing dir -> exit 1, as
-  before).
-- Tests are grounded in live-observed values (Edëm hunger
-  45840, job 15471, post-meal hunger 1019, VG-18 V25) and
-  were red on baseline first (survival 4 failed/3 passed,
-  planner 8 failed/5 passed) before the fix turned them
-  green.
+None. No issues found; no changes made by this review.
 
-## Findings (one to fix before push)
+## Verification state at sign-off
 
-1. STALE COMMENT (planner.py, above `self._eat_suspended`):
-   "It is per daemon run: a restart loses it, and a job
-   suspended by us then stays suspended until the R2-3
-   diagnosis ... — see INTEGRATION-VG23.md." The rebuild
-   immediately below it now recovers the map from the
-   journal on restart, so "a restart loses it" is no longer
-   the whole story. Update the comment to name the rebuild
-   (the map is re-derived from the journal at construction;
-   only a journal failure leaves it empty).
-
-## Verdict
-
-Finding 1 fixed (the `_eat_suspended` comment now names the
-journal rebuild). No logic issue found. Suite: 7260 passed,
-2 skipped, 13 deselected, 1605 subtests passed (full offline
-run) + teardown file 29 passed with the daemon down. Ruff
-check clean. Ready to push.
+- Offline suite (exact AGENTS.md invocation, stack down):
+  **7435 passed, 2 skipped, 13 deselected, 1637 subtests
+  passed in 360.60s**.
+- `ruff check src scripts tests`: **All checks passed!**
+- Live proof: old worker fails in 0.8 s (rc=1, 503
+  COLLECT_IN_PROGRESS); new worker waits 86.5 s and succeeds
+  (rc=0, tick 102634, loop_tick 1); no-fetch baseline cache-warm
+  +91.5 s vs +90.2 s with the worker polling (no barge delay);
+  connection refused fails fast in <1 s (rc=1).
+- Scratch stack DOWN at handoff (`teardown_scratch.py check`
+  rc=0, all PIDs gone, 8798 free, :112 free) — the merge-gate
+  condition.

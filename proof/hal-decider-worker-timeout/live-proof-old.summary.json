@@ -1,0 +1,17 @@
+{
+  "mode": "old",
+  "script": "/tmp/hal_decider_old.py",
+  "daemon_pid": 45888,
+  "http_listen_s": 4.0,
+  "fetch_start_s": 35.0,
+  "fetch_elapsed_s": 0.8,
+  "fetch_returncode": 1,
+  "fetch_stderr": "hal_decider: GET http://127.0.0.1:8798/v1/snapshot -> HTTP 503: {\"error\": {\"code\": \"COLLECT_IN_PROGRESS\", \"message\": \"a snapshot collect is already in flight; retry shortly\", \"detail\": {\"first_tick_in_flight\": false}}, \"request_id\": \"d13b7f28ea29\"}",
+  "fetch_snapshot_tick": null,
+  "fetch_loop_tick": null,
+  "cache_warm_prompt_200_s": null,
+  "first_journal_decision_s": null,
+  "timeline": "/home/hatch/workspace/df-agent-harness-worktrees/hal-decider-worker-timeout/proof/hal-decider-worker-timeout/live-proof-old.jsonl",
+  "wall_start": "2026-12-07 07:34:55",
+  "journal_baseline_id": 7
+}

@@ -1,0 +1,10 @@
+{
+  "mode": "probe-only",
+  "daemon_pid": 47726,
+  "http_listen_s": 1.5,
+  "cache_warm_prompt_200_s": 91.5,
+  "journal_baseline_id": 12,
+  "first_journal_decision_s": null,
+  "timeline": "/home/hatch/workspace/df-agent-harness-worktrees/hal-decider-worker-timeout/proof/hal-decider-worker-timeout/live-proof-probe-only.jsonl",
+  "wall_start": "2026-12-07 07:38:38"
+}

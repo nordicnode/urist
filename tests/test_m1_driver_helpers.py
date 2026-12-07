@@ -318,7 +318,7 @@ class _StubDaemon:
         self.fail_stocks = fail_stocks
         self.get_timeouts: list = []
 
-    def get(self, path, timeout=120):
+    def get(self, path, timeout=m1_driver.PAUSE_TIMEOUT_S):
         self.get_timeouts.append((path, timeout))
         if path == "/v1/pause":
             return {"paused": self.paused}
@@ -526,25 +526,41 @@ class TestPreflight(unittest.TestCase):
         pause_timeouts = [t for p, t in daemon.get_timeouts
                           if p == "/v1/pause"]
         self.assertEqual(pause_timeouts,
-                         [m1_driver.PAUSE_READ_TIMEOUT_S])
-        self.assertEqual(m1_driver.PAUSE_READ_TIMEOUT_S, 120)
+                         [m1_driver.PAUSE_TIMEOUT_S])
+        self.assertEqual(m1_driver.PAUSE_TIMEOUT_S, 120)
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
 
 
 class _PauseDaemon:
     """Answers the exit guard's pause write and countdown reads.
-    A reply may be an exception: it is raised from get()."""
+    A reply may be an exception: it is raised from get(). With a
+    clock, each call advances it by the timeout it was given, so a
+    test can prove the whole budget instead of sleeping for it."""
 
-    def __init__(self, replies):
+    def __init__(self, replies, clock=None, advance_write=True):
         self.replies = list(replies)
-        self.posts = 0
+        self.clock = clock
+        self.advance_write = advance_write
+        self.writes = []
         self.gets = []
 
-    def set_paused(self, paused):
-        self.posts += 1
+    def set_paused(self, paused, timeout):
+        self.writes.append((paused, timeout))
+        if self.clock is not None and self.advance_write:
+            self.clock.t += timeout
         return {"ok": True}
 
-    def get(self, path, timeout=120):
+    def get(self, path, timeout):
         self.gets.append((path, timeout))
+        if self.clock is not None:
+            self.clock.t += timeout
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -554,28 +570,47 @@ class _PauseDaemon:
 class TestExitPause(unittest.TestCase):
     """GUARD 3 at run exit. The read must outlast a collect: an
     exit fired inside a full snapshot collect (~26-63 s) used to
-    time out at 15 s and warn even though the pause had stuck.
+    time out at 15 s and warn even though the pause had stuck. The
+    retry shares one deadline, so it cannot multiply the wait.
     """
 
     def test_exit_pause_read_waits_out_a_collect(self):
         daemon = _PauseDaemon([True])
         self.assertTrue(m1_driver.verify_exit_pause(daemon))
-        self.assertEqual(daemon.posts, 1)
+        self.assertEqual(daemon.writes,
+                         [(True, m1_driver.PAUSE_TIMEOUT_S)])
         self.assertEqual(daemon.gets,
                          [("/v1/pause",
-                           m1_driver.PAUSE_READ_TIMEOUT_S)])
+                           m1_driver.PAUSE_TIMEOUT_S)])
 
     def test_exit_pause_retries_once_after_a_failed_read(self):
         daemon = _PauseDaemon([RuntimeError("timed out"), True])
         self.assertTrue(m1_driver.verify_exit_pause(daemon))
-        self.assertEqual(daemon.posts, 2)
+        self.assertEqual(len(daemon.writes), 2)
         self.assertEqual([t for _, t in daemon.gets],
-                         [m1_driver.PAUSE_READ_TIMEOUT_S] * 2)
+                         [m1_driver.PAUSE_TIMEOUT_S] * 2)
 
     def test_exit_pause_false_is_not_verified(self):
         daemon = _PauseDaemon([False, False])
         self.assertFalse(m1_driver.verify_exit_pause(daemon))
-        self.assertEqual(daemon.posts, 2)
+        self.assertEqual(len(daemon.writes), 2)
+
+    def test_exit_pause_retry_cannot_extend_the_budget(self):
+        # A read that never returns must stop at the whole-sequence
+        # budget, not two full 120 s calls. The fake clock advances
+        # by the timeout each call received.
+        clock = _Clock()
+        daemon = _PauseDaemon([RuntimeError("timed out"),
+                              RuntimeError("timed out")],
+                             clock=clock, advance_write=False)
+        self.assertFalse(m1_driver.verify_exit_pause(daemon, now=clock))
+        self.assertEqual(clock.t, m1_driver.PAUSE_VERIFY_BUDGET_S)
+        self.assertEqual(daemon.writes,
+                         [(True, m1_driver.PAUSE_TIMEOUT_S),
+                          (True, 60.0)])
+        self.assertEqual(daemon.gets,
+                         [("/v1/pause", m1_driver.PAUSE_TIMEOUT_S),
+                          ("/v1/pause", 60.0)])
 
 
 class TestParseSnapshotStocksAny(unittest.TestCase):

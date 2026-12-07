@@ -396,7 +396,7 @@ class TestResumeDriverRun(unittest.TestCase):
                 if args and args[0] == "/v1/pause"]
             self.assertGreaterEqual(len(pause_timeouts), 2)
             self.assertEqual(set(pause_timeouts),
-                             {m1_driver.PAUSE_READ_TIMEOUT_S})
+                             {m1_driver.PAUSE_TIMEOUT_S})
             self.assertEqual(ends[0]["tick"], END_TICK)
             self.assertEqual(ends[0]["actions_taken"], 2)
             self.assertEqual(ends[0]["idle_ticks"], 1)

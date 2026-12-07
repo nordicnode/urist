@@ -475,13 +475,21 @@ def resolve_world_db_path(args) -> Path:
 #: run (the tick loop's except branch + the stale-plan guard).
 ACTION_POST_TIMEOUT_S = 660
 
-#: Pause reads wait on the daemon's rpc_lock, which a poller
-#: collect holds ~17 s and a full snapshot collect 26-63 s
-#: (measured live 2026-12-06, default 10 s paused interval).
-#: Every pause verification -- pre-flight, resume-after-crash and
-#: the exit guard -- must outlast a collect; the old 15 s reads
-#: starved behind one.
-PAUSE_READ_TIMEOUT_S = 120
+#: One pause write or read. It must outlast a collect: a poller
+#: collect holds the daemon's rpc_lock ~17 s and a full snapshot
+#: collect 26-63 s (measured live 2026-12-06, default 10 s paused
+#: interval). This is the per-call cap; the exit verification also
+#: has a whole-sequence budget below.
+PAUSE_TIMEOUT_S = 120
+
+#: Whole exit pause verification, across every attempt. Two working
+#: pause calls can each wait out a 63 s collect (126 s), leaving
+#: 54 s of margin; a hung daemon cannot hold the exit longer than
+#: this and a failed verification skips the exit quicksave exactly
+#: as before. When verification succeeds, the quicksave's 120 s POST
+#: + 180 s poll keeps the post-run_end tail <= 480 s, inside the
+#: existing 660 s action-post ceiling (ACTION_POST_TIMEOUT_S).
+PAUSE_VERIFY_BUDGET_S = 180.0
 
 
 class _QuicksaveUnverified(Exception):
@@ -583,12 +591,14 @@ class DaemonClient:
     def daemon_control(self) -> dict:
         return self.get("/v1/control/daemon", timeout=15)
 
-    def set_paused(self, paused: bool) -> dict:
-        # A control action, not a game action: the daemon answers
-        # it fast, so it keeps the 120 s default — the run's exit
-        # path must not hang 660 s on a wedged daemon.
+    def set_paused(self, paused: bool,
+                   timeout: float = PAUSE_TIMEOUT_S) -> dict:
+        # A control action, not a game action: the daemon normally
+        # answers it fast, but it can wait on a collect's rpc_lock.
+        # The one pause timeout is the default; the exit path passes
+        # the time left in its whole-sequence budget.
         return self.do_action("pause", {"paused": paused},
-                              timeout=120)
+                              timeout=timeout)
 
     def query(self, route: str) -> dict:
         if not route.startswith("/v1/"):
@@ -1430,7 +1440,7 @@ class M1Driver:
         try:
             paused = self.daemon.get(
                 "/v1/pause",
-                timeout=PAUSE_READ_TIMEOUT_S).get("paused")
+                timeout=PAUSE_TIMEOUT_S).get("paused")
         except Exception as exc:
             failures.append(f"pause flag unreadable: {exc}")
             paused = None
@@ -1949,7 +1959,7 @@ class M1Driver:
                 self.daemon.set_paused(True)
                 paused = self.daemon.get(
                     "/v1/pause",
-                    timeout=PAUSE_READ_TIMEOUT_S).get("paused")
+                    timeout=PAUSE_TIMEOUT_S).get("paused")
                 paused_ok = paused is True
             except Exception as exc:
                 print(f"m1: resume pause failed: {exc}", flush=True)
@@ -2455,17 +2465,28 @@ class M1Driver:
         return 0
 
 
-def verify_exit_pause(daemon) -> bool:
+def verify_exit_pause(daemon, budget_s: float = PAUSE_VERIFY_BUDGET_S,
+                      *, now=time.monotonic) -> bool:
     """GUARD 3 at run exit: ask the daemon to pause, read it back,
-    retry once. The read uses PAUSE_READ_TIMEOUT_S so a collect in
-    flight does not turn a successful pause into a false warning.
-    Returns True only when a fresh read says paused."""
+    retry once. The whole sequence shares one deadline: every write
+    and read gets only the time left, so a retry cannot extend the
+    budget a hung daemon gets. A collect in flight is still waited
+    out (PAUSE_TIMEOUT_S outlasts the measured 63 s hold). Returns
+    True only when a fresh read says paused."""
+    deadline = now() + budget_s
     for _ in range(2):
+        remaining = deadline - now()
+        if remaining <= 0:
+            break
         try:
-            daemon.set_paused(True)
+            daemon.set_paused(
+                True, timeout=min(PAUSE_TIMEOUT_S, remaining))
+            remaining = deadline - now()
+            if remaining <= 0:
+                break
             paused = daemon.get(
                 "/v1/pause",
-                timeout=PAUSE_READ_TIMEOUT_S).get("paused")
+                timeout=min(PAUSE_TIMEOUT_S, remaining)).get("paused")
             if paused is True:
                 return True
         except Exception:

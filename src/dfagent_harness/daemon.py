@@ -9924,12 +9924,12 @@ class Daemon:
         For each probe candidate this tick's diagnoser reports
         (``SuspendedJobDiagnoser.probe_candidates``: past the age
         gate, unassigned, attributable labor, at least one idle
-        holder), run probe_site once per idle holder, from the
+        sane holder), run probe_site once per idle sane holder, from the
         holder's pos to the job's workshop footprint (the
         building rect when it resolves, else 1x1 at the job pos),
         stopping at the first success. ``reachable`` is the job
-        ids with a path from at least one idle holder;
-        ``probed`` is the job ids probed from EVERY idle holder
+        ids with a path from at least one idle sane holder;
+        ``probed`` is the job ids probed from EVERY idle sane holder
         with no path found — the only jobs that may receive the
         diagnoser's ``not_taken`` verdict. A probe failure (or a
         holder with no path AND a failed probe for another

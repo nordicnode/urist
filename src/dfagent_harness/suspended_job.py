@@ -42,7 +42,7 @@ What the module consumes — the shapes are the observe state's own:
   Without it the diagnoser has no probe result; with it a job in
   the set never gets a no-path verdict.
 * an optional ``probed`` set (job id -> the path was actually
-  probed from every idle holder, and no path was found — see
+  probed from every idle sane holder, and no path was found — see
   :func:`diagnose_job`). ``not_taken`` fires only for a job in
   it: a no-path verdict must not be issued without a probe.
 * buildings from ``state["buildings"]["list"]``: ``id``, ``type``,
@@ -113,7 +113,7 @@ fundamental block is named, not the most recent one):
     A citizen with the needed labor is idle and able (stress
     category >= 2, sane), but the job has sat unassigned past
     the threshold anyway — AND the caller probed the path from
-    every idle holder and found none (the job id is in the
+    every idle sane holder and found none (the job id is in the
     ``probed`` set — see :func:`diagnose_job`). The dwarf could
     take it and has not, and the probe says why: no path. Needs
     the age gate. Two VG-49 guards: a job id in the caller's
@@ -666,7 +666,7 @@ def _probed_ids(probed: Any) -> set[int]:
     """A probe-coverage result as a set of job ids, or the empty
     set when the caller probed nothing. ``probed`` is the
     caller's set of job ids whose path was actually probed from
-    every idle holder, with no path found (stuck-brew-jobs,
+    every idle sane holder, with no path found (stuck-brew-jobs,
     2026-12-06): only a job in it may receive the ``not_taken``
     verdict — a no-path verdict without a probe is a guess.
     Same coercion as :func:`_reachable_ids`."""
@@ -1562,7 +1562,7 @@ class SuspendedJobDiagnoser:
         breaking_point check (from the citizens' own stress/mood
         records) is what carries a breaking fort. ``probed`` is
         the optional probe-coverage result (job ids whose path
-        was actually probed from every idle holder, with no path
+        was actually probed from every idle sane holder, with no path
         found — see :func:`diagnose_job`): only a job in it may
         receive the ``not_taken`` verdict; an unprobed job with
         an idle holder reads ``unknown`` instead. Both sets are
@@ -1695,14 +1695,18 @@ class SuspendedJobDiagnoser:
 
         The only jobs where a probe changes the verdict: past
         the age gate, unassigned, with attributable labor and at
-        least one idle holder — the jobs the idle-holder branch
+        least one idle sane holder — the jobs the idle-holder branch
         of :func:`diagnose_job` would otherwise guess at. Each
         candidate carries what the daemon's probe needs: the job
         id, type and reaction, the idle holders' positions
         (probe origins — holders with no usable pos are dropped,
         and a job with no usable origin is not a candidate), and
         the probe footprint (``_job_footprint``: the building
-        rect when it resolves, else 1x1 at the job pos).
+        rect when it resolves, else 1x1 at the job pos). An insane
+        holder is never an origin (LP-21: mood 5/6/7 — he takes
+        no orders, so probing a path for him wastes the probe and
+        can misattribute his stall to pathing instead of the
+        dwarf).
 
         Shares :meth:`observe`'s aging step (idempotent rebase):
         a call here records first-seen ticks exactly as observe
@@ -1762,8 +1766,11 @@ class SuspendedJobDiagnoser:
             labor = _labor_for(job)
             if labor is None:
                 continue
+            # LP-21: an insane holder takes no orders, so he is
+            # never a probe origin — when he is the only idle
+            # holder, the job is not a candidate at all.
             idle = [h for h in _labor_holders(labor, state)
-                    if h.get("idle")]
+                    if h.get("idle") and not _is_mood_insane(h)]
             if not idle:
                 continue
             origins: list[dict[str, Any]] = []

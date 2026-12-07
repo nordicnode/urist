@@ -234,6 +234,37 @@ class TestCheckJob(unittest.TestCase):
                 state["units"], 211, "BREW_DRINK_FROM_PLANT"), 1)
         self.assertEqual(materials.brews_held(state), 7)
 
+    def test_brews_held_counts_claimed_brew_once_with_worker_set(self):
+        # The same double-count shape with the worker field set
+        # on the claimed entry (jobs.lua reports the claiming
+        # dwarf's unit id there): the count is by job id, so the
+        # worker changes nothing — held=7, not 8, and not 6.
+        # Excluding worker != None from the queued side would
+        # drop the claimed brew from the queued count while the
+        # in-flight side still counts it, so the total would
+        # still read 7 here — but only while the worker ref has
+        # landed; the under-count it causes elsewhere (a
+        # worker-set brew with no citizen carrying it yet) is
+        # pinned by test_brews_held_counts_worker_set_queued_brew.
+        jobs = [{"id": i, "job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT"}
+                for i in range(1, 8)]
+        jobs[6]["worker"] = 100
+        state = {
+            "jobs": {"list": jobs},
+            "units": {"citizens": [
+                {"id": 100, "job": {"id": 7, "job_type": 211,
+                                    "reaction":
+                                    "BREW_DRINK_FROM_PLANT"}}]},
+        }
+        self.assertEqual(
+            materials.queued_count(
+                state["jobs"], 211, "BREW_DRINK_FROM_PLANT"), 7)
+        self.assertEqual(
+            materials.in_flight_count(
+                state["units"], 211, "BREW_DRINK_FROM_PLANT"), 1)
+        self.assertEqual(materials.brews_held(state), 7)
+
     def test_brews_held_counts_genuinely_queued_brew(self):
         # The same shape with a genuinely queued eighth brew (a
         # different job id, no citizen): it still counts — the

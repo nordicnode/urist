@@ -14,9 +14,9 @@ commit and live-proof status, or record why it closed without a
 merge. The README stays user-facing (no changelog, no ticket
 numbers); this file is the internal record and may carry them.
 
-- Last updated: 2026-12-06 ~23:55 UTC (2026-12-06 ~15:55 PT). HEAD = origin/main = `80bd884` (edem-suspend-never-resume merged 80bd884, DEPLOYED — daemon 3761220, fresh decisions 3184–3189, tick 74519. Crash count CORRECTED AGAIN: **24 live SIGABRTs verified with stacks** (23 Dec 6 + #10 Dec 5) — three more live cores after the crash-cluster PROOF table (13:26:56 PT pid 3076282, 14:08:25 PT pid 3142596, 14:29:15 PT pid 3656023), all pre-deploy. Decision 3111 was the 14:29:15 crash, not a transient window failure. Decision 3179 (23:41:01 UTC) appointed Tekkud Udilùst Tangakcatten Zenon manager — a second manager appointment after Kib (3147); watch whether the rule is re-appointing. Manager-office-ensure + stuck-brew-jobs resume + year-run-336 running; diary cutover still pending parent clearance; HAL decider share 70% last-20 at ~13:08 PT).
-- Sources: git history (`git log --merges`, 281 merges, 1118 commits),
-  the coordinator log (15,752 lines), the per-track briefs in
+- Last updated: 2026-12-07 ~00:40 UTC (2026-12-06 ~16:40 PT). HEAD = origin/main = `172b7c9` (manager-office-ensure merged 172b7c9, DEPLOYED — daemon 3806585, fresh decisions 3233–3240, tick 94085. No new manager appoint since Tekkud (3179), so the chain has not fired on this daemon run (arm is per-run; task:cook's internal ensure covers the cook path) — watch for meals completing, not for #192 moving. Stale-suspend track spawned (Mikey 16:21 PT): HAL suspend_job failing ok=0 on jobs already gone (3174/3202/3204/3205). Stuck-brew-jobs resume + stale-suspend + year-run-336 monitor running; diary cutover still pending parent clearance; HAL decider share 70% last-20 at ~13:08 PT).
+- Sources: git history (`git log --merges`, 282 merges, 1122 commits),
+  the coordinator log (15,777 lines), the per-track briefs in
   `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/`,
   and the gap register (`hidden_files/gap-register.md`, which lags
   the log — the log is the source of truth). Every entry below was
@@ -1902,12 +1902,13 @@ pre-push self-review gate, the DF 0.47.05 pin, the dig-now ban,
 and the project layout. Read it alongside this section; where
 they disagree, this section wins.
 
-## Appendix — full merge inventory (all 281 merges, from git log)
+## Appendix — full merge inventory (all 282 merges, from git log)
 
 Every merge on origin/main, newest first. Subject lines are the
 merge messages verbatim. Live-proof status for each is in the
 curated Implemented section above where established; anything not
 there has its status in the coordinator log, not here.
+- `172b7c9` (2026-12-06) Merge branch 'track/manager-office-ensure-rebased'
 - `80bd884` (2026-12-06) Merge branch 'track/edem-suspend-never-resume-rebased'
 - `cfe1ff7` (2026-12-06) Merge branch 'track/live-df-crash-cluster-rebased'
 - `7e17867` (2026-12-06) Merge branch 'track/appoint-manager-followup-rebased'

@@ -34,10 +34,12 @@ from dfagent_harness.stress import (  # noqa: E402
 
 
 def citizen(cid, category, level=0, idle=False, profession="Peasant",
-            name=None, labors=None, pos=None, stress=None):
+            name=None, labors=None, pos=None, stress=None,
+            mood=None, mood_name=None):
     """A snapshot citizen dict. ``stress`` overrides the stress
     dict outright (for malformed shapes); otherwise it is built
-    from category/level."""
+    from category/level. ``mood`` / ``mood_name`` carry the
+    LP-21 mood when given."""
     c = {"id": cid, "name": name if name is not None else f"Dwarf{cid}",
          "idle": idle, "profession": profession}
     if labors is not None:
@@ -48,6 +50,10 @@ def citizen(cid, category, level=0, idle=False, profession="Peasant",
         c["stress"] = stress
     else:
         c["stress"] = {"level": level, "category": category}
+    if mood is not None:
+        c["mood"] = mood
+    if mood_name is not None:
+        c["mood_name"] = mood_name
     return c
 
 
@@ -169,6 +175,52 @@ class TestRankCandidates(unittest.TestCase):
         ranked = rank_candidates(citizens)
         self.assertIsNot(ranked, citizens)
         self.assertEqual([c["id"] for c in citizens], [2, 1])
+
+    def test_insane_category_two_excluded(self):
+        # VG-49's case: Raving (mood 6) with a stress record
+        # calmer than breaking (level 50000, category 2) — the
+        # category check alone would rank him; mood alone
+        # decides, so he is excluded and the sane dwarf wins.
+        raving = citizen(1, 2, level=50000, idle=True, mood=6,
+                         mood_name="Raving")
+        ranked = rank_candidates([raving, citizen(2, 3)])
+        self.assertEqual([c["id"] for c in ranked], [2])
+
+    def test_insane_only_list_empties(self):
+        raving = citizen(1, 2, level=50000, idle=True, mood=6,
+                         mood_name="Raving")
+        self.assertEqual(rank_candidates([raving]), [])
+
+    def test_insane_by_mood_name_only_excluded(self):
+        # Melancholy by name only (no mood int on the record).
+        mel = citizen(1, 3, mood_name="Melancholy")
+        ranked = rank_candidates([mel, citizen(2, 3)])
+        self.assertEqual([c["id"] for c in ranked], [2])
+
+    def test_malformed_mood_reads_sane(self):
+        # Fail open, the labor-toggle convention: an unreadable
+        # mood never excludes a dwarf who might work, and never
+        # raises.
+        bad = [
+            citizen(1, 3, mood=True),
+            citizen(2, 3, mood=6.0),
+            citizen(3, 3, mood="6"),
+            citizen(4, 3, mood_name="raving"),  # lowercase
+            citizen(5, 3, mood_name=6),
+            dict(citizen(6, 3), mood=None, mood_name=None),
+        ]
+        ranked = rank_candidates(bad)
+        self.assertEqual([c["id"] for c in ranked],
+                         [1, 2, 3, 4, 5, 6])
+
+    def test_baby_mood_is_not_insane(self):
+        # Live gen2 334-05-23: babies carry mood 8 / "Baby" —
+        # not an insane mood, so they rank by stress (the
+        # planner's profession filter excludes them downstream,
+        # not the ranker).
+        baby = citizen(14162, 3, mood=8, mood_name="Baby")
+        ranked = rank_candidates([baby, citizen(2, 3)])
+        self.assertEqual([c["id"] for c in ranked], [2, 14162])
 
     def test_malformed(self):
         bad = [

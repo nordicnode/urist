@@ -151,12 +151,19 @@ def rank_candidates(citizens: list[dict[str, Any]]
     Sort key: stress band FIRST (category >= 2 before 1), then
     idle-first, then peasant, then lowest id WITHIN a band.
     Category-0 citizens are EXCLUDED entirely — they cannot be
-    given a new labor. Idle-first therefore never promotes a
-    breaking dwarf over a busy calm one: a breaking idle dwarf
-    loses to a busy content dwarf, because the band decides
-    before idleness is even looked at. Returns a new list; the
-    input order is untouched. Raises TypeError on a non-list, a
-    non-dict citizen, or a citizen classify() rejects.
+    given a new labor. Insane citizens (mood 5/6/7
+    Melancholy/Raving/Berserk, LP-21) are EXCLUDED the same
+    way: an insane dwarf takes no orders, so ranking him is a
+    doomed labor_toggle — and the category check alone misses
+    him when his stress reads calmer than breaking (VG-49's
+    Raving-with-category-2 case: the diagnoser already pins
+    mood alone as deciding, and the ranker must too). Idle-first
+    therefore never promotes a breaking dwarf over a busy calm
+    one: a breaking idle dwarf loses to a busy content dwarf,
+    because the band decides before idleness is even looked
+    at. Returns a new list; the input order is untouched.
+    Raises TypeError on a non-list, a non-dict citizen, or a
+    citizen classify() rejects.
     """
     if not isinstance(citizens, list):
         raise TypeError(
@@ -169,6 +176,8 @@ def rank_candidates(citizens: list[dict[str, Any]]
                 f"{type(citizen).__name__}")
         _, category, _ = classify(citizen)
         if category == 0:
+            continue
+        if _is_insane(citizen):
             continue
         # Band rank first: able (category >= 2) before highly
         # stressed (1). Idle/peasant/id decide only within a band.

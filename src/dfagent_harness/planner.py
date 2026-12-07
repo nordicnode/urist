@@ -1889,8 +1889,11 @@ def decide(state: dict[str, Any],
                 continue
             # LP-stress: stress band first — a breaking dwarf
             # reads as idle, so idle-first alone picks him
-            # first; category 0 is excluded entirely, so the
-            # ranking can empty the list.
+            # first; category 0 is excluded entirely, and
+            # insane citizens are excluded the same way
+            # (stress.rank_candidates) — a Raving dwarf at
+            # category 2 is no candidate either (VG-49's
+            # case), so the ranking can empty the list.
             from .stress import rank_candidates
             _candidates = rank_candidates(_candidates)
             if not _candidates:
@@ -1940,7 +1943,8 @@ def decide(state: dict[str, Any],
             if _candidates:
                 # LP-stress: same stress-aware ranking as 1b —
                 # the ranking can empty the list (category 0
-                # excluded), so re-check before choosing.
+                # and insane excluded), so re-check before
+                # choosing.
                 from .stress import rank_candidates
                 _candidates = rank_candidates(_candidates)
             if _candidates:

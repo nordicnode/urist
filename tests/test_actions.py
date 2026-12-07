@@ -4815,6 +4815,73 @@ class TestLabor(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "precondition")
 
+    def test_unit_labors_matches_runtime_fixture(self):
+        # The guard's set is generated from the grounded source
+        # (tests/fixtures/runtime-enums-0.47.05-r8.json, unit_labors
+        # probed live 2026-12-04) — never hand-edited. If the
+        # fixture changes, regenerate UNIT_LABORS from it.
+        import json
+        fixture = json.loads(
+            (Path(__file__).resolve().parent
+             / "fixtures" / "runtime-enums-0.47.05-r8.json").read_text())
+        self.assertEqual(set(actions.UNIT_LABORS),
+                         set(fixture["unit_labors"]))
+        self.assertEqual(len(actions.UNIT_LABORS), 83)
+        self.assertIn("PLANT", actions.UNIT_LABORS)
+        self.assertIn("HERBALIST", actions.UNIT_LABORS)
+        self.assertNotIn("FARMING", actions.UNIT_LABORS)
+        self.assertNotIn("FARMER", actions.UNIT_LABORS)
+
+    def test_malformed_labor_token_table(self):
+        # Malformed-input table for the labor-token guard: an
+        # unknown token fails fast as a precondition naming the
+        # token and a legal value, with NO Lua call issued (the
+        # guard sits before the units read and the act_labor
+        # call) and the fort untouched. The valid-token control
+        # still lands.
+        cases = [
+            # (token, substring the reason must contain)
+            (None, "must be a string"),
+            (42, "must be a string"),
+            (["MINE"], "must be a string"),
+            ("", "unknown labor ''"),
+            ("", "Valid labors include"),
+            ("plant", "unknown labor 'plant'"),
+            ("plant", "did you mean PLANT"),
+            ("FARMING", "unknown labor 'FARMING'"),
+            ("FARMING", "did you mean PLANT"),
+            ("FARMER", "unknown labor 'FARMER'"),
+            ("FARMER", "did you mean PLANT"),
+            ("PLANT_GATHERER", "unknown labor 'PLANT_GATHERER'"),
+            ("PLANT_GATHERER", "did you mean HERBALIST"),
+            ("MINER", "unknown labor 'MINER'"),
+            ("MINER", "did you mean MINE"),
+        ]
+        for token, must_contain in cases:
+            with self.subTest(token=token, must_contain=must_contain):
+                with mock.patch.object(
+                        actions, "_helper_or_fail",
+                        wraps=actions._helper_or_fail) as spy:
+                    r = actions.act(
+                        self.client, "labor_toggle",
+                        unit="Deduk Stâkudunib", labor=token, on=True)
+                self.assertFalse(r.ok, r.reason)
+                self.assertEqual(r.error_kind, "precondition")
+                self.assertIn(must_contain, r.reason)
+                # Every failure names a legal value the model can
+                # self-correct to: either a "did you mean X"
+                # suggestion or the "valid labors include" sample.
+                self.assertTrue(
+                    "did you mean" in r.reason
+                    or "Valid labors include" in r.reason,
+                    r.reason)
+                spy.assert_not_called()
+        # Control: a valid token still lands, via the Lua helper.
+        r = actions.act(self.client, "labor_toggle",
+                        unit="Deduk Stâkudunib", labor="MINE", on=True)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("MINE", r.after["labors"])
+
 
 class TestActEntryPoint(unittest.TestCase):
     def setUp(self):

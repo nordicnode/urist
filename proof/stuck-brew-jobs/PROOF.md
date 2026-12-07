@@ -292,6 +292,15 @@ repo-wide (pre-existing files fail it); check-only.
 
 ## Teardown verification
 
-[TBD — `scripts/teardown_scratch.py teardown --stack
-/home/mikey/urist/scratch/stuck-brew-jobs/stack.json`; PIDs gone
-+ ports 5010/8796 free + no X110 socket.]
+`scripts/teardown_scratch.py teardown --stack
+/home/mikey/urist/scratch/stuck-brew-jobs/stack.json`,
+2026-12-06 ~18:55 PT. One wrinkle: the recorded df pid was
+the `dfhack` launcher (3921645), not the game — the script
+refused ("not a Dwarf_Fortress process"). Corrected the stack
+file to the actual game pid 3921656 (cwd verified as the
+scratch df dir, child of the launcher), then teardown:
+DF 3921656 SIGKILLed, Xvfb 3783162 SIGTERM/exited, `check`
+gate confirms the stack is DOWN. Verified after: ports
+5010/8796 free, no X110 socket, scratch PIDs gone. Live fort
+(5000/8766) and crash-cluster soak stack (5012/8795) still
+listening — untouched.

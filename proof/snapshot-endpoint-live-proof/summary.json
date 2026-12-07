@@ -1,0 +1,383 @@
+{
+  "phases": [
+    {
+      "phase": 0,
+      "cold_fetch": false,
+      "daemon_pid": 48699,
+      "health_at_s": 20.66,
+      "cache_warm_at_s": 70.74,
+      "cold_fetches": [],
+      "prompt_first_samples": [
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0011,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 20.66
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0018,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 22.67
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0016,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 24.67
+        }
+      ],
+      "warm_fetch_count": 10,
+      "warm_fetch_ok": 10,
+      "warm_latency_s": {
+        "min": 0.0009,
+        "median": 0.001,
+        "max": 0.0013,
+        "all": [
+          0.0013,
+          0.0011,
+          0.0009,
+          0.0009,
+          0.0009,
+          0.0011,
+          0.001,
+          0.001,
+          0.0009,
+          0.0011
+        ]
+      },
+      "snapshot_tick": 102602,
+      "loop_tick": 1
+    },
+    {
+      "phase": 1,
+      "cold_fetch": true,
+      "daemon_pid": 50091,
+      "health_at_s": 22.59,
+      "cache_warm_at_s": 78.06,
+      "cold_fetches": [
+        {
+          "path": "/v1/snapshot",
+          "status": 200,
+          "latency_s": 6.8252,
+          "error": null,
+          "fresh": true,
+          "snapshot_tick": null,
+          "loop_tick": 0,
+          "snapshot_age_s": null,
+          "offset_s": 43.43
+        },
+        {
+          "path": "/v1/snapshot",
+          "status": 200,
+          "latency_s": 4.5478,
+          "error": null,
+          "fresh": true,
+          "snapshot_tick": null,
+          "loop_tick": 0,
+          "snapshot_age_s": null,
+          "offset_s": 55.98
+        }
+      ],
+      "prompt_first_samples": [
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.001,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 22.59
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0017,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 24.59
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0015,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 26.59
+        }
+      ],
+      "warm_fetch_count": 10,
+      "warm_fetch_ok": 10,
+      "warm_latency_s": {
+        "min": 0.001,
+        "median": 0.0011,
+        "max": 0.0013,
+        "all": [
+          0.0013,
+          0.0011,
+          0.001,
+          0.0013,
+          0.0012,
+          0.0011,
+          0.0013,
+          0.0011,
+          0.0011,
+          0.0011
+        ]
+      },
+      "snapshot_tick": 103980,
+      "loop_tick": 1
+    },
+    {
+      "phase": 2,
+      "cold_fetch": true,
+      "daemon_pid": 51340,
+      "health_at_s": 23.86,
+      "cache_warm_at_s": 82.1,
+      "cold_fetches": [
+        {
+          "path": "/v1/snapshot",
+          "status": 200,
+          "latency_s": 9.0309,
+          "error": null,
+          "fresh": true,
+          "snapshot_tick": null,
+          "loop_tick": 0,
+          "snapshot_age_s": null,
+          "offset_s": 44.91
+        },
+        {
+          "path": "/v1/snapshot",
+          "status": 200,
+          "latency_s": 5.1003,
+          "error": null,
+          "fresh": true,
+          "snapshot_tick": null,
+          "loop_tick": 0,
+          "snapshot_age_s": null,
+          "offset_s": 56.02
+        }
+      ],
+      "prompt_first_samples": [
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0012,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 23.87
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0015,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 25.87
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0016,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 27.87
+        }
+      ],
+      "warm_fetch_count": 10,
+      "warm_fetch_ok": 10,
+      "warm_latency_s": {
+        "min": 0.0014,
+        "median": 0.0027,
+        "max": 0.0051,
+        "all": [
+          0.0051,
+          0.0042,
+          0.0017,
+          0.0035,
+          0.0018,
+          0.003,
+          0.0019,
+          0.0014,
+          0.0019,
+          0.0027
+        ]
+      },
+      "snapshot_tick": 106853,
+      "loop_tick": 1
+    },
+    {
+      "phase": 3,
+      "cold_fetch": true,
+      "daemon_pid": 52288,
+      "health_at_s": 26.05,
+      "cache_warm_at_s": 106.53,
+      "cold_fetches": [
+        {
+          "path": "/v1/snapshot",
+          "status": 503,
+          "latency_s": 0.0139,
+          "error": {
+            "code": "COLLECT_IN_PROGRESS",
+            "message": "a snapshot collect is already in flight; retry shortly",
+            "detail": {
+              "first_tick_in_flight": false
+            }
+          },
+          "message": "",
+          "offset_s": 36.09
+        },
+        {
+          "path": "/v1/snapshot",
+          "status": null,
+          "latency_s": 10.01,
+          "error": "TimeoutError",
+          "message": "timed out",
+          "offset_s": 60.11
+        }
+      ],
+      "prompt_first_samples": [
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0028,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 26.06
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0016,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 28.07
+        },
+        {
+          "path": "/v1/decider/prompt",
+          "status": 503,
+          "latency_s": 0.0018,
+          "error": {
+            "code": "NO_SNAPSHOT",
+            "message": "no assembled snapshot yet; wait for a planner tick",
+            "detail": {}
+          },
+          "message": "",
+          "offset_s": 30.07
+        }
+      ],
+      "warm_fetch_count": 10,
+      "warm_fetch_ok": 10,
+      "warm_latency_s": {
+        "min": 0.0011,
+        "median": 0.0046,
+        "max": 0.0565,
+        "all": [
+          0.0047,
+          0.0175,
+          0.006,
+          0.0018,
+          0.0017,
+          0.0018,
+          0.0017,
+          0.0046,
+          0.0011,
+          0.0565
+        ]
+      },
+      "snapshot_tick": 107530,
+      "loop_tick": 1
+    }
+  ],
+  "verdict": {
+    "warm_latency_max_s": 0.0565,
+    "warm_times_s": [
+      70.74,
+      78.06,
+      82.1,
+      106.53
+    ],
+    "cold_fetch_codes": [
+      [
+        200,
+        null
+      ],
+      [
+        200,
+        null
+      ],
+      [
+        200,
+        null
+      ],
+      [
+        200,
+        null
+      ],
+      [
+        503,
+        {
+          "code": "COLLECT_IN_PROGRESS",
+          "message": "a snapshot collect is already in flight; retry shortly",
+          "detail": {
+            "first_tick_in_flight": false
+          }
+        }
+      ],
+      [
+        null,
+        "TimeoutError"
+      ]
+    ],
+    "cold_fetch_max_latency_s": 10.01
+  }
+}

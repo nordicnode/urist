@@ -685,8 +685,28 @@ class DiffDetector:
         # :meth:`note_fort` keeps it current and resets the
         # per-fort state when the fort changes.
         self._accounting = accounting
-        # job_id -> poll index of the watcher completion for it.
-        self._completed_ids: dict[int, int] = {}
+        # job_id -> (type key, poll index) of the watcher
+        # completion for it. The type rides with the id: a bare
+        # id is NOT unique across jobs — a save reload re-bases
+        # the id counter, so a later, different-type job reuses
+        # an id whose completion is still in here, and a bare-id
+        # lookup mis-buckets its vanishing as "completed"
+        # (2026-12-07 live repro: a Dig completion for id 99
+        # corroborated a GatherPlants job reusing id 99). The
+        # type key is the watcher's job_type string, or None for
+        # an untyped corroboration (note_completed) or a
+        # completion with no usable type — None is a wildcard
+        # and corroborates any vanishing job with that id, which
+        # is the pinned untyped behaviour. _diff_jobs matches a
+        # typed entry only against the same type (strict: a
+        # missing/blank job type, keyed "?", never matches a
+        # typed corroboration); on a type mismatch it drops the
+        # stale entry and falls through to cancels/vanished.
+        # Same-type id reuse within _COMPLETED_MAX_AGE polls is
+        # still indistinguishable (a known residual, not fixed
+        # here — the completion and the reuse are the same type,
+        # so no signal separates them).
+        self._completed_ids: dict[int, tuple[Optional[str], int]] = {}
         # job_id -> (type key, poll index) for jobs the watcher
         # completion counted event-side (see
         # note_watcher_completions): the diff path must never
@@ -839,7 +859,12 @@ class DiffDetector:
             return
         for jid in ids:
             if isinstance(jid, int) and not isinstance(jid, bool):
-                self._completed_ids[jid] = self._poll_index
+                # Untyped corroboration: the type is None, a
+                # wildcard — it corroborates any vanishing job
+                # with this id (the pinned behaviour: an
+                # untyped note must still count a typed job
+                # completed).
+                self._completed_ids[jid] = (None, self._poll_index)
 
     def note_watcher_completions(self, events: Any) -> None:
         """Count watcher JOB_COMPLETED events the diff path can
@@ -991,8 +1016,11 @@ class DiffDetector:
             key = self._event_type_key(data.get("job_type"))
             if key is None:
                 # No usable type: corroborate only, never
-                # event-count under a guessed key.
-                self._completed_ids[jid] = self._poll_index
+                # event-count under a guessed key. The type is
+                # None (wildcard): a typeless completion cannot
+                # be attributed to one type, so it corroborates
+                # like the untyped form.
+                self._completed_ids[jid] = (None, self._poll_index)
                 continue
             seen = self._event_counted_ids.get(jid)
             if seen is not None and seen[0] == key:
@@ -1003,7 +1031,10 @@ class DiffDetector:
                 # it — the local set is the in-call dedup.
                 continue
             if self._prev is not None and jid in _jobs(self._prev):
-                self._completed_ids[jid] = self._poll_index
+                # Live at the last sample: corroborate only, with
+                # the watcher's type — the diff matches it against
+                # the vanishing job's own type.
+                self._completed_ids[jid] = (key, self._poll_index)
                 continue
             if self._prev is None:
                 # Restart-baseline seeding (above): an unseeded
@@ -1018,10 +1049,10 @@ class DiffDetector:
                 if not self._seeded or \
                         jid in self._known_live_ids or \
                         (jid, key) in self._known_completed_jobs:
-                    self._completed_ids[jid] = self._poll_index
+                    self._completed_ids[jid] = (key, self._poll_index)
                     continue
                 if self._accounting is None:
-                    self._completed_ids[jid] = self._poll_index
+                    self._completed_ids[jid] = (key, self._poll_index)
                     continue
             if self._accounting is None:
                 continue
@@ -1104,8 +1135,7 @@ class DiffDetector:
         (2026-12-05: id 13529 completed as PlantSeeds, then reused
         by a CustomReaction barrel)."""
         cutoff = self._poll_index - self._COMPLETED_MAX_AGE
-        for jid in [k for k, v in self._completed_ids.items()
-                    if v <= cutoff]:
+        for jid in [k for k, (_, p) in self._completed_ids.items() if p <= cutoff]:
             del self._completed_ids[jid]
         for jid in [k for k, (_, p)
                     in self._event_counted_ids.items()
@@ -1757,25 +1787,38 @@ class DiffDetector:
                 del self._event_counted_ids[uid]
                 continue
             key = _job_type_key(j)
-            if uid in self._completed_ids:
+            entry = self._completed_ids.get(uid)
+            if entry is not None:
                 # Watcher-corroborated: the eventful JOB_COMPLETED
                 # already fired for this id (its job_completed
-                # event is the authoritative signal). This check
-                # runs BEFORE the name-matched cancels check
-                # below: an unrelated cancel report in the same
-                # batch must not mislabel a corroborated
-                # completion as cancelled (2026-12-04 PrepareMeal
-                # windows:
+                # event is the authoritative signal) — but only
+                # when the corroboration is for the SAME job. The
+                # entry carries the completing job's type (or None
+                # for an untyped corroboration, which is a
+                # wildcard); a typed entry for a different type
+                # is a stale completion for an id this job reused
+                # (a reload re-bases the id counter), so it must
+                # NOT corroborate — drop it and fall through to
+                # cancels/vanished below. Strict on "?": a
+                # missing/blank job type never matches a typed
+                # corroboration. This check runs BEFORE the
+                # name-matched cancels check below: an unrelated
+                # cancel report in the same batch must not
+                # mislabel a corroborated completion as cancelled
+                # (2026-12-04 PrepareMeal windows:
                 # watcher completions 99/145 vs accounting
                 # completed +63/+100, ZERO "Prepare Meal"
                 # cancel reports).
+                stored_type, _poll = entry
+                if stored_type is None or stored_type == key:
+                    del self._completed_ids[uid]
+                    if record_outcome is not None:
+                        try:
+                            record_outcome(key, "completed")
+                        except Exception:  # noqa: BLE001
+                            pass
+                    continue
                 del self._completed_ids[uid]
-                if record_outcome is not None:
-                    try:
-                        record_outcome(key, "completed")
-                    except Exception:  # noqa: BLE001
-                        pass
-                continue
             if cancels and any(
                     _cancel_names_job(text, _job_cancel_names(j))
                     for text in cancels):

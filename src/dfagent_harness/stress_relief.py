@@ -339,10 +339,26 @@ def _neediest_without_labor(citizens: Any, need: str, labor: str
 
 
 def _has_labor(citizens: Any, labor: str) -> bool:
+    """True when a SANE citizen holds ``labor``. An insane
+    citizen (LP-21: mood 5/6/7 Melancholy/Raving/Berserk)
+    takes no orders, so his holding the labor must not read
+    as "held": the craft / kitchen build steps would
+    otherwise never toggle the construction labor onto a
+    sane dwarf (the workshop never gets built), and the meal
+    step would never toggle COOK (the needy dwarf starves
+    while the rule thinks a cook exists). Same module-local
+    ``_is_insane`` as the rest of this module — the VG-49
+    drift test pins the mood sets to planner's, and the
+    shared-helper refactor stays flagged-not-done. A missing
+    or malformed mood reads as sane (fail-open, like
+    ``_is_insane``): an unreadable record must never
+    silently drop a dwarf from relief."""
     if not isinstance(citizens, (list, tuple)):
         return False
     for citizen in citizens:
         if not isinstance(citizen, dict):
+            continue
+        if _is_insane(citizen):
             continue
         labors = citizen.get("labors")
         if isinstance(labors, list) and labor in labors:
@@ -364,9 +380,11 @@ def craft_step(summary: Any, workshop_sites: Any
     planner re-pins it to the first site no earlier rule
     claimed this tick (same convention as slab.next_slab_step).
     The construction-labor toggle fires only when the build
-    itself would fire (material + site present) and no citizen
-    holds the labor for the material the build will use (stone
-    first, like the catalog). VG-55: the toggle is NOT required
+    itself would fire (material + site present) and no sane
+    citizen holds the labor for the material the build will
+    use (stone first, like the catalog) — an insane holder
+    does not count (_has_labor skips mood 5/6/7, LP-21).
+    VG-55: the toggle is NOT required
     to build — no labor gates ConstructBuilding uptake — it is
     retained as a sequencing step so the live-proved relief
     flow is not rewired; the build would proceed without it.

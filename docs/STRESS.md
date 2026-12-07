@@ -361,6 +361,19 @@ below for these labors only.
   re-queue loop. The stuck job_13392 is a different shape — a job
   that sits unworked and silences the rule — already handled by the
   stuck-job suppressor.)
+- Insane holders do not count (LP-21): `stress_relief._has_labor`
+  skips citizens with mood 5/6/7 (Melancholy/Raving/Berserk), so
+  the construction-labor toggle before a craft/kitchen build and
+  the COOK toggle in the meal step fire on the neediest sane
+  dwarf lacking the labor even when the only holder is insane —
+  an insane holder takes no orders, so counting him would leave
+  the workshop unbuilt and the needy dwarf unfed while the rule
+  reads "labor held". When no sane citizen qualifies, the step
+  stays silent (the existing no-candidate behaviour) instead of
+  toggling the insane holder. The mood sets are a module-local
+  copy of planner's, pinned by the VG-49 drift test in
+  `tests/test_lp26_stress_relief.py`; the shared-helper refactor
+  stays flagged-not-done.
 - UNVERIFIED: a labor_toggle STONE_CRAFT / COOK on Logem fires
   only while the matching need is deeply unmet, and no other
   labor_toggle on him fires in the same window (live).

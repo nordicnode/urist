@@ -1,0 +1,103 @@
+edem-chain-gap live evidence — eat decisions and prunes
+Generated from the scratch journals (state-baseline, state-fixed,
+state-baseline-slow, state-fixed-slow, state-dance, state-s2copy).
+Full tables are in PROOF.md; this is the raw export.
+
+== state-baseline ==
+  decision 15 tick 180899 suspend_job needs:eat-suspend:5412 {"job_id": 359, "unit": 5412}
+  decision 16 tick 180899 suspend_job needs:eat-suspend:1714 {"job_id": 224, "unit": 1714}
+  decision 23 tick 186011 suspend_job needs:eat-suspend:5412 {"job_id": 333, "unit": 5412}
+  decision 24 tick 186011 suspend_job needs:eat-suspend:1714 {"job_id": 257, "unit": 1714}
+  decision 30 tick 189083 suspend_job needs:eat-suspend:5412 {"job_id": 237, "unit": 5412}
+  decision 36 tick 194657 suspend_job needs:eat-suspend:5412 {"job_id": 265, "unit": 5412}
+  decision 44 tick 198324 suspend_job needs:eat-suspend:5412 {"job_id": 285, "unit": 5412}
+  prune tick 186011: eat-suspended job #359 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 186011: eat-suspended job #224 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 189083: eat-suspended job #333 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 189083: eat-suspended job #257 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 194657: eat-suspended job #237 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 198324: eat-suspended job #265 for unit #5412 is gone from the jobs list — dropped from the resume map
+  eat-resume decisions: 0
+
+== state-fixed ==
+  decision 15 tick 180925 suspend_job needs:eat-suspend:5412 {"job_id": 359, "unit": 5412}
+  decision 16 tick 180925 suspend_job needs:eat-suspend:1714 {"job_id": 224, "unit": 1714}
+  decision 23 tick 186019 suspend_job needs:eat-suspend:5412 {"job_id": 333, "unit": 5412}
+  decision 24 tick 186019 suspend_job needs:eat-suspend:1714 {"job_id": 257, "unit": 1714}
+  decision 31 tick 189094 suspend_job needs:eat-suspend:5412 {"job_id": 237, "unit": 5412}
+  decision 38 tick 193885 suspend_job needs:eat-suspend:5412 {"job_id": 266, "unit": 5412}
+  decision 46 tick 197435 suspend_job needs:eat-suspend:5412 {"job_id": 289, "unit": 5412}
+  prune tick 186019: eat-suspended job #359 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 186019: eat-suspended job #224 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 189094: eat-suspended job #333 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 189094: eat-suspended job #257 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 193885: eat-suspended job #237 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 197435: eat-suspended job #266 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 209670: eat-suspended job #289 for unit #5412 is gone from the jobs list — dropped from the resume map
+  eat-resume decisions: 0
+
+== state-baseline-slow ==
+  decision 15 tick 178133 suspend_job needs:eat-suspend:1714 {"job_id": 153, "unit": 1714}
+  decision 23 tick 180063 suspend_job needs:eat-suspend:5412 {"job_id": 351, "unit": 5412}
+  decision 24 tick 180063 suspend_job needs:eat-suspend:1714 {"job_id": 223, "unit": 1714}
+  decision 36 tick 182651 suspend_job needs:eat-suspend:5412 {"job_id": 348, "unit": 5412}
+  decision 37 tick 182651 suspend_job needs:eat-suspend:1714 {"job_id": 209, "unit": 1714}
+  decision 44 tick 183205 suspend_job needs:eat-suspend:5412 {"job_id": 349, "unit": 5412}
+  decision 45 tick 183205 suspend_job needs:eat-suspend:1714 {"job_id": 208, "unit": 1714}
+  prune tick 180063: eat-suspended job #153 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 182651: eat-suspended job #351 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 182651: eat-suspended job #223 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 183205: eat-suspended job #348 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 183205: eat-suspended job #209 for unit #1714 is gone from the jobs list — dropped from the resume map
+  eat-resume decisions: 0
+
+== state-fixed-slow ==
+  decision 15 tick 178133 suspend_job needs:eat-suspend:1714 {"job_id": 153, "unit": 1714}
+  decision 23 tick 180060 suspend_job needs:eat-suspend:5412 {"job_id": 352, "unit": 5412}
+  decision 24 tick 180060 suspend_job needs:eat-suspend:1714 {"job_id": 223, "unit": 1714}
+  decision 30 tick 180368 suspend_job needs:eat-suspend:5412 {"job_id": 351, "unit": 5412}
+  decision 38 tick 182647 suspend_job needs:eat-suspend:5412 {"job_id": 363, "unit": 5412}
+  decision 39 tick 182647 suspend_job needs:eat-suspend:1714 {"job_id": 209, "unit": 1714}
+  decision 46 tick 182957 suspend_job needs:eat-suspend:5412 {"job_id": 357, "unit": 5412}
+  prune tick 180060: eat-suspended job #153 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 180368: eat-suspended job #352 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 182647: eat-suspended job #223 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 182647: eat-suspended job #351 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 182957: eat-suspended job #363 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 183266: eat-suspended job #209 for unit #1714 is gone from the jobs list — dropped from the resume map
+  eat-resume decisions: 0
+
+== state-dance ==
+  decision 15 tick 178139 suspend_job needs:eat-suspend:1714 {"job_id": 153, "unit": 1714}
+  decision 23 tick 180167 suspend_job needs:eat-suspend:5412 {"job_id": 351, "unit": 5412}
+  decision 24 tick 180167 suspend_job needs:eat-suspend:1714 {"job_id": 223, "unit": 1714}
+  decision 30 tick 180401 suspend_job needs:eat-suspend:5412 {"job_id": 356, "unit": 5412}
+  decision 37 tick 182600 suspend_job needs:eat-suspend:5412 {"job_id": 363, "unit": 5412}
+  decision 38 tick 182600 suspend_job needs:eat-suspend:1714 {"job_id": 209, "unit": 1714}
+  decision 45 tick 182901 suspend_job needs:eat-suspend:5412 {"job_id": 357, "unit": 5412}
+  decision 56 tick 186287 suspend_job needs:eat-suspend:5412 {"job_id": 237, "unit": 5412}
+  decision 57 tick 186287 suspend_job needs:eat-suspend:1714 {"job_id": 259, "unit": 1714}
+  decision 67 tick 187074 suspend_job needs:eat-suspend:5412 {"job_id": 229, "unit": 5412}
+  decision 68 tick 187074 suspend_job needs:eat-suspend:1714 {"job_id": 258, "unit": 1714}
+  decision 70 tick 187380 suspend_job needs:eat-suspend:1714 {"job_id": 260, "unit": 1714}
+  decision 78 tick 187380 suspend_job needs:eat-suspend:5412 {"job_id": 232, "unit": 5412}
+  decision 85 tick 188252 suspend_job needs:eat-suspend:5412 {"job_id": 236, "unit": 5412}
+  decision 93 tick 189879 suspend_job needs:eat-suspend:5412 {"job_id": 240, "unit": 5412}
+  prune tick 180167: eat-suspended job #153 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 180401: eat-suspended job #351 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 182600: eat-suspended job #223 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 182600: eat-suspended job #356 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 182901: eat-suspended job #363 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 186287: eat-suspended job #209 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 186287: eat-suspended job #357 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 187074: eat-suspended job #237 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 187074: eat-suspended job #259 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 187380: eat-suspended job #229 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 187380: eat-suspended job #258 for unit #1714 is gone from the jobs list — dropped from the resume map
+  prune tick 188252: eat-suspended job #232 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 189879: eat-suspended job #236 for unit #5412 is gone from the jobs list — dropped from the resume map
+  prune tick 191402: eat-suspended job #240 for unit #5412 is gone from the jobs list — dropped from the resume map
+  eat-resume decisions: 0
+
+== state-s2copy ==
+  eat-resume decisions: 0

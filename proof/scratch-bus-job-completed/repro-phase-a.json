@@ -1,0 +1,617 @@
+{
+  "phase": "A",
+  "task": "make_barrel",
+  "events": [
+    {
+      "slice": 1,
+      "advanced": 3001,
+      "tick": "109411",
+      "date": "125-04-08",
+      "drink": 32,
+      "bus": 8,
+      "watch": 8
+    }
+  ],
+  "start": {
+    "tick": "104388",
+    "date": "125-04-03",
+    "drink": 33,
+    "paused": true
+  },
+  "baseline": {
+    "bus_job_completed": 5,
+    "watch_JOB_COMPLETED": 5
+  },
+  "task_result": {
+    "ok": true,
+    "action": "task:make_barrel",
+    "reason": "make_barrel x1 completed on building #7",
+    "detail": "make_barrel x1 completed on building #7",
+    "evidence": {
+      "job_ids": [
+        88
+      ]
+    },
+    "took_ms": 41995
+  },
+  "watch_rows": [
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5412,
+      "job_id": 81,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 101347
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5407,
+      "job_id": 83,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 101613
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5409,
+      "job_id": 85,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 101632
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5411,
+      "job_id": 86,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 102494
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 87,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 102675
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 88,
+      "job_type": "CustomReaction",
+      "year": 125,
+      "pos": [
+        93,
+        105,
+        175
+      ],
+      "tick": 106362
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5413,
+      "job_id": 84,
+      "job_type": "Fish",
+      "year": 125,
+      "pos": [
+        163,
+        123,
+        175
+      ],
+      "tick": 107182
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5413,
+      "job_id": 89,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 108384
+    }
+  ],
+  "bus_rows": [
+    {
+      "seq": 32,
+      "id": "evt-32",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 101347,
+      "year": 125,
+      "at": 1796638969,
+      "source": "eventful",
+      "data": {
+        "job_id": 81,
+        "job_type": "Drink2",
+        "worker_id": 5412,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:81:Drink2:125:101347"
+    },
+    {
+      "seq": 34,
+      "id": "evt-34",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 101613,
+      "year": 125,
+      "at": 1796638969,
+      "source": "eventful",
+      "data": {
+        "job_id": 83,
+        "job_type": "Drink2",
+        "worker_id": 5407,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:83:Drink2:125:101613"
+    },
+    {
+      "seq": 35,
+      "id": "evt-35",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 101632,
+      "year": 125,
+      "at": 1796638969,
+      "source": "eventful",
+      "data": {
+        "job_id": 85,
+        "job_type": "Drink2",
+        "worker_id": 5409,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:85:Drink2:125:101632"
+    },
+    {
+      "seq": 37,
+      "id": "evt-37",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 102494,
+      "year": 125,
+      "at": 1796638969,
+      "source": "eventful",
+      "data": {
+        "job_id": 86,
+        "job_type": "Drink2",
+        "worker_id": 5411,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:86:Drink2:125:102494"
+    },
+    {
+      "seq": 38,
+      "id": "evt-38",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 102675,
+      "year": 125,
+      "at": 1796638969,
+      "source": "eventful",
+      "data": {
+        "job_id": 87,
+        "job_type": "Drink2",
+        "worker_id": 5410,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:87:Drink2:125:102675"
+    },
+    {
+      "seq": 51,
+      "id": "evt-51",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 106362,
+      "year": 125,
+      "at": 1796639107,
+      "source": "eventful",
+      "data": {
+        "job_id": 88,
+        "job_type": "CustomReaction",
+        "worker_id": 5410,
+        "pos": [
+          93,
+          105,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:88:CustomReaction:125:106362"
+    },
+    {
+      "seq": 53,
+      "id": "evt-53",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 107182,
+      "year": 125,
+      "at": 1796639139,
+      "source": "eventful",
+      "data": {
+        "job_id": 84,
+        "job_type": "Fish",
+        "worker_id": 5413,
+        "pos": [
+          163,
+          123,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:84:Fish:125:107182"
+    },
+    {
+      "seq": 56,
+      "id": "evt-56",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 108384,
+      "year": 125,
+      "at": 1796639139,
+      "source": "eventful",
+      "data": {
+        "job_id": 89,
+        "job_type": "Drink2",
+        "worker_id": 5413,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:89:Drink2:125:108384"
+    }
+  ],
+  "completed_in_watch_log": true,
+  "slices": 1,
+  "final": {
+    "bus_job_completed": 8,
+    "watch_JOB_COMPLETED": 8,
+    "bus_rows": [
+      {
+        "seq": 32,
+        "id": "evt-32",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 101347,
+        "year": 125,
+        "at": 1796638969,
+        "source": "eventful",
+        "data": {
+          "job_id": 81,
+          "job_type": "Drink2",
+          "worker_id": 5412,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:81:Drink2:125:101347"
+      },
+      {
+        "seq": 34,
+        "id": "evt-34",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 101613,
+        "year": 125,
+        "at": 1796638969,
+        "source": "eventful",
+        "data": {
+          "job_id": 83,
+          "job_type": "Drink2",
+          "worker_id": 5407,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:83:Drink2:125:101613"
+      },
+      {
+        "seq": 35,
+        "id": "evt-35",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 101632,
+        "year": 125,
+        "at": 1796638969,
+        "source": "eventful",
+        "data": {
+          "job_id": 85,
+          "job_type": "Drink2",
+          "worker_id": 5409,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:85:Drink2:125:101632"
+      },
+      {
+        "seq": 37,
+        "id": "evt-37",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 102494,
+        "year": 125,
+        "at": 1796638969,
+        "source": "eventful",
+        "data": {
+          "job_id": 86,
+          "job_type": "Drink2",
+          "worker_id": 5411,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:86:Drink2:125:102494"
+      },
+      {
+        "seq": 38,
+        "id": "evt-38",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 102675,
+        "year": 125,
+        "at": 1796638969,
+        "source": "eventful",
+        "data": {
+          "job_id": 87,
+          "job_type": "Drink2",
+          "worker_id": 5410,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:87:Drink2:125:102675"
+      },
+      {
+        "seq": 51,
+        "id": "evt-51",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 106362,
+        "year": 125,
+        "at": 1796639107,
+        "source": "eventful",
+        "data": {
+          "job_id": 88,
+          "job_type": "CustomReaction",
+          "worker_id": 5410,
+          "pos": [
+            93,
+            105,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:88:CustomReaction:125:106362"
+      },
+      {
+        "seq": 53,
+        "id": "evt-53",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 107182,
+        "year": 125,
+        "at": 1796639139,
+        "source": "eventful",
+        "data": {
+          "job_id": 84,
+          "job_type": "Fish",
+          "worker_id": 5413,
+          "pos": [
+            163,
+            123,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:84:Fish:125:107182"
+      },
+      {
+        "seq": 56,
+        "id": "evt-56",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 108384,
+        "year": 125,
+        "at": 1796639139,
+        "source": "eventful",
+        "data": {
+          "job_id": 89,
+          "job_type": "Drink2",
+          "worker_id": 5413,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:89:Drink2:125:108384"
+      }
+    ],
+    "watch_rows": [
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5412,
+        "job_id": 81,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 101347
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5407,
+        "job_id": 83,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 101613
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5409,
+        "job_id": 85,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 101632
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5411,
+        "job_id": 86,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 102494
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 87,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 102675
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 88,
+        "job_type": "CustomReaction",
+        "year": 125,
+        "pos": [
+          93,
+          105,
+          175
+        ],
+        "tick": 106362
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5413,
+        "job_id": 84,
+        "job_type": "Fish",
+        "year": 125,
+        "pos": [
+          163,
+          123,
+          175
+        ],
+        "tick": 107182
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5413,
+        "job_id": 89,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 108384
+      }
+    ],
+    "state": {
+      "tick": "109411",
+      "date": "125-04-08",
+      "drink": 32,
+      "paused": true
+    }
+  }
+}

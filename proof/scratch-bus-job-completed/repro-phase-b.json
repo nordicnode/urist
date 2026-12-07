@@ -1,0 +1,104 @@
+{
+  "phase": "B",
+  "events": [],
+  "before_stop": {
+    "bus": 8,
+    "watch": 8
+  },
+  "queued_job_ids": [
+    91
+  ],
+  "pre_start_completion": [
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 90,
+      "job_type": "CustomReaction",
+      "year": 125,
+      "pos": [
+        93,
+        105,
+        175
+      ],
+      "tick": 112149
+    }
+  ],
+  "while_daemon_down": {
+    "bus": 8,
+    "watch": 9
+  },
+  "restarted_daemon_pid": 43959,
+  "after_fresh_restart": {
+    "bus": 0,
+    "watch": 9,
+    "bus_rows": []
+  },
+  "drain_offset_after_restart": {
+    "offset": 3724,
+    "log_dev": 95,
+    "log_ino": 6225737,
+    "tail_hash": "0bf4e34593ff686e49fb5a612cdec5e7b0dde26ac3f25905769097ebd4a4b20a"
+  },
+  "control_task": {
+    "ok": true,
+    "action": "task:make_barrel",
+    "reason": "make_barrel x1 completed on building #7",
+    "detail": "make_barrel x1 completed on building #7",
+    "evidence": {
+      "job_ids": [
+        92
+      ]
+    },
+    "took_ms": 55735
+  },
+  "after_control": {
+    "bus": 2,
+    "watch": 11,
+    "bus_rows": [
+      {
+        "seq": 40,
+        "id": "evt-40",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 114047,
+        "year": 125,
+        "at": 1796639408,
+        "source": "eventful",
+        "data": {
+          "job_id": 91,
+          "job_type": "CustomReaction",
+          "worker_id": 5410,
+          "pos": [
+            93,
+            105,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:91:CustomReaction:125:114047"
+      },
+      {
+        "seq": 48,
+        "id": "evt-48",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 115976,
+        "year": 125,
+        "at": 1796639429,
+        "source": "eventful",
+        "data": {
+          "job_id": 92,
+          "job_type": "CustomReaction",
+          "worker_id": 5410,
+          "pos": [
+            93,
+            105,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:92:CustomReaction:125:115976"
+      }
+    ]
+  }
+}

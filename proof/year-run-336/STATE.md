@@ -168,3 +168,21 @@ Brief: `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_
   longer for Free Pi routing to recover, switch model (breaks the
   M1-precedent comparability), or change the mismatch handling.
   Monitor's turn ends here; successor re-dispatch with this brief.
+
+## Leg 2 monitor — probe, don't burn days (coordinator decision: WAIT + lightweight probes)
+
+- 2026-12-06 ~16:56 PT: LEG-2 PROBE #1 (no driver resume — minimal
+  completion, max_tokens=1, via the repo's FreePiClient, script at
+  `/home/mikey/urist/scratch/year-run-336/probe_freepi.py`, run with
+  the main checkout venv `/home/mikey/urist/.venv/bin/python` — the
+  worktree has no .venv of its own). Result: MISMATCH PERSISTS —
+  Free Pi still serving `deepseek-v4-flash-0731` for requested
+  `deepseek-v4.1-flash-1017` (response
+  `chatcmpl-248cbd67-afca-9268-a3cb-ec21c13f5a18`, 2.94 s latency,
+  16 completion tokens — the fast fallback route, same as the
+  driver segments). No resume: a blind resume would burn ~1 game
+  day of unguided clock advance. Run still parked: log 218 rows,
+  tick 120338, date 125-04-17, 15.85/336 days. No driver running.
+  Daemon 8790 healthy (`/v1/health` ok, df_reachable true, busy
+  false). Next probe ~17:56 PT; stop after ~4 probes / ~4 h
+  (~20:56 PT) if the mismatch persists, then report back.

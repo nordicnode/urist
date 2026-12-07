@@ -84,7 +84,9 @@ Still holds:
 - Normal restart (no restore): a genuinely suspended job's
   flag is set, so the prune keeps it and the resume still
   returns ok=1. (Unit: `test_tick_keeps_present_suspended_job`;
-  live: NOT run — see "Blocked" below.)
+  live: PROVEN third session — decision 187, tick 201138,
+  resume #518 for Ingish ok=1 after a daemon restart with
+  no restore, via re-adoption; see "Fixed" below.)
 - Suspend stays idempotent (deliberate — edem Fix 1 skips at
   the planner; the stale-suspend already-gone shape is
   unchanged).
@@ -196,17 +198,181 @@ meeting hit (see "Blocked").
   fixed script. Proof-dir only, no src change; the suite
   numbers below stand.
 
-## Fixed — live on scratch (after the fix)
+## Baseline — live on scratch, third session: the phantom (2026-12-06 21:44-22:19 PST)
 
-NOT RUN — same blocker. The fixed code did run the whole
-session (suspends fired, the gone-job prune fired at event
-247), but the rewind + restart comparison was never
-executed, so the prune's present-but-unsuspended drop and
-the resume precondition were NOT demonstrated live. The
-direct-call precondition (resume an unsuspended job) was
-also not exercised live — it would have been run after the
-planner-phase observation, which never happened.
+Third successor, live-proof leg, re-scoped by the coordinator
+(see the re-scope note at the end of "Blocked"): the liaison
+meeting is handled by the daemon's own built-in topicmeeting
+dismissal — designed behavior, not a player choice — so the
+run goes THROUGH the meeting and waits out the stall
+(bounded: 20 minutes from a refusal).
 
+- Restored `checkpoint-baseline/` (tick 201138) via
+  `start_scratch.py --save-src checkpoint-baseline` 21:44
+  PST. Snapshot `snap-restore2.json` confirms the
+  checkpoint exactly: 15 citizens, 153 jobs (148 gathers),
+  0 suspended, fed Ber #1709 3269 (Sleep #673), Ingish
+  #1690 6220 (#518), Mestthos #5412 9051 (#520); Litast
+  #1700 14169 (#567). GUARD 2 fails (drink 0) — the
+  checkpoint's real state (see the second session's note);
+  the daemon brews its way out (decision 115, tick 2:
+  brew x2 ok=1). The first-leg suspend targets #205 / #301 /
+  #238 / #317 / #323 / #257 / #635 are all GONE from the
+  rewound game (they vanished when suspended) — only #490
+  survives in the checkpoint jobs list, so the phantom has
+  to come from the new forward run's suspends.
+- Staged batch (deviation, disclosed): 8 `designate_gather`
+  boxes on z175/z176 via the daemon API, marking all
+  unmarked shrubs the diag reported (95 on z175 + 77 on
+  z176 = 172). They yielded ~148 new jobs (some shrubs dead
+  or already jobbed): pool 148 -> 296 gathers (snapshot
+  `snap-stage1.json`, tick 209773). The task's "~400+" was
+  not reachable — the shrub supply on those levels caps at
+  ~319 (diag total 210 + 109). The 296-job pool sustained
+  the run to tick 238444 with jobs to spare; the suspends
+  all landed.
+- Baseline daemon started 21:44 PST (pid 4104612,
+  edem-baseline worktree, detached 85d6bf4), state
+  `state-baseline/` (journal NOT rewound). Ticks 1-9 ran
+  (game tick 201138 -> 238444). ok=1 suspends, this run:
+  133 (tick 224902, Mestthos #5412 #892), 143 (229137,
+  Mestthos #849), 144 (229137, Ingish #1690 #873), 153
+  (233649, Litast #1700 #493), 154 (233649, Ingish #732),
+  161 (235340, Litast #496), 162 (235340, Ingish #428),
+  167 (238444, Ingish #470). Ber #1709 never suspended —
+  deferred 3x by the survival budget cap (2/tick;
+  decisions 136, 146, 156) while Litast / Ingish /
+  Mestthos took the slots. The gather-vanishes prune fired
+  for every suspended job within a tick (events 248,
+  258-260, 274-275, 287-288).
+- Suspend suppression, second live manifestation of the
+  bug: tick 4 (collect 220849) contains NO suspend for
+  Litast although his hunger was ~33880 (past the 30000
+  line), he was on suspendable GatherPlants #805, and food
+  was in stock. The journal rebuild had pre-loaded the map
+  with the stale entry Litast -> #490 (decision 97, tick
+  219759 — a suspend from the future relative to the
+  rewound game), and the suspend branch skips a citizen
+  already in the map. The stale entry blocked his
+  legitimate suspend until #490 vanished (pruned event
+  258, tick 233649), after which he suspended #493 (tick
+  7) and #496 (tick 8). So the stale map entry both
+  fabricates resumes AND suppresses real suspends.
+- The meeting, waited out per the re-scope: textviewer
+  06:01:50 UTC ("dismissed textviewer dialog
+  programmatically", event 237), topicmeeting 06:02:20
+  (event 238, "liaison meeting resolved"), bye textviewer
+  06:02:50 (event 239). NO 'meeting' focus refusal fired
+  in this run — the built-in topicmeeting dismissal
+  resolved the meeting before the meeting screen appeared
+  as a blocking focus. Tick 5 done 06:05:13 UTC (game tick
+  224902), ~4 min after the textviewer appeared. The
+  20-minute bound was never approached.
+- Journal frozen for the A/B: `state-baseline/` copied to
+  `state-baseline-pre-rewind/` at decision 168 / event 292
+  (verified identical maxima). Latest ok=1 suspends at the
+  freeze: Mestthos -> #849 (dec 143, staged — gone after
+  rewind), Ingish -> #470 (dec 167, CHECKPOINT job, flag
+  clear), Litast -> #496 (dec 161, CHECKPOINT job, flag
+  clear). Ber: no suspend row.
+- REWIND + restart (baseline): restored
+  `checkpoint-baseline/` again, restarted the baseline
+  daemon on `state-baseline/` (pid 4135880). Tick 1 done
+  06:17:15 UTC, game tick 201138. The rebuild replayed
+  the suspend rows; the prune dropped ONLY the gone job
+  (event 309: "#849 for unit #5412 is gone from the jobs
+  list") and KEPT the present-but-unsuspended entries
+  (#470, #496 — no prune events for them). Then the
+  phantom fired:
+  - **Decision 174, tick 201138: `resume_job`,
+    goal `needs:eat-resume:1690`, ok=1, "job #470
+    (GatherPlants) resumed for unit #1690".**
+  Ingish was fed (hunger 6220) and on #518 in the rewound
+  game; he never suspended #470 there — #470's suspend
+  row (decision 167, tick 238444) came from a future the
+  game no longer has. This is the decision-221 shape,
+  reproduced live on baseline code. Tick 2 (decisions
+  176-182) fired no further resume.
+- Direct-call shape, baseline: `resume_job` on a live
+  unsuspended job via the API (Mestthos #5412, job #454,
+  GatherPlants, tick 208325) returned **ok=true**,
+  "job #454 (GatherPlants) resumed for unit #5412", with
+  before.suspend=false and after.suspend=false — success
+  for doing nothing. (A first attempt on Ber #419 hit the
+  missing-job precondition instead — the job finished
+  between the snapshot and the call; retried on a live
+  job.)
+
+## Fixed — live on scratch, third session (2026-12-06 22:20-22:32 PST)
+
+Same journal, same checkpoint, fixed code only. The fixed
+daemon ran on `state-fixed/`, a copy of the frozen journal
+(`state-baseline-pre-rewind/`, decision 168 / event 292 —
+exactly the input the baseline restart saw; the baseline
+phase's phantom resume row, decision 174, is NOT in it,
+so the comparison is not vacuous). Two runs, both on the
+track worktree (b8e0cb7):
+
+- Run 1 — rewind + restart: restored
+  `checkpoint-baseline/`, started the fixed daemon (pid
+  4142199). Tick 1 done 06:23:54 UTC, game tick 201138.
+  The prune dropped all three stale entries:
+  - Event 311: "#849 for unit #5412 is gone from the
+    jobs list" (gone-job drop, same as baseline).
+  - Event 312: "#496 for unit #1700 is **not suspended
+    in the game state** — dropped from the resume map".
+  - Event 313: "#470 for unit #1690 is **not suspended
+    in the game state** — dropped from the resume map".
+  Tick 1 decisions 169-174 (log, stockpile, farm, brew,
+  still, dig) contain **NO resume_job** — the phantom did
+  not fire. The prune's "not suspended" drop is the fix
+  working live.
+- Direct-call precondition, fixed: `resume_job` on a live
+  unsuspended job via the API (Ber #1709, job #428,
+  GatherPlants — game frozen by pausing the loop first,
+  so the job could not finish mid-call) returned
+  **ok=false**, error_kind "precondition": "job #428 is
+  not suspended (its suspend flag is already clear — it
+  was never suspended in this game state, or it was
+  already resumed) — flag NOT written". Contrast baseline
+  above (ok=true, flag untouched either way). (Two earlier
+  attempts on the fixed daemon hit the missing-job
+  precondition instead — the job finished between the
+  snapshot and the call while the game was running; the
+  paused-loop attempt is the conclusive one.)
+- Run 2 — normal restart, no restore: with the loop
+  paused (game frozen at tick 201138), Ingish #1690 (fed,
+  hunger 6220, on GatherPlants #518) was suspended
+  genuinely via the API: ok=true, before.suspend=false ->
+  after.suspend=true, and the snapshot confirms #518's
+  flag set with Ingish still attached. The daemon was
+  stopped (pid 4148983) and restarted (pid 4149640) on
+  the same state dir with NO restore; the loop was
+  resumed. Tick 1 done 06:30:17 UTC, game tick 201138:
+  - The prune re-fired (events 362-364: #849 gone, #496
+    "not suspended", #470 "not suspended").
+  - **Decision 187, tick 201138: `resume_job`,
+    goal `needs:eat-resume:1690`, ok=1, "job #518
+    (GatherPlants) resumed for unit #1690".**
+  A genuinely suspended job resumes ok=1 after a daemon
+  restart with no restore — via re-adoption (the API
+  suspend writes no journal row, so the map held no entry
+  for it; the fed dwarf on the attached suspended job is
+  the resume path). The same tick pruned the phantom
+  entries and resumed the genuine one: the fix
+  distinguishes them live.
+
+Note on the normal-restart path: it is the re-adoption
+route, not a planner suspend + journal row. A planner
+suspend + journal row would be the purer shape, but the
+gather-vanishes timing makes it a coin flip (the suspended
+job usually leaves the list within one planner tick, before
+or around when the dwarf eats — observed for #892, #849,
+#493, #732, #496, #428 in the forward run). The
+re-adoption route is the one the harness actually uses for
+restarts ("Still holds" above), and it is what the fix
+must not break — a flag-set precondition that broke it
+would have failed this check. It passed.
 ## Blocked — liaison meeting modal (game-committing, Mikey's call)
 
 2026-12-06 ~20:19 PST (04:19:18 UTC), game tick 221371,
@@ -296,6 +462,38 @@ left, drink 49.0 days left) and the level warn gather needs
 next suspend was expected via the food-warn gather, not
 the trend.
 
+### Re-scope (coordinator, 2026-12-06 ~21:37 PST)
+
+The STOP-on-meeting instruction above is SUPERSEDED by the
+coordinator's re-scope, recorded in the coordinator log:
+the liaison meeting is handled by the DAEMON'S OWN
+built-in topicmeeting dismissal — designed behavior, a
+DFHack programmatic route, not keystrokes, and not the
+track choosing trade terms. Evidence (verified by the
+coordinator in the session-1 daemon log): the meeting
+stalled the game ~9-11 min but did NOT permanently block
+it — 04:19:18 the 'meeting' focus was refused, 04:27:29
+tick 18 done (game tick 221371), 04:28:03 "dismissed
+topicmeeting dialog programmatically", 04:30:34 tick 19
+done with 9 decisions, 4 ok, game tick 224395. The
+'meeting' focus refusal is a transient first-sighting
+stall; the daemon's topicmeeting handling resolves the
+meeting to a farewell (the "bye textviewer"), not a trade
+agreement — no trade business is decided. The re-scope:
+do NOT stop on the refusal — WAIT IT OUT (bounded: if no
+planner tick lands within 20 minutes of the refusal, STOP
+and report). Do NOT add 'meeting' to the dialog allowlist,
+do NOT dismiss anything by keystroke, do NOT advance any
+trade. If Mikey disagrees, he can overturn it.
+
+Observed in the third session (this run): the meeting
+resolved WITHOUT a 'meeting' refusal at all — textviewer
+06:01:50, topicmeeting 06:02:20, bye textviewer 06:02:50,
+tick 5 done 06:05:13 (game tick 224902). The stall was
+~4 min. The 20-minute bound was never approached. The
+meeting is no longer a blocker for this track.
+
+
 ## Tests + suite
 
 - New tests (TDD, red confirmed on baseline first):
@@ -338,6 +536,12 @@ the trend.
   `proof/edem-rebuild-restore/SELF-REVIEW.md` — passed for
   the branch push; not a merge verdict (live leg outstanding).
 
+Third session (2026-12-06 ~21:37-22:32 PST): NO src/test
+code changed — proof-only (PROOF.md). The suite numbers
+above (7392 passed, ruff clean) stand as the offline bar
+for the branch tip; no re-run was needed.
+
+
 ## Teardown verification
 
 `scripts/teardown_scratch.py teardown --stack
@@ -371,41 +575,63 @@ tree, `state-baseline/` (journal.db), `state-fixed/`,
 `checkpoint-baseline/`, and `presuspend-save/` remain in
 place for a resume.
 
+Third session teardown: `scripts/teardown_scratch.py
+teardown --stack
+/home/mikey/urist/scratch/edem-rebuild-restore/stack.json`,
+2026-12-06 ~22:32 PST. Daemon pid 4149640 stopped
+gracefully (06:32:10 UTC); DF pid 4148009 SIGKILLed; Xvfb
+pid 4103248 SIGTERMed, exited.
+`teardown_scratch.py check` exit 0: "stack
+'edem-rebuild-restore' is DOWN (all pids gone, ports
+free)". Display :117, RPC 5017, daemon HTTP 8801 all
+free. (Teardown refused once first: the recorded DF pid
+4147998 was the `dfhack` launcher, not the `Dwarf_Fortress`
+binary — re-recorded with the binary pid 4148009, then
+it worked.) No files deleted; the scratch DF tree,
+`state-baseline/`, `state-baseline-pre-rewind/`,
+`state-fixed/`, `checkpoint-baseline/`, and
+`presuspend-save/` remain in place.
+
+
 ## Honest gaps
 
-- The live before/after is STILL UNPROVEN: no baseline
-  phantom resume and no fixed prune-drop were demonstrated
-  on the scratch fort. The unit tests, suite, and ruff
-  stand; the uniform bar's live leg does not. The track
-  must not merge on this evidence. Second session progress
-  (not proof): a real baseline first leg ran — 10 ok=1
-  suspends, the gather-vanishes prune confirmed on
-  baseline code, the chain gap observed live, and a
-  correctly-shaped fed-gatherer checkpoint taken — but the
-  rewind + phantom step was blocked by the liaison
-  meeting arriving ~700 ticks before the first
-  fed-gatherer suspend (Mestthos ~222,087 vs liaison
-  ~221,371). The fixed phase was never started
-  (`state-fixed/` is fresh and unused).
-- Preserved for a resume: `checkpoint-baseline/` (game
-  tick 201138, date 125-06-28; Ber 3269, Ingish 6220,
-  Mestthos 9051 fed, on jobs #673/#518/#520), the
-  baseline journal `state-baseline/journal.db` (104
-  decisions, 168 events; suspends 21, 22, 30, 31, 40, 41,
-  51, 57, 58, 97), snapshots
-  `snap-baseline-{start,now,now2,checkpoint}.json`,
-  `watch-baseline.log`, and the old `state/` +
-  `presuspend-save/`. A resume needs the meeting handled
-  (Mikey, or a coordinator direction on liaison handling
-  on scratch) — the meeting recurs on a replay
-  (seasonal, ~125-07-16), and the checkpoint's 148-job
-  batch would run out before the fed suspends, so a
-  resume also wants a bigger staged batch or a later
-  fed checkpoint.
-- The normal-restart live check (a genuinely suspended job
-  resumes ok=1 after a daemon restart with no restore) is
-  also unproven live — unit-covered only
-  (`test_tick_keeps_present_suspended_job`).
+- The live before/after is now PROVEN (third session):
+  baseline phantom decision 174 (resume #470 for Ingish,
+  ok=1) and fixed prune events 312/313 ("not suspended")
+  with no phantom resume, on the same journal and the same
+  checkpoint; plus the direct-call pair (baseline ok=1 on
+  a clear flag vs fixed fail-closed) and the normal-restart
+  live check (decision 187, resume #518 ok=1 after a
+  restart with no restore). The unit tests, suite, and ruff
+  stand; the uniform bar's live leg is met. The track may
+  merge on this evidence (coordinator's call).
+- Remaining gaps / honest notes:
+  - Ber #1709 never suspended in the forward run
+    (deferred 3x by the survival budget cap, 2/tick) —
+    so there is no Ber suspend row; not needed for the
+    proof (Ingish carried the phantom), but the Ber leg
+    of the plan did not land.
+  - The normal-restart check used the re-adoption route
+    (API suspend, no journal row), not a planner suspend +
+    journal row — see the note in the Fixed section. The
+    gather-vanishes timing makes the planner route a coin
+    flip; the re-adoption route is the restart path the
+    harness actually uses.
+  - The staged batch was ~148 new jobs (pool 296), not
+    ~400+ — the shrub supply on z175/z176 caps at ~319.
+    It sufficed (all four fed suspends landed; the pool
+    never emptied).
+  - Preserved for the record: `state-baseline/` (journal
+    through decision 182, event 320 — the baseline
+    phantom run), `state-baseline-pre-rewind/` (the frozen
+    journal at decision 168 / event 292),
+    `state-fixed/` (journal through the fixed runs),
+    `checkpoint-baseline/`, snapshots
+    `snap-restore2.json`, `snap-stage1.json`,
+    `snap-phantom.json`, `snap-stall.json`,
+    `snap-suspended.json`, `snap-restart-check.json`,
+    `watch-baseline2.log`, `watch-fixed.log`, and the old
+    `state/` + `presuspend-save/`.
 - Environment notes (not this track's bug): three units
   5595–5597 (the migrant wave, incl. newcomer 5596 at tick
   185512) died with cause unknown ("no history recorded");

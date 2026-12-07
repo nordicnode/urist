@@ -4196,9 +4196,22 @@ def suggest(state: dict[str, Any],
             # Same breaking-vs-supply gate as the drink branch
             # above (see _dying_food_low): a starving dwarf
             # with food in stock is breaking, not hungry for
-            # want of a cook — skip the item.
+            # want of a cook — route to the slab step for the
+            # haunting ghost instead of skipping the item, so
+            # the suggestion surfaces the slab route rather
+            # than falling through to the proactive cook. When
+            # the slab route is blocked (no ghost named, no
+            # site, or the dig gates failing) this returns
+            # None and the fall-through below applies as
+            # before — stone 0 alone no longer blocks it: the
+            # step is the dig for stone
+            # (ghost-slab-chain-stone-zero).
             if kind == "dying_dwarf" \
                     and not _dying_food_low(state):
+                slab = _slab_step_suggestion(
+                    state, sites, live=live, dig_site=dig_site)
+                if slab is not None:
+                    return slab
                 continue
             if live:
                 # Live: the cook needs a Kitchen to exist, and

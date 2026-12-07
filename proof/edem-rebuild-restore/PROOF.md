@@ -221,7 +221,20 @@ the trend.
 
 ## Teardown verification
 
-(TBD — `scripts/teardown_scratch.py check` exit code.)
+`scripts/teardown_scratch.py teardown --stack
+/home/mikey/urist/scratch/edem-rebuild-restore/stack.json`,
+2026-12-06 ~20:47 PST. Daemon pid 3987973 SIGTERMed, exited
+gracefully; DF pid 3970129 SIGKILLed; Xvfb pid 3970116 SIGTERMed,
+exited. `teardown_scratch.py check` exit 0: "stack
+'edem-rebuild-restore' is DOWN (all pids gone, ports free)".
+Display :117, RPC 5017, daemon HTTP 8801 all free. No files
+deleted (teardown stops processes only); the scratch DF tree,
+state dir (journal.db), and `presuspend-save/` checkpoint remain
+in place for the successor. The background journal watcher was
+stopped before teardown. The baseline worktree
+`/home/mikey/urist-worktrees/edem-baseline` (detached at
+`85d6bf4`, never started) remains in place for the successor's
+baseline phase.
 
 ## Honest gaps
 

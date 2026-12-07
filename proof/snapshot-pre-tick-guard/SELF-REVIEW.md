@@ -168,8 +168,10 @@ as a critic, not as the author. 2026-12-07 ~10:05 PT, branch
 - Live: run A + run B re-run against the final code (PROOF.md
   §3–4): 4/4 pre-tick 503s, 4/4 in-flight 503s, warm ≈
   baseline, warm latency ~1 ms.
-- Teardown: pending at time of writing; PROOF.md §6 to be
-  filled after `teardown_scratch.py teardown` + `check`.
+- Teardown: `teardown_scratch.py teardown` rc=0 + `check`
+  rc=0 — daemon 27548, DF 22205, Xvfb 22181 all down by PID
+  identity, ports 8802/5018 free, `:118` socket gone
+  (PROOF.md §6).
 
 ## Verdict
 

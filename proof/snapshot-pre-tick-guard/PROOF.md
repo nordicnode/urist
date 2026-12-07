@@ -267,8 +267,24 @@ untouched files fail it too).
 
 ## 6. Teardown verification
 
-TBD — stack still up while PROOF.md is written; teardown +
-check before handoff.
+- `teardown_scratch.py teardown --stack stack.json`: rc=0.
+  Daemon 27548 SIGTERM, exited gracefully; DF 22205 SIGKILLed;
+  Xvfb 22181 SIGTERM, exited. "stack
+  'snapshot-pre-tick-guard' is DOWN (all pids gone, ports
+  free)".
+- `teardown_scratch.py check --stack stack.json`: rc=0, stack
+  DOWN — daemon 27548, DF 22205, Xvfb 22181 all down by PID
+  identity.
+- Independent check after teardown: `ps -p
+  27548,22205,22181` empty; ports 8802/5018 free; `:118`
+  socket gone (only `:116`, the other track's stack, remains);
+  no `snapshot-pre-tick-guard` processes remain.
+- The stack file's recorded daemon pid was current at teardown
+  (27548, phase 5's daemon) because the probe re-recorded it
+  after every restart — no stale-pid survivor, no manual
+  SIGTERM needed.
+- The live S2 daemon/fort and the year-run-336 stack were never
+  touched at any point in this track.
 
 ## 7. Files
 

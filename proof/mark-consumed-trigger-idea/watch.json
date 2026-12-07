@@ -1,0 +1,1596 @@
+{
+  "save": "gen2-region7-00332-0-00334-06-21",
+  "z": 65,
+  "boundary": 201600,
+  "end_tick": 203000,
+  "start_year_tick": 192254,
+  "end_year_tick": 203018,
+  "wall_s": 312.3,
+  "iterations": 498,
+  "census_total": 1836,
+  "census_dead": 285,
+  "census_marked_before": 95,
+  "marked_changed": 1741,
+  "marked_already": 95,
+  "watched_dead": 190,
+  "watched_live": 1551,
+  "pre_existing_job_ids": 10,
+  "final_watched_dead_marked": 187,
+  "final_watched_live_marked": 0,
+  "final_jobs": 1316,
+  "boundary_crossed": true,
+  "job_consumed_unmarks": 1551,
+  "aborted": "",
+  "events": [
+    {
+      "kind": "vanish",
+      "pos": [
+        120,
+        79,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 193091,
+      "jobs_seen_here": [
+        7203
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        123,
+        69,
+        65
+      ],
+      "shrub_kind": "dead",
+      "year_tick": 193126,
+      "jobs_seen_here": []
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        126,
+        74,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 193627,
+      "jobs_seen_here": [
+        7210
+      ]
+    },
+    {
+      "kind": "dead_flag_flip",
+      "pos": [
+        127,
+        68,
+        65
+      ],
+      "from": false,
+      "to": true,
+      "year_tick": 193627
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        127,
+        88,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 193627,
+      "jobs_seen_here": [
+        7218
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        129,
+        94,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 193627,
+      "jobs_seen_here": [
+        7264
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        128,
+        90,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 193879,
+      "jobs_seen_here": [
+        7263
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        131,
+        88,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194105,
+      "jobs_seen_here": [
+        7266
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        130,
+        85,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194343,
+      "jobs_seen_here": [
+        7265
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        121,
+        67,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194570,
+      "jobs_seen_here": [
+        7205
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        128,
+        67,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194570,
+      "jobs_seen_here": [
+        7241
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        133,
+        89,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194570,
+      "jobs_seen_here": [
+        7267
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        137,
+        92,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194570,
+      "jobs_seen_here": [
+        7269
+      ]
+    },
+    {
+      "kind": "sterile_snapshot",
+      "sterile_live_n": 0,
+      "watched_live_n": 1551
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        138,
+        92,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194779,
+      "jobs_seen_here": [
+        7270
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        138,
+        95,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194779,
+      "jobs_seen_here": [
+        7271
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        70,
+        65,
+        65
+      ],
+      "shrub_kind": "dead",
+      "year_tick": 194906,
+      "jobs_seen_here": []
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        121,
+        64,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 194939,
+      "jobs_seen_here": [
+        7204
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        127,
+        68,
+        65
+      ],
+      "shrub_kind": "dead",
+      "year_tick": 194939,
+      "jobs_seen_here": [
+        7211
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        108,
+        67,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 195229,
+      "jobs_seen_here": [
+        7105
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        140,
+        95,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 195229,
+      "jobs_seen_here": [
+        7273
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        118,
+        63,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 195403,
+      "jobs_seen_here": [
+        7182
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        110,
+        66,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 195752,
+      "jobs_seen_here": [
+        7109
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        116,
+        62,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 195752,
+      "jobs_seen_here": [
+        7178
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        126,
+        60,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 195752,
+      "jobs_seen_here": [
+        7192
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        136,
+        66,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 195752,
+      "jobs_seen_here": [
+        7249
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        109,
+        65,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196091,
+      "jobs_seen_here": [
+        7106
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        115,
+        62,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196091,
+      "jobs_seen_here": [
+        7176
+      ]
+    },
+    {
+      "kind": "dead_flag_flip",
+      "pos": [
+        115,
+        117,
+        65
+      ],
+      "from": false,
+      "to": true,
+      "year_tick": 196091
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        140,
+        101,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196091,
+      "jobs_seen_here": [
+        7286
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        141,
+        83,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196091,
+      "jobs_seen_here": [
+        7274
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        109,
+        126,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196429,
+      "jobs_seen_here": [
+        7117
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        142,
+        80,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196429,
+      "jobs_seen_here": [
+        7276
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        142,
+        106,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196429,
+      "jobs_seen_here": [
+        7289
+      ]
+    },
+    {
+      "kind": "dead_flag_flip",
+      "pos": [
+        96,
+        85,
+        65
+      ],
+      "from": false,
+      "to": true,
+      "year_tick": 196733
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        112,
+        61,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196733,
+      "jobs_seen_here": [
+        7167
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        113,
+        60,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196733,
+      "jobs_seen_here": [
+        7170
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        127,
+        110,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196733,
+      "jobs_seen_here": [
+        7221
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        139,
+        107,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196733,
+      "jobs_seen_here": [
+        7284
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        152,
+        95,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 196733,
+      "jobs_seen_here": [
+        7357
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        112,
+        62,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197005,
+      "jobs_seen_here": [
+        7168
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        113,
+        61,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197005,
+      "jobs_seen_here": [
+        7171
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        139,
+        108,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197005,
+      "jobs_seen_here": [
+        7285
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        140,
+        68,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197005,
+      "jobs_seen_here": [
+        7255
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        106,
+        51,
+        65
+      ],
+      "shrub_kind": "dead",
+      "year_tick": 197199,
+      "jobs_seen_here": []
+    },
+    {
+      "kind": "dead_flag_flip",
+      "pos": [
+        102,
+        45,
+        65
+      ],
+      "from": false,
+      "to": true,
+      "year_tick": 197220
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        113,
+        64,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197220,
+      "jobs_seen_here": [
+        7195
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        128,
+        56,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197220,
+      "jobs_seen_here": [
+        7234
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        140,
+        69,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197220,
+      "jobs_seen_here": [
+        7256
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        114,
+        67,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197623,
+      "jobs_seen_here": [
+        7196
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        129,
+        56,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197623,
+      "jobs_seen_here": [
+        7236
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        141,
+        69,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197623,
+      "jobs_seen_here": [
+        7258
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        109,
+        56,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197823,
+      "jobs_seen_here": [
+        7092
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        133,
+        110,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197823,
+      "jobs_seen_here": [
+        7283
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        115,
+        68,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 197994,
+      "jobs_seen_here": [
+        7197
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        110,
+        54,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198135,
+      "jobs_seen_here": [
+        7094
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        128,
+        53,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198135,
+      "jobs_seen_here": [
+        7233
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        134,
+        113,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198135,
+      "jobs_seen_here": [
+        7296
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        138,
+        72,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198324,
+      "jobs_seen_here": [
+        7251
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        92,
+        67,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198513,
+      "jobs_seen_here": [
+        7014
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        117,
+        68,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198513,
+      "jobs_seen_here": [
+        7199
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        141,
+        66,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198513,
+      "jobs_seen_here": [
+        7257
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        117,
+        69,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198738,
+      "jobs_seen_here": [
+        7200
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        139,
+        64,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198738,
+      "jobs_seen_here": [
+        7252
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        144,
+        66,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198738,
+      "jobs_seen_here": [
+        7332
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        145,
+        110,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198738,
+      "jobs_seen_here": [
+        7361
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        90,
+        63,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198940,
+      "jobs_seen_here": [
+        6993
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        128,
+        50,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198940,
+      "jobs_seen_here": [
+        7232
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        137,
+        113,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 198940,
+      "jobs_seen_here": [
+        7300
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        111,
+        48,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199209,
+      "jobs_seen_here": [
+        7096
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        117,
+        65,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199209,
+      "jobs_seen_here": [
+        7198
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        141,
+        62,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199209,
+      "jobs_seen_here": [
+        7240
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        143,
+        64,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199209,
+      "jobs_seen_here": [
+        7261
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        147,
+        107,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199209,
+      "jobs_seen_here": [
+        7363
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        126,
+        47,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199383,
+      "jobs_seen_here": [
+        7165
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        148,
+        107,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199383,
+      "jobs_seen_here": [
+        7364
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        112,
+        46,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199557,
+      "jobs_seen_here": [
+        7127
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        129,
+        117,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199557,
+      "jobs_seen_here": [
+        7291
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        138,
+        119,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199557,
+      "jobs_seen_here": [
+        7303
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        126,
+        46,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199774,
+      "jobs_seen_here": [
+        7164
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        84,
+        63,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199983,
+      "jobs_seen_here": [
+        6981
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        112,
+        45,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199983,
+      "jobs_seen_here": [
+        7126
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        139,
+        119,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199983,
+      "jobs_seen_here": [
+        7304
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        146,
+        65,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199983,
+      "jobs_seen_here": [
+        7337
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        149,
+        65,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 199983,
+      "jobs_seen_here": [
+        7341
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        113,
+        45,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200169,
+      "jobs_seen_here": [
+        7129
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        119,
+        59,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200349,
+      "jobs_seen_here": [
+        7184
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        151,
+        66,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200349,
+      "jobs_seen_here": [
+        7345
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        114,
+        47,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200559,
+      "jobs_seen_here": [
+        7133
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        125,
+        48,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200559,
+      "jobs_seen_here": [
+        7189
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        82,
+        65,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200749,
+      "jobs_seen_here": [
+        7009
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        120,
+        57,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200749,
+      "jobs_seen_here": [
+        7186
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        123,
+        49,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200749,
+      "jobs_seen_here": [
+        7188
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        152,
+        63,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200749,
+      "jobs_seen_here": [
+        7331
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        115,
+        47,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200934,
+      "jobs_seen_here": [
+        7137
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        150,
+        101,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 200934,
+      "jobs_seen_here": [
+        7368
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        113,
+        49,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201366,
+      "jobs_seen_here": [
+        7169
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        121,
+        46,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201366,
+      "jobs_seen_here": [
+        7156
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        145,
+        106,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201366,
+      "jobs_seen_here": [
+        7360
+      ]
+    },
+    {
+      "kind": "boundary",
+      "year_tick": 201600,
+      "tick": 9346,
+      "phase": "phase1-highfreq"
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        114,
+        51,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201600,
+      "jobs_seen_here": [
+        7172
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        120,
+        44,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201600,
+      "jobs_seen_here": [
+        7153
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        143,
+        117,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201600,
+      "jobs_seen_here": [
+        7310
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        157,
+        65,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201600,
+      "jobs_seen_here": [
+        7352
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        79,
+        67,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201822,
+      "jobs_seen_here": [
+        6881
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        142,
+        125,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201822,
+      "jobs_seen_here": [
+        7308
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        145,
+        74,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 201822,
+      "jobs_seen_here": [
+        7335
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        114,
+        53,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202024,
+      "jobs_seen_here": [
+        7173
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        118,
+        46,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202024,
+      "jobs_seen_here": [
+        7145
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        145,
+        120,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202024,
+      "jobs_seen_here": [
+        7381
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        143,
+        123,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202254,
+      "jobs_seen_here": [
+        7312
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        144,
+        124,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202254,
+      "jobs_seen_here": [
+        7379
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        146,
+        74,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202254,
+      "jobs_seen_here": [
+        7338
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        159,
+        67,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202254,
+      "jobs_seen_here": [
+        7354
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        115,
+        57,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202478,
+      "jobs_seen_here": [
+        7175
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        119,
+        52,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202478,
+      "jobs_seen_here": [
+        7183
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        78,
+        62,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202723,
+      "jobs_seen_here": [
+        6863
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        120,
+        49,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202723,
+      "jobs_seen_here": [
+        7185
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        122,
+        60,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202723,
+      "jobs_seen_here": [
+        7187
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        151,
+        112,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202723,
+      "jobs_seen_here": [
+        7386
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        116,
+        43,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202926,
+      "jobs_seen_here": [
+        7140
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        148,
+        80,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202926,
+      "jobs_seen_here": [
+        7356
+      ]
+    },
+    {
+      "kind": "vanish",
+      "pos": [
+        149,
+        128,
+        65
+      ],
+      "shrub_kind": "live",
+      "year_tick": 202926,
+      "jobs_seen_here": [
+        7398
+      ]
+    }
+  ]
+}

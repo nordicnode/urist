@@ -10,7 +10,9 @@ for the daemon) that proves the kill order actually stops a
 stack.
 """
 
+import contextlib
 import importlib.util
+import io
 import os
 import shutil
 import socket
@@ -320,6 +322,124 @@ class TestVerifyPid(FakeProc):
         self.assertIn("supervised", reason)
 
 
+class TestPortListeners(FakeProc):
+    """Kill-by-port (2026-12-07): when the recorded daemon pid
+    is stale, teardown must resolve the listener on the
+    recorded port and verify it with the same discipline as a
+    recorded pid. The recorded pid here is 999 (dead) so the
+    fake listener pid is the extra one."""
+
+    def _daemon(self, pid, stack, state_dir="/scratch/test/state",
+                port=None):
+        self.add(pid, comm="python",
+                 cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
+                          "daemon", "--port",
+                          str(port if port is not None
+                              else stack["http_port"]),
+                          "--df-port", str(stack["df_port"]),
+                          "--state-dir", state_dir,
+                          "--display", ":112"],
+                 cwd="/scratch/test")
+
+    def _listeners(self, stack, ports_map):
+        return ts.verify_port_listeners(stack, _live(),
+                                        str(self.proc), ports_map)
+
+    def test_daemon_listener_same_stack(self):
+        stack = _stack(pids={"daemon": 999, "df": 222,
+                             "xvfb": 333})
+        self._daemon(111, stack)
+        to_stop, refusals = self._listeners(
+            stack, {111: {stack["http_port"]}})
+        self.assertEqual(refusals, [])
+        self.assertEqual(to_stop, {"daemon": [111]})
+
+    def test_df_listener_same_stack(self):
+        stack = _stack(pids={"daemon": 111, "df": 999,
+                             "xvfb": 333})
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/scratch/test/df", display=":112")
+        to_stop, refusals = self._listeners(
+            stack, {222: {stack["df_port"]}})
+        self.assertEqual(refusals, [])
+        self.assertEqual(to_stop, {"df": [222]})
+
+    def test_foreign_daemon_listener_refused(self):
+        stack = _stack(pids={"daemon": 999, "df": 222,
+                             "xvfb": 333})
+        self._daemon(111, stack, state_dir="/scratch/other/state")
+        to_stop, refusals = self._listeners(
+            stack, {111: {stack["http_port"]}})
+        self.assertEqual(to_stop, {})
+        self.assertEqual(len(refusals), 1)
+        self.assertIn("111", refusals[0])
+        self.assertIn("/scratch/other/state", refusals[0])
+        # The refusal names the foreign process's cmdline.
+        self.assertIn("dfh.py daemon", refusals[0])
+
+    def test_foreign_df_listener_refused(self):
+        stack = _stack(pids={"daemon": 111, "df": 999,
+                             "xvfb": 333})
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd="/scratch/other/df", display=":112")
+        to_stop, refusals = self._listeners(
+            stack, {222: {stack["df_port"]}})
+        self.assertEqual(to_stop, {})
+        self.assertEqual(len(refusals), 1)
+        self.assertIn("222", refusals[0])
+        self.assertIn("Dwarf_Fortress", refusals[0])
+
+    def test_live_marker_daemon_listener_refused(self):
+        # The listener's cmdline claims the live daemon port:
+        # refused as live, never killed, even though the stack
+        # file itself names no live marker.
+        stack = _stack(pids={"daemon": 999, "df": 222,
+                             "xvfb": 333})
+        self._daemon(111, stack, port=8766)
+        to_stop, refusals = self._listeners(
+            stack, {111: {stack["http_port"]}})
+        self.assertEqual(to_stop, {})
+        self.assertEqual(len(refusals), 1)
+        self.assertIn("8766", refusals[0])
+
+    def test_live_state_dir_daemon_listener_refused(self):
+        stack = _stack(pids={"daemon": 999, "df": 222,
+                             "xvfb": 333})
+        self._daemon(111, stack, state_dir="/live/state")
+        to_stop, refusals = self._listeners(
+            stack, {111: {stack["http_port"]}})
+        self.assertEqual(to_stop, {})
+        self.assertEqual(len(refusals), 1)
+        self.assertIn("live state dir", refusals[0])
+
+    def test_recorded_pid_is_not_a_listener(self):
+        # The recorded daemon pid holding its own port is the
+        # pid path's job, not the listener step's.
+        stack = _stack()
+        self.assertEqual(
+            ts.port_listeners(stack, {111: {stack["http_port"]}}),
+            {})
+
+    def test_listener_on_unrelated_port_ignored(self):
+        stack = _stack(pids={"daemon": 999, "df": 222,
+                             "xvfb": 333})
+        self.assertEqual(ts.port_listeners(stack, {111: {1}}), {})
+
+    def test_pid_on_both_ports_resolved_once(self):
+        # One process holding both recorded ports verifies once
+        # (as the daemon, http first) — it must not then be
+        # refused as a DF for having the wrong comm.
+        stack = _stack(pids={"daemon": 999, "df": 888,
+                             "xvfb": 333})
+        self._daemon(111, stack)
+        to_stop, refusals = self._listeners(
+            stack, {111: {stack["http_port"], stack["df_port"]}})
+        self.assertEqual(refusals, [])
+        self.assertEqual(to_stop, {"daemon": [111]})
+
+
 class TestPortFree(unittest.TestCase):
     def test_bound_port_not_free_then_free(self):
         sock = socket.socket()
@@ -515,6 +635,150 @@ class TestEndToEnd(unittest.TestCase):
                           "--out", str(out)])
             self.assertEqual(rc, 2)
             self.assertFalse(out.exists())
+
+
+class TestKillByPortEndToEnd(unittest.TestCase):
+    """The snapshot-endpoint-live-proof repro (2026-12-06),
+    end to end: the stack file records a daemon pid that is
+    already dead, but a same-stack daemon still holds the
+    recorded HTTP port. Teardown must stop that listener —
+    the old code returned rc=1 with the port still listening.
+    The foreign and live-marker cases must refuse (rc=3) and
+    kill nothing."""
+
+    def _dead_pid(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "pass"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc.wait()
+        return proc.pid
+
+    def _start(self, daemon_pid, daemon_port="recorded",
+               daemon_state_dir="recorded"):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.df_dir = self.root / "df"
+        self.state_dir = self.root / "state"
+        self.df_dir.mkdir()
+        self.state_dir.mkdir()
+        self.procs = []
+        self._socks = []
+        sleeper = "import time; time.sleep(120)\n"
+        http_sock, http_port = _bind_free()
+        df_sock, df_port = _bind_free()
+        self._socks = [http_sock, df_sock]
+        if daemon_port == "recorded":
+            daemon_port = http_port
+        if daemon_state_dir == "recorded":
+            daemon_state_dir = self.state_dir
+        if daemon_state_dir == "foreign":
+            daemon_state_dir = self.root / "other-state"
+        df_exe = self.root / "Dwarf_Fortress"
+        shutil.copy(sys.executable, df_exe)
+        env = dict(os.environ, DISPLAY=":199",
+                   URIST_TEST_LISTEN_FD=str(df_sock.fileno()))
+        self.df = subprocess.Popen(
+            [str(df_exe), "-c", _LISTENER_SLEEPER],
+            cwd=str(self.df_dir),
+            env=env, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(df_sock.fileno(),))
+        self.procs.append(self.df)
+        df_sock.close()
+        xvfb_exe = self.root / "Xvfb"
+        shutil.copy(sys.executable, xvfb_exe)
+        self.xvfb = subprocess.Popen(
+            [str(xvfb_exe), "-c", sleeper, ":199", "-screen",
+             "0", "1024x768x24"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(self.xvfb)
+        dfh = self.root / "dfh.py"
+        dfh.write_text(_LISTENER_SLEEPER)
+        env = dict(os.environ,
+                   URIST_TEST_LISTEN_FD=str(http_sock.fileno()))
+        self.daemon = subprocess.Popen(
+            [sys.executable, str(dfh), "daemon", "--port",
+             str(daemon_port), "--df-port", str(df_port),
+             "--state-dir", str(daemon_state_dir),
+             "--display", ":199"],
+            env=env, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(http_sock.fileno(),))
+        self.procs.append(self.daemon)
+        http_sock.close()
+        self.stack = {
+            "track": "test-kill-by-port",
+            "df_dir": str(self.df_dir),
+            "state_dir": str(self.state_dir),
+            "display": ":199",
+            "http_port": http_port,
+            "df_port": df_port,
+            "pids": {"daemon": daemon_pid,
+                     "df": self.df.pid, "xvfb": self.xvfb.pid},
+        }
+        self.stack_file = self.root / "stack.json"
+        ts.write_stack(self.stack_file, self.stack)
+
+    def tearDown(self):
+        for proc in getattr(self, "procs", []):
+            try:
+                proc.kill()
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        for sock in getattr(self, "_socks", []):
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if hasattr(self, "tmp"):
+            self.tmp.cleanup()
+
+    def _teardown_captured(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            rc = ts.main(["teardown", "--stack",
+                          str(self.stack_file),
+                          "--daemon-grace-seconds", "5"])
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_stale_daemon_pid_listener_torn_down(self):
+        self._start(daemon_pid=self._dead_pid())
+        self.assertFalse(ts.port_free(self.stack["http_port"]))
+        rc = ts.main(["check", "--stack", str(self.stack_file)])
+        self.assertEqual(rc, 1, "check must report the stack up")
+        rc, _ = self._teardown_captured()
+        self.assertEqual(rc, 0)
+        self.assertIsNotNone(self.daemon.poll(),
+                             "port listener must be stopped")
+        rc = ts.main(["check", "--stack", str(self.stack_file)])
+        self.assertEqual(rc, 0, "check must report the stack down")
+
+    def test_foreign_listener_refused_and_survives(self):
+        self._start(daemon_pid=self._dead_pid(),
+                    daemon_state_dir="foreign")
+        rc, text = self._teardown_captured()
+        self.assertEqual(rc, 3)
+        for proc in self.procs:
+            self.assertIsNone(proc.poll(),
+                              "refusal must kill nothing")
+        self.assertIn(str(self.daemon.pid), text)
+        self.assertIn("other-state", text)
+        self.assertIn("dfh.py daemon", text)
+
+    def test_live_marker_listener_refused(self):
+        # The listener's cmdline claims the live daemon port
+        # 8766: refused as live, never killed.
+        self._start(daemon_pid=self._dead_pid(), daemon_port=8766)
+        rc, text = self._teardown_captured()
+        self.assertEqual(rc, 3)
+        self.assertIsNone(self.daemon.poll(),
+                          "live listener must survive")
+        self.assertIn("8766", text)
 
 
 if __name__ == "__main__":

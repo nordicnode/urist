@@ -134,7 +134,7 @@ class TestDeathLineRenders(WikiFixtureMixin, unittest.TestCase):
                        "wounds": [{"part": "arm"}]}])[0],
              "died of wounds"),
             (104, diagnose_death(
-                104, [{"tick": 1, "thirst": 74184, "hunger": 0,
+                104, [{"tick": 1, "thirst": 73909, "hunger": 0,
                        "sleepiness": 0, "wounds": [],
                        "mood": 5, "mood_name": "Melancholy"}])[0],
              "while insane"),

@@ -1106,7 +1106,7 @@ def recent_death_needs(deaths: Any, refuted: Any,
     - a need-death on an insane dwarf never counts:
       diagnose_death marks it "while insane" (the dwarf would
       not eat/drink, however much was in stock — Stukos
-      Unollorbam, thirst 74184, drink 29 in stock), so it is an
+      Unollorbam, thirst 73909, drink 29 in stock), so it is an
       insanity death, not a supply failure. Rule 2d, the survival
       escalation's immediacy check, and the SURVIVAL block's
       death line all read these counts, so all three stop

@@ -7731,10 +7731,10 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
             fort=fort)
 
     def _insane_thirst(self, days_ago=1, unit_id=501, fort=None):
-        # Stukos, at the fixture level: melancholy, thirst 74184.
+        # Stukos, at the fixture level: melancholy, thirst 73909.
         cause, _ = diagnose_death(
             unit_id, [{"tick": self.NOW - days_ago * 1200 - 1200,
-                       "thirst": 74184, "hunger": 1000,
+                       "thirst": 73909, "hunger": 1000,
                        "sleepiness": 1000, "wounds": [],
                        "mood": 5, "mood_name": "Melancholy"}])
         return self._death(unit_id, self.NOW - days_ago * 1200,

@@ -6499,8 +6499,17 @@ class Planner:
                 farm_plan=farm_plan,
                 suspended_reachable=suspended_reachable,
                 now_tick=now_tick, snapshot_text=snapshot_text,
-                buildings=s.get("buildings"),
-                jobs=s.get("jobs"),
+                # The validator's existence checks (_bad_job_id /
+                # _building_by_id) read the section DICTS
+                # ({"list": [...]}); the summary's buildings/jobs
+                # are flat lists, so passing s.get(...) made both
+                # checks skip silently live (stale-suspend root
+                # cause, 2026-12-06: a hallucinated job id sailed
+                # through validation to act()). The raw sections
+                # are the same collect the snapshot was assembled
+                # from, so an id the prompt showed is in them.
+                buildings=state.get("buildings"),
+                jobs=state.get("jobs"),
                 deaths=deaths, refuted_deaths=refuted_deaths,
                 hospital_step=hospital_step,
                 hospital_zone_site=hospital_zone_site,
@@ -7005,7 +7014,20 @@ class Planner:
         # re-suspension) — a suspend adds, a resume discards
         # just that job, and the unit key goes when the set
         # empties, so no suspended job is ever lost.
-        if d.action in ("suspend_job", "resume_job") and effective_ok:
+        # Stale-suspend reclassification (live S2 decisions
+        # 3174/3202/3204/3205): an ok suspend whose detail says
+        # already_gone suspended nothing — the job vanished
+        # between the tick-start collect and the action — so it
+        # must NOT land in the eat / construction map: the job is
+        # gone, and a map entry for it would make the resume rule
+        # chase a ghost (resume_job on a nonexistent job fails and
+        # backs the goal off). A non-dict detail (a test double's
+        # Mock attribute) reads as not already-gone, never a raise.
+        _already_gone = (
+            isinstance(getattr(result, "detail", None), dict)
+            and result.detail.get("already_gone") is True)
+        if (d.action in ("suspend_job", "resume_job")
+                and effective_ok and not _already_gone):
             _unit = d.kwargs.get("unit")
             _job = d.kwargs.get("job_id")
             if (isinstance(_unit, int)

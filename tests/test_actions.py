@@ -5281,6 +5281,144 @@ class TestSuspendResumeJob(unittest.TestCase):
         self.assertIn("resume_job", actions.ACTIONS)
 
 
+class TestSuspendAlreadyGone(unittest.TestCase):
+    """Stale-suspend reclassification: a suspend whose job was
+    in this tick's tick-start jobs list but is gone by the time
+    the action runs has its purpose already achieved — the dwarf
+    is no longer on that job — so it reports ok (already gone),
+    not a precondition failure (live S2 decisions 3174/3202/
+    3204/3205, all HAL, all ok=0 "stale suspend (VG-26 race)",
+    3175 showing the ok=0 then poisoned needs:eat-suspend with
+    a 180 s backoff). The distinguishing test is the tick-start
+    evidence: the job id was in the jobs list act() was handed
+    (the same collect _validate checked), so it existed this
+    tick and vanished since. A job id with no such evidence —
+    never in any list the harness saw — still fails closed, so
+    a hallucinated id never reads as a success."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.game.jobs = []
+        self.client = _run_with_fake(self, self.game)
+
+    def _tick_start_state(self, job_id, job_type="GatherPlants"):
+        # The tick-start collect: the job was listed when the
+        # tick began (live 3174: job #16426 GatherPlants, unit
+        # #4912, suspended by the rule at 3171, gone by the
+        # time HAL's re-suspend ran).
+        return {"jobs": {"list": [{"id": job_id, "type": job_type,
+                                   "suspend": False}]}}
+
+    def test_gone_job_with_tick_start_evidence_is_already_gone(self):
+        state = self._tick_start_state(16426)
+        r = actions.act(self.client, "suspend_job", job_id=16426,
+                        unit=4912, state=state)
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("already gone", r.reason)
+        self.assertIn("16426", r.reason)
+        self.assertTrue(r.detail.get("already_gone"))
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 16426, "suspend": True}),
+                         self.game.calls)
+
+    def test_gone_job_without_evidence_still_fails(self):
+        # No state at all (a direct caller, no tick-start
+        # collect): fail closed exactly as before.
+        r = actions.act(self.client, "suspend_job", job_id=16426,
+                        unit=4912)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+
+    def test_gone_job_not_in_tick_start_list_still_fails(self):
+        # The hallucinated-id control: the tick-start list names
+        # real jobs only (live 3202/3204/3205 shapes aside — those
+        # WERE in the tick-start list, which is why they reached
+        # the action); an id in no list fails.
+        state = self._tick_start_state(16426)
+        r = actions.act(self.client, "suspend_job", job_id=99999,
+                        unit=4912, state=state)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+
+    def test_malformed_tick_start_jobs_fail_closed(self):
+        for bad_jobs in (None, "nope", {"list": "nope"},
+                         {"list": [{"id": "16426"}]},
+                         {"list": [{"type": "GatherPlants"}]}):
+            with self.subTest(bad_jobs=bad_jobs):
+                state = {"jobs": bad_jobs}
+                r = actions.act(self.client, "suspend_job",
+                                job_id=16426, unit=4912, state=state)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+
+    def test_live_3202_3204_3205_shapes(self):
+        # The other three live stale suspends: each job was in
+        # the tick-start list (they passed _validate) and gone by
+        # execution time — same already-gone outcome.
+        for job_id, unit in ((16991, 14911), (17164, 4752),
+                             (17163, 7126)):
+            with self.subTest(job_id=job_id):
+                state = self._tick_start_state(job_id)
+                r = actions.act(self.client, "suspend_job",
+                                job_id=job_id, unit=unit, state=state)
+                self.assertTrue(r.ok, r.reason)
+                self.assertTrue(r.detail.get("already_gone"))
+
+    def test_vanish_after_write_with_evidence_is_already_gone(self):
+        # The post-write shape: the flag was written, then the
+        # job left the list before the re-read (the game cancelled
+        # the suspended gather). With tick-start evidence the job
+        # is gone either way — purpose achieved, not a
+        # verification failure.
+        self.game.jobs = [{"id": 16426, "type": "GatherPlants",
+                           "suspend": False}]
+        # Citizen #4912 (the live unit) is on the job when the
+        # action runs, so the VG-26 dwarf check passes and the
+        # helper runs before the job vanishes on re-read.
+        self.game.citizens = [
+            {"id": 4912, "name": "Testdwarf",
+             "labors": ["HERBALIST"],
+             "job": {"type": "GatherPlants", "id": 16426,
+                     "pos": [150, 30, 175]}}]
+        orig = self.game.run_helper
+
+        def _vanishing(name, params):
+            out = orig(name, params)
+            if name == "act_job_suspend.lua":
+                self.game.jobs = []
+            return out
+
+        state = self._tick_start_state(16426)
+        with mock.patch.object(self.game, "run_helper",
+                               side_effect=_vanishing):
+            r = actions.act(self.client, "suspend_job", job_id=16426,
+                            unit=4912, state=state)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(r.detail.get("already_gone"))
+
+    def test_resume_of_gone_job_still_fails_with_evidence(self):
+        # Resume is excluded: a vanished job cannot be resumed,
+        # so its purpose is NOT achieved — evidence or not, it
+        # fails closed.
+        state = self._tick_start_state(16426)
+        r = actions.act(self.client, "resume_job", job_id=16426,
+                        unit=4912, state=state)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+    def test_model_supplied_known_jobs_are_ignored(self):
+        # A caller cannot forge the evidence: act() derives it
+        # from state, never from kwargs — a smuggled
+        # known_jobs with no state behind it fails closed.
+        r = actions.act(self.client, "suspend_job", job_id=16426,
+                        unit=4912,
+                        known_jobs=frozenset({16426}))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+
 class TestSetItemForbidden(unittest.TestCase):
     """VG-35b: set_item_forbidden sets/clears item.flags.forbid
     in place, with the helper's read-back as the verification

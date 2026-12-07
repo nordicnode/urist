@@ -821,6 +821,16 @@ def describe(name: str) -> dict[str, Any] | None:
     for pname, param in sig.parameters.items():
         if pname == "client":
             continue
+        # Daemon-owned evidence, never model-supplied (like
+        # "client"): suspend_job's known_jobs is the tick-start
+        # job ids act() derives from the tick's observe state for
+        # the stale-suspend already-gone reclassification. Listing
+        # it would invite the model to forge the evidence — and
+        # the compact catalog sits 30 chars under its cap at
+        # baseline, so even the ~90-char entry drops an action
+        # (live: unlock_door, 2026-12-06).
+        if pname == "known_jobs":
+            continue
         notes = NOTES.get(name, {}).get("params", {})
         params[pname] = {
             "type": _type_name(param.annotation),

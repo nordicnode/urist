@@ -483,6 +483,22 @@ class TestModelDeciderValidation(unittest.TestCase):
         self.assertNotIn("from_pos", attempt.decisions[0].kwargs)
         self.assertNotIn("state", attempt.decisions[0].kwargs)
 
+    def test_known_jobs_stripped_not_rejected(self):
+        # known_jobs is daemon-owned evidence (the tick-start
+        # jobs list act() derives from state): a model-supplied
+        # value is stripped like state/placement/from_pos, never
+        # forwarded — the model cannot forge the already-gone
+        # evidence (live 3174 shape: job #16426, unit #4912).
+        attempt, _j, _t = self._decide(_reply(_action(
+            "suspend_job",
+            kwargs={"job_id": "job_16426", "unit": "unit_4912",
+                    "known_jobs": [16426]},
+            priority=2, domain="needs",
+            goal_key="needs:eat-suspend")))
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertNotIn("known_jobs",
+                         attempt.decisions[0].kwargs)
+
     def test_empty_reply_is_idle_not_failure(self):
         attempt, journal, _t = self._decide(
             _reply())

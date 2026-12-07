@@ -5087,6 +5087,40 @@ class Journal:
         return self._decisions_from_rows(rows)
 
     @_locked
+    def craft_futility_history(self, limit: int = 200
+                               ) -> list[dict[str, Any]]:
+        """The craft-futility block/unblock events, oldest first.
+
+        The Planner rebuilds its craft-futility block + count
+        from these at construction (audit #12 follow-up): the
+        ``loop_blocked`` event ``_block`` writes when the block
+        engages and the ``loop_unblocked`` event
+        ``_prune_failures`` (or the rewind guard) writes when it
+        clears — both carry the block reason, which holds the
+        ``CRAFT_FUTILE_REASON`` marker and the "fell from <a>
+        to <b>" focus pair. Only events whose detail carries the
+        marker: any other rule's block/unblock stays out.
+        ``limit`` is validated like ``eat_suspend_history``'s:
+        a non-int (bools included) or below-1 limit raises
+        ValueError; a huge limit is clamped to the read cap
+        (DECISIONS_MAX_LIMIT).
+        """
+        if (not isinstance(limit, int) or isinstance(limit, bool)
+                or limit < 1):
+            raise ValueError(
+                f"limit must be a positive int, got {limit!r}")
+        limit = min(limit, self.DECISIONS_MAX_LIMIT)
+        rows = self._db.execute(
+            "SELECT id, at, tick, year, kind, detail "
+            "FROM daemon_events "
+            "WHERE kind IN ('loop_blocked', 'loop_unblocked') "
+            "AND detail LIKE ? "
+            "ORDER BY id ASC LIMIT ?",
+            (f"%{CRAFT_FUTILE_REASON}%", limit)).fetchall()
+        keys = ("id", "at", "tick", "year", "kind", "detail")
+        return [dict(zip(keys, r)) for r in rows]
+
+    @_locked
     def decisions_in_range(self, tick_start: int,
                            tick_end: int) -> list[dict[str, Any]]:
         """Decisions whose tick falls in [tick_start, tick_end],
@@ -5282,6 +5316,112 @@ class Journal:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+
+def rebuild_craft_futility(events: Any) -> dict[str, Any]:
+    """Rebuild the craft-futility block + count from journal rows.
+
+    Audit #12 follow-up: the block (``_failed``) and the futility
+    count (``_craft_futile``) were per daemon run, so every restart
+    re-ran up to 4 futile needs:craft queues before re-engaging.
+    The durable journal already records every engagement
+    (``loop_blocked``, written by ``_block``) and every clear
+    (``loop_unblocked``, written by ``_prune_failures`` or the
+    rewind guard), so the state is re-derived here at Planner
+    construction by replaying those events oldest -> newest (by
+    id): a craft-futility ``loop_blocked`` sets the block, count,
+    and backoff record; a later ``loop_unblocked`` for the same
+    block clears all three. Only the latest engagement survives
+    a re-engagement after a clear.
+
+    The rows are the live loop's own: the ``loop_blocked`` detail
+    carries the full block reason — the ``CRAFT_FUTILE_REASON``
+    marker, the "fell from <a> to <b>" focus pair (the engagement
+    focus is <b>), and the named labor fix — plus the engagement
+    tick and wall time. No new schema, no writes: read-only
+    derivation, like ``rebuild_eat_suspended``.
+
+    What the rebuild can and cannot restore: the block, the count
+    (``CRAFT_FUTILE_MAX`` — the block engaged, so the count was
+    there), the engagement focus and tick, and the backoff record
+    (wall time from the event, so a restart within the backoff
+    still waits it out; past it the record reads expired, exactly
+    as it would live). It cannot restore the needy dwarf's id —
+    the event names him but never records it — so ``needy`` reads
+    None ("unknown", never a guessed id); see
+    ``_craft_futility_observe`` for how an unknown needy is
+    treated on the next observation. And it cannot restore a
+    partial count: the executed-queue decision rows carry no
+    focus, so 1-2 futile queues below the threshold leave no
+    recoverable trace — a restart after those still loses them
+    (only the engaged block is durable). Rows of any other kind,
+    rows without the marker or without ``goal=needs:craft``, and
+    malformed rows (a non-int tick, a non-numeric ``at``, no
+    focus pair — the focus then reads None and the cause check
+    falls back to the need/labor legs) are skipped, never raised
+    over — one corrupt row must not lose the good records, and a
+    journal failure rebuilds to an empty state (the Planner wraps
+    this call so construction never dies on it).
+    """
+    from .stress_relief import CRAFT_FUTILE_MAX
+
+    state: dict[str, Any] = {
+        "failed": None,
+        "futile": {"count": 0, "focus": None, "needy": None,
+                   "tick": None},
+        "last_failure": None,
+        "engaged_tick": None}
+    if not isinstance(events, list):
+        return state
+    rows = [r for r in events if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("id")
+              if isinstance(r.get("id"), int)
+              and not isinstance(r.get("id"), bool) else 0)
+    for row in rows:
+        kind = row.get("kind")
+        if kind not in ("loop_blocked", "loop_unblocked"):
+            continue
+        detail = row.get("detail")
+        if not isinstance(detail, str):
+            continue
+        if CRAFT_FUTILE_REASON not in detail:
+            continue
+        if "goal=needs:craft" not in detail:
+            continue
+        if kind == "loop_unblocked":
+            state = {"failed": None,
+                     "futile": {"count": 0, "focus": None,
+                                "needy": None, "tick": None},
+                     "last_failure": None,
+                     "engaged_tick": None}
+            continue
+        reason = (detail.rsplit(" :: ", 1)[-1]
+                  if " :: " in detail else detail)
+        if CRAFT_FUTILE_REASON not in reason:
+            continue
+        tick = row.get("tick")
+        if not isinstance(tick, int) or isinstance(tick, bool):
+            tick = None
+        at = row.get("at")
+        if (not isinstance(at, (int, float))
+                or isinstance(at, bool)):
+            at = 0.0
+        focus: Optional[int] = None
+        _m = re.search(r"fell from (-?\d+) to (-?\d+)", reason)
+        if _m is not None:
+            try:
+                focus = int(_m.group(2))
+            except ValueError:
+                focus = None
+        state = {
+            "failed": {"reason": reason, "tick": tick, "site": ()},
+            "futile": {"count": CRAFT_FUTILE_MAX, "focus": focus,
+                       "needy": None, "tick": tick},
+            "last_failure": {"t": float(at), "action": "queue_job",
+                             "kwargs": {"job": "make_craft"},
+                             "reason": reason},
+            "engaged_tick": tick}
+    return state
 
 
 # ----------------------------------------------------------------------
@@ -5714,7 +5854,9 @@ class Planner:
         # whose effect is absent (M5/M6), else the action's own
         # reason — so the Blocked section can say why, not just
         # what and when. Records are per daemon run, never
-        # persisted.
+        # persisted — except the needs:craft record, which the
+        # craft-futility rebuild re-derives from the journal at
+        # construction (see _craft_futile above).
         self._last_failure: dict[str, dict[str, Any]] = {}
         # R2-1 loop detector: one instance per daemon run, fed once
         # per executed action. _loop_logged maps (kind, goal_key) to
@@ -5730,11 +5872,24 @@ class Planner:
         # "tick"}: the count of futile queues since the last
         # improvement, the worst focus at the last executed queue,
         # that dwarf's id, and the game tick it executed on (a
-        # same-tick re-queue carries no new evidence). Per daemon
-        # run, never persisted — a restart re-derives it from the
-        # next queues.
+        # same-tick re-queue carries no new evidence). Rebuilt
+        # from the durable journal at construction (audit #12
+        # follow-up, rebuild just below): a restart no longer
+        # re-runs the futile queues — the block, the count, and
+        # the backoff record are re-derived from the
+        # loop_blocked / loop_unblocked events. A rebuilt record
+        # has needy None (the event names the dwarf, never his
+        # id) and engaged_tick in _craft_futile_rebuilt_tick
+        # until the live clock confirms the timeline (see
+        # _prune_rebuilt_craft_futility).
         self._craft_futile: dict[str, Any] = {
             "count": 0, "focus": None, "needy": None, "tick": None}
+        # The engagement tick of a journal-rebuilt craft-futility
+        # block, or None (no rebuild, or the live clock already
+        # confirmed the timeline). The rewind guard clears it.
+        # The rebuild itself runs below, after _failed exists —
+        # it writes the rebuilt block into _failed.
+        self._craft_futile_rebuilt_tick: Optional[int] = None
         # R2-1 intervention (Mikey 2026-11-29): the failure memory.
         # The detector only pauses (a 180s backoff) and then retries
         # the same failure — it detects, it does not redirect.
@@ -5750,6 +5905,30 @@ class Planner:
         # and the freed ticks go to the next decision in the list
         # (brew / gather while the fort runs dry).
         self._failed: dict[tuple[str, str, tuple], dict[str, Any]] = {}
+        # Craft-futility rebuild (audit #12 follow-up): rebuild
+        # the block + count from the durable journal at
+        # construction — a restart wipes the in-memory block and
+        # count, and without it the loop re-runs up to 4 futile
+        # queues before re-engaging. A journal failure rebuilds
+        # to the empty state above, never kills startup (the rule
+        # re-derives the count from the next queues).
+        try:
+            _rebuilt = rebuild_craft_futility(
+                self.journal.craft_futility_history())
+            if _rebuilt["failed"] is not None:
+                self._failed[("queue_job", "needs:craft", ())] = (
+                    dict(_rebuilt["failed"]))
+                self._craft_futile = dict(_rebuilt["futile"])
+                if _rebuilt["last_failure"] is not None:
+                    self._last_failure["needs:craft"] = dict(
+                        _rebuilt["last_failure"])
+                self._craft_futile_rebuilt_tick = (
+                    _rebuilt["engaged_tick"])
+        except Exception:  # noqa: BLE001 - never kill startup
+            self._craft_futile = {
+                "count": 0, "focus": None, "needy": None,
+                "tick": None}
+            self._craft_futile_rebuilt_tick = None
         # Prerequisite chain (planner-prerequisite-chain): the
         # (action, kind/job) pairs already announced with a
         # prerequisite_chain journal event this run, so the event
@@ -6487,6 +6666,20 @@ class Planner:
         now_tick = absolute_tick_from_state(state)
         if not isinstance(now_tick, int):
             now_tick = self.ticks
+        # Craft-futility rebuild (audit #12 follow-up): a block
+        # rebuilt from the journal is unconfirmed until the live
+        # clock reaches its engagement tick — a restart onto a
+        # save rewound past the engagement must clear exactly
+        # that engagement, never more. Advisory like the prunes
+        # below: a failure here never kills the tick.
+        try:
+            self._prune_rebuilt_craft_futility(tick)
+        except Exception as exc:  # noqa: BLE001 - prune is advisory
+            self.journal.log_event(
+                "planner_error",
+                "prune_rebuilt_craft_futility failed: "
+                f"{exc}",
+                tick=tick)
         blocked = frozenset(
             k for k, rec in self._last_failure.items()
             if now - self._failure_time(rec) < self.backoff_s)
@@ -7475,10 +7668,20 @@ class Planner:
                    and isinstance(prev_tick, int)
                    and not isinstance(prev_tick, bool)
                    and tick <= prev_tick)
+        # A rebuilt record has needy None (the journal event
+        # names the dwarf, never his id): an unknown needy must
+        # not reset the count, or the first post-clear re-test
+        # would silently restart it after the block held it at
+        # CRAFT_FUTILE_MAX. The focus-improvement leg below still
+        # resets, and a changed needy whose focus is still at or
+        # below the engagement level is still futility evidence
+        # against the same unmet need — the re-engaged reason
+        # names the current neediest dwarf, never the stale one.
         if (prev_focus is not None
                 and isinstance(prev_focus, int)
                 and not isinstance(prev_focus, bool)
-                and prev.get("needy") == needy
+                and (prev.get("needy") is None
+                     or prev.get("needy") == needy)
                 and focus <= prev_focus):
             count = (int(prev.get("count") or 0)
                      if stalled
@@ -8117,6 +8320,72 @@ class Planner:
             self._construction_suspended, "construction-suspended",
             "construction_suspended_pruned", "will not construct",
             state)
+
+    def _prune_rebuilt_craft_futility(self, tick: Any) -> None:
+        """Confirm or clear a journal-rebuilt craft-futility
+        block against the live clock (audit #12 follow-up).
+
+        The rebuild at construction cannot tell a restart on the
+        same timeline from a restart onto a rewound save — it has
+        no live state yet — so it restores the block either way,
+        and this check, on the first ticks with a live clock,
+        settles it: a tick at or past the engagement tick confirms
+        the block (the engagement happened in this timeline, and
+        the check never runs again); a tick before it means the
+        fort rewound past the engagement, so exactly that
+        engagement is undone — the _failed entry, the count, and
+        the backoff record all go — and the clear is journalled
+        as loop_unblocked, so a later restart does not resurrect
+        the block from the original loop_blocked row. Nothing
+        else is touched: other _failed entries, and any live
+        (non-rebuilt) craft state, are out of scope here. A
+        malformed or missing tick skips the check (fail closed:
+        the block stands until the cause check clears it). Live
+        observations supersede the rebuild: if _craft_futile no
+        longer carries the engagement tick, queues have executed
+        since the restart and their count is the truth — the
+        marker just drops, nothing is cleared. The comparison is
+        on the year-local tick the engagement event carries: a
+        restart across a year boundary can read as a rewind and
+        clear a block engaged late last year. That costs at most
+        one fresh run of futile queues — the same as a restart
+        before this change — never a wedge. A mid-run rewind
+        (same Planner, no restart) is NOT covered here: the
+        in-memory block then stands under the existing cause
+        check, as before.
+        """
+        engaged = self._craft_futile_rebuilt_tick
+        if engaged is None:
+            return
+        if (not isinstance(tick, int)
+                or isinstance(tick, bool)):
+            return
+        if tick >= engaged:
+            self._craft_futile_rebuilt_tick = None
+            return
+        if self._craft_futile.get("tick") != engaged:
+            # Live queues executed since the restart: their
+            # count supersedes the rebuild — drop the marker,
+            # clear nothing.
+            self._craft_futile_rebuilt_tick = None
+            return
+        key = ("queue_job", "needs:craft", ())
+        record = self._failed.pop(key, None)
+        reason = (record.get("reason")
+                  if isinstance(record, dict)
+                  and isinstance(record.get("reason"), str)
+                  and record["reason"].strip()
+                  else CRAFT_FUTILE_REASON)
+        self._craft_futile = {"count": 0, "focus": None,
+                              "needy": None, "tick": None}
+        self._last_failure.pop("needs:craft", None)
+        self._craft_futile_rebuilt_tick = None
+        self.journal.log_event(
+            "loop_unblocked",
+            "queue_job goal=needs:craft is back on the table — "
+            "the fort rewound past its engagement "
+            f"(tick {tick} < {engaged}) :: {reason}",
+            tick=tick)
 
     def _prune_failures(self, state: dict[str, Any],
                         dig_site: Optional[dict[str, Any]]) -> None:

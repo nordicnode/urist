@@ -29,6 +29,7 @@ from dfagent_harness.planner import (  # noqa: E402
     _distressed,
     _safety_net_decisions,
     decide,
+    rebuild_craft_futility,
     recent_death_needs,
     state_summary,
 )
@@ -4253,6 +4254,385 @@ class PlannerCraftFutilityTests(unittest.TestCase):
                     self._citizens_with_insane(-81000)),
                 None, action="queue_job"))
             journal.close()
+
+    # -- journal-memory rebuild (audit #12 follow-up) -----------
+
+    def _engage(self, tmp):
+        """Drive four futile queues so the block engages, and
+        return the journal path. The first planner's journal is
+        closed — the caller opens a fresh Planner over the path,
+        the restart shape. Engagement tick is 109000, focus
+        -80600 (see _run_ticks: year_tick 100000 + 3000 * i)."""
+        state = load_state()
+        _set_stock(state, stone_units=0, wood_units=85)
+        journal = Journal(Path(tmp) / "j.db")
+        planner = Planner(client=object(), journal=journal,
+                          backoff_s=60.0, max_actions_per_tick=1)
+        self._run_ticks(planner, journal, state,
+                       [-80000, -80200, -80400, -80600])
+        self.assertEqual(planner._craft_futile["count"], 3)
+        journal.close()
+        return Path(tmp) / "j.db"
+
+    def _rebuilt_planner(self, path, backoff_s=60.0):
+        journal = Journal(path)
+        return Planner(client=object(), journal=journal,
+                       backoff_s=backoff_s, max_actions_per_tick=1)
+
+    def _blocked_event(self, row_id=1, tick=109000,
+                       at=1700000000.0, kind="loop_blocked",
+                       detail=None):
+        if detail is None:
+            detail = (
+                "queue_job goal=needs:craft is blocked until its "
+                "cause clears :: "
+                + self._futility_record()["reason"])
+        return {"id": row_id, "at": at, "tick": tick, "year": None,
+                "kind": kind, "detail": detail}
+
+    def test_craft_futility_history_returns_only_craft_events(self):
+        # The restart rebuild reads only the craft block/unblock
+        # events, oldest first: another rule's block and a
+        # non-block event carrying the marker stay out.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            journal.log_event(
+                "loop_blocked",
+                "queue_job goal=needs:craft is blocked until its "
+                "cause clears :: "
+                + self._futility_record()["reason"],
+                tick=109000)
+            journal.log_event(
+                "loop_blocked",
+                "dig_to_completion goal=expansion:dig is blocked "
+                "until its cause clears :: site not free",
+                tick=109100)
+            journal.log_event(
+                "loop_unblocked",
+                "queue_job goal=needs:craft is back on the table "
+                "— its cause cleared :: "
+                + self._futility_record()["reason"],
+                tick=110000)
+            journal.log_event(
+                "planner_error",
+                "craft relief is futile: weird row",
+                tick=110100)
+            rows = journal.craft_futility_history()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual([r["kind"] for r in rows],
+                             ["loop_blocked", "loop_unblocked"])
+            self.assertEqual([r["tick"] for r in rows],
+                             [109000, 110000])
+            journal.close()
+
+    def test_craft_futility_history_limit_validation(self):
+        # Same never-trust-it rule as eat_suspend_history: a
+        # non-int or below-1 limit raises, a huge limit clamps.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            for bad in (True, "10", 0, -1):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        journal.craft_futility_history(limit=bad)
+            self.assertEqual(journal.craft_futility_history(
+                limit=5000), [])
+            journal.close()
+
+    def test_rebuild_from_blocked_event(self):
+        # One engagement: the block, the count at the threshold,
+        # the engagement focus and tick, and the backoff record
+        # with the event's wall time.
+        rebuilt = rebuild_craft_futility(
+            [self._blocked_event()])
+        self.assertEqual(rebuilt["failed"]["tick"], 109000)
+        self.assertEqual(rebuilt["failed"]["site"], ())
+        self.assertIn("craft relief is futile",
+                      rebuilt["failed"]["reason"])
+        self.assertIn("fell from -80000 to -80600",
+                      rebuilt["failed"]["reason"])
+        self.assertEqual(rebuilt["futile"],
+                         {"count": 3, "focus": -80600,
+                          "needy": None, "tick": 109000})
+        self.assertEqual(rebuilt["engaged_tick"], 109000)
+        self.assertEqual(rebuilt["last_failure"]["t"], 1700000000.0)
+        self.assertEqual(rebuilt["last_failure"]["action"],
+                         "queue_job")
+        self.assertEqual(rebuilt["last_failure"]["kwargs"],
+                         {"job": "make_craft"})
+
+    def test_rebuild_clears_on_unblock_then_reengages(self):
+        # Blocked -> unblocked: nothing survives. Blocked ->
+        # unblocked -> blocked again: only the latest engagement
+        # survives, with its own focus and tick.
+        cleared = rebuild_craft_futility([
+            self._blocked_event(row_id=1),
+            self._blocked_event(row_id=2, kind="loop_unblocked",
+                                tick=110000,
+                                detail="queue_job goal=needs:craft "
+                                "is back on the table — its cause "
+                                "cleared :: "
+                                + self._futility_record()["reason"]),
+        ])
+        self.assertIsNone(cleared["failed"])
+        self.assertEqual(cleared["futile"]["count"], 0)
+        self.assertIsNone(cleared["last_failure"])
+        self.assertIsNone(cleared["engaged_tick"])
+        reason2 = self._futility_record()["reason"].replace(
+            "fell from -80000 to -80600",
+            "fell from -80800 to -81000")
+        reengaged = rebuild_craft_futility([
+            self._blocked_event(row_id=1),
+            self._blocked_event(row_id=2, kind="loop_unblocked",
+                                tick=110000,
+                                detail="queue_job goal=needs:craft "
+                                "is back on the table — its cause "
+                                "cleared :: "
+                                + self._futility_record()["reason"]),
+            self._blocked_event(
+                row_id=3, tick=112000,
+                detail="queue_job goal=needs:craft is blocked "
+                "until its cause clears :: " + reason2),
+        ])
+        self.assertEqual(reengaged["futile"],
+                         {"count": 3, "focus": -81000,
+                          "needy": None, "tick": 112000})
+        self.assertEqual(reengaged["engaged_tick"], 112000)
+
+    def test_rebuild_skips_malformed_rows(self):
+        # One corrupt row must not lose the good records, and a
+        # journal failure rebuilds to the empty state, never a
+        # raise (malformed-input rule).
+        self.assertIsNone(rebuild_craft_futility(None)["failed"])
+        self.assertIsNone(rebuild_craft_futility("nope")["failed"])
+        self.assertEqual(
+            rebuild_craft_futility([None, "x", 7])["futile"],
+            {"count": 0, "focus": None, "needy": None, "tick": None})
+        # The marker without the craft goal is another rule's
+        # record (or a hand-written row) — it stays out.
+        other_goal = rebuild_craft_futility([self._blocked_event(
+            detail="dig_to_completion goal=expansion:dig is "
+            "blocked until its cause clears :: craft relief is "
+            "futile: 3 crafts queued")])
+        self.assertIsNone(other_goal["failed"])
+        # A non-int tick still engages the block (the cause check
+        # is the backstop) but leaves no engagement tick, so the
+        # rewind guard cannot compare — fail closed.
+        bad_tick = rebuild_craft_futility(
+            [self._blocked_event(tick="109000")])
+        self.assertEqual(bad_tick["futile"]["count"], 3)
+        self.assertIsNone(bad_tick["futile"]["tick"])
+        self.assertIsNone(bad_tick["engaged_tick"])
+        # A non-numeric wall time reads as long-ago-failed (the
+        # backoff is expired), never a crash; a reason with no
+        # focus pair engages with focus None (the cause check
+        # then holds on the need/labor legs only).
+        bad_at = rebuild_craft_futility(
+            [self._blocked_event(at="soon")])
+        self.assertEqual(bad_at["last_failure"]["t"], 0.0)
+        no_focus = rebuild_craft_futility([self._blocked_event(
+            detail="queue_job goal=needs:craft is blocked until "
+            "its cause clears :: craft relief is futile")])
+        self.assertEqual(no_focus["futile"]["count"], 3)
+        self.assertIsNone(no_focus["futile"]["focus"])
+
+    def test_restart_rebuilds_block_and_count_from_journal(self):
+        # The defect: a fresh Planner over a journal holding the
+        # engagement starts with the block + count intact — the
+        # backoff record, the snapshot warning, and the rewind
+        # marker with them.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._engage(tmp)
+            planner = self._rebuilt_planner(path)
+            try:
+                key = ("queue_job", "needs:craft", ())
+                self.assertIn(key, planner._failed)
+                self.assertEqual(planner._failed[key]["tick"],
+                                 109000)
+                self.assertIn("craft relief is futile",
+                              planner._failed[key]["reason"])
+                self.assertEqual(planner._craft_futile,
+                                 {"count": 3, "focus": -80600,
+                                  "needy": None, "tick": 109000})
+                self.assertEqual(
+                    planner._craft_futile_rebuilt_tick, 109000)
+                record = planner._last_failure["needs:craft"]
+                self.assertEqual(record["action"], "queue_job")
+                self.assertEqual(record["kwargs"],
+                                 {"job": "make_craft"})
+                self.assertIn("craft relief is futile",
+                              record["reason"])
+                goals = planner.blocked_goals()
+                self.assertEqual(len(goals), 1)
+                self.assertEqual(goals[0]["goal_key"],
+                                 "needs:craft")
+                warnings = planner.loop_warnings()
+                self.assertEqual(len(warnings), 1)
+                self.assertEqual(warnings[0]["goal_key"],
+                                 "needs:craft")
+            finally:
+                planner.journal.close()
+
+    def test_restart_blocks_first_post_restart_attempt(self):
+        # The proof bar's restart case: the first needs:craft
+        # decision after the restart comes back "blocked", never
+        # executed — the block engages on the first post-restart
+        # attempt, not the 5th — and the live clock confirms the
+        # timeline, so the marker drops.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._engage(tmp)
+            planner = self._rebuilt_planner(path)
+            state = load_state()
+            _set_stock(state, stone_units=0, wood_units=85)
+            queue = self._queue()
+            try:
+                with mock.patch("dfagent_harness.planner.decide",
+                                return_value=[queue]), \
+                        mock.patch(
+                            "dfagent_harness.planner.act",
+                            return_value=self._ok_act()) as mock_act:
+                    state["units"]["citizens"] = self._citizens(
+                        -80800)
+                    state["status"]["year_tick"] = 112000
+                    records = planner.tick(
+                        state, manager=True, sites=_sites())
+                self.assertEqual(
+                    [r["status"] for r in records], ["blocked"])
+                self.assertEqual(mock_act.call_count, 0)
+                self.assertIsNone(
+                    planner._craft_futile_rebuilt_tick)
+                self.assertIn(
+                    ("queue_job", "needs:craft", ()),
+                    planner._failed)
+            finally:
+                planner.journal.close()
+
+    def test_rewind_to_engagement_tick_keeps_block(self):
+        # The boundary: a tick exactly at the engagement tick
+        # confirms the timeline (the engagement happened at this
+        # tick) — it does not read as a rewind.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._engage(tmp)
+            planner = self._rebuilt_planner(path)
+            state = load_state()
+            _set_stock(state, stone_units=0, wood_units=85)
+            queue = self._queue()
+            try:
+                with mock.patch("dfagent_harness.planner.decide",
+                                return_value=[queue]), \
+                        mock.patch(
+                            "dfagent_harness.planner.act",
+                            return_value=self._ok_act()) as mock_act:
+                    state["units"]["citizens"] = self._citizens(
+                        -80800)
+                    state["status"]["year_tick"] = 109000
+                    records = planner.tick(
+                        state, manager=True, sites=_sites())
+                self.assertEqual(
+                    [r["status"] for r in records], ["blocked"])
+                self.assertEqual(mock_act.call_count, 0)
+                self.assertIsNone(
+                    planner._craft_futile_rebuilt_tick)
+            finally:
+                planner.journal.close()
+
+    def test_rewind_past_engagement_clears_rebuilt_state(self):
+        # A save reload that rewinds past the failures clears
+        # exactly the failures the rewind undid: the block, the
+        # count, and the backoff record all go — even though the
+        # focus at the rewound tick is still below the engagement
+        # focus, so the cause check alone would have held the
+        # block. The queue then executes and the count
+        # re-derives from the next queues. The clear is
+        # journalled, so a later restart does not resurrect it.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._engage(tmp)
+            planner = self._rebuilt_planner(path)
+            state = load_state()
+            _set_stock(state, stone_units=0, wood_units=85)
+            queue = self._queue()
+            try:
+                with mock.patch("dfagent_harness.planner.decide",
+                                return_value=[queue]), \
+                        mock.patch(
+                            "dfagent_harness.planner.act",
+                            return_value=self._ok_act()) as mock_act:
+                    state["units"]["citizens"] = self._citizens(
+                        -80700)
+                    state["status"]["year_tick"] = 103000
+                    records = planner.tick(
+                        state, manager=True, sites=_sites())
+                self.assertEqual(
+                    [r["status"] for r in records], ["executed"])
+                self.assertEqual(mock_act.call_count, 1)
+                self.assertEqual(planner._failed, {})
+                self.assertEqual(planner._craft_futile["count"], 0)
+                self.assertNotIn("needs:craft",
+                                 planner._last_failure)
+                self.assertIsNone(
+                    planner._craft_futile_rebuilt_tick)
+                unblocked = [e for e in planner.journal
+                             .recent_events()
+                             if e["kind"] == "loop_unblocked"]
+                self.assertEqual(len(unblocked), 1)
+                self.assertIn("rewound past its engagement",
+                              unblocked[0]["detail"])
+                self.assertIn("tick 103000 < 109000",
+                              unblocked[0]["detail"])
+            finally:
+                planner.journal.close()
+            # The clear is durable: a third Planner over the same
+            # journal rebuilds nothing.
+            planner2 = self._rebuilt_planner(path)
+            try:
+                self.assertEqual(planner2._failed, {})
+                self.assertEqual(planner2._craft_futile["count"], 0)
+                self.assertNotIn("needs:craft",
+                                 planner2._last_failure)
+            finally:
+                planner2.journal.close()
+
+    def test_rebuilt_block_retest_reengages_after_labor_gain(self):
+        # The needy dwarf gains the named labor, so the rebuilt
+        # block clears and the queue executes once (re-test) —
+        # and still futile, it re-engages on that one queue: the
+        # rebuilt count behaves like the live one (3 -> 4), it
+        # does not silently restart at 0 on the unknown needy.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._engage(tmp)
+            # backoff_s=0.0, like test_block_holds_until_named_
+            # labor_gained: the rebuilt backoff record is stamped
+            # at the engagement seconds ago, so a 60s backoff
+            # would refuse the re-test as "backoff" — the live
+            # run waits the backoff out the same way.
+            planner = self._rebuilt_planner(path, backoff_s=0.0)
+            state = load_state()
+            _set_stock(state, stone_units=0, wood_units=85)
+            queue = self._queue()
+            try:
+                with mock.patch("dfagent_harness.planner.decide",
+                                return_value=[queue]), \
+                        mock.patch(
+                            "dfagent_harness.planner.act",
+                            return_value=self._ok_act()) as mock_act:
+                    state["units"]["citizens"] = self._citizens(
+                        -81000, needy_labors=("BREWER", "WOOD_CRAFT"))
+                    state["status"]["year_tick"] = 112000
+                    records = planner.tick(
+                        state, manager=True, sites=_sites())
+                self.assertEqual(
+                    [r["status"] for r in records], ["executed"])
+                self.assertEqual(mock_act.call_count, 1)
+                self.assertEqual(planner._craft_futile["count"], 4)
+                blocked = self._blocked_events(planner.journal)
+                self.assertEqual(len(blocked), 2)
+                # recent_events() is newest-first: [0] is the
+                # re-engagement, [1] the original.
+                self.assertIn("already holds WOOD_CRAFT",
+                              blocked[0]["detail"])
+                self.assertIn("Enable WOOD_CRAFT on Udib Kinrigòth",
+                              blocked[1]["detail"])
+            finally:
+                planner.journal.close()
 
 
 class PlannerLoopInterventionTests(unittest.TestCase):

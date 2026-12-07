@@ -31,7 +31,8 @@ def _rows(db, last_dec, last_ev):
 
 
 def main(argv):
-    state_dir = Path(argv[1])
+    # argv is already sys.argv[1:]: argv[0] is the state dir.
+    state_dir = Path(argv[0])
     db_path = state_dir / "journal.db"
     once = "--once" in argv
     interval = 10.0

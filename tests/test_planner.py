@@ -6746,6 +6746,121 @@ class PlannerEatSuspensionTests(unittest.TestCase):
             self.assertEqual(planner._eat_suspended, {15196: 16426})
             planner.journal.close()
 
+    def _finish_name_action(self, planner, action, kwargs, detail,
+                            ok=True, goal_key=None):
+        # Drive _finish_action directly: the rules emit int units,
+        # so only a model-issued decision (a name in kwargs) can
+        # reach the recording site this way. Fixture values are
+        # the live-grounded ones this class already uses (citizen
+        # #15196 Edëm Ulzesttulon, job #5754 PickupEquipment).
+        # A model decision's goal_key is the derived
+        # "<action>:<digest>" shape, never the rule's
+        # needs:eat-suspend: key — the recording site only
+        # distinguishes the construction 1e2 prefixes, so any
+        # other key exercises the eat branch.
+        if goal_key is None:
+            goal_key = f"{action}:name-test"
+        decision = Decision(
+            1, "needs", f"{action} for Edëm Ulzesttulon",
+            "Edëm Ulzesttulon is hungry (hunger 45840) and is "
+            "mid-PickupEquipment job 5754", action, kwargs,
+            goal_key=goal_key)
+        result = ActionResult(
+            ok=ok, action=action,
+            reason="suspended" if ok else "failed", detail=detail)
+        _record, effective_ok = planner._finish_action(
+            decision, result, "suspended" if ok else "failed",
+            None, 11780, 125, time.monotonic(), 12, None)
+        return effective_ok
+
+    def test_name_suspend_records_resolved_unit_in_eat_map(self):
+        # The gap: a model suspend by NAME resolved fine in the
+        # action (detail carries the resolved int id + unit_name)
+        # but _finish_action read only kwargs["unit"] — a string
+        # — and recorded nothing. The map must key on the
+        # resolved id, so the fed resume rule can see it.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            effective = self._finish_name_action(
+                planner, "suspend_job",
+                {"job_id": 5754, "unit": "Edëm Ulzesttulon"},
+                {"job_id": 5754, "job_type": "PickupEquipment",
+                 "suspend": True, "unit": 15196,
+                 "unit_name": "Edëm Ulzesttulon"})
+            self.assertTrue(effective)
+            self.assertEqual(planner._eat_suspended, {15196: 5754})
+            planner.journal.close()
+
+    def test_name_resume_clears_resolved_unit_in_eat_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._eat_suspended = {15196: 5754}
+            effective = self._finish_name_action(
+                planner, "resume_job",
+                {"job_id": 5754, "unit": "Edëm Ulzesttulon"},
+                {"job_id": 5754, "job_type": "PickupEquipment",
+                 "suspend": False, "unit": 15196,
+                 "unit_name": "Edëm Ulzesttulon"})
+            self.assertTrue(effective)
+            self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
+    def test_name_already_gone_suspend_records_nothing(self):
+        # Guard rail: the stale-suspend reclassification still
+        # wins — an ok suspend whose detail says already_gone
+        # writes NO map entry, name or no name.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            self._finish_name_action(
+                planner, "suspend_job",
+                {"job_id": 5754, "unit": "Edëm Ulzesttulon"},
+                {"job_id": 5754, "job_type": "PickupEquipment",
+                 "suspend": True, "unit": 15196,
+                 "unit_name": "Edëm Ulzesttulon",
+                 "already_gone": True})
+            self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
+    def test_name_failed_suspend_records_nothing(self):
+        # Guard rail: a failed name-suspend (e.g. the name
+        # resolved to no citizen — the action fails closed)
+        # leaves the map untouched.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            effective = self._finish_name_action(
+                planner, "suspend_job",
+                {"job_id": 5754, "unit": "Nobody Here"},
+                {"job_id": 5754, "suspend": True, "unit": None},
+                ok=False)
+            self.assertFalse(effective)
+            self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
+    def test_name_suspend_without_resolved_unit_records_nothing(self):
+        # A non-dict detail (a test double's Mock attribute) reads
+        # as no resolved unit: the string kwargs value stands, and
+        # the isinstance gate skips recording rather than raising
+        # or guessing.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            decision = Decision(
+                1, "needs", "suspend_job for Edëm Ulzesttulon",
+                "Edëm Ulzesttulon is hungry (hunger 45840) and is "
+                "mid-PickupEquipment job 5754", "suspend_job",
+                {"job_id": 5754, "unit": "Edëm Ulzesttulon"},
+                goal_key="suspend_job:name-test")
+            result = mock.Mock()
+            result.ok = True
+            result.reason = "suspended"
+            result.error_kind = None
+            result.fix = None
+            _record, effective_ok = planner._finish_action(
+                decision, result, "suspended", None, 11780, 125,
+                time.monotonic(), 12, None)
+            self.assertTrue(effective_ok)
+            self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
     def _log_eat(self, journal, action, goal_key, kwargs, ok,
                  tick=11780):
         decision = Decision(
@@ -7084,6 +7199,64 @@ class PlannerConstructionSuspensionTests(unittest.TestCase):
                             return_value=fail_result):
                 planner.tick(state, manager=True, sites=_sites())
                 self.assertEqual(planner._construction_suspended, {})
+            planner.journal.close()
+
+    def _finish_name_action(self, planner, action, kwargs, detail,
+                            ok=True):
+        # Drive _finish_action directly (see the eat class): the
+        # rules emit int units, so only a model-issued decision
+        # (a name in kwargs) reaches the recording site this way.
+        # The construction branch keys on the 1e2 goal keys, so
+        # the fixture uses them.
+        goal_key = ("needs:construction-suspend:15196"
+                    if action == "suspend_job"
+                    else "needs:construction-resume:15196")
+        decision = Decision(
+            1, "needs", f"{action} for Edëm Ulzesttulon",
+            "Edëm Ulzesttulon is mid-PickupEquipment job 5754 "
+            "while a workshop construction is pending", action,
+            kwargs, goal_key=goal_key)
+        result = ActionResult(
+            ok=ok, action=action,
+            reason="suspended" if ok else "failed", detail=detail)
+        _record, effective_ok = planner._finish_action(
+            decision, result, "suspended" if ok else "failed",
+            None, 11780, 125, time.monotonic(), 12, None)
+        return effective_ok
+
+    def test_name_suspend_records_resolved_unit_in_construction_map(self):
+        # Same gap as the eat map, construction branch: a
+        # name-issued suspend must land in the unit -> SET map
+        # under the resolved id, and nowhere else.
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            effective = self._finish_name_action(
+                planner, "suspend_job",
+                {"job_id": 5754, "unit": "Edëm Ulzesttulon"},
+                {"job_id": 5754, "job_type": "PickupEquipment",
+                 "suspend": True, "unit": 15196,
+                 "unit_name": "Edëm Ulzesttulon"})
+            self.assertTrue(effective)
+            self.assertEqual(planner._construction_suspended,
+                             {15196: {5754}})
+            self.assertEqual(planner._eat_suspended, {})
+            planner.journal.close()
+
+    def test_name_resume_discards_resolved_unit_in_construction_map(self):
+        # A name-issued resume discards just that job from the
+        # set; the survivor stays (VG-35 shape).
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._construction_suspended = {15196: {5754, 5756}}
+            effective = self._finish_name_action(
+                planner, "resume_job",
+                {"job_id": 5754, "unit": "Edëm Ulzesttulon"},
+                {"job_id": 5754, "job_type": "PickupEquipment",
+                 "suspend": False, "unit": 15196,
+                 "unit_name": "Edëm Ulzesttulon"})
+            self.assertTrue(effective)
+            self.assertEqual(planner._construction_suspended,
+                             {15196: {5756}})
             planner.journal.close()
 
     def test_tick_records_second_suspend_alongside_first(self):

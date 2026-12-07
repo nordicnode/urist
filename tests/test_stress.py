@@ -264,6 +264,25 @@ class TestDigAllowed(unittest.TestCase):
                          labors=["MINE"], mood=6, mood_name="Raving")
         self.assertFalse(dig_allowed([raving]))
 
+    def test_insane_category_three_holder_live_grounded(self):
+        # Live-observed reachable state (track
+        # insane-dig-allowed, scratch fort, E3c): Litast
+        # Aknûnònul went Melancholy (mood 5) when his Fey
+        # mood failed (workshop destroyed) at stress level
+        # 3291, category 3 — the game did NOT spike stress
+        # on mood failure, and he held that category for
+        # five straight polls. NOTE: the level-50000 /
+        # category-2 pair in the VG-49 fixture above is NOT
+        # a reachable state — the live classifier reads
+        # level 50000 as category 0 (E1 probe); this
+        # Melancholy-at-3291 record is the reachable
+        # insane-and-able one, and the sanity rule must
+        # exclude it even at category 3.
+        melancholy = citizen(1700, 3, level=3291, name="Litast",
+                             labors=["MINE"], mood=5,
+                             mood_name="Melancholy")
+        self.assertFalse(dig_allowed([melancholy]))
+
     def test_insane_by_mood_name_only_does_not_count(self):
         # The mood name alone names it (no mood int on the
         # record) — same rule as planner._is_mood_insane.
@@ -338,6 +357,24 @@ class TestDigBlockReason(unittest.TestCase):
             "no miner able to dig — Logem is Raving (insane, "
             "takes no orders); waiting on a sane miner (labor "
             "toggle or migrants)")
+        self.assertNotIn("stress category", reason)
+
+    def test_live_grounded_melancholy_named_not_categorised(self):
+        # Same live-observed record as
+        # test_insane_category_three_holder_live_grounded
+        # (Litast, Melancholy at level 3291 / category 3):
+        # the reason names the mood, never the "Content
+        # (stress category 3)" reading, which would
+        # contradict the block.
+        melancholy = citizen(1700, 3, level=3291, name="Litast",
+                             labors=["MINE"], mood=5,
+                             mood_name="Melancholy")
+        reason = dig_block_reason([melancholy])
+        self.assertEqual(
+            reason,
+            "no miner able to dig — Litast is Melancholy "
+            "(insane, takes no orders); waiting on a sane "
+            "miner (labor toggle or migrants)")
         self.assertNotIn("stress category", reason)
 
     def test_mood_name_only_insane_named(self):

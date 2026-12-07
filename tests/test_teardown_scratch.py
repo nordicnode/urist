@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location(
     "teardown_scratch",
@@ -119,6 +120,125 @@ class TestValidateStack(unittest.TestCase):
         self.assertEqual(ts.validate_stack(data, _live()), [])
 
 
+class TestDefaultLiveResolution(unittest.TestCase):
+    """default_live() must name the MAIN checkout's DF tree,
+    not the script's own checkout's tree. The old code
+    resolved it from repo_root(), which in a linked worktree
+    is the worktree — so it refused the worktree's own DF
+    copy as "the main DF tree" and let the real live tree
+    through unrecognized (same defect as
+    scratch_daemon.py's main_df_dir(), audit #12 finding
+    5)."""
+
+    def _fake_main(self, tmp: Path) -> Path:
+        """A fake main checkout whose .git is the git common
+        dir, plus a fake live tree."""
+        main = tmp / "main-checkout"
+        (main / ".git").mkdir(parents=True)
+        (main / "third_party" / "df_47_05").mkdir(parents=True)
+        return main
+
+    def test_git_common_dir_resolves_to_main_checkout(self):
+        # Unmocked: the real git answer for this checkout.
+        # In a linked worktree it is the main checkout's .git;
+        # in the main checkout it is its own .git.
+        proc = subprocess.run(
+            ["git", "-C", str(ts.repo_root()), "rev-parse",
+             "--git-common-dir"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        common = Path(proc.stdout.strip())
+        if not common.is_absolute():
+            common = ts.repo_root() / common
+        common = common.resolve()
+        self.assertEqual(
+            ts.default_live().df_dir,
+            str(common.parent / "third_party" / "df_47_05"))
+
+    def test_default_live_uses_git_common_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main = self._fake_main(Path(tmp))
+            with mock.patch.object(
+                    ts, "_git_common_dir",
+                    return_value=main / ".git"):
+                self.assertEqual(
+                    ts.default_live().df_dir,
+                    str(main / "third_party" / "df_47_05"))
+
+    def test_worktree_df_dir_passes_validate(self):
+        # A worktree's own third_party/df_47_05 copy — the
+        # exact path the old code refused — validates clean
+        # against the resolved live stack.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            main = self._fake_main(tmp)
+            worktree_df = (tmp / "worktree" / "third_party"
+                           / "df_47_05")
+            worktree_df.mkdir(parents=True)
+            with mock.patch.object(
+                    ts, "_git_common_dir",
+                    return_value=main / ".git"):
+                live = ts.default_live()
+                errors = ts.validate_stack(
+                    _stack(df_dir=str(worktree_df)), live)
+            self.assertEqual(errors, [], errors)
+
+    def test_live_tree_refused_by_validate(self):
+        # The real live tree is refused by identity from any
+        # checkout — the old code let it through from a
+        # worktree.
+        with tempfile.TemporaryDirectory() as tmp:
+            main = self._fake_main(Path(tmp))
+            with mock.patch.object(
+                    ts, "_git_common_dir",
+                    return_value=main / ".git"):
+                live = ts.default_live()
+                errors = ts.validate_stack(
+                    _stack(df_dir=str(main / "third_party"
+                                      / "df_47_05")),
+                    live)
+            self.assertTrue(
+                any("main DF tree" in e for e in errors), errors)
+
+    def test_symlink_to_live_tree_refused(self):
+        # resolve() collapses the symlink, so pointing at the
+        # live tree through a link is still the live tree.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            main = self._fake_main(tmp)
+            link = tmp / "linked-df"
+            os.symlink(main / "third_party" / "df_47_05", link)
+            with mock.patch.object(
+                    ts, "_git_common_dir",
+                    return_value=main / ".git"):
+                live = ts.default_live()
+                errors = ts.validate_stack(
+                    _stack(df_dir=str(link)), live)
+            self.assertTrue(
+                any("main DF tree" in e for e in errors), errors)
+
+    def test_no_git_falls_back_to_own_checkout_tree(self):
+        # git unanswerable: the old behaviour — this
+        # checkout's own tree is refused (fail-closed).
+        with mock.patch.object(ts, "_git_common_dir",
+                               return_value=None):
+            self.assertEqual(
+                ts.default_live().df_dir,
+                str(ts.repo_root() / "third_party" / "df_47_05"))
+
+    def test_git_common_dir_rejects_non_git_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # A common dir that is not a .git dir (e.g. a bare
+            # repo) is not a main checkout: fall back.
+            bare = Path(tmp) / "repo.git"
+            bare.mkdir()
+            with mock.patch("subprocess.run") as run:
+                run.return_value = mock.Mock(
+                    returncode=0, stdout=str(bare) + "\n")
+                self.assertIsNone(
+                    ts._git_common_dir(Path(tmp)))
+
+
 class FakeProc(unittest.TestCase):
     """A fake /proc tree: pid dirs with comm, cmdline, cwd
     symlink, environ, cgroup, stat."""
@@ -158,6 +278,43 @@ class FakeProc(unittest.TestCase):
         return ts.verify_pid(pid, role, stack or _stack(),
                              live or _live(),
                              str(self.proc), ports_map or {})
+
+
+class TestDefaultLiveVerifyPid(FakeProc):
+    """The resolved live dir feeds verify_pid too: a DF whose
+    cwd is the live tree is refused, and a DF in the
+    worktree's own tree verifies — both unmocked, from a
+    linked worktree."""
+
+    @unittest.skipUnless(
+        ts.default_live().df_dir
+        != str((ts.repo_root() / "third_party"
+                / "df_47_05").resolve()),
+        "only meaningful from a linked worktree")
+    def test_live_tree_df_refused(self):
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd=ts.default_live().df_dir, display=":112")
+        status, reason = self.verify(
+            222, "df", stack=_stack(),
+            live=ts.default_live())
+        self.assertEqual(status, "refuse")
+        self.assertIn("main DF", reason)
+
+    @unittest.skipUnless(
+        ts.default_live().df_dir
+        != str((ts.repo_root() / "third_party"
+                / "df_47_05").resolve()),
+        "only meaningful from a linked worktree")
+    def test_worktree_own_df_ok(self):
+        wt_df = str(ts.repo_root() / "third_party" / "df_47_05")
+        self.add(222, comm="Dwarf_Fortress",
+                 cmdline=["./libs/Dwarf_Fortress"],
+                 cwd=wt_df, display=":112")
+        status, _ = self.verify(
+            222, "df", stack=_stack(df_dir=wt_df),
+            live=ts.default_live())
+        self.assertEqual(status, "ok")
 
 
 class TestVerifyPid(FakeProc):

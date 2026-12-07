@@ -159,11 +159,75 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _git_common_dir(checkout: Path) -> Path | None:
+    """The git common dir for ``checkout``, or None when git
+    cannot answer (no git binary, not a repo, timeout, a
+    common dir that is not a ``.git`` dir). A linked
+    worktree's common dir is the MAIN checkout's ``.git`` —
+    that is the property the live-tree lookup relies on.
+    Returns the resolved absolute path.
+
+    Deliberate duplicate of the same-named helper in
+    ``scripts/scratch_daemon.py`` (same fix, same shape):
+    both scripts are stdlib-only, import-independent CLIs
+    (see the module docstring), so sharing would couple
+    them through an importlib path trick; a small private
+    helper duplicated beats that coupling. Keep the two in
+    sync if either changes.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse",
+             "--git-common-dir"],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.strip()
+    if not out:
+        return None
+    try:
+        common = Path(out)
+        if not common.is_absolute():
+            common = checkout / common
+        common = common.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if common.name != ".git":
+        return None
+    return common
+
+
 def default_live() -> LiveStack:
-    """The live stack, resolved from this file's location and
-    $HOME — no hardcoded paths or PIDs."""
+    """The live stack, resolved from the git common dir and
+    $HOME — no hardcoded paths or PIDs.
+
+    The live DF tree is ``<main checkout>/third_party/
+    df_47_05``: the main checkout is the parent of the git
+    common dir, so the live tree resolves to the main
+    checkout even when this script runs from a linked
+    worktree — a worktree's own ``third_party/df_47_05``
+    copy is a different directory from the live tree and
+    must NOT be refused, and the real live tree must be
+    refused from ANY checkout. Resolving it from this
+    file's own repo_root instead (the old code) got both
+    directions wrong in a worktree: it refused the
+    worktree's own DF copy as "the main DF tree", and it
+    let a worktree invocation point at the real live tree
+    without the identity guard firing. When git cannot
+    answer (no git, not a repo), fall back to this
+    checkout's own tree: the script's own tree is still
+    refused, which is the fail-closed direction for a
+    non-git copy.
+    """
+    common = _git_common_dir(repo_root())
+    if common is not None:
+        df_dir = common.parent / "third_party" / "df_47_05"
+    else:
+        df_dir = repo_root() / "third_party" / "df_47_05"
     return LiveStack(
-        df_dir=str(repo_root() / "third_party" / "df_47_05"),
+        df_dir=str(df_dir),
         state_dir=str(Path.home() / ".config" / MAIN_STATE_DIR_NAME))
 
 

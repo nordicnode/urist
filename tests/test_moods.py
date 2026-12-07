@@ -778,6 +778,99 @@ class TestAssessMoodOutcome(unittest.TestCase):
             notes_text=["Dori has gone stark raving mad!"])
         self.assertEqual(res["status"], "unknown")
 
+    def test_failed_insane_typed_melancholy(self):
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[{"text": "Urist McTest is stricken by "
+                              "melancholy!",
+                      "announcement_type": "CITIZEN_LOST_TO_STRESS"}])
+        self.assertEqual(res["status"], "failed_insane")
+        self.assertIn("CITIZEN_LOST_TO_STRESS", res["reason"])
+        self.assertIn("typed", res["reason"])
+
+    def test_failed_insane_typed_reworded_text(self):
+        # The type decides, not the text: no insanity phrase here,
+        # but the type is an insanity type (live: melancholy and
+        # raving both carry CITIZEN_LOST_TO_STRESS).
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[{"text": "Urist McTest has lost his mind!",
+                      "announcement_type": "CITIZEN_LOST_TO_STRESS"}])
+        self.assertEqual(res["status"], "failed_insane")
+        self.assertIn("typed", res["reason"])
+
+    def test_failed_insane_typed_berserk(self):
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[{"text": "Urist McTest has gone berserk!",
+                      "announcement_type": "BERSERK_CITIZEN"}])
+        self.assertEqual(res["status"], "failed_insane")
+        self.assertIn("BERSERK_CITIZEN", res["reason"])
+
+    def test_typed_insanity_for_another_dwarf_ignored(self):
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[{"text": "Dori has gone stark raving mad!",
+                      "announcement_type": "CITIZEN_LOST_TO_STRESS"}])
+        self.assertEqual(res["status"], "unknown")
+
+    def test_typed_non_insanity_type_falls_back_to_text(self):
+        # CANCEL_JOB is generic ("cancels Strange Mood: Went
+        # insane." carries it live) so it is not an insanity type;
+        # the insanity phrase still matches by fallback.
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[{"text": "Urist McTest has gone stark raving "
+                              "mad!",
+                      "announcement_type": "CANCEL_JOB"}])
+        self.assertEqual(res["status"], "failed_insane")
+        self.assertIn("heuristic", res["reason"])
+
+    def test_typed_non_insanity_type_reworded_is_unknown(self):
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[{"text": "Urist McTest has lost his mind!",
+                      "announcement_type": "CANCEL_JOB"}])
+        self.assertEqual(res["status"], "unknown")
+
+    def test_stressed_and_tantrum_types_are_not_insane(self):
+        # STRESSED_CITIZEN ("has slipped into depression...") and
+        # CITIZEN_TANTRUM ("is throwing a tantrum!") are stressed
+        # dwarves, not insane ones; neither type may mark a mood
+        # failed_insane, and neither text is an insanity phrase.
+        for atype, text in (
+                ("STRESSED_CITIZEN",
+                 "Urist McTest has slipped into depression..."),
+                ("CITIZEN_TANTRUM",
+                 "Urist McTest is throwing a tantrum!")):
+            res = assess_mood_outcome(
+                self._mood(), citizens=[_citizen()],
+                reports=[{"text": text, "announcement_type": atype}])
+            self.assertEqual(res["status"], "unknown")
+
+    def test_malformed_reports_never_raise(self):
+        # Malformed entries are skipped, never a raise; a numeric
+        # type, a missing type, and an unknown type all fall back
+        # to the text, exactly as old collects behave.
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[42, {"text": 42},
+                     {"text": "Urist McTest has gone stark raving "
+                              "mad!", "announcement_type": 180},
+                     {"text": "Urist McTest has gone stark raving "
+                              "mad!", "announcement_type": None},
+                     {"text": "Urist McTest has gone stark raving "
+                              "mad!",
+                      "announcement_type": "SOMETHING_NEW"}])
+        self.assertEqual(res["status"], "failed_insane")
+        self.assertIn("heuristic", res["reason"])
+        res = assess_mood_outcome(
+            self._mood(), citizens=[_citizen()],
+            reports=[42, {"text": 42},
+                     {"text": "Urist McTest has lost his mind!",
+                      "announcement_type": 180}])
+        self.assertEqual(res["status"], "unknown")
+
     def test_unknown_when_nothing_passed(self):
         res = assess_mood_outcome(self._mood())
         self.assertEqual(res["status"], "unknown")
@@ -973,6 +1066,14 @@ class TestMalformedInput(unittest.TestCase):
         with self.assertRaises(ValueError):
             assess_mood_outcome(detect_moods([_moody()])[0],
                                 notes_text=[42])
+        with self.assertRaises(ValueError):
+            assess_mood_outcome(detect_moods([_moody()])[0],
+                                reports="not a list")
+        # Malformed report ENTRIES never raise (skipped); only a
+        # non-list reports argument raises.
+        res = assess_mood_outcome(detect_moods([_moody()])[0],
+                                  citizens=[_citizen()], reports=[42])
+        self.assertEqual(res["status"], "unknown")
 
     def test_mood_snapshot_lines(self):
         with self.assertRaises(ValueError):

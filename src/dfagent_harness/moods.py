@@ -285,10 +285,31 @@ DEMAND_STOCK_KEY: dict[str, str] = {
     "BLOCKS": "stone_units",
 }
 
+# Announcement types that mark a dwarf as insane, dumped live
+# 2026-12-07 (df.announcement_type 0-338, fort
+# region2-00125-04-12-00129-07-03, 1003 announcements scanned):
+# "is stricken by melancholy!" and "has gone stark raving mad!"
+# both carry CITIZEN_LOST_TO_STRESS (180), "has gone berserk!"
+# carries BERSERK_CITIZEN (94). The type is the primary signal;
+# the phrases below are the fallback only. Do NOT add
+# STRESSED_CITIZEN (179, "has slipped into depression...") or
+# CITIZEN_TANTRUM (181, "is throwing a tantrum!") here: those are
+# stressed / tantruming dwarves, not insane ones. CANCEL_JOB
+# (103, "cancels Strange Mood: Went insane.") is likewise generic
+# — every job cancellation carries it — so it is not an insanity
+# type either, even though the text says "insane".
+INSANITY_ANNOUNCEMENT_TYPES = frozenset({
+    "CITIZEN_LOST_TO_STRESS", "BERSERK_CITIZEN"})
+
 # Phrases in report text that mark a dwarf as insane, from the wiki
-# (stark raving mad, melancholy, catatonic, berserk). Matched only
-# when the dwarf's name is in the same string; a heuristic, said so
-# in the output.
+# (stark raving mad, melancholy, catatonic, berserk). The FALLBACK
+# only: assess_mood_outcome reads announcement_type first and
+# matches these only when the type is missing, malformed, or
+# unrecognised (old collects carry no type). Matched only when the
+# dwarf's name is in the same string; a heuristic, said so in the
+# output. "catatonic" has no observed type: no catatonic text
+# appears in the 1003-announcement live corpus, so it stays
+# text-only until a live catatonic announcement is seen.
 INSANITY_PHRASES = ("stark raving mad", "melancholy", "catatonic",
                     "berserk", "has gone insane")
 
@@ -1270,16 +1291,25 @@ def detect_new_artifacts(prev: Any, curr: Any) -> list[dict[str, Any]]:
 def assess_mood_outcome(mood: Any, *, citizens: Any = None,
                         artifacts: Any = None,
                         buildings: Any = None,
-                        notes_text: Any = None) -> dict[str, Any]:
+                        notes_text: Any = None,
+                        reports: Any = None) -> dict[str, Any]:
     """What happened to a mood: succeeded, failed, or still going.
 
     ``mood`` is a detect_moods record. The other arguments are the
     observe sections (or None when unavailable); ``notes_text`` is a
-    list of report strings. Returns one of ``in_progress``,
-    ``succeeded``, ``failed_insane``, ``failed_workshop_lost``,
-    ``dwarf_gone``, or ``unknown`` -- with the reason, and never a
-    guess: when the evidence cannot tell insanity from a quietly
-    ended mood, the answer is "unknown" with what is missing.
+    list of report strings, and ``reports`` is a list of report
+    mappings in the reports.lua shape (``{"text": str,
+    "announcement_type": str | None}``). Insanity is read from
+    the announcement TYPE first (INSANITY_ANNOUNCEMENT_TYPES);
+    the text phrases (INSANITY_PHRASES) are the fallback only,
+    for reports whose type is missing, malformed, or
+    unrecognised. Returns one of ``in_progress``, ``succeeded``,
+    ``failed_insane``, ``failed_workshop_lost``, ``dwarf_gone``,
+    or ``unknown`` -- with the reason, and never a guess: when
+    the evidence cannot tell insanity from a quietly ended mood,
+    the answer is "unknown" with what is missing. A malformed
+    report entry (not a mapping, non-string text) is skipped,
+    never a raise: the reports are caller-supplied data.
     """
     mood = _require_mapping(mood, "mood")
     dwarf_id = mood.get("dwarf_id")
@@ -1294,6 +1324,8 @@ def assess_mood_outcome(mood: Any, *, citizens: Any = None,
         buildings = _require_list(buildings, "buildings")
     if notes_text is not None:
         notes_text = _require_list(notes_text, "notes_text")
+    if reports is not None:
+        reports = _require_list(reports, "reports")
 
     notes: list[str] = []
     if citizens is not None:
@@ -1331,6 +1363,33 @@ def assess_mood_outcome(mood: Any, *, citizens: Any = None,
                     "reason": resolved["reason"] or
                             "claimed workshop is gone",
                     "artifact": None, "notes": notes}
+    if reports is not None:
+        name = (mood.get("name") or "").lower()
+        for report in reports:
+            if not isinstance(report, dict):
+                continue
+            text = report.get("text")
+            if not isinstance(text, str):
+                continue
+            lowered = text.lower()
+            if name and name not in lowered:
+                continue
+            atype = report.get("announcement_type")
+            if (isinstance(atype, str)
+                    and atype.strip() in INSANITY_ANNOUNCEMENT_TYPES):
+                return {"status": "failed_insane",
+                        "reason": "announcement type "
+                                  f"{atype.strip()} names the dwarf "
+                                  "as insane (typed match on "
+                                  "announcement_type)",
+                        "artifact": None, "notes": notes}
+            if any(p in lowered for p in INSANITY_PHRASES):
+                return {"status": "failed_insane",
+                        "reason": "report text names the dwarf with "
+                                  "an insanity phrase (heuristic match "
+                                  "on report substrings; announcement "
+                                  "type missing or unrecognised)",
+                        "artifact": None, "notes": notes}
     if notes_text is not None:
         name = (mood.get("name") or "").lower()
         for text in notes_text:
@@ -1354,8 +1413,8 @@ def assess_mood_outcome(mood: Any, *, citizens: Any = None,
                        "artifact)")
     if buildings is None:
         missing.append("buildings (cannot check the claimed workshop)")
-    if notes_text is None:
-        missing.append("report text (cannot check for insanity)")
+    if notes_text is None and reports is None:
+        missing.append("reports (cannot check for insanity)")
     return {"status": "unknown",
             "reason": "the evidence cannot tell insanity from a "
                       "quietly ended mood; missing: " + "; ".join(missing),

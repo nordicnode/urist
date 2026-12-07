@@ -5618,6 +5618,23 @@ class DecideEatBoundaryTests(unittest.TestCase):
             [d for d in decide(state, manager=True, sites=_sites())
              if d.action == "resume_job"], [])
 
+    def test_resume_all_through_decide(self):
+        # Two suspended jobs for one fed dwarf: decide() emits
+        # one resume decision per job (same goal key).
+        state = _eat_state(
+            hunger=1019, job=None,
+            jobs=[_pickup_job_state(5754, suspend=True),
+                  _pickup_job_state(5756, suspend=True)], sole=True)
+        got = [d for d in decide(
+            state, manager=True, sites=_sites(),
+            eat_suspended={15196: {5754, 5756}})
+            if d.action == "resume_job"]
+        self.assertEqual(len(got), 2)
+        self.assertEqual({d.kwargs["job_id"] for d in got},
+                         {5754, 5756})
+        self.assertTrue(all(d.goal_key == "needs:eat-resume:15196"
+                            for d in got))
+
 
 def _construction_job_state(job_id=6001, suspend=False):
     # The pending construction job for the craftsdwarf's workshop
@@ -6607,7 +6624,7 @@ class PlannerEatSuspensionTests(unittest.TestCase):
             with mock.patch("dfagent_harness.planner.act",
                             return_value=ok_result) as mock_act:
                 planner.tick(hungry, manager=True, sites=_sites())
-                self.assertEqual(planner._eat_suspended, {15196: 5754})
+                self.assertEqual(planner._eat_suspended, {15196: {5754}})
                 self.assertTrue(any(
                     c.args[1] == "suspend_job"
                     for c in mock_act.call_args_list))
@@ -6627,7 +6644,7 @@ class PlannerEatSuspensionTests(unittest.TestCase):
         ok_result.fix = None
         with tempfile.TemporaryDirectory() as tmp:
             planner = self._planner(tmp)
-            planner._eat_suspended = {15196: 5754}
+            planner._eat_suspended = {15196: {5754}}
             with mock.patch("dfagent_harness.planner.act",
                             return_value=ok_result) as mock_act:
                 planner.tick(fed, manager=True, sites=_sites())
@@ -6649,11 +6666,11 @@ class PlannerEatSuspensionTests(unittest.TestCase):
         ok_result.fix = None
         with tempfile.TemporaryDirectory() as tmp:
             planner = self._planner(tmp)
-            planner._eat_suspended = {15196: 5754}
+            planner._eat_suspended = {15196: {5754}}
             with mock.patch("dfagent_harness.planner.act",
                             return_value=ok_result):
                 planner.tick(fed, manager=True, sites=_sites())
-                self.assertEqual(planner._eat_suspended, {15196: 5754})
+                self.assertEqual(planner._eat_suspended, {15196: {5754}})
             planner.journal.close()
 
     def test_tick_prunes_present_but_unsuspended_job(self):
@@ -6801,7 +6818,112 @@ class PlannerEatSuspensionTests(unittest.TestCase):
             with mock.patch("dfagent_harness.planner.act",
                             return_value=ok_result):
                 planner.tick(hungry, manager=True, sites=_sites())
-            self.assertEqual(planner._eat_suspended, {15196: 16426})
+            self.assertEqual(planner._eat_suspended, {15196: {16426}})
+            planner.journal.close()
+
+    def test_tick_re_suspends_new_job_and_resumes_both(self):
+        # Chain gap, end to end through Planner.tick: tick 1
+        # suspends PickupEquipment #5754; tick 2 the dwarf took
+        # a NEW GatherPlants job #5816 mid-hunger — the rule
+        # re-suspends it and the map holds BOTH jobs; tick 3
+        # fed, both jobs resume (one decision each) and the map
+        # empties. Live shape: Mestthos #5412, gathers #364 ->
+        # #265, hunger 44722 (here the fixture citizen #15196
+        # on the same job types).
+        hungry = _eat_state(
+            job={"type": "PickupEquipment", "id": 5754,
+                 "pos": [29, 22, 180]},
+            jobs=[_pickup_job_state()], sole=True)
+        still_hungry = _eat_state(
+            hunger=36000,
+            job={"type": "GatherPlants", "id": 5816,
+                 "pos": [1, 2, 3]},
+            jobs=[_pickup_job_state(suspend=True),
+                  {"id": 5816, "type": "GatherPlants",
+                   "pos": [1, 2, 3], "suspend": False}],
+            sole=True)
+        fed = _eat_state(
+            hunger=1019, job=None,
+            jobs=[_pickup_job_state(suspend=True),
+                  {"id": 5816, "type": "GatherPlants",
+                   "pos": [1, 2, 3], "suspend": True}],
+            sole=True)
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "suspended"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result) as mock_act:
+                planner.tick(hungry, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended,
+                                 {15196: {5754}})
+                planner.tick(still_hungry, manager=True,
+                             sites=_sites())
+                self.assertEqual(planner._eat_suspended,
+                                 {15196: {5754, 5816}})
+                self.assertTrue(any(
+                    c.args[1] == "suspend_job"
+                    and c.kwargs.get("job_id") == 5816
+                    for c in mock_act.call_args_list))
+                planner.tick(fed, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {})
+                resumed = [c.kwargs.get("job_id")
+                           for c in mock_act.call_args_list
+                           if c.args[1] == "resume_job"]
+                self.assertEqual(set(resumed), {5754, 5816})
+            planner.journal.close()
+
+    def test_already_gone_resuspend_keeps_first_job_entry(self):
+        # Stale-suspend composition (the brief's guard): a
+        # RE-suspend that lands already-gone (the new job
+        # vanished between the tick-start collect and the
+        # action) must neither add a ghost entry for it nor
+        # clobber the first job's entry — the map keeps
+        # exactly {15196: {5754}}. The map is preset in the
+        # legacy int shape on purpose: the tick normalizes it
+        # to a set, and on baseline the rule reads the int,
+        # sees the unit in the map and stays silent (no
+        # suspend row at all).
+        still_hungry = _eat_state(
+            hunger=36000,
+            job={"type": "GatherPlants", "id": 16426,
+                 "pos": [150, 30, 175]},
+            jobs=[_pickup_job_state(suspend=True),
+                  {"id": 16426, "type": "GatherPlants",
+                   "pos": [150, 30, 175], "suspend": False}],
+            sole=True)
+
+        def _act(client, name, **kwargs):
+            if name == "suspend_job":
+                return ActionResult(
+                    ok=True, action=name,
+                    reason=("job #16426 already gone (was in this "
+                            "tick's jobs list at collect; it finished "
+                            "or was cancelled between the decision "
+                            "and the action — nothing left to "
+                            "suspend)"),
+                    detail={"already_gone": True, "job_id": 16426,
+                            "job_type": "GatherPlants",
+                            "suspend": True, "unit": 15196})
+            return ActionResult(ok=True, action=name, reason="ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._eat_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            side_effect=_act):
+                records = planner.tick(still_hungry, manager=True,
+                                       sites=_sites())
+            self.assertEqual(planner._eat_suspended,
+                             {15196: {5754}})
+            susp = [r for r in records
+                    if r["action"] == "suspend_job"]
+            self.assertEqual(len(susp), 1)
+            self.assertTrue(susp[0]["ok"])
+            self.assertIn("already gone", susp[0]["result"])
             planner.journal.close()
 
     def _finish_name_action(self, planner, action, kwargs, detail,
@@ -6934,8 +7056,8 @@ class PlannerEatSuspensionTests(unittest.TestCase):
         # restarted 5x in the review window and each fresh
         # Planner started with an empty map — so the resume
         # could never fire after a restart. The map is rebuilt
-        # from the durable journal at construction: the latest
-        # landed eat-suspend per unit survives the restart.
+        # from the durable journal at construction: all landed
+        # eat-suspends per unit survive the restart (unit -> SET).
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / "j.db")
             self._log_eat(journal, "suspend_job",
@@ -6945,7 +7067,7 @@ class PlannerEatSuspensionTests(unittest.TestCase):
             planner = self._planner(tmp)
             try:
                 self.assertEqual(planner._eat_suspended,
-                                 {947: 15471})
+                                 {947: {15471}})
             finally:
                 planner.journal.close()
 
@@ -6985,6 +7107,54 @@ class PlannerEatSuspensionTests(unittest.TestCase):
             finally:
                 planner.journal.close()
 
+    def test_rebuild_accumulates_two_suspends(self):
+        # The chain-gap map is unit -> SET: two landed suspends
+        # for one unit (the first job and its chain link) both
+        # survive a restart.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": 15471, "unit": 947}, ok=True,
+                          tick=11780)
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": 15472, "unit": 947}, ok=True,
+                          tick=11790)
+            journal.close()
+            planner = self._planner(tmp)
+            try:
+                self.assertEqual(planner._eat_suspended,
+                                 {947: {15471, 15472}})
+            finally:
+                planner.journal.close()
+
+    def test_rebuild_resume_discards_only_that_job(self):
+        # A landed resume clears just its own job from the set —
+        # not the whole unit (the old pop-all would lose the
+        # still-suspended link).
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": 15471, "unit": 947}, ok=True,
+                          tick=11780)
+            self._log_eat(journal, "suspend_job",
+                          "needs:eat-suspend:947",
+                          {"job_id": 15472, "unit": 947}, ok=True,
+                          tick=11790)
+            self._log_eat(journal, "resume_job",
+                          "needs:eat-resume:947",
+                          {"job_id": 15471, "unit": 947}, ok=True,
+                          tick=11800)
+            journal.close()
+            planner = self._planner(tmp)
+            try:
+                self.assertEqual(planner._eat_suspended,
+                                 {947: {15472}})
+            finally:
+                planner.journal.close()
+
     def test_rebuild_ignores_other_goal_keys(self):
         # Only the eat rule's own suspends rebuild the eat map:
         # a model suspend (its own goal key) and a construction
@@ -7021,7 +7191,7 @@ class PlannerEatSuspensionTests(unittest.TestCase):
             planner = self._planner(tmp)
             try:
                 self.assertEqual(planner._eat_suspended,
-                                 {1292: 15572})
+                                 {1292: {15572}})
             finally:
                 planner.journal.close()
 

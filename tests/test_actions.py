@@ -308,6 +308,7 @@ class FakeGame:
                 {"id": c["id"], "name": c["name"],
                  "labors": list(c["labors"]),
                  "mood": c.get("mood", -1),
+                 "mood_name": c.get("mood_name", "none"),
                  "job": (dict(c["job"]) if c.get("job") else None)}
                 for c in self.citizens],
                 "citizen_count": len(self.citizens)}
@@ -877,15 +878,44 @@ class FakeGame:
         if name == "act_labor.lua":
             # Mirrors the real helper: -1 is the by-name sentinel
             # (2026-11-27, external review Table 5 row 4); unit id
-            # 0 is a real id and must be targetable.
+            # 0 is a real id and must be targetable. An insane
+            # citizen (mood 5/6/7, LP-21) matches the snapshot's
+            # sanity-ignoring rule but can never work: a sane
+            # match wins, an insane-only match is refused by
+            # name — never "no such citizen".
             target = None
+            insane_target = None
             for c in self.citizens:
                 if params["unit_id"] != -1 \
                         and c["id"] == params["unit_id"]:
-                    target = c
-                if params["unit_id"] == -1 \
+                    hit = True
+                elif params["unit_id"] == -1 \
                         and c["name"] == params["name"]:
+                    hit = True
+                else:
+                    hit = False
+                if not hit:
+                    continue
+                # Strict int, like the real Lua's enum read and
+                # the Python gate: a float mood (6.0) is a
+                # malformed fixture, not an insane dwarf — and
+                # bool is not an int here (True == 1, not 5/6/7,
+                # but the check states the rule instead of
+                # relying on it).
+                mood = c.get("mood", -1)
+                if isinstance(mood, int) and not isinstance(mood, bool) \
+                        and mood in (5, 6, 7):
+                    insane_target = c
+                else:
                     target = c
+            if target is None and insane_target is not None:
+                mood_names = {5: "Melancholy", 6: "Raving",
+                              7: "Berserk"}
+                return {"ok": False, "action": "labor",
+                        "kind": "precondition",
+                        "error": f"{insane_target['name']} is "
+                        f"{mood_names[insane_target['mood']]} - "
+                        f"insane dwarves cannot take labors"}
             if target is None:
                 return {"ok": False, "action": "labor",
                         "kind": "precondition", "error": "no such citizen"}
@@ -4814,6 +4844,137 @@ class TestLabor(unittest.TestCase):
                         labor="MINE", on=True)
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "precondition")
+
+    def test_toggle_insane_dwarf_by_id_is_named_precondition(self):
+        # Live values: Logem Uzolonul, mood 6 / "Raving"
+        # (129-07-03 scratch fort). The snapshot lists him, so
+        # the pre-check passes — the refusal must name the
+        # insanity, never "no such citizen", and no Lua call
+        # happens (the Python gate refuses first).
+        self.game.citizens[0]["mood"] = 6
+        self.game.citizens[0]["mood_name"] = "Raving"
+        r = actions.act(self.client, "labor_toggle", unit=1,
+                        labor="MINE", on=True)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("Raving", r.reason)
+        self.assertIn("insane", r.reason)
+        self.assertNotIn("no such citizen", r.reason)
+        self.assertNotIn("act_labor.lua",
+                         [c[0] for c in self.game.calls])
+
+    def test_toggle_insane_dwarf_by_name_is_named_precondition(self):
+        self.game.citizens[0]["mood"] = 5
+        self.game.citizens[0]["mood_name"] = "Melancholy"
+        r = actions.act(self.client, "labor_toggle",
+                        unit="Udil Testdwarf", labor="MINE", on=True)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("Melancholy", r.reason)
+        self.assertIn("insane", r.reason)
+        self.assertNotIn("act_labor.lua",
+                         [c[0] for c in self.game.calls])
+
+    def test_toggle_insane_mood_name_only(self):
+        # No mood id in the record (malformed shape) — the
+        # mood_name leg alone refuses, naming the mood.
+        self.game.citizens[0].pop("mood", None)
+        self.game.citizens[0]["mood_name"] = "Melancholy"
+        r = actions.act(self.client, "labor_toggle", unit=1,
+                        labor="MINE", on=True)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("Melancholy", r.reason)
+
+    def test_toggle_insane_mood_id_only(self):
+        # No mood_name in the record — the id maps to the name.
+        self.game.citizens[0]["mood"] = 7
+        self.game.citizens[0].pop("mood_name", None)
+        r = actions.act(self.client, "labor_toggle", unit=1,
+                        labor="MINE", on=True)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("Berserk", r.reason)
+
+    def test_toggle_malformed_mood_reads_sane(self):
+        # Malformed mood fields fail open (the record is bad,
+        # not the dwarf insane): the toggle proceeds as before.
+        cases = [
+            {"mood": True},
+            {"mood": "6"},
+            {"mood": 6.0},
+            {"mood": None},
+            {"mood": -1, "mood_name": 6},
+            {"mood": -1, "mood_name": "Fey"},
+            {"mood": -1, "mood_name": "none"},
+        ]
+        for patch in cases:
+            with self.subTest(patch=patch):
+                self.game.citizens[0].pop("mood", None)
+                self.game.citizens[0].pop("mood_name", None)
+                self.game.citizens[0].update(patch)
+                r = actions.act(self.client, "labor_toggle", unit=1,
+                                labor="MINE", on=False)
+                self.assertTrue(r.ok, r.reason)
+                self.assertNotIn("MINE", r.after["labors"])
+                # Restore for the next subTest.
+                self.game.citizens[0]["labors"] = ["MINE",
+                                                   "HAUL_STONE"]
+
+    def test_helper_names_insane_dwarf_direct(self):
+        # The Lua layer itself, bypassing labor_toggle's Python
+        # gate: the helper names the insanity instead of
+        # "no such citizen".
+        self.game.citizens[0]["mood"] = 6
+        with self.assertRaises(actions._Fail) as cm:
+            actions._helper_or_fail(
+                self.client, "act_labor.lua",
+                {"unit_id": 1, "name": "", "labor": "MINE",
+                 "on": True}, timeout=30.0)
+        self.assertEqual(cm.exception.kind, "precondition")
+        self.assertIn("Raving", str(cm.exception))
+        self.assertIn("insane", str(cm.exception))
+
+    def test_helper_unknown_citizen_still_no_such_citizen(self):
+        # The named-insanity branch must not swallow the old
+        # string for a dwarf who is genuinely absent.
+        with self.assertRaises(actions._Fail) as cm:
+            actions._helper_or_fail(
+                self.client, "act_labor.lua",
+                {"unit_id": 999, "name": "", "labor": "MINE",
+                 "on": True}, timeout=30.0)
+        self.assertEqual(cm.exception.kind, "precondition")
+        self.assertEqual(str(cm.exception), "no such citizen")
+
+
+class TestInsaneMoodName(unittest.TestCase):
+    def test_table(self):
+        # LP-21 rule, both legs + the malformed-input table:
+        # a bad mood reads as sane (None), never raises.
+        cases = [
+            ({"mood": 5, "mood_name": "Melancholy"}, "Melancholy"),
+            ({"mood": 6, "mood_name": "Raving"}, "Raving"),
+            ({"mood": 7, "mood_name": "Berserk"}, "Berserk"),
+            ({"mood": 7}, "Berserk"),
+            ({"mood_name": "Raving"}, "Raving"),
+            ({"mood": -1, "mood_name": "none"}, None),
+            ({"mood": -1, "mood_name": "Fey"}, None),
+            ({"mood": 0}, None),
+            ({"mood": True}, None),
+            ({"mood": "6"}, None),
+            ({"mood": 6.0}, None),
+            ({"mood": None}, None),
+            ({"mood_name": 6}, None),
+            ({"mood_name": None}, None),
+            ({}, None),
+            (None, None),
+            ([], None),
+            ("Raving", None),
+        ]
+        for citizen, expected in cases:
+            with self.subTest(citizen=citizen):
+                self.assertEqual(
+                    actions._insane_mood_name(citizen), expected)
 
 
 class TestActEntryPoint(unittest.TestCase):

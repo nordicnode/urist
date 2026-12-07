@@ -118,6 +118,84 @@ NOT REPRODUCED — blocked before the rewind step (see
   the target job exists but before its suspend, which the
   run never reached.
 
+## Baseline — live on scratch, second session (2026-12-06 20:52–21:22 PST)
+
+Second successor, live-proof leg. Baseline worktree
+`/home/mikey/urist-worktrees/edem-baseline` (detached
+`85d6bf4`, no fix), fresh state dir `state-baseline/`,
+scratch triple :117/5017/8801. Restored
+`presuspend-save/` (tick 162104, date 125-05-24, 15
+citizens, 0 jobs). Daemon started 20:52:48 PST (pid
+4053939). Planner ticks 1–15 done (game tick 162104 →
+220700); tick 16 was in progress when the liaison
+meeting hit (see "Blocked").
+
+- Staged batch (deviation, disclosed): the natural
+  planner gather batches are 10–14 jobs, consumed in
+  ~13,000 ticks — they cannot sustain the ~29,000-tick
+  fed→suspend gap, so the suspend/rebuild/resume would
+  never line up. Staged a large batch via the daemon API
+  (`designate_gather`, 8 boxes on z175/z176, ~433 jobs).
+  The suspend/rebuild/resume remain planner-driven and
+  real; only the job supply was staged. The edem run's
+  vehicle was likewise a large batch (257+ jobs).
+- ok=1 suspends (baseline journal, `decisions` table):
+  21 (tick 172687, Mestthos #5412 #205), 22 (172687,
+  Litast #1700 #301), 30 (177612, Litast #238), 31
+  (177612, Ingish #1690 #317), 40 (181421, Mestthos
+  #323), 41 (181421, Litast #257), 51 (185134, Mestthos
+  #635), 57 (189201, #600 already gone), 58 (189201, #524
+  already gone), 97 (219759, Litast #490). Decisions
+  57/58 are the stale-suspend already-gone shape (no map
+  entry). Every suspended gather was pruned as gone
+  within one planner tick (events 74, 75, 97, 98, 101,
+  102, 106, 158 — "gone from the jobs list — dropped
+  from the resume map"), including #490 (suspended
+  219759, pruned 220700). The
+  gather-vanishes-when-suspended shape is confirmed on
+  baseline code.
+- Chain gap observed live: after a suspend the gatherer
+  takes a NEW gather job immediately instead of eating
+  (Mestthos 43739 on #631 at tick 185062; Litast 44891
+  on #283; Ber 38191 on #632; Ingish 39191 on #533) —
+  hunger rises monotonically past the eat line while
+  work is available. Unmarking the big z175 box removed
+  250 shrubs but left 116 jobs (the game does not remove
+  dispatched jobs). The chain broke only when the pool
+  shrank: gatherers ate at ~tick 193,000–198,560 (Ber
+  689, Ingish 3640, Mestthos 6471 at tick 198560).
+- Checkpoint `checkpoint-baseline/` taken 21:10 PST
+  (game tick 201138, date 125-06-28; dated backup
+  `region2-00125-04-01-00125-06-28`; quicksave verified
+  landed). Taken with the loop paused first (game
+  frozen) — and the quicksave works while paused.
+  Frozen state: Ber #1709 hunger 3269 (Sleep #673),
+  Ingish #1690 hunger 6220 (GatherPlants #518),
+  Mestthos #5412 hunger 9051 (GatherPlants #520),
+  Litast #1700 hunger 14169 (#567); 150 jobs (148
+  gathers), 0 suspended, 3 fed (<10000). This is the
+  correct rewind-target shape: fed dwarves on jobs that
+  exist with the flag clear.
+- Why no ticket before the meeting: the fed dwarves'
+  suspends are all past the liaison (hunger rises
+  ~1/tick; Mestthos 9051 → 30000 at tick ~222,087;
+  Ingish 6220 → ~224,918; Ber 3269 → ~227,869; the
+  liaison arrives ~221,371). The only pre-meeting
+  suspend was Litast's #490 at tick 219759 — but Litast
+  was at hunger 14169 at the checkpoint (not fed), so a
+  restore would not resume him. The checkpoint batch
+  (148 jobs) is consumed at ~7/1,000 ticks, so it would
+  also run out before the fed suspends. Near-miss by
+  ~700 ticks (Mestthos's suspend vs the liaison).
+- Proof-script fix: `checkpoint.py` had the same argv
+  off-by-one as `snapshot.py`/`checkpoint_watch.py`
+  (read `argv[1]`/`argv[2]` but `main` receives
+  `sys.argv[1:]`, so a two-arg call read the dest as the
+  state dir and failed with FileNotFoundError). Fixed to
+  `argv[0]`/`argv[1]`; the checkpoint above used the
+  fixed script. Proof-dir only, no src change; the suite
+  numbers below stand.
+
 ## Fixed — live on scratch (after the fix)
 
 NOT RUN — same blocker. The fixed code did run the whole
@@ -164,6 +242,47 @@ scratch runs. Note the meeting will recur on a replay: it
 is a seasonal arrival (date ~125-07-16 on this base), so a
 restore to `presuspend-save/` (~125-05-24) buys only the
 ~55,000 ticks until the liaison arrives again.
+
+Second session, same blocker, on the baseline run:
+2026-12-06 21:22 PST (05:22:06 UTC), during planner tick
+16 (last planner tick done: 15 at game tick 220700).
+Daemon log 05:21:35: "dismissed topicmeeting dialog
+programmatically" + "dialog advance pending: liaison
+meeting resolved; the bye textviewer appears once the
+game runs — verified next tick; tick skipped". Daemon log
+05:22:06: "dismissed textviewer dialog programmatically"
++ "blocking focus 'meeting'; blocking modal 'meeting' is
+unknown (focus 'meeting' is not in the dialog allowlist;
+no prior tick to compare (first sighting — assumed
+blocked, no unpause probe)); refusing to dismiss —
+returning as a failure". The daemon's own topicmeeting
+dismissal happened before the meeting screen (its
+built-in handling, not mine); the meeting screen itself
+was refused. Per the brief the track STOPPED: daemon
+stopped gracefully 05:22:34 UTC (pid 4053939), scratch
+stack torn down (`teardown_scratch.py check` exit 0).
+The baseline phantom was NOT demonstrated — no ticket
+suspend existed before the meeting (see the second
+baseline section). The checkpoint `checkpoint-baseline/`
+(tick 201138, fed gatherers) and the baseline journal
+(104 decisions, 168 events) are preserved for a resume
+after the meeting is handled.
+
+Correction to the predecessor's "Blocked" section above:
+the daemon log shows the daemon's topicmeeting handling
+resolved the first session's meeting and tick 19 ran at
+04:30:34 UTC (game tick 224395) — the meeting stalled
+the game ~9 min but did not permanently block it. The
+"no planner tick after tick 18" line was written before
+that log line was seen. This session nonetheless STOPPED
+per the brief's explicit instruction: a game-committing
+modal is never chosen for the player, and the STOP
+instruction names the meeting, not the topicmeeting
+sub-dialog. Whether the daemon's built-in topicmeeting
+handling counts as choosing for the player is a question
+for the coordinator — it is the daemon's designed
+behaviour, and it fired in both sessions before the
+meeting screen appeared.
 
 Procedure notes verified for the successor: pausing the
 daemon loop FREEZES the game (probe tick held at 221371
@@ -236,13 +355,53 @@ stopped before teardown. The baseline worktree
 `85d6bf4`, never started) remains in place for the successor's
 baseline phase.
 
+Second session teardown: `scripts/teardown_scratch.py
+teardown --stack
+/home/mikey/urist/scratch/edem-rebuild-restore/stack.json`,
+2026-12-06 ~21:24 PST. The stack.json was re-recorded
+first with the current pids (the on-disk one held the
+predecessor's stale pids). Daemon pid 4053939 already
+stopped gracefully (05:22:34 UTC); DF pid 4053278
+SIGKILLed; Xvfb pid 4053265 SIGTERMed, exited.
+`teardown_scratch.py check` exit 0: "stack
+'edem-rebuild-restore' is DOWN (all pids gone, ports
+free)". Display :117, RPC 5017, daemon HTTP 8801 all
+free (0 listeners). No files deleted; the scratch DF
+tree, `state-baseline/` (journal.db), `state-fixed/`,
+`checkpoint-baseline/`, and `presuspend-save/` remain in
+place for a resume.
+
 ## Honest gaps
 
-- The live before/after is UNPROVEN: no baseline phantom
-  resume and no fixed prune-drop were demonstrated on the
-  scratch fort. The unit tests, suite, and ruff stand; the
-  uniform bar's live leg does not. The track must not merge
-  on this evidence.
+- The live before/after is STILL UNPROVEN: no baseline
+  phantom resume and no fixed prune-drop were demonstrated
+  on the scratch fort. The unit tests, suite, and ruff
+  stand; the uniform bar's live leg does not. The track
+  must not merge on this evidence. Second session progress
+  (not proof): a real baseline first leg ran — 10 ok=1
+  suspends, the gather-vanishes prune confirmed on
+  baseline code, the chain gap observed live, and a
+  correctly-shaped fed-gatherer checkpoint taken — but the
+  rewind + phantom step was blocked by the liaison
+  meeting arriving ~700 ticks before the first
+  fed-gatherer suspend (Mestthos ~222,087 vs liaison
+  ~221,371). The fixed phase was never started
+  (`state-fixed/` is fresh and unused).
+- Preserved for a resume: `checkpoint-baseline/` (game
+  tick 201138, date 125-06-28; Ber 3269, Ingish 6220,
+  Mestthos 9051 fed, on jobs #673/#518/#520), the
+  baseline journal `state-baseline/journal.db` (104
+  decisions, 168 events; suspends 21, 22, 30, 31, 40, 41,
+  51, 57, 58, 97), snapshots
+  `snap-baseline-{start,now,now2,checkpoint}.json`,
+  `watch-baseline.log`, and the old `state/` +
+  `presuspend-save/`. A resume needs the meeting handled
+  (Mikey, or a coordinator direction on liaison handling
+  on scratch) — the meeting recurs on a replay
+  (seasonal, ~125-07-16), and the checkpoint's 148-job
+  batch would run out before the fed suspends, so a
+  resume also wants a bigger staged batch or a later
+  fed checkpoint.
 - The normal-restart live check (a genuinely suspended job
   resumes ok=1 after a daemon restart with no restore) is
   also unproven live — unit-covered only

@@ -115,7 +115,9 @@ FETCH_POLL_INTERVAL_S = 10.0
 #: The retryable cold-cache codes, one per endpoint: the prompt
 #: route 503s NO_SNAPSHOT while _last_http_snapshot is empty,
 #: the snapshot route 503s COLLECT_IN_PROGRESS while the
-#: planner's first tick is in flight or a collect holds
+#: snapshot cache is still warming (loop running, no tick has
+#: recorded one yet — including the pre-first-tick window,
+#: snapshot-pre-tick-guard, 2026-12-07) or a collect holds
 #: rpc_lock (planner-first-tick-deadlock, 2026-12-06). Any
 #: other HTTP error fails the visit at once — retrying a 401
 #: or a CATALOG_INCOMPLETE for 240 s would only burn the

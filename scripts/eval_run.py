@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -380,6 +381,35 @@ def _wait_daemon_healthy(url: str | None = None,
     return False
 
 
+def _retryable_snapshot_503(exc: object) -> bool:
+    """True when ``exc`` is the daemon's retryable snapshot 503.
+
+    The snapshot route 503s COLLECT_IN_PROGRESS while its cache is
+    still warming (snapshot-pre-tick-guard, 2026-12-07) or a collect
+    holds rpc_lock — both transient, both gone once the first tick
+    lands. The code comes from the daemon's ``{"error": {"code":
+    ...}}`` body (same shape hal_decider's _error_code reads); a
+    body that does not parse, or a code that is not the retryable
+    one, is not retryable. Malformed input degrades to "not
+    retryable", never a raise — the caller's except path is the
+    fail-fast one.
+    """
+    if not isinstance(exc, urllib.error.HTTPError):
+        return False
+    if exc.code != 503:
+        return False
+    try:
+        detail = json.loads(exc.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001 - unparseable is not retryable
+        return False
+    if not isinstance(detail, dict):
+        return False
+    error = detail.get("error")
+    if not isinstance(error, dict):
+        return False
+    return error.get("code") == "COLLECT_IN_PROGRESS"
+
+
 def _anchor_loaded(url: str | None = None,
                    token_path: Path | None = None) -> bool:
     """Verify the reloaded fort IS the S0 anchor: paused, 7
@@ -387,12 +417,19 @@ def _anchor_loaded(url: str | None = None,
     at 125-07-10, so this distinguishes the two. Uses the live
     snapshot, not /v1/status (stale after a restart). One retry:
     the first snapshot after a daemon restart was observed empty.
-    ``url`` / ``token_path`` default to the live target; the
-    ``run`` / ``baselines`` subcommands pass the resolved target.
+    A retryable snapshot 503 (COLLECT_IN_PROGRESS, cache still
+    warming — this check runs right after _wait_daemon_healthy,
+    i.e. inside the ~80 s warming window) waits instead of
+    failing: it retries every 10 s until the cache warms, bounded
+    by 150 s. ``url`` / ``token_path`` default to the live target;
+    the ``run`` / ``baselines`` subcommands pass the resolved
+    target.
     """
     url = url or DAEMON_URL
     token_path = token_path or TOKEN_FILE
-    for attempt in (1, 2):
+    warm_deadline = time.monotonic() + 150.0
+    attempts = 0
+    while True:
         try:
             token = token_path.read_text(encoding="utf-8").strip()
             req = urllib.request.Request(
@@ -401,12 +438,23 @@ def _anchor_loaded(url: str | None = None,
             with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             text = data.get("text", "")
+        except urllib.error.HTTPError as exc:
+            if (_retryable_snapshot_503(exc)
+                    and time.monotonic() < warm_deadline):
+                print("reload: snapshot cache still warming; "
+                      "retrying shortly", file=sys.stderr)
+                time.sleep(10.0)
+                continue
+            print(f"reload: snapshot check failed: {exc}",
+                  file=sys.stderr)
+            return False
         except Exception as exc:  # noqa: BLE001
             print(f"reload: snapshot check failed: {exc}",
                   file=sys.stderr)
             return False
         if not text:
-            if attempt == 1:
+            attempts += 1
+            if attempts == 1:
                 time.sleep(30.0)
                 continue
             print("reload: snapshot came back empty", file=sys.stderr)

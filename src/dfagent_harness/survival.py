@@ -723,6 +723,12 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
     No decision while he is still hungry, when the job is gone
     (the Planner prunes the record instead), or when the citizen
     is gone or insane (an insane dwarf will not eat — VG-14).
+    A job that is present but not suspended never reaches this
+    branch in the planner flow: the Planner prunes that record
+    before decide() runs — a save restore can rewind the game
+    past the suspend while the journal keeps the old row, so
+    the rebuilt map can hold a job that was never suspended in
+    this game state (live decision 221, tick 181185).
     Re-adoption (same priority): a citizen NOT in the map whose
     current job is a suspendable type, suspended, and who is fed
     (hunger below the resume line) resumes that job too — the
@@ -1560,7 +1566,10 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             # dwarf. Once no construction is pending, resume ALL
             # of them (one decision per job id — VG-35: no
             # suspended job may be lost); a job that vanished is
-            # skipped here and pruned by the Planner instead.
+            # skipped here and pruned by the Planner instead —
+            # as is a job that is present but not suspended
+            # (the prune drops it before decide() runs, so a
+            # rewound job never reaches this branch).
             # While a construction is still pending there is no
             # resume — fall through to the suspend branch below,
             # so a NEW job the dwarf took at the last boundary

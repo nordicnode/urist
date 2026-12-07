@@ -6656,6 +6656,64 @@ class PlannerEatSuspensionTests(unittest.TestCase):
                 self.assertEqual(planner._eat_suspended, {15196: 5754})
             planner.journal.close()
 
+    def test_tick_prunes_present_but_unsuspended_job(self):
+        # Rebuild+restore (live decision 221, tick 181185: resume
+        # GatherPlants #391 ok=1 on a job that was never suspended
+        # in the rewound game): after a save restore rewinds the
+        # game, the rebuilt map can hold a job id that EXISTS in
+        # the rewound game but was never suspended there — the
+        # prune must drop it (a present-but-unsuspended job is
+        # not ours in this game state, exactly like a gone job),
+        # so no phantom resume fires. The drop is journalled.
+        fed = _eat_state(hunger=1019, job=None,
+                         jobs=[_pickup_job_state()], sole=True)
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "ok"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._eat_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result) as mock_act:
+                planner.tick(fed, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {})
+                self.assertFalse(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            rows = list(sqlite3.connect(
+                str(Path(tmp) / "j.db")).execute(
+                    "SELECT kind, detail FROM daemon_events "
+                    "WHERE kind = 'eat_suspended_pruned'"))
+            self.assertTrue(any(
+                "not suspended" in d for _k, d in rows), rows)
+            planner.journal.close()
+
+    def test_tick_keeps_present_suspended_job(self):
+        # The control for the prune above: a job that EXISTS with
+        # its flag SET is genuinely ours — the prune keeps it and
+        # the fed dwarf's resume fires.
+        fed = _eat_state(
+            hunger=1019, job=None,
+            jobs=[_pickup_job_state(suspend=True)], sole=True)
+        ok_result = mock.Mock()
+        ok_result.ok = True
+        ok_result.reason = "ok"
+        ok_result.error_kind = None
+        ok_result.fix = None
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._eat_suspended = {15196: 5754}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=ok_result) as mock_act:
+                planner.tick(fed, manager=True, sites=_sites())
+                self.assertEqual(planner._eat_suspended, {})
+                self.assertTrue(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
     def test_failed_suspend_does_not_record(self):
         hungry = _eat_state(
             job={"type": "PickupEquipment", "id": 5754,
@@ -7141,6 +7199,31 @@ class PlannerConstructionSuspensionTests(unittest.TestCase):
         pending = _construction_state(
             job=None,
             jobs=[_pickup_job_state(5756, suspend=True),
+                  _construction_job_state()])
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            planner._construction_suspended = {15196: {5754, 5756}}
+            with mock.patch("dfagent_harness.planner.act",
+                            return_value=self._ok_result()) as mock_act:
+                planner.tick(pending, manager=True, sites=_sites())
+                self.assertEqual(planner._construction_suspended,
+                                 {15196: {5756}})
+                self.assertFalse(any(
+                    c.args[1] == "resume_job"
+                    for c in mock_act.call_args_list))
+            planner.journal.close()
+
+    def test_tick_prunes_present_but_unsuspended_job_keeps_survivor(
+            self):
+        # Same rebuild+restore shape as the eat map, in the
+        # shared prune body: job #5754 exists in the rewound
+        # game but was never suspended there, so its record
+        # drops — while #5756 (flag set) survives in the set,
+        # and no resume fires while a construction is pending.
+        pending = _construction_state(
+            job=None,
+            jobs=[_pickup_job_state(5754),
+                  _pickup_job_state(5756, suspend=True),
                   _construction_job_state()])
         with tempfile.TemporaryDirectory() as tmp:
             planner = self._planner(tmp)
@@ -9204,11 +9287,17 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             # tick 2 cleared the count - and the job is now
             # suspended, so the rule no longer offers the
             # candidate at all: the counter is empty (not 2)
-            # and the ladder stays silent.
+            # and the ladder stays silent. The tick-3 state is
+            # the post-suspend fresh collect (``after`` — flag
+            # set, as the action verified on re-read in tick 2),
+            # so the prune keeps the map entry. Replaying the
+            # pre-suspend ``state`` here would model a rewind,
+            # where dropping the entry is exactly the
+            # rebuild+restore fix (live decision 221).
             planner._model_decider = self._ignoring_decider()
             with mock.patch("dfagent_harness.planner.act",
                             return_value=self._ok_brew()):
-                planner.tick(state, manager=True, sites=_sites(),
+                planner.tick(after, manager=True, sites=_sites(),
                              snapshot_text="snapshot")
             self.assertEqual(
                 planner.status()["survival_ignored_needs"], {})

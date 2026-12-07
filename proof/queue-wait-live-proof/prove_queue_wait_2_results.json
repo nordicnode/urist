@@ -1,0 +1,59 @@
+{
+  "track": "queue-wait-live-proof",
+  "attempt": 2,
+  "display": ":107",
+  "rpc_port": 5010,
+  "http_port": 8795,
+  "state_dir": "/home/hatch/workspace/df-agent-harness/scratch/queue-wait-live-proof/driver-state-2",
+  "still": {
+    "id": 8
+  },
+  "brewers": {
+    "5412": "Mestthos Zassezuk"
+  },
+  "stocks_at_start": {
+    "brewable_stacks": 0,
+    "brewable_rotten_stacks": 0,
+    "empty_barrels": 6,
+    "drink_units": 92
+  },
+  "tick_at_start": 119570,
+  "stocks_after_gather": {
+    "brewable_stacks": 5,
+    "empty_barrels": 7,
+    "drink_units": 90
+  },
+  "daemon_pid": 24960,
+  "queued_job_ids": [
+    168,
+    169,
+    170,
+    171,
+    172
+  ],
+  "queued_at_tick": 125893,
+  "last_tick_seen": 128874,
+  "job_queue_wait_rows": [
+    {
+      "id": 78,
+      "tick": 129970,
+      "kind": "job_queue_wait",
+      "detail": "Job 170 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 4033 ticks, but job 169 is being worked at the same Still #8 by Mestthos Zassezuk \u2014 the queue is draining and this job is next in line, not stuck."
+    },
+    {
+      "id": 79,
+      "tick": 129970,
+      "kind": "job_queue_wait",
+      "detail": "Job 171 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 4033 ticks, but job 169 is being worked at the same Still #8 by Mestthos Zassezuk \u2014 the queue is draining and this job is next in line, not stuck."
+    },
+    {
+      "id": 80,
+      "tick": 129970,
+      "kind": "job_queue_wait",
+      "detail": "Job 172 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 4033 ticks, but job 169 is being worked at the same Still #8 by Mestthos Zassezuk \u2014 the queue is draining and this job is next in line, not stuck."
+    }
+  ],
+  "job_stuck_rows": [],
+  "outcome": "proved",
+  "wall_s": 111.6
+}

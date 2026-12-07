@@ -1,0 +1,21 @@
+{"t_wall": "10:17:33", "event": "start", "tick": 112075, "date": "125-04-10", "fort": "region2-00125-04-01 (pristine clean base)"}
+{"t_wall": "10:17:35", "event": "target", "pos": [52, 26, 179], "species": "HEMP", "citizens": 7, "centroid": [51.1429, 37.1429, 179.571], "level": 179, "level_shrubs": 665, "shrub_dist": 12}
+{"t_wall": "10:17:35", "event": "baseline", "tick": 112075, "marked": false, "jobs": []}
+{"t_wall": "10:17:36", "event": "mark1", "tick": 112177, "ok": true, "reason": "marked 1 shrub(s) in [52, 26, 179, 52, 26, 179]; 1 GatherPlants job(s) spawned", "detail": {"box": [52, 26, 179, 52, 26, 179], "kind": "shrub", "mark": true, "changed": 1, "job_evidence": {"jobs": [{"worker": 5412, "id": 95, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}]}}}
+{"t_wall": "10:17:36", "event": "after_mark1", "tick": 112177, "plant": {"present": true, "marked": false, "species": "HEMP"}, "jobs": [{"worker": 5412, "id": 95, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}]}
+{"t_wall": "10:17:36", "event": "designation_after_job", "tick": 112177, "marked": false, "job": 95}
+{"t_wall": "10:17:38", "event": "ran_ticks", "label": "claim_watch_0", "from_tick": 112177, "to_tick": 112280, "advanced": 103}
+{"t_wall": "10:17:38", "event": "claim_watch", "i": 0, "tick": 112280, "plant": {"present": true, "marked": false, "species": "HEMP"}, "jobs": [{"worker": 5412, "id": 95, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}], "worker": 5412}
+{"t_wall": "10:17:38", "event": "job1_claimed", "tick": 112280, "job": 95, "worker": 5412, "unit": {"ok": true, "job_type": "GatherPlants", "job_id": 95, "unit_id": 5412, "pos": [52, 26, 179]}}
+{"t_wall": "10:17:39", "event": "mark2_remark", "tick": 112385, "ok": true, "reason": "marked 1 shrub(s) in [52, 26, 179, 52, 26, 179]; 1 GatherPlants job(s) spawned", "detail": {"box": [52, 26, 179, 52, 26, 179], "kind": "shrub", "mark": true, "changed": 1, "job_evidence": {"jobs": [{"id": 96, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}]}}}
+{"t_wall": "10:17:39", "event": "after_mark2", "tick": 112385, "plant": {"present": true, "marked": false, "species": "HEMP"}, "jobs": [{"worker": 5412, "id": 95, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}, {"id": 96, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}]}
+{"t_wall": "10:17:39", "event": "duplicate_check", "tick": 112385, "job_ids": [95, 96], "duplicate_coexists": true}
+{"t_wall": "10:17:40", "event": "ran_ticks", "label": "watch_0", "from_tick": 112385, "to_tick": 112450, "advanced": 65}
+{"t_wall": "10:17:40", "event": "watch", "i": 0, "tick": 112450, "plant": {"present": true, "marked": false, "species": "HEMP"}, "jobs": [{"worker": 5412, "id": 95, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}, {"id": 96, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}], "workers": {"95": 5412, "96": null}, "worker_pos": {"95": [52, 26, 179]}}
+{"t_wall": "10:17:41", "event": "ran_ticks", "label": "watch_1", "from_tick": 112450, "to_tick": 112516, "advanced": 66}
+{"t_wall": "10:17:41", "event": "watch", "i": 1, "tick": 112516, "plant": {"present": true, "marked": false, "species": "HEMP"}, "jobs": [{"worker": 5412, "id": 95, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}, {"id": 96, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}], "workers": {"95": 5412, "96": null}, "worker_pos": {"95": [52, 26, 179]}}
+{"t_wall": "10:17:41", "event": "ran_ticks", "label": "watch_2", "from_tick": 112516, "to_tick": 112581, "advanced": 65}
+{"t_wall": "10:17:42", "event": "watch", "i": 2, "tick": 112581, "plant": {"present": true, "marked": false, "species": "HEMP"}, "jobs": [{"worker": 5412, "id": 95, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}, {"id": 96, "suspend": false, "type": "GatherPlants", "pos": [52, 26, 179]}], "workers": {"95": 5412, "96": null}, "worker_pos": {"95": [52, 26, 179]}}
+{"t_wall": "10:17:42", "event": "ran_ticks", "label": "watch_3", "from_tick": 112581, "to_tick": 112646, "advanced": 65}
+{"t_wall": "10:17:42", "event": "watch", "i": 3, "tick": 112646, "plant": {"present": false, "marked": null, "species": null}, "jobs": [], "workers": {}, "worker_pos": {}}
+{"t_wall": "10:17:42", "event": "gathered", "tick": 112646, "jobs_after": []}

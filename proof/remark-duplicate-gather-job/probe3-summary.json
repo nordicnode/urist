@@ -1,0 +1,34 @@
+{
+  "fort": "region2-00125-04-01",
+  "date_at_start": "125-04-10",
+  "tick_at_start": 112075,
+  "shrub": {
+    "pos": [
+      52,
+      26,
+      179
+    ],
+    "species": "HEMP"
+  },
+  "first_job_id": 95,
+  "second_job_id": 96,
+  "designation_still_set_after_job_spawn": false,
+  "mark1_ok": true,
+  "mark2_ok": true,
+  "mark2_reason": "marked 1 shrub(s) in [52, 26, 179, 52, 26, 179]; 1 GatherPlants job(s) spawned",
+  "duplicate_coexisted": true,
+  "outcome": "gathered; jobs still listed after gather: []",
+  "gathered_tick": 112646,
+  "gathered_between_ticks": [
+    112581,
+    112646
+  ],
+  "final_tick": 112646,
+  "final_plant": {
+    "present": false,
+    "marked": null,
+    "species": null
+  },
+  "final_jobs": [],
+  "note": "summary rebuilt from probe3-results.jsonl after a NameError in the summary block (target vs shrub); all event rows above are the primary record"
+}

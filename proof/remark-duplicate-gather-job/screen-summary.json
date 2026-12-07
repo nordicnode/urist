@@ -1,0 +1,21 @@
+{
+  "tick_at_start": 111081,
+  "shrub": {
+    "pos": [
+      53,
+      31,
+      179
+    ],
+    "species": "FINGER_MILLET"
+  },
+  "job": 94,
+  "outcome": "REACHABLE \u2014 plant gathered",
+  "gathered_tick": 112075,
+  "final_tick": 112075,
+  "final_plant": {
+    "present": false,
+    "marked": null,
+    "species": null
+  },
+  "final_jobs": []
+}

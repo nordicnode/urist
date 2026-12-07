@@ -1,0 +1,56 @@
+{
+  "fort": "region2-00125-04-01",
+  "date_at_start": "125-04-08",
+  "tick_at_start": 109285,
+  "shrub": {
+    "pos": [
+      44,
+      94,
+      179
+    ],
+    "species": "BROAD_BEAN"
+  },
+  "first_job_id": 92,
+  "second_job_id": 93,
+  "designation_still_set_after_job_spawn": false,
+  "mark1_ok": true,
+  "mark2_ok": true,
+  "mark2_reason": "marked 1 shrub(s) in [44, 94, 179, 44, 94, 179]; 1 GatherPlants job(s) spawned",
+  "mark2_detail": {
+    "box": [
+      44,
+      94,
+      179,
+      44,
+      94,
+      179
+    ],
+    "kind": "shrub",
+    "mark": true,
+    "changed": 1,
+    "job_evidence": {
+      "jobs": [
+        {
+          "id": 93,
+          "suspend": false,
+          "type": "GatherPlants",
+          "pos": [
+            44,
+            94,
+            179
+          ]
+        }
+      ]
+    }
+  },
+  "duplicate_coexisted": true,
+  "outcome": "both jobs gone, plant still standing",
+  "gathered_tick": null,
+  "final_tick": 111081,
+  "final_plant": {
+    "present": true,
+    "marked": false,
+    "species": "BROAD_BEAN"
+  },
+  "final_jobs": []
+}

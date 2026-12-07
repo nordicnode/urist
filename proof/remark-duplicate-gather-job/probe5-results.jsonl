@@ -1,0 +1,176 @@
+{"t_wall": "10:27:11", "event": "start", "tick": 115481, "date": "125-04-11", "note": "both herbalists active: 5412 (native) + 5407 (enabled run 4)"}
+{"t_wall": "10:27:11", "event": "round_begin", "r": 0}
+{"t_wall": "10:27:13", "event": "round_target", "pos": [36, 56, 179], "species": "SOYBEAN", "shrub_dist": 18.1429}
+{"t_wall": "10:27:14", "event": "mark1", "tick": 115586, "pos": [36, 56, 179], "ok": true, "reason": "marked 1 shrub(s) in [36, 56, 179, 36, 56, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:14", "event": "job1_claimed", "tick": 115586, "pos": [36, 56, 179], "job": 103, "worker": 5407, "worker_pos": [40, 49, 178]}
+{"t_wall": "10:27:16", "event": "mark2_remark", "tick": 115691, "pos": [36, 56, 179], "ok": true, "reason": "marked 1 shrub(s) in [36, 56, 179, 36, 56, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:16", "event": "after_mark2", "tick": 115691, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 103, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}, {"id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:17", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 115691, "to_tick": 115794, "advanced": 103}
+{"t_wall": "10:27:18", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 115794, "to_tick": 115901, "advanced": 107}
+{"t_wall": "10:27:19", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 115901, "to_tick": 116012, "advanced": 111}
+{"t_wall": "10:27:20", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 116012, "to_tick": 116122, "advanced": 110}
+{"t_wall": "10:27:20", "event": "duplicate_claim", "tick": 116122, "pos": [36, 56, 179], "job1": 103, "w1": 5407, "job2": 105, "w2": 5407}
+{"t_wall": "10:27:20", "event": "watch_start_pos", "pos": [36, 56, 179], "start_pos": {"103": [36, 56, 179], "105": [36, 56, 179]}}
+{"t_wall": "10:27:21", "event": "ran_ticks", "label": "watch_0", "from_tick": 116122, "to_tick": 116192, "advanced": 70}
+{"t_wall": "10:27:21", "event": "watch", "i": 0, "tick": 116192, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}], "worker_pos": {"105": [36, 56, 179]}}
+{"t_wall": "10:27:21", "event": "one_job_left", "tick": 116192, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:22", "event": "ran_ticks", "label": "watch_1", "from_tick": 116192, "to_tick": 116260, "advanced": 68}
+{"t_wall": "10:27:22", "event": "watch", "i": 1, "tick": 116260, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}], "worker_pos": {"105": [36, 56, 179]}}
+{"t_wall": "10:27:22", "event": "one_job_left", "tick": 116260, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:23", "event": "ran_ticks", "label": "watch_2", "from_tick": 116260, "to_tick": 116324, "advanced": 64}
+{"t_wall": "10:27:23", "event": "watch", "i": 2, "tick": 116324, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}], "worker_pos": {"105": [36, 56, 179]}}
+{"t_wall": "10:27:23", "event": "one_job_left", "tick": 116324, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:24", "event": "ran_ticks", "label": "watch_3", "from_tick": 116324, "to_tick": 116391, "advanced": 67}
+{"t_wall": "10:27:24", "event": "watch", "i": 3, "tick": 116391, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}], "worker_pos": {"105": [36, 56, 179]}}
+{"t_wall": "10:27:24", "event": "one_job_left", "tick": 116391, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:25", "event": "ran_ticks", "label": "watch_4", "from_tick": 116391, "to_tick": 116451, "advanced": 60}
+{"t_wall": "10:27:25", "event": "watch", "i": 4, "tick": 116451, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}], "worker_pos": {"105": [36, 56, 179]}}
+{"t_wall": "10:27:25", "event": "one_job_left", "tick": 116451, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:26", "event": "ran_ticks", "label": "watch_5", "from_tick": 116451, "to_tick": 116514, "advanced": 63}
+{"t_wall": "10:27:26", "event": "watch", "i": 5, "tick": 116514, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}], "worker_pos": {"105": [36, 56, 179]}}
+{"t_wall": "10:27:26", "event": "one_job_left", "tick": 116514, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:26", "event": "ran_ticks", "label": "watch_6", "from_tick": 116514, "to_tick": 116579, "advanced": 65}
+{"t_wall": "10:27:26", "event": "watch", "i": 6, "tick": 116579, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}], "worker_pos": {"105": [36, 56, 179]}}
+{"t_wall": "10:27:26", "event": "one_job_left", "tick": 116579, "pos": [36, 56, 179], "jobs": [{"worker": 5407, "id": 105, "suspend": false, "type": "GatherPlants", "pos": [36, 56, 179]}]}
+{"t_wall": "10:27:27", "event": "ran_ticks", "label": "watch_7", "from_tick": 116579, "to_tick": 116642, "advanced": 63}
+{"t_wall": "10:27:27", "event": "watch", "i": 7, "tick": 116642, "pos": [36, 56, 179], "plant": {"present": true, "marked": false, "species": "SOYBEAN"}, "jobs": [], "worker_pos": {}}
+{"t_wall": "10:27:27", "event": "round_end", "r": 0, "outcome": "BOTH_FAIL", "pos": [36, 56, 179], "species": "SOYBEAN", "job1": 103, "worker1": 5407, "job2": 105, "worker2": 5407, "start_pos": {"103": [36, 56, 179], "105": [36, 56, 179]}}
+{"t_wall": "10:27:27", "event": "round_begin", "r": 1}
+{"t_wall": "10:27:29", "event": "round_target", "pos": [40, 60, 179], "species": "CHICORY", "shrub_dist": 17.1429}
+{"t_wall": "10:27:30", "event": "mark1", "tick": 116744, "pos": [40, 60, 179], "ok": true, "reason": "marked 1 shrub(s) in [40, 60, 179, 40, 60, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:30", "event": "job1_claimed", "tick": 116744, "pos": [40, 60, 179], "job": 107, "worker": 5407, "worker_pos": [45, 43, 178]}
+{"t_wall": "10:27:31", "event": "mark2_remark", "tick": 116847, "pos": [40, 60, 179], "ok": true, "reason": "marked 1 shrub(s) in [40, 60, 179, 40, 60, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:31", "event": "after_mark2", "tick": 116847, "pos": [40, 60, 179], "jobs": [{"worker": 5407, "id": 107, "suspend": false, "type": "GatherPlants", "pos": [40, 60, 179]}, {"id": 108, "suspend": false, "type": "GatherPlants", "pos": [40, 60, 179]}]}
+{"t_wall": "10:27:33", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 116847, "to_tick": 116954, "advanced": 107}
+{"t_wall": "10:27:34", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 116954, "to_tick": 117060, "advanced": 106}
+{"t_wall": "10:27:35", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 117060, "to_tick": 117171, "advanced": 111}
+{"t_wall": "10:27:36", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 117171, "to_tick": 117283, "advanced": 112}
+{"t_wall": "10:27:37", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 117283, "to_tick": 117389, "advanced": 106}
+{"t_wall": "10:27:37", "event": "duplicate_claim", "tick": 117389, "pos": [40, 60, 179], "job1": 107, "w1": 5407, "job2": 108, "w2": null}
+{"t_wall": "10:27:37", "event": "watch_start_pos", "pos": [40, 60, 179], "start_pos": {"107": [40, 59, 179]}}
+{"t_wall": "10:27:38", "event": "ran_ticks", "label": "watch_0", "from_tick": 117389, "to_tick": 117457, "advanced": 68}
+{"t_wall": "10:27:38", "event": "watch", "i": 0, "tick": 117457, "pos": [40, 60, 179], "plant": {"present": false, "marked": null, "species": null}, "jobs": [], "worker_pos": {}}
+{"t_wall": "10:27:38", "event": "gathered", "tick": 117457, "pos": [40, 60, 179], "outcome": "GATHERED_AMBIGUOUS", "gatherer_job": [], "jobs_after": [], "prev_worker_pos": null, "loser_start_pos": {"107": [40, 59, 179]}}
+{"t_wall": "10:27:38", "event": "round_end", "r": 1, "outcome": "GATHERED_AMBIGUOUS", "pos": [40, 60, 179], "species": "CHICORY", "job1": 107, "worker1": 5407, "job2": 108, "worker2": null, "start_pos": {"107": [40, 59, 179]}}
+{"t_wall": "10:27:38", "event": "round_begin", "r": 2}
+{"t_wall": "10:27:41", "event": "round_target", "pos": [45, 65, 179], "species": "TUBER_BLOATED", "shrub_dist": 12}
+{"t_wall": "10:27:42", "event": "mark1", "tick": 117561, "pos": [45, 65, 179], "ok": true, "reason": "marked 1 shrub(s) in [45, 65, 179, 45, 65, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:42", "event": "job1_claimed", "tick": 117561, "pos": [45, 65, 179], "job": 109, "worker": 5407, "worker_pos": [47, 49, 178]}
+{"t_wall": "10:27:44", "event": "mark2_remark", "tick": 117664, "pos": [45, 65, 179], "ok": true, "reason": "marked 1 shrub(s) in [45, 65, 179, 45, 65, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:44", "event": "after_mark2", "tick": 117664, "pos": [45, 65, 179], "jobs": [{"worker": 5407, "id": 109, "suspend": false, "type": "GatherPlants", "pos": [45, 65, 179]}, {"id": 110, "suspend": false, "type": "GatherPlants", "pos": [45, 65, 179]}]}
+{"t_wall": "10:27:45", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 117664, "to_tick": 117771, "advanced": 107}
+{"t_wall": "10:27:47", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 117771, "to_tick": 117876, "advanced": 105}
+{"t_wall": "10:27:48", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 117876, "to_tick": 117989, "advanced": 113}
+{"t_wall": "10:27:49", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 117989, "to_tick": 118096, "advanced": 107}
+{"t_wall": "10:27:50", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 118096, "to_tick": 118210, "advanced": 114}
+{"t_wall": "10:27:50", "event": "duplicate_claim", "tick": 118210, "pos": [45, 65, 179], "job1": 109, "w1": 5407, "job2": 110, "w2": null}
+{"t_wall": "10:27:50", "event": "watch_start_pos", "pos": [45, 65, 179], "start_pos": {"109": [47, 63, 178]}}
+{"t_wall": "10:27:51", "event": "ran_ticks", "label": "watch_0", "from_tick": 118210, "to_tick": 118274, "advanced": 64}
+{"t_wall": "10:27:51", "event": "watch", "i": 0, "tick": 118274, "pos": [45, 65, 179], "plant": {"present": false, "marked": null, "species": null}, "jobs": [], "worker_pos": {}}
+{"t_wall": "10:27:51", "event": "gathered", "tick": 118274, "pos": [45, 65, 179], "outcome": "GATHERED_AMBIGUOUS", "gatherer_job": [], "jobs_after": [], "prev_worker_pos": null, "loser_start_pos": {"109": [47, 63, 178]}}
+{"t_wall": "10:27:51", "event": "round_end", "r": 2, "outcome": "GATHERED_AMBIGUOUS", "pos": [45, 65, 179], "species": "TUBER_BLOATED", "job1": 109, "worker1": 5407, "job2": 110, "worker2": null, "start_pos": {"109": [47, 63, 178]}}
+{"t_wall": "10:27:51", "event": "round_begin", "r": 3}
+{"t_wall": "10:27:53", "event": "round_target", "pos": [38, 60, 179], "species": "BILBERRY", "shrub_dist": 14}
+{"t_wall": "10:27:54", "event": "mark1", "tick": 118381, "pos": [38, 60, 179], "ok": true, "reason": "marked 1 shrub(s) in [38, 60, 179, 38, 60, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:54", "event": "job1_claimed", "tick": 118381, "pos": [38, 60, 179], "job": 112, "worker": 5407, "worker_pos": [47, 54, 178]}
+{"t_wall": "10:27:56", "event": "mark2_remark", "tick": 118479, "pos": [38, 60, 179], "ok": true, "reason": "marked 1 shrub(s) in [38, 60, 179, 38, 60, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:27:56", "event": "after_mark2", "tick": 118479, "pos": [38, 60, 179], "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}]}
+{"t_wall": "10:27:56", "event": "duplicate_claim", "tick": 118479, "pos": [38, 60, 179], "job1": 112, "w1": 5407, "job2": 114, "w2": 5412}
+{"t_wall": "10:27:56", "event": "watch_start_pos", "pos": [38, 60, 179], "start_pos": {"112": [39, 60, 179], "114": [34, 29, 179]}}
+{"t_wall": "10:27:56", "event": "ran_ticks", "label": "watch_0", "from_tick": 118479, "to_tick": 118543, "advanced": 64}
+{"t_wall": "10:27:57", "event": "watch", "i": 0, "tick": 118543, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"112": [38, 60, 179], "114": [38, 35, 178]}}
+{"t_wall": "10:27:57", "event": "ran_ticks", "label": "watch_1", "from_tick": 118543, "to_tick": 118608, "advanced": 65}
+{"t_wall": "10:27:57", "event": "watch", "i": 1, "tick": 118608, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"112": [38, 60, 179], "114": [38, 42, 178]}}
+{"t_wall": "10:27:58", "event": "ran_ticks", "label": "watch_2", "from_tick": 118608, "to_tick": 118671, "advanced": 63}
+{"t_wall": "10:27:58", "event": "watch", "i": 2, "tick": 118671, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"112": [38, 60, 179], "114": [38, 49, 178]}}
+{"t_wall": "10:27:59", "event": "ran_ticks", "label": "watch_3", "from_tick": 118671, "to_tick": 118723, "advanced": 52}
+{"t_wall": "10:27:59", "event": "watch", "i": 3, "tick": 118723, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"112": [38, 60, 179], "114": [38, 55, 179]}}
+{"t_wall": "10:28:00", "event": "ran_ticks", "label": "watch_4", "from_tick": 118723, "to_tick": 118789, "advanced": 66}
+{"t_wall": "10:28:00", "event": "watch", "i": 4, "tick": 118789, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"112": [38, 60, 179], "114": [38, 60, 179]}}
+{"t_wall": "10:28:00", "event": "ran_ticks", "label": "watch_5", "from_tick": 118789, "to_tick": 118855, "advanced": 66}
+{"t_wall": "10:28:01", "event": "watch", "i": 5, "tick": 118855, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"112": [38, 60, 179], "114": [38, 60, 179]}}
+{"t_wall": "10:28:01", "event": "ran_ticks", "label": "watch_6", "from_tick": 118855, "to_tick": 118920, "advanced": 65}
+{"t_wall": "10:28:01", "event": "watch", "i": 6, "tick": 118920, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5407, "id": 112, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}, {"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"112": [38, 60, 179], "114": [38, 60, 179]}}
+{"t_wall": "10:28:02", "event": "ran_ticks", "label": "watch_7", "from_tick": 118920, "to_tick": 118982, "advanced": 62}
+{"t_wall": "10:28:02", "event": "watch", "i": 7, "tick": 118982, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"114": [38, 60, 179]}}
+{"t_wall": "10:28:02", "event": "one_job_left", "tick": 118982, "pos": [38, 60, 179], "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}]}
+{"t_wall": "10:28:03", "event": "ran_ticks", "label": "watch_8", "from_tick": 118982, "to_tick": 119050, "advanced": 68}
+{"t_wall": "10:28:03", "event": "watch", "i": 8, "tick": 119050, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"114": [38, 60, 179]}}
+{"t_wall": "10:28:03", "event": "one_job_left", "tick": 119050, "pos": [38, 60, 179], "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}]}
+{"t_wall": "10:28:04", "event": "ran_ticks", "label": "watch_9", "from_tick": 119050, "to_tick": 119113, "advanced": 63}
+{"t_wall": "10:28:04", "event": "watch", "i": 9, "tick": 119113, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"114": [38, 60, 179]}}
+{"t_wall": "10:28:04", "event": "one_job_left", "tick": 119113, "pos": [38, 60, 179], "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}]}
+{"t_wall": "10:28:05", "event": "ran_ticks", "label": "watch_10", "from_tick": 119113, "to_tick": 119176, "advanced": 63}
+{"t_wall": "10:28:05", "event": "watch", "i": 10, "tick": 119176, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}], "worker_pos": {"114": [38, 60, 179]}}
+{"t_wall": "10:28:05", "event": "one_job_left", "tick": 119176, "pos": [38, 60, 179], "jobs": [{"worker": 5412, "id": 114, "suspend": false, "type": "GatherPlants", "pos": [38, 60, 179]}]}
+{"t_wall": "10:28:05", "event": "ran_ticks", "label": "watch_11", "from_tick": 119176, "to_tick": 119245, "advanced": 69}
+{"t_wall": "10:28:06", "event": "watch", "i": 11, "tick": 119245, "pos": [38, 60, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [], "worker_pos": {}}
+{"t_wall": "10:28:06", "event": "round_end", "r": 3, "outcome": "BOTH_FAIL", "pos": [38, 60, 179], "species": "BILBERRY", "job1": 112, "worker1": 5407, "job2": 114, "worker2": 5412, "start_pos": {"112": [39, 60, 179], "114": [34, 29, 179]}}
+{"t_wall": "10:28:06", "event": "round_begin", "r": 4}
+{"t_wall": "10:28:08", "event": "round_target", "pos": [34, 58, 179], "species": "BILBERRY", "shrub_dist": 19.8571}
+{"t_wall": "10:28:09", "event": "mark1", "tick": 119349, "pos": [34, 58, 179], "ok": true, "reason": "marked 1 shrub(s) in [34, 58, 179, 34, 58, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:28:09", "event": "job1_claimed", "tick": 119349, "pos": [34, 58, 179], "job": 118, "worker": 5412, "worker_pos": [29, 53, 179]}
+{"t_wall": "10:28:11", "event": "mark2_remark", "tick": 119448, "pos": [34, 58, 179], "ok": true, "reason": "marked 1 shrub(s) in [34, 58, 179, 34, 58, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:28:11", "event": "after_mark2", "tick": 119448, "pos": [34, 58, 179], "jobs": [{"worker": 5412, "id": 118, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}, {"id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}]}
+{"t_wall": "10:28:12", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 119448, "to_tick": 119559, "advanced": 111}
+{"t_wall": "10:28:13", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 119559, "to_tick": 119668, "advanced": 109}
+{"t_wall": "10:28:14", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 119668, "to_tick": 119778, "advanced": 110}
+{"t_wall": "10:28:15", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 119778, "to_tick": 119884, "advanced": 106}
+{"t_wall": "10:28:15", "event": "duplicate_claim", "tick": 119884, "pos": [34, 58, 179], "job1": 118, "w1": 5412, "job2": 119, "w2": 5412}
+{"t_wall": "10:28:15", "event": "watch_start_pos", "pos": [34, 58, 179], "start_pos": {"118": [34, 58, 179], "119": [34, 58, 179]}}
+{"t_wall": "10:28:16", "event": "ran_ticks", "label": "watch_0", "from_tick": 119884, "to_tick": 119950, "advanced": 66}
+{"t_wall": "10:28:16", "event": "watch", "i": 0, "tick": 119950, "pos": [34, 58, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}], "worker_pos": {"119": [34, 58, 179]}}
+{"t_wall": "10:28:16", "event": "one_job_left", "tick": 119950, "pos": [34, 58, 179], "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}]}
+{"t_wall": "10:28:17", "event": "ran_ticks", "label": "watch_1", "from_tick": 119950, "to_tick": 120015, "advanced": 65}
+{"t_wall": "10:28:17", "event": "watch", "i": 1, "tick": 120015, "pos": [34, 58, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}], "worker_pos": {"119": [34, 58, 179]}}
+{"t_wall": "10:28:17", "event": "one_job_left", "tick": 120015, "pos": [34, 58, 179], "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}]}
+{"t_wall": "10:28:18", "event": "ran_ticks", "label": "watch_2", "from_tick": 120015, "to_tick": 120081, "advanced": 66}
+{"t_wall": "10:28:18", "event": "watch", "i": 2, "tick": 120081, "pos": [34, 58, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}], "worker_pos": {"119": [34, 58, 179]}}
+{"t_wall": "10:28:18", "event": "one_job_left", "tick": 120081, "pos": [34, 58, 179], "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}]}
+{"t_wall": "10:28:19", "event": "ran_ticks", "label": "watch_3", "from_tick": 120081, "to_tick": 120143, "advanced": 62}
+{"t_wall": "10:28:19", "event": "watch", "i": 3, "tick": 120143, "pos": [34, 58, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}], "worker_pos": {"119": [34, 58, 179]}}
+{"t_wall": "10:28:19", "event": "one_job_left", "tick": 120143, "pos": [34, 58, 179], "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}]}
+{"t_wall": "10:28:19", "event": "ran_ticks", "label": "watch_4", "from_tick": 120143, "to_tick": 120209, "advanced": 66}
+{"t_wall": "10:28:20", "event": "watch", "i": 4, "tick": 120209, "pos": [34, 58, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}], "worker_pos": {"119": [34, 58, 179]}}
+{"t_wall": "10:28:20", "event": "one_job_left", "tick": 120209, "pos": [34, 58, 179], "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}]}
+{"t_wall": "10:28:20", "event": "ran_ticks", "label": "watch_5", "from_tick": 120209, "to_tick": 120274, "advanced": 65}
+{"t_wall": "10:28:20", "event": "watch", "i": 5, "tick": 120274, "pos": [34, 58, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}], "worker_pos": {"119": [34, 58, 179]}}
+{"t_wall": "10:28:20", "event": "one_job_left", "tick": 120274, "pos": [34, 58, 179], "jobs": [{"worker": 5412, "id": 119, "suspend": false, "type": "GatherPlants", "pos": [34, 58, 179]}]}
+{"t_wall": "10:28:21", "event": "ran_ticks", "label": "watch_6", "from_tick": 120274, "to_tick": 120340, "advanced": 66}
+{"t_wall": "10:28:21", "event": "watch", "i": 6, "tick": 120340, "pos": [34, 58, 179], "plant": {"present": true, "marked": false, "species": "BILBERRY"}, "jobs": [], "worker_pos": {}}
+{"t_wall": "10:28:21", "event": "round_end", "r": 4, "outcome": "BOTH_FAIL", "pos": [34, 58, 179], "species": "BILBERRY", "job1": 118, "worker1": 5412, "job2": 119, "worker2": 5412, "start_pos": {"118": [34, 58, 179], "119": [34, 58, 179]}}
+{"t_wall": "10:28:21", "event": "round_begin", "r": 5}
+{"t_wall": "10:28:24", "event": "round_target", "pos": [34, 59, 179], "species": "MUSKMELON", "shrub_dist": 22}
+{"t_wall": "10:28:25", "event": "mark1", "tick": 120442, "pos": [34, 59, 179], "ok": true, "reason": "marked 1 shrub(s) in [34, 59, 179, 34, 59, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:28:25", "event": "job1_claimed", "tick": 120442, "pos": [34, 59, 179], "job": 120, "worker": 5412, "worker_pos": [22, 49, 179]}
+{"t_wall": "10:28:26", "event": "mark2_remark", "tick": 120553, "pos": [34, 59, 179], "ok": true, "reason": "marked 1 shrub(s) in [34, 59, 179, 34, 59, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:28:27", "event": "after_mark2", "tick": 120553, "pos": [34, 59, 179], "jobs": [{"worker": 5412, "id": 120, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}, {"id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}]}
+{"t_wall": "10:28:28", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 120553, "to_tick": 120660, "advanced": 107}
+{"t_wall": "10:28:29", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 120660, "to_tick": 120766, "advanced": 106}
+{"t_wall": "10:28:30", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 120766, "to_tick": 120883, "advanced": 117}
+{"t_wall": "10:28:31", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 120883, "to_tick": 120990, "advanced": 107}
+{"t_wall": "10:28:33", "event": "ran_ticks", "label": "dup_claim_wait", "from_tick": 120990, "to_tick": 121102, "advanced": 112}
+{"t_wall": "10:28:33", "event": "duplicate_claim", "tick": 121102, "pos": [34, 59, 179], "job1": 120, "w1": 5412, "job2": 121, "w2": 5412}
+{"t_wall": "10:28:33", "event": "watch_start_pos", "pos": [34, 59, 179], "start_pos": {"120": [34, 59, 179], "121": [34, 59, 179]}}
+{"t_wall": "10:28:34", "event": "ran_ticks", "label": "watch_0", "from_tick": 121102, "to_tick": 121166, "advanced": 64}
+{"t_wall": "10:28:34", "event": "watch", "i": 0, "tick": 121166, "pos": [34, 59, 179], "plant": {"present": true, "marked": false, "species": "MUSKMELON"}, "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}], "worker_pos": {"121": [34, 59, 179]}}
+{"t_wall": "10:28:34", "event": "one_job_left", "tick": 121166, "pos": [34, 59, 179], "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}]}
+{"t_wall": "10:28:35", "event": "ran_ticks", "label": "watch_1", "from_tick": 121166, "to_tick": 121231, "advanced": 65}
+{"t_wall": "10:28:35", "event": "watch", "i": 1, "tick": 121231, "pos": [34, 59, 179], "plant": {"present": true, "marked": false, "species": "MUSKMELON"}, "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}], "worker_pos": {"121": [34, 59, 179]}}
+{"t_wall": "10:28:35", "event": "one_job_left", "tick": 121231, "pos": [34, 59, 179], "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}]}
+{"t_wall": "10:28:35", "event": "ran_ticks", "label": "watch_2", "from_tick": 121231, "to_tick": 121290, "advanced": 59}
+{"t_wall": "10:28:36", "event": "watch", "i": 2, "tick": 121290, "pos": [34, 59, 179], "plant": {"present": true, "marked": false, "species": "MUSKMELON"}, "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}], "worker_pos": {"121": [34, 59, 179]}}
+{"t_wall": "10:28:36", "event": "one_job_left", "tick": 121290, "pos": [34, 59, 179], "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}]}
+{"t_wall": "10:28:36", "event": "ran_ticks", "label": "watch_3", "from_tick": 121290, "to_tick": 121341, "advanced": 51}
+{"t_wall": "10:28:37", "event": "watch", "i": 3, "tick": 121341, "pos": [34, 59, 179], "plant": {"present": true, "marked": false, "species": "MUSKMELON"}, "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}], "worker_pos": {"121": [34, 59, 179]}}
+{"t_wall": "10:28:37", "event": "one_job_left", "tick": 121341, "pos": [34, 59, 179], "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}]}
+{"t_wall": "10:28:37", "event": "ran_ticks", "label": "watch_4", "from_tick": 121341, "to_tick": 121403, "advanced": 62}
+{"t_wall": "10:28:37", "event": "watch", "i": 4, "tick": 121403, "pos": [34, 59, 179], "plant": {"present": true, "marked": false, "species": "MUSKMELON"}, "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}], "worker_pos": {"121": [34, 59, 179]}}
+{"t_wall": "10:28:37", "event": "one_job_left", "tick": 121403, "pos": [34, 59, 179], "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}]}
+{"t_wall": "10:28:38", "event": "ran_ticks", "label": "watch_5", "from_tick": 121403, "to_tick": 121466, "advanced": 63}
+{"t_wall": "10:28:38", "event": "watch", "i": 5, "tick": 121466, "pos": [34, 59, 179], "plant": {"present": true, "marked": false, "species": "MUSKMELON"}, "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}], "worker_pos": {"121": [34, 59, 179]}}
+{"t_wall": "10:28:38", "event": "one_job_left", "tick": 121466, "pos": [34, 59, 179], "jobs": [{"worker": 5412, "id": 121, "suspend": false, "type": "GatherPlants", "pos": [34, 59, 179]}]}
+{"t_wall": "10:28:39", "event": "ran_ticks", "label": "watch_6", "from_tick": 121466, "to_tick": 121530, "advanced": 64}
+{"t_wall": "10:28:39", "event": "watch", "i": 6, "tick": 121530, "pos": [34, 59, 179], "plant": {"present": true, "marked": false, "species": "MUSKMELON"}, "jobs": [], "worker_pos": {}}
+{"t_wall": "10:28:39", "event": "round_end", "r": 5, "outcome": "BOTH_FAIL", "pos": [34, 59, 179], "species": "MUSKMELON", "job1": 120, "worker1": 5412, "job2": 121, "worker2": 5412, "start_pos": {"120": [34, 59, 179], "121": [34, 59, 179]}}
+{"t_wall": "10:28:39", "event": "summary", "tick_at_start": 115481, "verdict": "unresolved", "rounds": [{"outcome": "BOTH_FAIL", "pos": [36, 56, 179], "species": "SOYBEAN", "job1": 103, "worker1": 5407, "job2": 105, "worker2": 5407, "start_pos": {"103": [36, 56, 179], "105": [36, 56, 179]}}, {"outcome": "GATHERED_AMBIGUOUS", "pos": [40, 60, 179], "species": "CHICORY", "job1": 107, "worker1": 5407, "job2": 108, "worker2": null, "start_pos": {"107": [40, 59, 179]}}, {"outcome": "GATHERED_AMBIGUOUS", "pos": [45, 65, 179], "species": "TUBER_BLOATED", "job1": 109, "worker1": 5407, "job2": 110, "worker2": null, "start_pos": {"109": [47, 63, 178]}}, {"outcome": "BOTH_FAIL", "pos": [38, 60, 179], "species": "BILBERRY", "job1": 112, "worker1": 5407, "job2": 114, "worker2": 5412, "start_pos": {"112": [39, 60, 179], "114": [34, 29, 179]}}, {"outcome": "BOTH_FAIL", "pos": [34, 58, 179], "species": "BILBERRY", "job1": 118, "worker1": 5412, "job2": 119, "worker2": 5412, "start_pos": {"118": [34, 58, 179], "119": [34, 58, 179]}}, {"outcome": "BOTH_FAIL", "pos": [34, 59, 179], "species": "MUSKMELON", "job1": 120, "worker1": 5412, "job2": 121, "worker2": 5412, "start_pos": {"120": [34, 59, 179], "121": [34, 59, 179]}}], "final_tick": 121530}

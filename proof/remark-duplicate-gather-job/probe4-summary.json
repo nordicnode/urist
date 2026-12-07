@@ -1,0 +1,58 @@
+{
+  "fort": "region2-00125-04-01",
+  "date_at_start": "125-04-11",
+  "tick_at_start": 113450,
+  "shrub": {
+    "pos": [
+      64,
+      31,
+      179
+    ],
+    "species": "MUSKMELON"
+  },
+  "first_job_id": 99,
+  "second_job_id": 100,
+  "designation_still_set_after_job_spawn": false,
+  "mark1_ok": true,
+  "mark2_ok": true,
+  "mark2_reason": "marked 1 shrub(s) in [64, 31, 179, 64, 31, 179]; 1 GatherPlants job(s) spawned",
+  "mark2_detail": {
+    "box": [
+      64,
+      31,
+      179,
+      64,
+      31,
+      179
+    ],
+    "kind": "shrub",
+    "mark": true,
+    "changed": 1,
+    "job_evidence": {
+      "jobs": [
+        {
+          "worker": 5407,
+          "id": 100,
+          "suspend": false,
+          "type": "GatherPlants",
+          "pos": [
+            64,
+            31,
+            179
+          ]
+        }
+      ]
+    }
+  },
+  "duplicate_coexisted": true,
+  "second_herbalist": 5407,
+  "outcome": "both jobs gone, plant still standing",
+  "gathered_tick": null,
+  "final_tick": 114503,
+  "final_plant": {
+    "present": true,
+    "marked": false,
+    "species": "MUSKMELON"
+  },
+  "final_jobs": []
+}

@@ -1,0 +1,261 @@
+{
+  "leg_base": {
+    "brewable_stacks_at_end": 2,
+    "brewable_stacks_at_queue": 7,
+    "brewer_note": "Aban Godensat (12520) is absent from this backup's citizen list; the fort is down to 1 brewer.",
+    "brewers": {
+      "9322": "Ustuth Olonrosat"
+    },
+    "code": "base",
+    "diag_done": true,
+    "diagnosed_at_tick": 81162,
+    "diagnosed_pending_ticks": 6624,
+    "diagnosed_wall_s": 134.9,
+    "done": false,
+    "final_tick": 89716,
+    "freeze_note": "Tick froze at ~87775 (game auto-paused mid-leg; the driver had no resume logic yet). Brews never completed: pending 13237 at last diagnosis, brewable_stacks 7 at queue -> 2 at leg end (plants eaten/rotted while the jobs waited).",
+    "frozen": true,
+    "job_ids_diagnosed": [
+      16832,
+      16833,
+      16834,
+      16835,
+      16836,
+      16837
+    ],
+    "job_queue_wait_details": [],
+    "job_queue_wait_rows": 0,
+    "job_stuck_details": [
+      "Job 16832 (CustomReaction) has sat unassigned for 6624 ticks, but Ustuth Olonrosat has the BREWER labor and is idle \u2014 the job is most likely unreachable (no path), or the dwarf cannot reach it.",
+      "Job 16833 (CustomReaction) has sat unassigned for 6624 ticks, but Ustuth Olonrosat has the BREWER labor and is idle \u2014 the job is most likely unreachable (no path), or the dwarf cannot reach it.",
+      "Job 16834 (CustomReaction) has sat unassigned for 6624 ticks, but Ustuth Olonrosat has the BREWER labor and is idle \u2014 the job is most likely unreachable (no path), or the dwarf cannot reach it.",
+      "Job 16835 (CustomReaction) has sat unassigned for 6624 ticks, but Ustuth Olonrosat has the BREWER labor and is idle \u2014 the job is most likely unreachable (no path), or the dwarf cannot reach it.",
+      "Job 16836 (CustomReaction) has sat unassigned for 6624 ticks, but Ustuth Olonrosat has the BREWER labor and is idle \u2014 the job is most likely unreachable (no path), or the dwarf cannot reach it.",
+      "Job 16837 (CustomReaction) has sat unassigned for 6624 ticks, but Ustuth Olonrosat has the BREWER labor and is idle \u2014 the job is most likely unreachable (no path), or the dwarf cannot reach it."
+    ],
+    "job_stuck_rows": 12,
+    "queued_at_tick": 74538,
+    "queued_job_ids": [
+      16832,
+      16833,
+      16834,
+      16835,
+      16836,
+      16837
+    ],
+    "source": "journal.db in scratch/stuck-brew-jobs/leg_base-state/ (42 job_stuck rows total, 0 job_queue_wait); the driver's _save_results crashed on a TypeError, so this entry was reconstructed from the journal by hand.",
+    "still": 25,
+    "ticks_elapsed": 15178
+  },
+  "leg_worktree": {
+    "code": "worktree",
+    "queued_job_ids": [
+      16832,
+      16833,
+      16834,
+      16835,
+      16836,
+      16837
+    ],
+    "queued_at_tick": 74514,
+    "brewers": {
+      "9322": "Ustuth Olonrosat"
+    },
+    "still": 25,
+    "done": false,
+    "diag_done": false,
+    "frozen_samples": 0,
+    "resumes": 0,
+    "final_tick": 158950,
+    "ticks_elapsed": 84419,
+    "job_stuck_details": [
+      "Job 20537 (GiveFood) has sat unassigned for 3305 ticks and none of the known causes matched.",
+      "Job 19944 (GiveFood) has sat unassigned for 3307 ticks and none of the known causes matched.",
+      "Job 19775 (GiveFood) has sat unassigned for 3306 ticks and none of the known causes matched.",
+      "Job 19622 (GiveFood) has sat unassigned for 3305 ticks and none of the known causes matched.",
+      "Job 19152 (GiveFood) has sat unassigned for 3306 ticks and none of the known causes matched.",
+      "Job 16831 (MakeCrafts) has sat unassigned for 18267 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 17501 (GatherPlants) has sat unassigned for 3316 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 17416 (GatherPlants) has sat unassigned for 3316 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16894 (PlantSeeds) has sat unassigned for 13278 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16837 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16836 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16835 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16834 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16894 (PlantSeeds) has sat unassigned for 3340 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16831 (MakeCrafts) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16824 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16823 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16822 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16821 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16820 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16819 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16818 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16817 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16816 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16815 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16814 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16813 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16812 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16618 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16617 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16616 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16615 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16614 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16613 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16612 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16611 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16610 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16609 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16608 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16607 (GatherPlants) has sat unassigned for 3304 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out.",
+      "Job 16360 (PrepareMeal) needs a dwarf with the COOK labor, but no citizen has it enabled \u2014 nobody can ever take the job.",
+      "Job 15536 (PlantSeeds) is suspended after 0 ticks \u2014 a suspended job never runs until it is resumed."
+    ],
+    "job_queue_wait_details": [],
+    "job_ids_diagnosed": [
+      16834,
+      16835,
+      16836,
+      16837
+    ],
+    "brew_rows": [
+      {
+        "tick": 91113,
+        "job_id": 16834,
+        "cause": "unknown",
+        "detail": "Job 16834 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out."
+      },
+      {
+        "tick": 91113,
+        "job_id": 16835,
+        "cause": "unknown",
+        "detail": "Job 16835 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out."
+      },
+      {
+        "tick": 91113,
+        "job_id": 16836,
+        "cause": "unknown",
+        "detail": "Job 16836 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out."
+      },
+      {
+        "tick": 91113,
+        "job_id": 16837,
+        "cause": "unknown",
+        "detail": "Job 16837 (CustomReaction / BREW_DRINK_FROM_PLANT) has sat unassigned for 16582 ticks and none of the known causes matched. The path to the job was probed reachable, so no-path is ruled out."
+      }
+    ],
+    "brew_not_taken_rows": 0,
+    "departed_brews_note": "Jobs 16832/16833 left the jobs list between tick 87797 and 91113 (no cancel announcement in the reports window \u2014 fate unattributable, not guessed); job 16834 was diagnosed at 91113 then left between 91113 and 92797, matching the 91935 cancel announcement 'Ustuth Olonrosat cancels Brew drink from plant: Needs unrotten ...' (rot \u2014 the batch-2 material-loss mechanism, live). No brew completed in the leg: brewable_stacks 7 at queue -> 0 by tick 115975 (plants eaten raw / rotted while the jobs waited), drink 617 -> 548.",
+    "result_key_bug": "The driver's save stored this leg under a stringified event tuple: run_leg's `key` (f'leg_{code}') was shadowed by the seen-events dedup tuple at line 355. Fixed by renaming to evkey; this entry was re-keyed by hand."
+  },
+  "probe": {
+    "still25_from_9322": true,
+    "solid_tile": {
+      "pos": [
+        60,
+        80,
+        65
+      ],
+      "class": "soil",
+      "reachable": false
+    },
+    "daemon_listed_at_probe": [],
+    "daemon_reachable_for_queued_brews": [],
+    "daemon_probed_for_queued_brews": [],
+    "queued_job_ids": [
+      16832,
+      16833,
+      16834,
+      16835,
+      16836,
+      16837
+    ]
+  },
+  "leg_base_0215": {
+    "code": "base",
+    "queued_job_ids": [
+      15943,
+      15944,
+      15945,
+      15946,
+      15947,
+      15948
+    ],
+    "queued_at_tick": 50714,
+    "brewers": {
+      "12520": "Aban Godensat",
+      "9322": "Ustuth Olonrosat"
+    },
+    "still": 25,
+    "done": false,
+    "diag_done": false,
+    "frozen_samples": 0,
+    "resumes": 0,
+    "final_tick": 126721,
+    "ticks_elapsed": 75991,
+    "job_stuck_details": [
+      "Job 15536 (PlantSeeds) is suspended after 0 ticks \u2014 a suspended job never runs until it is resumed."
+    ],
+    "job_queue_wait_details": [],
+    "job_ids_diagnosed": []
+  },
+  "leg_worktree_0215": {
+    "code": "worktree",
+    "queued_job_ids": [
+      15943,
+      15944,
+      15945,
+      15946,
+      15947,
+      15948
+    ],
+    "queued_at_tick": 50714,
+    "brewers": {
+      "12520": "Aban Godensat",
+      "9322": "Ustuth Olonrosat"
+    },
+    "still": 25,
+    "done": false,
+    "diag_done": false,
+    "frozen_samples": 0,
+    "resumes": 0,
+    "final_tick": 124885,
+    "ticks_elapsed": 74154,
+    "job_stuck_details": [
+      "Job 15536 (PlantSeeds) is suspended after 0 ticks \u2014 a suspended job never runs until it is resumed."
+    ],
+    "job_queue_wait_details": [],
+    "job_ids_diagnosed": []
+  },
+  "cap_base": {
+    "code": "base",
+    "brewers": [
+      "Ustuth Olonrosat"
+    ],
+    "brew_decisions": [
+      {
+        "building_id": 25,
+        "count": 5
+      },
+      {
+        "building_id": 40,
+        "count": 2
+      }
+    ],
+    "total_brews": 7
+  },
+  "cap_worktree": {
+    "code": "worktree",
+    "brewers": [
+      "Ustuth Olonrosat"
+    ],
+    "brew_decisions": [
+      {
+        "building_id": 25,
+        "count": 2
+      }
+    ],
+    "total_brews": 2
+  }
+}

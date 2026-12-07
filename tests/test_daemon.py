@@ -1295,6 +1295,307 @@ class SuspendedConstructionReachableTests(unittest.TestCase):
             self._close(daemon)
 
 
+class StuckJobReachabilityTests(unittest.TestCase):
+    """stuck-brew-jobs probe wiring: Daemon.
+    _stuck_job_reachability runs probe_site once per idle
+    holder, from the holder's pos to the job's workshop
+    footprint, stopping at the first success — the probe
+    behind the diagnoser's not_taken verdict. A probe failure
+    degrades to "not probed" (unknown), never a false no-path,
+    never a dead tick. _diagnose_suspended_jobs journals a
+    queue_wait diagnosis as job_queue_wait, never job_stuck.
+    Live-grounded: still #25, brewers Ustuth 9322 / Aban 12520,
+    brews 14106/14107 (2026-12-06)."""
+
+    def _daemon(self, tmp):
+        daemon = Daemon(config=DaemonConfig(),
+                        state_dir=Path(tmp))
+        daemon.client = object()
+        return daemon
+
+    def _close(self, daemon):
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _brewer(self, uid=9322, name="Ustuth Olonrosat",
+                idle=True, pos=(90, 100, 65)):
+        return {"id": uid, "name": name, "idle": idle,
+                "labors": ["BREWER"], "pos": list(pos),
+                "stress": {"level": 0, "category": 3},
+                "mood": -1, "mood_name": "none"}
+
+    def _still(self, bid=25):
+        return {"id": bid, "type": "Workshop", "subtype": "Still",
+                "x1": 110, "y1": 94, "x2": 112, "y2": 96, "z": 65,
+                "center": [111, 95, 65]}
+
+    def _brew_job(self, job_id=14107):
+        return {"id": job_id, "type": "CustomReaction",
+                "reaction": "BREW_DRINK_FROM_PLANT",
+                "pos": [111, 95, 65]}
+
+    def _state(self, tick=100000, jobs=None, citizens=None,
+               buildings=None):
+        return {
+            "status": {"year_tick": tick},
+            "units": {"citizens": citizens if citizens is not None
+                      else [self._brewer()]},
+            "jobs": {"list": jobs if jobs is not None
+                     else [self._brew_job()]},
+            "buildings": {"list": buildings if buildings is not None
+                          else [self._still()]},
+            "stocks": {"brewable_stacks": 9,
+                       "brewable_plants": 9, "empty_barrels": 36},
+        }
+
+    def _prime(self, daemon, state):
+        # First sighting: probe_candidates records the
+        # first-seen tick, so the age gate passes on the next
+        # call at a later tick.
+        daemon._suspended_jobs.probe_candidates(state)
+
+    def _events(self, daemon, kind):
+        return [e for e in daemon.journal.recent_events()
+                if e["kind"] == kind]
+
+    def test_no_probe_when_job_young(self):
+        # First seen this tick: the age gate holds, no Lua call
+        # at all (the common case costs zero RPC).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._stuck_job_reachability(self._state()),
+                    (set(), set()))
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_reachable_job_returned_with_footprint_params(self):
+        # The probe runs from the idle holder to the Still's
+        # footprint rect (top-left + size), and a reachable
+        # centre returns the job id.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._prime(daemon, self._state())
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": True}
+                    ) as run:
+                found = daemon._stuck_job_reachability(
+                    self._state(tick=103000))
+            self.assertEqual(found, ({14107}, set()))
+            run.assert_called_once()
+            args, _kwargs = run.call_args
+            self.assertEqual(args[1], "probe_site.lua")
+            self.assertEqual(args[2], {
+                "x": 110, "y": 94, "z": 65,
+                "width": 3, "height": 3,
+                "from_x": 90, "from_y": 100, "from_z": 65})
+            self._close(daemon)
+
+    def test_unreachable_job_is_probed(self):
+        # The probe says no path from the only idle holder: the
+        # job lands in the probed set — the only jobs that may
+        # receive the not_taken verdict.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._prime(daemon, self._state())
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": False}):
+                self.assertEqual(
+                    daemon._stuck_job_reachability(
+                        self._state(tick=103000)),
+                    (set(), {14107}))
+            self._close(daemon)
+
+    def test_probe_failure_not_probed_and_no_raise(self):
+        # A transport failure on the probe reads as unknown,
+        # never as probed, and never ends the tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self._prime(daemon, self._state())
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    side_effect=ValueError("bad json")):
+                self.assertEqual(
+                    daemon._stuck_job_reachability(
+                        self._state(tick=103000)),
+                    (set(), set()))
+            self._close(daemon)
+
+    def test_first_success_stops(self):
+        # Two idle holders: no path from the first, a path from
+        # the second — the probe stops at the success, and the
+        # job is reachable, not probed.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            citizens = [self._brewer(),
+                        self._brewer(uid=12520,
+                                     name="Aban Godensat",
+                                     pos=(91, 101, 65))]
+            self._prime(daemon, self._state(citizens=citizens))
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    side_effect=[{"ok": True, "reachable": False},
+                                 {"ok": True, "reachable": True}]
+                    ) as run:
+                self.assertEqual(
+                    daemon._stuck_job_reachability(
+                        self._state(tick=103000,
+                                    citizens=citizens)),
+                    ({14107}, set()))
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(
+                    run.call_args[0][2]["from_x"], 91)
+                self.assertEqual(
+                    run.call_args[0][2]["from_y"], 101)
+            self._close(daemon)
+
+    def test_no_client_no_probe(self):
+        # No RPC client (a hand-built daemon): no probe runs,
+        # and the job is in neither set.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = None
+            self._prime(daemon, self._state())
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper") as run:
+                self.assertEqual(
+                    daemon._stuck_job_reachability(
+                        self._state(tick=103000)),
+                    (set(), set()))
+                run.assert_not_called()
+            self._close(daemon)
+
+    def test_one_by_one_fallback_when_no_building(self):
+        # No building resolves at the job pos: the footprint
+        # falls back to 1x1 at the job pos, and the probe still
+        # runs against it.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            job = self._brew_job()
+            job["pos"] = [50, 50, 65]
+            state = self._state(buildings=[])
+            state["jobs"]["list"] = [job]
+            self._prime(daemon, state)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": True}
+                    ) as run:
+                self.assertEqual(
+                    daemon._stuck_job_reachability(
+                        self._state(tick=103000, buildings=[],
+                                    jobs=[job])),
+                    ({14107}, set()))
+                self.assertEqual(run.call_args[0][2], {
+                    "x": 50, "y": 50, "z": 65,
+                    "width": 1, "height": 1,
+                    "from_x": 90, "from_y": 100, "from_z": 65})
+            self._close(daemon)
+
+    def test_malformed_state_reads_as_empty(self):
+        # A non-dict state never raises out of the probe: it
+        # degrades to no probe this tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            self.assertEqual(
+                daemon._stuck_job_reachability(None),
+                (set(), set()))
+            self.assertEqual(
+                daemon._stuck_job_reachability("nope"),
+                (set(), set()))
+            self._close(daemon)
+
+    def test_mixed_probe_failure_degrades_to_not_probed(self):
+        # Two holders: the first probe fails, the second reads
+        # no path. The job was NOT probed from every holder, so
+        # it is in neither set — never a false no-path.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            citizens = [self._brewer(),
+                        self._brewer(uid=12520,
+                                     name="Aban Godensat",
+                                     pos=(91, 101, 65))]
+            self._prime(daemon, self._state(citizens=citizens))
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    side_effect=[ValueError("bad json"),
+                                 {"ok": True, "reachable": False}]):
+                self.assertEqual(
+                    daemon._stuck_job_reachability(
+                        self._state(tick=103000,
+                                    citizens=citizens)),
+                    (set(), set()))
+            self._close(daemon)
+
+    def test_queue_wait_journals_as_job_queue_wait(self):
+        # The live shape (2026-12-06): brew 14107 unassigned
+        # while sibling 14106 is being worked at still #25 by
+        # Aban — the tail job journals as job_queue_wait, never
+        # as job_stuck, and no probe is needed to say so.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = None
+            aban = self._brewer(uid=12520, name="Aban Godensat",
+                                idle=False, pos=[111, 95, 65])
+            aban["job"] = {"type": "CustomReaction", "id": 14106,
+                           "pos": [111, 95, 65]}
+            citizens = [self._brewer(), aban]
+            jobs = [self._brew_job(), self._brew_job(14106)]
+            daemon._diagnose_suspended_jobs(
+                self._state(citizens=citizens, jobs=jobs))
+            daemon._diagnose_suspended_jobs(
+                self._state(tick=103000, citizens=citizens,
+                            jobs=jobs))
+            found = self._events(daemon, "job_queue_wait")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("14107", found[0]["detail"])
+            self.assertIn("14106", found[0]["detail"])
+            self.assertIn("next in line", found[0]["detail"])
+            self.assertEqual(self._events(daemon, "job_stuck"), [])
+            self._close(daemon)
+
+    def test_unprobed_idle_holder_journals_unknown_as_job_stuck(self):
+        # No sibling in progress, an idle holder, and no probe
+        # (no client): the job is unknown, not not_taken — and
+        # it journals as job_stuck with the unprobed note.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = None
+            daemon._diagnose_suspended_jobs(self._state())
+            daemon._diagnose_suspended_jobs(
+                self._state(tick=103000))
+            found = self._events(daemon, "job_stuck")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("Pathing was not probed",
+                          found[0]["detail"])
+            self.assertEqual(
+                self._events(daemon, "job_queue_wait"), [])
+            self._close(daemon)
+
+    def test_probed_unreachable_journals_true_not_taken(self):
+        # The probe runs and reads no path from the only idle
+        # holder: the job_stuck row is a TRUE not_taken, with
+        # the probe behind it.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True, "reachable": False}):
+                daemon._diagnose_suspended_jobs(self._state())
+                daemon._diagnose_suspended_jobs(
+                    self._state(tick=103000))
+            found = self._events(daemon, "job_stuck")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("probed from every idle holder",
+                          found[0]["detail"])
+            self.assertEqual(
+                self._events(daemon, "job_queue_wait"), [])
+            self._close(daemon)
+
+
 class ColdCacheGatherTests(unittest.TestCase):
     """Cold-cache warm-up (audit #8 finding 1): after a daemon
     restart the gather cache starts None, so tick 1's snapshot
@@ -5225,7 +5526,10 @@ class RecordSnapshotStuckTests(unittest.TestCase):
                 daemon.store.close()
             stuck = asm.call_args.kwargs["stuck"]
             self.assertEqual(len(stuck), 6)
-            self.assertTrue(all(d["cause"] == "not_taken"
+            # stuck-brew-jobs: three herbalists idle and no probe
+            # ran, so the cause is unknown — the old not_taken
+            # was a guess, and a guess is not a verdict.
+            self.assertTrue(all(d["cause"] == "unknown"
                                 for d in stuck))
             self.assertTrue(all(d["pending_ticks"] == 9914
                                 for d in stuck))

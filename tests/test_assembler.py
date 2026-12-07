@@ -2582,8 +2582,10 @@ class TestStuckSection(unittest.TestCase):
         # SuspendedJobDiagnoser observes the live-grounded
         # state (jobs 3300-3305, first seen tick 138205, three
         # idle herbalists) and, at tick 148119, diagnoses
-        # not_taken at 9914 ticks pending — the exact shape the
-        # live journal rows 1299-1304 carried. The renderer
+        # unknown at 9914 ticks pending — the live journal rows
+        # 1299-1304 carried not_taken for the same shape, but
+        # that was the old guess: no probe ran, so no no-path
+        # verdict can be given (stuck-brew-jobs). The renderer
         # then shows the model what it could not see.
         from dfagent_harness.suspended_job import (
             SuspendedJobDiagnoser)
@@ -2600,7 +2602,7 @@ class TestStuckSection(unittest.TestCase):
         state["status"] = dict(state["status"], year_tick=148119)
         new = diagnoser.observe(state)
         self.assertEqual(len(new), 6)
-        self.assertTrue(all(d["cause"] == "not_taken"
+        self.assertTrue(all(d["cause"] == "unknown"
                             for d in new))
         self.assertTrue(all(d["pending_ticks"] == 9914
                             for d in new))
@@ -2609,7 +2611,7 @@ class TestStuckSection(unittest.TestCase):
                       "(oldest 9914 ticks).", text)
         self.assertIn(
             "GatherPlants: 6 stuck, oldest 9914 ticks "
-            "(not_taken) — Fikod Bâsenlorbam, Domas Sarveshvucar, "
+            "(unknown) — Fikod Bâsenlorbam, Domas Sarveshvucar, "
             "Rigòth Etesdeduk idle with HERBALIST.", text)
         self.assertEqual(short, "6 stuck")
 

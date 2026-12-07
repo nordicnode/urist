@@ -41,6 +41,10 @@ What the module consumes — the shapes are the observe state's own:
   the caller's canWalkBetween probe — see :func:`diagnose_job`).
   Without it the diagnoser has no probe result; with it a job in
   the set never gets a no-path verdict.
+* an optional ``probed`` set (job id -> the path was actually
+  probed from every idle holder, and no path was found — see
+  :func:`diagnose_job`). ``not_taken`` fires only for a job in
+  it: a no-path verdict must not be issued without a probe.
 * buildings from ``state["buildings"]["list"]``: ``id``, ``type``,
   ``subtype`` (e.g. ``Still``, ``Carpenters``), ``x1``/``y1``/
   ``x2``/``y2``/``z``.
@@ -108,16 +112,38 @@ fundamental block is named, not the most recent one):
 ``not_taken``
     A citizen with the needed labor is idle and able (stress
     category >= 2, sane), but the job has sat unassigned past
-    the threshold anyway. The dwarf could take it and has not —
-    the job is most likely unreachable (no path), or the dwarf
-    cannot reach it. Needs the age gate. Two VG-49 guards: a
-    job id in the caller's ``reachable`` set (a canWalkBetween
-    probe from an able dwarf to the site — see
-    :func:`diagnose_job`) excludes this cause entirely, and the
-    diagnosis falls through to ``unknown`` with the probe result
-    in the checks; and a highly stressed (category 1) idle holder
-    is named in the detail as a competing hypothesis, not silently
-    folded into the path claim.
+    the threshold anyway — AND the caller probed the path from
+    every idle holder and found none (the job id is in the
+    ``probed`` set — see :func:`diagnose_job`). The dwarf could
+    take it and has not, and the probe says why: no path. Needs
+    the age gate. Two VG-49 guards: a job id in the caller's
+    ``reachable`` set (a canWalkBetween probe from an able dwarf
+    to the site — see :func:`diagnose_job`) excludes this cause
+    entirely, and the diagnosis falls through to ``unknown``
+    with the probe result in the checks; and a highly stressed
+    (category 1) idle holder is named in the detail as a
+    competing hypothesis, not silently folded into the path
+    claim. A job that was never probed never gets this verdict:
+    it falls through to ``unknown`` with "pathing was not
+    probed" in the checks — the old default (no probe ->
+    ``not_taken``) is retired: the live S2 brews sat unassigned
+    3000–8000 ticks past the gate while a sibling brewed at the
+    same still, and the guess blamed a path that existed.
+``queue_wait``
+    (stuck-brew-jobs, 2026-12-06) A workshop job whose sibling
+    — same type + reaction, same workshop — is currently being
+    worked. The sibling in progress PROVES the workshop is
+    reachable, so no probe is needed, and this job is next in
+    line, not stuck: the queue is draining at one brew per
+    ~2000 ticks per brewer, so the tail of a 4–6 deep queue
+    waits past the gate while the still works. Fires after the
+    material check (a job that cannot run even at the front of
+    the queue is a material problem, not a queue wait) and
+    before labor — a working sibling means a holder exists. The
+    daemon journals it as ``job_queue_wait``, never as
+    ``job_stuck``, and it is NOT suppressible
+    (``SUPPRESSIBLE_CAUSES`` is unchanged: ``not_taken``,
+    ``unknown``).
 ``unknown``
     None of the above matched. The diagnosis says so explicitly and
     lists every check that was run, so the caller can see what was
@@ -127,11 +153,17 @@ fundamental block is named, not the most recent one):
 What is NOT diagnosed (deliberately):
 
 * A job waiting behind a busy worker is normal queueing, not a
-  stall. A lone carpenter with twenty jobs queued will take ~5000
-  ticks to work through them; the job at the back of that queue is
-  progressing through the queue, not stuck. Only when NO citizen
-  has the labor, or an idle labor-holder never takes it, is the
-  job stuck.
+  stall — with one named exception: a WORKSHOP job whose sibling
+  (same type + reaction, same workshop) is being worked right now
+  is diagnosed ``queue_wait`` (see above), so the queue is visible
+  instead of silent. A lone carpenter with twenty jobs queued will
+  take ~5000 ticks to work through them; the job at the back of
+  that queue is progressing through the queue, not stuck — but
+  when the back of the queue sits past the gate while the workshop
+  works, the old code read the idle holder as "no path", so the
+  wait gets its own verdict now. Only when NO citizen has the
+  labor, or an idle labor-holder never takes it and the path was
+  probed with no result, is the job stuck.
 * A job with a worker assigned is in progress, however old it is.
   A brew takes ~2600 ticks once worked; the age gate never fires
   on a job that has a worker.
@@ -447,8 +479,8 @@ _JOB_MATERIAL_ALTERNATIVES: dict[
 
 #: Causes, in the order they are checked. The first match wins.
 CAUSES = ("suspended", "worker_gone", "workshop_missing",
-          "no_material", "no_worker", "breaking_point",
-          "not_taken", "unknown")
+          "no_material", "queue_wait", "no_worker",
+          "breaking_point", "not_taken", "unknown")
 
 
 def _is_int(value: Any) -> bool:
@@ -628,6 +660,17 @@ def _reachable_ids(reachable: Any) -> set[int]:
     survival.suspended_construction_actions' ``reachable``):
     a set/frozenset/list/tuple of job ids with a verified path."""
     return _id_set(reachable, "reachable")
+
+
+def _probed_ids(probed: Any) -> set[int]:
+    """A probe-coverage result as a set of job ids, or the empty
+    set when the caller probed nothing. ``probed`` is the
+    caller's set of job ids whose path was actually probed from
+    every idle holder, with no path found (stuck-brew-jobs,
+    2026-12-06): only a job in it may receive the ``not_taken``
+    verdict — a no-path verdict without a probe is a guess.
+    Same coercion as :func:`_reachable_ids`."""
+    return _id_set(probed, "probed")
 
 
 def _suppressed_ids(suppressed: Any) -> set[int]:
@@ -810,10 +853,114 @@ def _building_for_construction(job: dict[str, Any],
     return _building_at(pos, state)
 
 
+def _building_key(building: dict[str, Any]) -> tuple[Any, ...]:
+    """A building's identity for same-workshop comparison: its
+    id plus its footprint rect. Two records with the same key
+    are the same workshop; an id-less record still matches by
+    rect, and two different workshops never share a rect."""
+    return (building.get("id"), building.get("x1"),
+            building.get("y1"), building.get("x2"),
+            building.get("y2"), building.get("z"))
+
+
+def _sibling_in_progress(job: dict[str, Any], state: dict[str, Any],
+                         workers: Optional[dict[Any, Any]]
+                         ) -> Optional[tuple[dict[str, Any],
+                                             dict[str, Any]]]:
+    """A sibling job being worked at the same workshop, or None.
+
+    (stuck-brew-jobs, 2026-12-06) A sibling is another job
+    (different id) with the same type + reaction whose pos falls
+    inside the same building footprint as this job's pos, and
+    which has a worker assigned right now — the workers map
+    when the caller has one, else a citizen whose current job
+    is it (the same resolution :func:`_worker_for` uses). The
+    worker citizen must exist: a workers-map id with no citizen
+    behind it is a gone worker, not work in progress. Returns
+    ``(sibling_job, worker_citizen)`` or None. Only workshop
+    jobs have siblings in this sense: a workshop job's pos is
+    its workshop's centre, so two brews at one still share the
+    footprint; a field job's pos is just a tile, and a busy
+    neighbour there proves nothing about this job's site. A job
+    with no resolvable building matches a sibling only on the
+    identical pos (the workshop_missing check ahead of the
+    queue_wait check normally fires first for such a job)."""
+    if _workshop_for(job) is None:
+        return None
+    building = _building_at(job.get("pos"), state)
+    building_key = _building_key(building) if building is not None \
+        else None
+    jobs = state.get("jobs") or {}
+    job_list = jobs.get("list") if isinstance(jobs, dict) else []
+    if not isinstance(job_list, list):
+        return None
+    job_id = job.get("id")
+    for other in job_list:
+        if not isinstance(other, dict):
+            continue
+        other_id = other.get("id")
+        if not _is_int(other_id) or other_id == job_id:
+            continue
+        if other.get("type") != job.get("type"):
+            continue
+        if other.get("reaction") != job.get("reaction"):
+            continue
+        if building_key is not None:
+            other_building = _building_at(other.get("pos"), state)
+            if other_building is None:
+                continue
+            if _building_key(other_building) != building_key:
+                continue
+        elif other.get("pos") != job.get("pos"):
+            continue
+        worker_id = _worker_for(other_id, state, workers)
+        if worker_id is None:
+            continue
+        worker = next(
+            (c for c in _citizens(state) if c.get("id") == worker_id),
+            None)
+        if worker is None:
+            continue
+        return other, worker
+    return None
+
+
+def _job_footprint(job: dict[str, Any], state: dict[str, Any]
+                   ) -> Optional[dict[str, int]]:
+    """The probe rect for a job: its workshop's footprint
+    (``x``/``y``/``z``/``width``/``height``) when the building at
+    the job's pos resolves with a well-formed rect, else a 1x1
+    rect at the job's pos — a job with no resolvable building
+    still has a site to probe. None when the job has no usable
+    pos at all (the candidate is then unprobable). Never raises."""
+    if not isinstance(job, dict) or not isinstance(state, dict):
+        return None
+    building = _building_at(job.get("pos"), state)
+    if building is not None:
+        x1 = building.get("x1")
+        y1 = building.get("y1")
+        x2 = building.get("x2")
+        y2 = building.get("y2")
+        z = building.get("z")
+        if all(_is_int(v) for v in (x1, y1, x2, y2, z)) \
+                and x2 >= x1 and y2 >= y1:
+            return {"x": x1, "y": y1, "z": z,
+                    "width": x2 - x1 + 1, "height": y2 - y1 + 1}
+    pos = job.get("pos")
+    if (isinstance(pos, (list, tuple)) and len(pos) == 3
+            and all(_is_int(v) for v in pos)):
+        return {"x": pos[0], "y": pos[1], "z": pos[2],
+                "width": 1, "height": 1}
+    return None
+
+
 def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                  pending_ticks: int,
                  worker_id: Optional[int] = None,
-                 reachable: Any = None) -> Optional[dict[str, Any]]:
+                 reachable: Any = None,
+                 probed: Any = None,
+                 workers: Optional[dict[Any, Any]] = None
+                 ) -> Optional[dict[str, Any]]:
     """Diagnose one job, or None when it is not stuck.
 
     ``job`` is a record from ``state["jobs"]["list"]`` (jobs.lua).
@@ -833,6 +980,16 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     no probe result to report, and the dwarf-side check
     (breaking_point, from the citizens' own stress/mood
     records) is what carries the live fort instead.
+    ``probed`` is the caller's optional probe-coverage result —
+    the job ids whose path was actually probed from every idle
+    holder, with no path found (stuck-brew-jobs, 2026-12-06).
+    Only a job in it may receive the ``not_taken`` verdict: a
+    no-path verdict without a probe is a guess, and an unprobed
+    job falls through to ``unknown`` with "pathing was not
+    probed" in the checks. ``workers`` is the optional
+    probe_postings mapping (job id -> worker unit id) the
+    queue_wait sibling check resolves through; without it the
+    citizens' current-job fields decide, as elsewhere.
 
     The verdict shape::
 
@@ -860,6 +1017,8 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
         raise ValueError(
             f"worker_id must be an int or None, got {worker_id!r}")
     _reachable = _reachable_ids(reachable)
+    _probed = _probed_ids(probed)
+    _path_unprobed = False
 
     reaction = job.get("reaction")
     if reaction is not None and not isinstance(reaction, str):
@@ -1052,6 +1211,44 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
             f"exists.",
             _fixes)
 
+    # Queue wait (stuck-brew-jobs, 2026-12-06): a sibling of
+    # the same type + reaction is being worked at the same
+    # workshop right now. The sibling in progress PROVES the
+    # workshop is reachable — no probe needed — and this job is
+    # next in line, not stuck. Checked after materials (a job
+    # that cannot run even at the front of the queue is a
+    # material problem, not a queue wait) and before labor: a
+    # working sibling means a holder exists, so the labor
+    # verdicts below cannot fire for it. Fires whether the
+    # holders are idle or all busy — the queue drains either
+    # way, and the wait is the same wait.
+    _sibling = _sibling_in_progress(job, state, workers)
+    if _sibling is not None:
+        _sib_job, _sib_worker = _sibling
+        _sib_id = _sib_job.get("id")
+        _sib_name = _sib_worker.get("name") \
+            or _sib_worker.get("id")
+        _at_building = _building_at(job.get("pos"), state)
+        _at_id = _at_building.get("id") \
+            if _at_building is not None else None
+        _at_txt = (f"{workshop} #{_at_id}"
+                   if _is_int(_at_id) else workshop)
+        checks.append(
+            f"queue: sibling job {_sib_id} in progress at "
+            f"{_at_txt} (worker {_sib_name})")
+        return verdict(
+            "queue_wait",
+            f"Job {job_id} ({job_type}"
+            f"{' / ' + reaction if reaction else ''}) has sat "
+            f"unassigned for {pending_ticks} ticks, but job "
+            f"{_sib_id} is being worked at the same {_at_txt} "
+            f"by {_sib_name} — the queue is draining and this "
+            "job is next in line, not stuck.",
+            "Leave the job where it is — it will start when the "
+            "job ahead of it finishes. Do not queue more of the "
+            "same job at this workshop; a deeper queue only "
+            "waits longer.")
+
     # No worker: no citizen has the labor the job needs.
     labor = _labor_for(job)
     if labor is not None:
@@ -1110,10 +1307,16 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
             # A probed path excludes the no-path verdict: the
             # cause is not in the state, so fall through to
             # unknown with the probe result in the checks.
+            # (stuck-brew-jobs, 2026-12-06: not_taken is now a
+            # PROBED verdict — it fires only when the daemon
+            # probed the path from every idle holder and found
+            # none. Without a probe the job falls through to
+            # unknown instead: the old default blamed a path
+            # the diagnoser never tested.)
             if job_id in _reachable:
                 checks.append(
                     f"path: probed reachable to job {job_id}")
-            else:
+            elif job_id in _probed:
                 names = ", ".join(
                     str(h.get("name") or h.get("id")) for h in idle[:3])
                 # A highly stressed (category 1) idle holder is a
@@ -1131,22 +1334,31 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                         f" {_snames} "
                         f"{'is' if len(_stressed) == 1 else 'are'} "
                         "highly stressed (stress category 1), which "
-                        "can also keep a dwarf from working — "
-                        "pathing was not probed.")
+                        "can also keep a dwarf from working.")
+                checks.append(
+                    f"path: probed from every idle holder, no path "
+                    f"to job {job_id}")
                 return verdict(
                     "not_taken",
                     f"Job {job_id} ({job_type}) has sat unassigned for "
                     f"{pending_ticks} ticks, but {names} "
                     f"{'has' if len(idle) == 1 else 'have'} the {labor} "
-                    "labor and is idle — the job is most likely "
-                    "unreachable (no path), or the dwarf cannot reach "
-                    f"it.{_stress_note}",
+                    "labor and is idle — the path to the job was "
+                    "probed from every idle holder and no path was "
+                    f"found, so the job is unreachable (no path)."
+                    f"{_stress_note}",
                     "Check the site is reachable (a floor to stand on, "
                     "a path to it) and re-site the job if it is not.")
-            # A probed path with no breaking holder falls through
-            # to unknown below — do NOT return None here (the
-            # busy-queue return is the else branch, not the
-            # fall-through).
+            else:
+                # Never probed: no no-path verdict without a
+                # probe — fall through to unknown, and say so.
+                checks.append(
+                    f"path: pathing was not probed for job {job_id}")
+                _path_unprobed = True
+            # A probed path — or an unprobed one — with no breaking
+            # holder falls through to unknown below — do NOT return
+            # None here (the busy-queue return is the else branch,
+            # not the fall-through).
         else:
             # Every holder is busy: the job is waiting in the queue,
             # not stuck. No diagnosis.
@@ -1201,6 +1413,9 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
             "Inspect the job live — the path was probed reachable "
             "and an able dwarf is idle, so the state carries no "
             "fact that explains it.")
+    elif _path_unprobed:
+        _path_txt = (" Pathing was not probed, so no no-path "
+                     "verdict can be given.")
     return verdict(
         "unknown",
         f"Job {job_id} ({job_type}"
@@ -1332,6 +1547,7 @@ class SuspendedJobDiagnoser:
     def observe(self, state: dict[str, Any],
                 workers: Optional[dict[Any, Any]] = None,
                 reachable: Any = None,
+                probed: Any = None,
                 suppressed: Any = None
                 ) -> list[dict[str, Any]]:
         """Observe one snapshot. Returns the new or changed
@@ -1344,7 +1560,14 @@ class SuspendedJobDiagnoser:
         verified path — see :func:`diagnose_job`); without it
         the diagnoser has no probe result to report, and the
         breaking_point check (from the citizens' own stress/mood
-        records) is what carries a breaking fort.
+        records) is what carries a breaking fort. ``probed`` is
+        the optional probe-coverage result (job ids whose path
+        was actually probed from every idle holder, with no path
+        found — see :func:`diagnose_job`): only a job in it may
+        receive the ``not_taken`` verdict; an unprobed job with
+        an idle holder reads ``unknown`` instead. Both sets are
+        validated like ``suppressed`` (a non-collection raises
+        TypeError); a non-int entry inside either is skipped.
         ``suppressed`` is the optional set of job ids the daemon
         has auto-suppressed (part (b) v1): it is remembered for
         :meth:`stuck_now`, which excludes those jobs — a
@@ -1374,6 +1597,7 @@ class SuspendedJobDiagnoser:
         seen: set[int] = set()
         new: list[dict[str, Any]] = []
         _reachable = _reachable_ids(reachable)
+        _probed = _probed_ids(probed)
         for job in job_list:
             if not isinstance(job, dict):
                 raise TypeError(
@@ -1400,7 +1624,9 @@ class SuspendedJobDiagnoser:
             worker_id = _worker_for(job_id, state, workers)
             diagnosis = diagnose_job(job, state, pending,
                                      worker_id=worker_id,
-                                     reachable=_reachable)
+                                     reachable=_reachable,
+                                     probed=_probed,
+                                     workers=workers)
             previous = self._diagnosed.get(job_id)
             # VG-35b: a suspended construction's ending is a
             # clearance, not a silent drop. The suspended verdict
@@ -1461,3 +1687,106 @@ class SuspendedJobDiagnoser:
                         **record, "outcome": "gone", "tick": tick,
                         "worker_id": None})
         return new
+
+    def probe_candidates(self, state: dict[str, Any]
+                         ) -> list[dict[str, Any]]:
+        """Jobs whose path the daemon should probe this tick
+        (stuck-brew-jobs, 2026-12-06).
+
+        The only jobs where a probe changes the verdict: past
+        the age gate, unassigned, with attributable labor and at
+        least one idle holder — the jobs the idle-holder branch
+        of :func:`diagnose_job` would otherwise guess at. Each
+        candidate carries what the daemon's probe needs: the job
+        id, type and reaction, the idle holders' positions
+        (probe origins — holders with no usable pos are dropped,
+        and a job with no usable origin is not a candidate), and
+        the probe footprint (``_job_footprint``: the building
+        rect when it resolves, else 1x1 at the job pos).
+
+        Shares :meth:`observe`'s aging step (idempotent rebase):
+        a call here records first-seen ticks exactly as observe
+        does, so a probe_candidates call before observe in the
+        same tick does not reset the pending clock — the daemon
+        calls this, probes, then observe() with the results. A
+        suspended job is never a candidate (its verdict is the
+        flag, not the path); a job with a worker is in progress.
+        Worker detection uses the citizens' current-job fields
+        (the probe runs before observe, and the daemon hands
+        observe no workers map either). A state with no jobs
+        section, or a malformed job in the list, raises like
+        observe — the caller degrades to no probe; a missing
+        units/buildings/stocks section reads as no candidates,
+        never a raise.
+        """
+        if not isinstance(state, dict):
+            raise TypeError(
+                f"state must be a dict, got {type(state).__name__}")
+        status = state.get("status")
+        if not isinstance(status, dict):
+            raise ValueError("state has no status section")
+        tick = status.get("year_tick")
+        if not _is_int(tick):
+            raise ValueError(
+                f"status has no integer year_tick, got {tick!r}")
+        jobs = state.get("jobs")
+        if not isinstance(jobs, dict):
+            raise ValueError("state has no jobs section")
+        job_list = jobs.get("list") or []
+        if not isinstance(job_list, list):
+            raise ValueError(
+                f"jobs.list must be a list, got {type(job_list).__name__}")
+        candidates: list[dict[str, Any]] = []
+        for job in job_list:
+            if not isinstance(job, dict):
+                raise TypeError(
+                    f"job must be a dict, got {type(job).__name__}")
+            job_id = job.get("id")
+            if job_id is None:
+                raise ValueError("job has no id")
+            if not _is_int(job_id):
+                raise ValueError(
+                    f"job id must be an int, got {job_id!r}")
+            first = self._first_seen.get(job_id)
+            if first is None or tick < first:
+                # New job, or the tick went backwards (a reload):
+                # rebase, exactly as observe does.
+                first = tick
+                self._first_seen[job_id] = first
+            if tick - first < STUCK_AFTER_TICKS:
+                continue
+            if job.get("suspend") or job.get("suspended"):
+                continue
+            if _worker_for(job_id, state, None) is not None:
+                continue
+            labor = _labor_for(job)
+            if labor is None:
+                continue
+            idle = [h for h in _labor_holders(labor, state)
+                    if h.get("idle")]
+            if not idle:
+                continue
+            origins: list[dict[str, Any]] = []
+            for holder in idle:
+                pos = holder.get("pos")
+                if (isinstance(pos, (list, tuple))
+                        and len(pos) == 3
+                        and all(_is_int(v) for v in pos)):
+                    origins.append({
+                        "id": holder.get("id"),
+                        "name": holder.get("name"),
+                        "pos": [pos[0], pos[1], pos[2]]})
+            if not origins:
+                continue
+            footprint = _job_footprint(job, state)
+            if footprint is None:
+                continue
+            candidates.append({
+                "job_id": job_id,
+                "job_type": job.get("type"),
+                "reaction": job.get("reaction"),
+                "pos": job.get("pos"),
+                "footprint": footprint,
+                "holders": origins})
+        return candidates
+

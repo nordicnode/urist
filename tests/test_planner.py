@@ -363,6 +363,53 @@ class DecideBrewShortGatherTests(unittest.TestCase):
         s["citizen_list"] = [{"job": {"type": "CustomReaction"}}]
         self.assertEqual(_brew_affordable(s), 6)
 
+    # Held-brew cap (stuck-brew-jobs, 2026-12-06): total held
+    # brews (queued + in flight) at most 2 per sane BREWER
+    # holder — the queue must not run ahead of the dwarves who
+    # work it. Live: 4–6 deep batches sat past the diagnoser's
+    # gate and rotted plants while waiting.
+
+    def test_affordable_capped_at_two_per_brewer(self):
+        # 2 brewers, 9 stacks / 9 barrels: 4 affordable, not 9.
+        s = self._summary(18, 9, 0, 9)
+        s["citizen_list"] = [
+            {"labors": ["BREWER"], "mood": -1},
+            {"labors": ["BREWER"], "mood": -1}]
+        self.assertEqual(_brew_affordable(s), 4)
+
+    def test_affordable_cap_counts_held(self):
+        # 2 brewers, 3 brews already held: 1 more affordable.
+        s = self._summary(18, 9, 3, 9)
+        s["citizen_list"] = [
+            {"labors": ["BREWER"], "mood": -1},
+            {"labors": ["BREWER"], "mood": -1}]
+        self.assertEqual(_brew_affordable(s), 1)
+
+    def test_affordable_cap_zero_without_brewer(self):
+        # Labor info present, no BREWER holder: nobody can brew,
+        # so no brew is affordable — the labor rule (1b) enables
+        # BREWER instead, and the brew queues once it lands.
+        s = self._summary(18, 9, 0, 9)
+        s["citizen_list"] = [{"labors": ["MINE"], "mood": -1}]
+        self.assertEqual(_brew_affordable(s), 0)
+
+    def test_affordable_cap_ignores_insane_brewer(self):
+        # An insane brewer takes no jobs: 2 brewers, 1 Raving —
+        # the cap counts the sane one only.
+        s = self._summary(18, 9, 0, 9)
+        s["citizen_list"] = [
+            {"labors": ["BREWER"], "mood": -1},
+            {"labors": ["BREWER"], "mood": 6,
+             "mood_name": "Raving"}]
+        self.assertEqual(_brew_affordable(s), 2)
+
+    def test_affordable_fail_open_without_labor_info(self):
+        # Citizens with no labors list at all (an old collect):
+        # the cap cannot be computed, so no cap — 6 affordable.
+        s = self._summary(18, 6, 0, 9)
+        s["citizen_list"] = [{"job": None}, {"job": None}]
+        self.assertEqual(_brew_affordable(s), 6)
+
     def test_in_flight_short_on_plants(self):
         self.assertTrue(_brew_short_on_plants(
             self._summary(18, 6, 0, 9, in_flight=6)))
@@ -438,12 +485,15 @@ class DecideBrewShortGatherTests(unittest.TestCase):
                           if d.action == "designate_gather"])
 
     def test_stock_suffices_brews_not_gathers(self):
+        # 18u / 6 stacks / 9 barrels, 0 queued — and 1 brewer in
+        # the fixture, so the held-brew cap (stuck-brew-jobs:
+        # 2 per brewer) binds at 2, not the old x5.
         decisions = decide(self._short_state(queued=0),
                            sites=_sites(), gather_box=self.BOX)
         self.assertEqual(decisions[0].goal_key, "drink:brew")
         self.assertEqual(decisions[0].action, "queue_job")
         self.assertEqual(decisions[0].kwargs["job"], "brew")
-        self.assertEqual(decisions[0].kwargs["count"], 5)
+        self.assertEqual(decisions[0].kwargs["count"], 2)
         self.assertFalse([d for d in decisions
                           if d.goal_key == "drink:gather"])
 
@@ -548,7 +598,11 @@ class DecideBrewScaleTests(unittest.TestCase):
         brews = [d for d in decisions if d.goal_key == "drink:brew"]
         self.assertEqual(len(brews), 1)
         self.assertEqual(brews[0].kwargs["building_id"], 11)
-        self.assertEqual(brews[0].kwargs["count"], 5)
+        # 1 brewer in the fixture: the held-brew cap
+        # (stuck-brew-jobs, 2 per brewer) binds at 2, not the
+        # old x5. (The queued job above carries no job_type, so
+        # it does not count as held — the idle-still shape only.)
+        self.assertEqual(brews[0].kwargs["count"], 2)
 
     def test_brew_queued_on_both_idle_stills(self):
         state = load_state()
@@ -557,10 +611,13 @@ class DecideBrewScaleTests(unittest.TestCase):
         self._add_still(state, 11, 95, 100, 97, 102, 175)
         decisions = decide(state)
         brews = [d for d in decisions if d.goal_key == "drink:brew"]
-        self.assertEqual(len(brews), 2)
-        self.assertEqual({b.kwargs["building_id"] for b in brews},
-                         {10, 11})
-        self.assertTrue(all(b.kwargs["count"] == 5 for b in brews))
+        # 1 brewer in the fixture: the held-brew cap
+        # (stuck-brew-jobs, 2 per brewer) allows 2 total, so the
+        # first idle still takes both and the second gets nothing
+        # this tick — the queue tops up as brews complete.
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["building_id"], 10)
+        self.assertEqual(brews[0].kwargs["count"], 2)
 
     def _set_plants(self, state, units):
         # The fixture's by_material counts PLANT entries by the
@@ -588,8 +645,10 @@ class DecideBrewScaleTests(unittest.TestCase):
 
     def test_critical_brew_split_capped_across_stills(self):
         # Two idle stills, 7 plants: the x5-per-Still ask is
-        # capped at the affordable total, shared across the
-        # stills — 5 + 2, not 5 + 5 against 7 plants.
+        # capped at the affordable total — and the affordable
+        # total is now the held-brew cap (stuck-brew-jobs: 1
+        # brewer in the fixture, 2 per brewer), so the first
+        # still takes 2 and the second gets nothing this tick.
         state = load_state()
         _set_stock(state, drink_units=2, empty_barrels=38)
         self._set_plants(state, 7)
@@ -597,15 +656,17 @@ class DecideBrewScaleTests(unittest.TestCase):
         self._add_still(state, 11, 95, 100, 97, 102, 175)
         decisions = decide(state)
         brews = [d for d in decisions if d.goal_key == "drink:brew"]
-        self.assertEqual(len(brews), 2)
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(brews[0].kwargs["building_id"], 10)
+        self.assertEqual(brews[0].kwargs["count"], 2)
         self.assertEqual(
-            sorted(b.kwargs["count"] for b in brews), [2, 5])
-        self.assertEqual(
-            sum(b.kwargs["count"] for b in brews), 7)
+            sum(b.kwargs["count"] for b in brews), 2)
 
     def test_warn_brew_capped_by_already_queued(self):
         # One brew already queued holds one plant + one barrel,
-        # so 3 plants afford 2 more — not the hard x3.
+        # so 3 plants afford 2 more — not the hard x3. And the
+        # held-brew cap (stuck-brew-jobs: 1 brewer, 2 per brewer)
+        # allows only 1 more on top of the 1 held.
         state = load_state()
         _set_stock(state, drink_units=16, empty_barrels=38)
         self._set_plants(state, 3)
@@ -619,7 +680,7 @@ class DecideBrewScaleTests(unittest.TestCase):
         decisions = decide(state)
         brews = [d for d in decisions if d.goal_key == "drink:brew"]
         self.assertEqual(len(brews), 1)
-        self.assertEqual(brews[0].kwargs["count"], 2)
+        self.assertEqual(brews[0].kwargs["count"], 1)
 
     def test_warn_brew_capped_by_empty_barrels(self):
         # 10 plants but 2 empty barrels: the barrels bind.
@@ -5825,8 +5886,13 @@ class DecideConstructionGatherGateTests(unittest.TestCase):
     def test_brew_is_not_gated(self):
         # Brewable plants in stock + an idle Still: the brew
         # queue_job still fires while the construction is
-        # pending — the gate drops only designate_gather.
-        state = _construction_state()
+        # pending — the gate drops only designate_gather. The
+        # sole citizen holds BREWER here: with no brewer the
+        # held-brew cap (stuck-brew-jobs) affords 0 brews, so
+        # the control needs a brewer to test the gate at all.
+        state = _construction_state(
+            labors=["MINE", "HAUL_STONE", "CARPENTER", "WOOD_CRAFT",
+                    "BREWER"])
         _set_stock(state, drink_units=0)
         _add_building(state, "Workshop", "Still", bid=10)
         got = [d for d in decide(state, manager=True,
@@ -5898,8 +5964,13 @@ class DecideGatherBacklogGateTests(unittest.TestCase):
     def test_brew_is_not_gated(self):
         # 20 GatherPlants queued and a construction pending: the
         # brew queue_job still fires — the gate drops only
-        # designate_gather.
-        state = _construction_state()
+        # designate_gather. The sole citizen holds BREWER here:
+        # with no brewer the held-brew cap (stuck-brew-jobs)
+        # affords 0 brews, so the control needs a brewer to test
+        # the gate at all.
+        state = _construction_state(
+            labors=["MINE", "HAUL_STONE", "CARPENTER", "WOOD_CRAFT",
+                    "BREWER"])
         _set_stock(state, drink_units=0)
         _add_building(state, "Workshop", "Still", bid=10)
         state["jobs"]["list"] = (state["jobs"]["list"]
@@ -7279,6 +7350,9 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
     def test_recent_thirst_death_brews_above_warn(self):
         # Drink 60 is above warn (20 for 7 citizens): no level
         # rule brews, but a dwarf died of thirst yesterday.
+        # 1 brewer in the fixture, so the held-brew cap
+        # (stuck-brew-jobs, 2 per brewer) binds the death brew
+        # at 2, not the old x5.
         state = load_state()
         self._add_still(state)
         self._set_plants(state, 10)
@@ -7289,7 +7363,7 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
         self.assertEqual(brews[0].action, "queue_job")
         self.assertEqual(brews[0].kwargs["job"], "brew")
         self.assertEqual(brews[0].kwargs["building_id"], 10)
-        self.assertEqual(brews[0].kwargs["count"], 5)
+        self.assertEqual(brews[0].kwargs["count"], 2)
         self.assertEqual(brews[0].priority, 1)
         self.assertIn("died of thirst", brews[0].reason)
         self.assertFalse([d for d in decisions
@@ -8774,6 +8848,20 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             journal, planner = self._planner(
                 tmp, self._brewing_decider(self._model_brew()))
             state = self._critical_drink_state()
+            # stuck-brew-jobs: the ladder's affordable step is
+            # capped at 2 per brewer — with the fixture's 1
+            # brewer it would be 2, the same count as the
+            # model's doomed brew, and the mock below could not
+            # tell them apart. Two extra brewers (3 total, cap
+            # 6) keep the ladder's step at the count-5 the
+            # comment below assumes.
+            for _uid in (15203, 15204):
+                state["units"]["citizens"].append({
+                    "id": _uid, "name": f"Extra Brewer {_uid}",
+                    "profession": "Brewer", "idle": True,
+                    "job": None, "labors": ["BREWER"],
+                    "stress": {"level": 0, "category": 3},
+                    "mood": -1, "mood_name": "none"})
             with mock.patch("dfagent_harness.planner.act",
                             side_effect=_act):
                 planner.tick(state, manager=True, sites=_sites(),

@@ -210,6 +210,14 @@ class FakeGame:
         # shrub despawned after its mark was consumed — dead shrubs
         # rot). Positions as tuples.
         self.despawn_plants = set()
+        # Plants a test says were gathered on the next tick:
+        # the plant is removed and ALL its jobs leave the list
+        # with it — the game's own dedup (remark-duplicate-
+        # gather-job, 2026-12-07: on the scratch fort the duplicate
+        # GatherPlants job vanished in the same poll window as the
+        # gather in 4/4 gathers, never lingering). Positions as
+        # tuples. Tests set this per case.
+        self.gather_plants = set()
         self.suspend_noop = False  # True: act_job_suspend reports ok
         # without flipping the flag (read-back verification test).
         # VG-35b: items for set_item_forbidden — (id, type, forbid,
@@ -517,6 +525,19 @@ class FakeGame:
                             self.pending_removal_ids.add(j["id"])
                 else:
                     already.append(p)
+                    if not params["mark"] and p["kind"] == "shrub":
+                        # Unmarking a shrub whose mark was already
+                        # consumed at spawn (changed=0) still removes
+                        # its GatherPlants jobs on ticks (live,
+                        # remark-duplicate-gather-job unmark check,
+                        # 2026-12-07: job 97 left ~680 ticks after
+                        # an unmark that changed nothing). Shrubs
+                        # only — FellTree jobs never leave the list
+                        # live, so trees get no such removal.
+                        for j in self.jobs:
+                            if j["pos"] == p["des"] \
+                                    and j["type"] == "GatherPlants":
+                                self.pending_removal_ids.add(j["id"])
             return {"ok": True, "action": "plants",
                     "kind": params["kind"], "mark": params["mark"],
                     "found": len(in_rect),
@@ -1074,6 +1095,38 @@ class FakeClient:
                     if pl["marked"] and tuple(pl["pos"]) \
                             in self.game.sterile_plants:
                         pl["marked"] = False
+                # Ticks consume the designation of any plant that
+                # has a job at its tile (remark-duplicate-gather-
+                # job, 2026-12-07: live, the game consumes the mark
+                # when the GatherPlants job spawns — marked goes
+                # false as soon as the job exists — so a re-mark is
+                # a fresh marking and spawns a second job). The
+                # rule is written generally (any job at the tile);
+                # only the GatherPlants case was observed live.
+                # The fake spawns the job synchronously in act_plants,
+                # so the consumption lands here, on the next tick;
+                # the action's own wait usually short-circuits on
+                # the synchronous job, so tests that need the mark
+                # consumed tick the fake explicitly.
+                for pl in self.game.plants:
+                    if pl["marked"] and any(
+                            j["pos"] == pl["des"]
+                            for j in self.game.jobs):
+                        pl["marked"] = False
+                # A gathered plant takes ALL its jobs with it —
+                # the game's own dedup of the duplicate (same
+                # track: 4/4 gathers, same poll window, never
+                # lingered).
+                if self.game.gather_plants:
+                    gathered = {tuple(p)
+                                for p in self.game.gather_plants}
+                    self.game.plants = [
+                        pl for pl in self.game.plants
+                        if tuple(pl["pos"]) not in gathered]
+                    self.game.jobs = [
+                        j for j in self.game.jobs
+                        if tuple(j["pos"]) not in gathered]
+                    self.game.gather_plants.clear()
                 if self.game.despawn_plants:
                     self.game.plants = [
                         pl for pl in self.game.plants
@@ -2683,6 +2736,90 @@ class TestPlants(unittest.TestCase):
                          "GatherPlants")
         self.assertTrue(self.game.paused, "game must be re-paused")
 
+    def test_remark_jobbed_shrub_duplicates_then_gather_dedups(self):
+        # remark-duplicate-gather-job (2026-12-07), NEGATIVE: no
+        # harness dedup. Live scratch fort region2-00125-04-01:
+        # re-marking a jobbed shrub spawns a DUPLICATE
+        # GatherPlants job (jobs 92+93 at (44,94,179), 95+96 at
+        # (52,26,179), 99+100 at (64,31,179)) because the game
+        # consumes the designation when the job spawns, so the
+        # re-mark is a fresh marking. The game dedups itself:
+        # when the plant is gathered, the duplicate leaves the
+        # list in the same poll window as the first job (4/4
+        # gathers; it never lingers), and with one herbalist it
+        # is never claimed at all. The harness adds no skip: the
+        # duplicate is the game's own lifecycle — it also serves
+        # as a retry when the first job fails its skill check
+        # (run 2: the dwarf transferred to the duplicate after
+        # the first vanished). Do not "fix" this by skipping
+        # jobbed shrubs.
+        box = (97, 98, 42, 97, 98, 42)
+        r1 = actions.act(self.client, "designate_gather", box=box,
+                         job_timeout=5.0)
+        self.assertTrue(r1.ok, r1.reason)
+        shrub = [p for p in self.game.plants
+                 if p["pos"] == [97, 98, 42]][0]
+        jobs = [j for j in self.game.jobs
+                if j["type"] == "GatherPlants"]
+        self.assertEqual(len(jobs), 1)
+        # The fake spawns the job synchronously, so the mark is
+        # still set right after the action (live, the wait's
+        # bursts tick it away before the action returns); tick
+        # once and the designation is consumed, exactly like live.
+        actions.set_paused(self.client, False)
+        actions.set_paused(self.client, True)
+        self.assertFalse(shrub["marked"],
+                         "mark must be consumed once the job exists")
+        # Re-mark the jobbed shrub: the harness does NOT skip it
+        # — a second GatherPlants job spawns, the duplicate.
+        r2 = actions.act(self.client, "designate_gather", box=box,
+                         job_timeout=5.0)
+        self.assertTrue(r2.ok, r2.reason)
+        jobs = [j for j in self.game.jobs
+                if j["type"] == "GatherPlants"]
+        self.assertEqual(len(jobs), 2,
+                         "re-mark must spawn the duplicate (no skip)")
+        # The plant is gathered: the game takes BOTH jobs with it.
+        self.game.gather_plants.add((97, 98, 42))
+        actions.set_paused(self.client, False)
+        actions.set_paused(self.client, True)
+        self.assertFalse(any(p["pos"] == [97, 98, 42]
+                             for p in self.game.plants),
+                         "gathered plant must be gone")
+        self.assertEqual(
+            [j for j in self.game.jobs
+             if j["type"] == "GatherPlants"], [],
+            "the duplicate must leave with the gather — the "
+            "game's own dedup, not a harness skip")
+
+    def test_gather_unmark_after_mark_consumed_removes_job(self):
+        # Live unmark check, remark-duplicate-gather-job
+        # (2026-12-07): unmarking a shrub whose mark was already
+        # consumed at spawn (changed=0) still removes its
+        # GatherPlants job — job 97 left ~680 ticks after such an
+        # unmark. The unmark action waits for the job to leave
+        # and reports none remaining.
+        box = (97, 98, 42, 97, 98, 42)
+        r = actions.act(self.client, "designate_gather", box=box,
+                        job_timeout=5.0)
+        self.assertTrue(r.ok, r.reason)
+        # Tick once so the designation is consumed (see the
+        # duplicate test above), then unmark: changed=0, but the
+        # job must still leave on ticks.
+        actions.set_paused(self.client, False)
+        actions.set_paused(self.client, True)
+        shrub = [p for p in self.game.plants
+                 if p["pos"] == [97, 98, 42]][0]
+        self.assertFalse(shrub["marked"])
+        r2 = actions.act(self.client, "designate_gather", box=box,
+                         mark=False, job_timeout=5.0)
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertEqual(r2.detail["remaining_jobs"], [],
+                         "job must leave after an unmark even when "
+                         "the mark was already consumed")
+        self.assertFalse(any(j["type"] == "GatherPlants"
+                             for j in self.game.jobs))
+        self.assertTrue(self.game.paused, "game must be re-paused")
 
     def test_mark_consumed_without_job_is_failure(self):
         # The mislabel, live-grounded: dead STRING_BEAN (41,44,65)

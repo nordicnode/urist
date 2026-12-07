@@ -1,0 +1,10 @@
+{"t_wall": "10:20:13", "event": "target", "pos": [64, 31, 179], "species": "MUSKMELON"}
+{"t_wall": "10:20:14", "event": "mark", "tick": 112770, "ok": true, "reason": "marked 1 shrub(s) in [64, 31, 179, 64, 31, 179]; 1 GatherPlants job(s) spawned"}
+{"t_wall": "10:20:14", "event": "after_mark", "tick": 112770, "jobs": [{"worker": 5412, "id": 97, "suspend": false, "type": "GatherPlants", "pos": [64, 31, 179]}], "marked": false}
+{"t_wall": "10:20:20", "event": "unmark", "tick": 113237, "ok": true, "reason": "unmarked 1 shrub(s) in [64, 31, 179, 64, 31, 179]; designation verified clear but 1 GatherPlants job(s) remain at their tiles (game does not remove them \u2014 see docs/ACTIONS.md)", "detail": {"box": [64, 31, 179, 64, 31, 179], "kind": "shrub", "mark": false, "changed": 0, "waited_for_job_removal": true, "remaining_jobs": [{"worker": 5412, "id": 97, "suspend": false, "type": "GatherPlants", "pos": [64, 31, 179]}]}}
+{"t_wall": "10:20:20", "event": "after_unmark", "tick": 113237, "jobs": [{"worker": 5412, "id": 97, "suspend": false, "type": "GatherPlants", "pos": [64, 31, 179]}]}
+{"t_wall": "10:20:21", "event": "ran_ticks", "label": "watch_0", "from_tick": 113237, "to_tick": 113341, "advanced": 104}
+{"t_wall": "10:20:21", "event": "watch", "i": 0, "tick": 113341, "jobs": [{"worker": 5412, "id": 97, "suspend": false, "type": "GatherPlants", "pos": [64, 31, 179]}]}
+{"t_wall": "10:20:22", "event": "ran_ticks", "label": "watch_1", "from_tick": 113341, "to_tick": 113450, "advanced": 109}
+{"t_wall": "10:20:22", "event": "watch", "i": 1, "tick": 113450, "jobs": []}
+{"t_wall": "10:20:22", "event": "job_left", "tick": 113450, "job": 97, "ticks_after_unmark": 113450}

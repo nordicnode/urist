@@ -1,0 +1,147 @@
+{
+  "tick_at_start": 115481,
+  "verdict": "unresolved",
+  "rounds": [
+    {
+      "outcome": "BOTH_FAIL",
+      "pos": [
+        36,
+        56,
+        179
+      ],
+      "species": "SOYBEAN",
+      "job1": 103,
+      "worker1": 5407,
+      "job2": 105,
+      "worker2": 5407,
+      "start_pos": {
+        "103": [
+          36,
+          56,
+          179
+        ],
+        "105": [
+          36,
+          56,
+          179
+        ]
+      }
+    },
+    {
+      "outcome": "GATHERED_AMBIGUOUS",
+      "pos": [
+        40,
+        60,
+        179
+      ],
+      "species": "CHICORY",
+      "job1": 107,
+      "worker1": 5407,
+      "job2": 108,
+      "worker2": null,
+      "start_pos": {
+        "107": [
+          40,
+          59,
+          179
+        ]
+      }
+    },
+    {
+      "outcome": "GATHERED_AMBIGUOUS",
+      "pos": [
+        45,
+        65,
+        179
+      ],
+      "species": "TUBER_BLOATED",
+      "job1": 109,
+      "worker1": 5407,
+      "job2": 110,
+      "worker2": null,
+      "start_pos": {
+        "109": [
+          47,
+          63,
+          178
+        ]
+      }
+    },
+    {
+      "outcome": "BOTH_FAIL",
+      "pos": [
+        38,
+        60,
+        179
+      ],
+      "species": "BILBERRY",
+      "job1": 112,
+      "worker1": 5407,
+      "job2": 114,
+      "worker2": 5412,
+      "start_pos": {
+        "112": [
+          39,
+          60,
+          179
+        ],
+        "114": [
+          34,
+          29,
+          179
+        ]
+      }
+    },
+    {
+      "outcome": "BOTH_FAIL",
+      "pos": [
+        34,
+        58,
+        179
+      ],
+      "species": "BILBERRY",
+      "job1": 118,
+      "worker1": 5412,
+      "job2": 119,
+      "worker2": 5412,
+      "start_pos": {
+        "118": [
+          34,
+          58,
+          179
+        ],
+        "119": [
+          34,
+          58,
+          179
+        ]
+      }
+    },
+    {
+      "outcome": "BOTH_FAIL",
+      "pos": [
+        34,
+        59,
+        179
+      ],
+      "species": "MUSKMELON",
+      "job1": 120,
+      "worker1": 5412,
+      "job2": 121,
+      "worker2": 5412,
+      "start_pos": {
+        "120": [
+          34,
+          59,
+          179
+        ],
+        "121": [
+          34,
+          59,
+          179
+        ]
+      }
+    }
+  ],
+  "final_tick": 121530
+}

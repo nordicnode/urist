@@ -1,0 +1,45 @@
+{
+  "track": "queue-wait-live-proof",
+  "save": "region2-00125-04-01",
+  "display": ":107",
+  "rpc_port": 5010,
+  "http_port": 8795,
+  "brewers": {
+    "5412": "Mestthos Zassezuk"
+  },
+  "stocks_at_load": {
+    "brewable_stacks": 3,
+    "brewable_plants": null,
+    "brewable_rotten_stacks": 0,
+    "empty_barrels": 2,
+    "drink_units": 38
+  },
+  "fps": null,
+  "tick_at_load": 101323,
+  "still": {
+    "id": 8,
+    "pos": [
+      95,
+      107,
+      175
+    ]
+  },
+  "stocks_after_prep": {
+    "brewable_stacks": 3,
+    "brewable_plants": null,
+    "empty_barrels": 8,
+    "drink_units": 32
+  },
+  "queued_job_ids": [
+    95,
+    96,
+    97
+  ],
+  "queued_at_tick": 101323,
+  "daemon_pid": 12523,
+  "last_tick_seen": 117663,
+  "job_queue_wait_rows": [],
+  "job_stuck_rows": [],
+  "outcome": "drained_no_row",
+  "wall_s": 388.0
+}

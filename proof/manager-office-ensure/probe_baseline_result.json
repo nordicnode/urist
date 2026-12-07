@@ -1,0 +1,1416 @@
+{
+  "loaded": {
+    "focus": "dwarfmode/Default",
+    "date": "338-01-19",
+    "citizens": 61
+  },
+  "jobs": [
+    {
+      "id": 15524,
+      "type": "Fish",
+      "job_type": 23,
+      "worker": 7182,
+      "pos": [
+        156,
+        8,
+        64
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15528,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": 684,
+      "pos": [
+        105,
+        100,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15529,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": 12841,
+      "pos": [
+        105,
+        101,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15530,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        105,
+        102,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15531,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        106,
+        100,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15532,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        106,
+        101,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15533,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        106,
+        102,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15534,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        107,
+        100,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15535,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        107,
+        101,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15536,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        107,
+        102,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15541,
+      "type": "Sleep",
+      "job_type": 21,
+      "worker": 4077,
+      "pos": [
+        105,
+        92,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15542,
+      "type": "Fish",
+      "job_type": 23,
+      "worker": 3565,
+      "pos": [
+        66,
+        123,
+        66
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15550,
+      "type": "Sleep",
+      "job_type": 21,
+      "worker": 9322,
+      "pos": [
+        104,
+        94,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15553,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": 947,
+      "pos": [
+        107,
+        98,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15554,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        108,
+        96,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15555,
+      "type": "PlantSeeds",
+      "job_type": 93,
+      "worker": null,
+      "pos": [
+        108,
+        98,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    {
+      "id": 15559,
+      "type": "Drink2",
+      "job_type": 18,
+      "worker": 4752,
+      "pos": [
+        111,
+        95,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15560,
+      "type": "Drink2",
+      "job_type": 18,
+      "worker": 12518,
+      "pos": [
+        111,
+        95,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15562,
+      "type": "Eat",
+      "job_type": 15,
+      "worker": 8709,
+      "pos": [
+        88,
+        110,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15564,
+      "type": "Drink2",
+      "job_type": 18,
+      "worker": 848,
+      "pos": [
+        111,
+        95,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15566,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 11419,
+      "pos": [
+        183,
+        91,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15567,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 2293,
+      "pos": [
+        184,
+        82,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15568,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 985,
+      "pos": [
+        187,
+        85,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15569,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 4912,
+      "pos": [
+        187,
+        87,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15570,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 8657,
+      "pos": [
+        189,
+        85,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15571,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 1933,
+      "pos": [
+        189,
+        89,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15572,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 1292,
+      "pos": [
+        190,
+        90,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    },
+    {
+      "id": 15573,
+      "type": "GatherPlants",
+      "job_type": 10,
+      "worker": 975,
+      "pos": [
+        191,
+        88,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 0
+    }
+  ],
+  "orders_n": 176,
+  "orders_old": [
+    {
+      "id": 16,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 17,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 18,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 19,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 20,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 21,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 22,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 23,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 24,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 25,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 26,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 27,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 28,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 29,
+      "job_type_name": "PrepareMeal",
+      "amount_left": 1,
+      "amount_total": 1
+    }
+  ],
+  "orders_preparemeal": [
+    {
+      "id": 16,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 17,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 18,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 19,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 20,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 21,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 22,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 23,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 24,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 25,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 26,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 27,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 28,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 29,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 30,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 31,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 32,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 33,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 34,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 35,
+      "amount_left": 2,
+      "amount_total": 2
+    },
+    {
+      "id": 36,
+      "amount_left": 2,
+      "amount_total": 2
+    },
+    {
+      "id": 37,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 38,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 39,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 40,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 41,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 42,
+      "amount_left": 13,
+      "amount_total": 13
+    },
+    {
+      "id": 43,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 44,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 45,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 46,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 47,
+      "amount_left": 8,
+      "amount_total": 8
+    },
+    {
+      "id": 48,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 49,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 50,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 51,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 52,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 53,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 54,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 55,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 56,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 57,
+      "amount_left": 9,
+      "amount_total": 9
+    },
+    {
+      "id": 58,
+      "amount_left": 9,
+      "amount_total": 9
+    },
+    {
+      "id": 59,
+      "amount_left": 8,
+      "amount_total": 8
+    },
+    {
+      "id": 60,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 61,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 62,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 63,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 64,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 65,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 66,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 67,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 68,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 69,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 70,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 71,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 72,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 73,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 74,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 75,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 76,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 77,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 78,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 79,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 80,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 81,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 82,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 83,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 84,
+      "amount_left": 2,
+      "amount_total": 2
+    },
+    {
+      "id": 85,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 86,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 87,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 88,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 89,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 90,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 91,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 92,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 93,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 94,
+      "amount_left": 2,
+      "amount_total": 2
+    },
+    {
+      "id": 95,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 96,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 97,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 98,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 99,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 100,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 101,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 102,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 103,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 104,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 105,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 106,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 107,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 108,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 109,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 110,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 111,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 112,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 113,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 114,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 115,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 116,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 117,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 118,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 119,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 120,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 121,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 122,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 123,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 124,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 125,
+      "amount_left": 4,
+      "amount_total": 4
+    },
+    {
+      "id": 126,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 127,
+      "amount_left": 2,
+      "amount_total": 2
+    },
+    {
+      "id": 128,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 129,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 130,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 131,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 132,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 133,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 134,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 135,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 136,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 137,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 138,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 139,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 140,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 141,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 142,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 143,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 144,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 145,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 146,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 147,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 148,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 149,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 150,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 151,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 152,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 153,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 154,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 155,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 156,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 157,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 158,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 159,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 160,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 161,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 162,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 163,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 164,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 165,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 166,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 167,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 168,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 169,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 170,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 171,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 172,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 173,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 174,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 175,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 176,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 177,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 178,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 179,
+      "amount_left": 1,
+      "amount_total": 1
+    },
+    {
+      "id": 180,
+      "amount_left": 8,
+      "amount_total": 8
+    },
+    {
+      "id": 181,
+      "amount_left": 8,
+      "amount_total": 8
+    },
+    {
+      "id": 182,
+      "amount_left": 8,
+      "amount_total": 8
+    },
+    {
+      "id": 183,
+      "amount_left": 6,
+      "amount_total": 6
+    },
+    {
+      "id": 184,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 185,
+      "amount_left": 7,
+      "amount_total": 7
+    },
+    {
+      "id": 186,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 187,
+      "amount_left": 5,
+      "amount_total": 5
+    },
+    {
+      "id": 188,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 189,
+      "amount_left": 3,
+      "amount_total": 3
+    },
+    {
+      "id": 190,
+      "amount_left": 10,
+      "amount_total": 10
+    },
+    {
+      "id": 191,
+      "amount_left": 8,
+      "amount_total": 8
+    }
+  ],
+  "units": {
+    "13524": {
+      "id": 13524,
+      "name": "Kib Rakustzim",
+      "profession": "Carpenter",
+      "pos": [
+        131,
+        81,
+        65
+      ],
+      "job": null,
+      "idle": true,
+      "counters": {
+        "sleepiness": 22662,
+        "thirst": 626,
+        "hunger": 29980
+      }
+    },
+    "8709": {
+      "id": 8709,
+      "name": "Catten Titthalnil",
+      "profession": "Herbalist",
+      "pos": [
+        98,
+        106,
+        65
+      ],
+      "job": {
+        "pos": [
+          88,
+          110,
+          65
+        ],
+        "reaction": "",
+        "type": "Eat",
+        "id": 15562,
+        "job_type": 15
+      },
+      "idle": false,
+      "counters": {
+        "sleepiness": 27580,
+        "thirst": 238,
+        "hunger": 56107
+      }
+    },
+    "12520": {
+      "id": 12520,
+      "name": "Aban Godensat",
+      "profession": "Brewer",
+      "pos": [
+        69,
+        15,
+        65
+      ],
+      "job": null,
+      "idle": true,
+      "counters": {
+        "sleepiness": 36780,
+        "thirst": 8302,
+        "hunger": 31996
+      }
+    }
+  },
+  "rooms": {
+    "chairs": 1,
+    "offices": [
+      [
+        42,
+        13521,
+        "Meager Office"
+      ]
+    ]
+  },
+  "raw_food_stacks": 37
+}

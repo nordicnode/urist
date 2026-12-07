@@ -2324,13 +2324,26 @@ class M1Driver:
                                 f"{'OK' if res.get('ok') else 'FAILED'}: "
                                 f"{str(res.get('reason') or res.get('detail', ''))[:200]}")
                             self.actions_taken += 1
+                            # The reset lives INSIDE the try: it
+                            # fires only when the fallback call
+                            # actually completed. An attempt that
+                            # raised ran nothing — resetting here
+                            # (the old position, after the
+                            # try/except) hid the stall: the
+                            # counter restarted at 0, the
+                            # escalation vanished for three turns,
+                            # and the fallback was not retried for
+                            # six more idle ticks (R2-25). On an
+                            # error the counter keeps counting, so
+                            # the fallback is retried on the next
+                            # idle turn and the escalation stays on.
+                            self.stall_ticks = 0
                         except Exception as exc:
                             self._log("action_error",
                                       name=f"{kind}:{name}",
                                       error=str(exc)[:300])
                             self.last_action_results.append(
                                 f"{kind}:{name} -> ERROR: {str(exc)[:200]}")
-                        self.stall_ticks = 0
             else:
                 self.stall_ticks = 0
                 for done_count, a in enumerate(executed):

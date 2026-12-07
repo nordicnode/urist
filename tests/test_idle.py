@@ -278,16 +278,15 @@ class TestHolders(unittest.TestCase):
             with self.subTest(bad=repr(bad)[:40]):
                 self.assertEqual(idle._holders(bad, "COOK"), 0)
 
-    def test_insane_moods_agree_with_planner(self):
-        """VG-49 pattern: the local insane-mood copy tracks
-        planner's — a drift here counts an insane holder
+    def test_insane_check_is_the_canonical_helper(self):
+        """lp21-shared-helper: idle._is_insane IS
+        moods.is_insane — the local copy is deleted, so there
+        is nothing left to drift (replaces the VG-49 drift
+        test). A drift here counts an insane holder
         toward the want again."""
-        from dfagent_harness.planner import (  # noqa: E402
-            _INSANE_MOOD_IDS as _PLANNER_IDS,
-            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
-        )
-        self.assertEqual(idle._INSANE_MOOD_IDS, _PLANNER_IDS)
-        self.assertEqual(idle._INSANE_MOOD_NAMES, _PLANNER_NAMES)
+        from dfagent_harness import moods
+
+        self.assertIs(idle._is_insane, moods.is_insane)
 
 
 class TestIdleHandsStep(unittest.TestCase):

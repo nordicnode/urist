@@ -547,9 +547,14 @@ def _derive_priority_domain(name: str, kwargs: dict[str, Any]
 DIG_ACTIONS = ("dig_to_completion", "designate_dig")
 
 #: Model kwargs that collide with the tick's own act() call
-#: (tick passes state=/placement=/from_pos= itself) — daemon-owned,
-#: stripped from every model action, never rejected over.
-_DAEMON_KWARGS = ("state", "placement", "from_pos")
+#: (tick passes state=/placement=/from_pos= itself, and act()
+#: derives known_jobs from state) — daemon-owned, stripped
+#: from every model action, never rejected over. known_jobs
+#: is the stale-suspend evidence: a model value would forge the
+#: already-gone reclassification, so it is stripped here and
+#: dropped again in act().
+_DAEMON_KWARGS = ("state", "placement", "from_pos",
+                  "known_jobs")
 
 #: The fallback_reason for a tick the rule engine decided because
 #: the decider flag is rule (the model was never attempted). The

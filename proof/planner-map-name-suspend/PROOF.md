@@ -226,5 +226,11 @@ with the resolved detail, and the fix touches only `_finish_action`.
 
 ## Teardown
 
-(To be filled after `teardown_scratch.py teardown` — stack
-` /home/mikey/urist/scratch/planner-map-name-suspend/stack.json`.)
+`teardown_scratch.py teardown --stack
+/home/mikey/urist/scratch/planner-map-name-suspend/stack.json`:
+daemon pid 4058682 already gone (stopped earlier via `dfh.py
+stop`), DF pid 4066564 SIGKILLed, Xvfb pid 4014990 SIGTERM, exited.
+`teardown_scratch.py check` exit **0** — stack
+'planner-map-name-suspend' is DOWN, all PIDs gone, ports 5018 /
+8802 free, `:118` socket gone. Live stack untouched (live DF pid
+3679658, live daemon on 8766 never stopped).

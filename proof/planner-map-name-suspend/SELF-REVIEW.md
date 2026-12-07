@@ -92,4 +92,4 @@ Pre-push gate, 2026-12-06 ~21:00 PT. Branch
       baseline control), PROOF.md written
 - [x] No live daemon / live fort touched; no main-checkout writes
 - [x] Branch rebased onto current `origin/main` (`3010fcb`)
-- [ ] Teardown `check` exit 0 (run after push, before reporting)
+- [x] Teardown `check` exit 0 (stack DOWN, all PIDs gone, ports free)

@@ -137,3 +137,34 @@ Brief: `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_
   daemon healthy. Next: wait to ~16:45, resume #3; if that fails,
   retry at the 17:00 top of hour. A model switch or mismatch-check
   change is the coordinator's call, not the monitor's.
+
+- 2026-12-06 ~16:45 PT: RESUME #3 (pid 3818059), same log, after a
+  ~25 min wait.
+- 2026-12-06 ~16:46 PT: RESUMED DRIVER ENDED A FOURTH TIME.
+  `run_end` tick_no 25, reason "model failed 5 ticks in a row",
+  all 5 `model_mismatch` — Free Pi STILL serving
+  `deepseek-v4-flash-0731`, ~55 min after the last successful call
+  (tick_no 5, 15:47 PT). Totals: 20 model failures, 4 segments,
+  4 identical ends. The 16:00 top-of-hour did NOT clear it, so this
+  is not a simple hourly-boundary reset. Game paused at exit;
+  daemon healthy. Next: one probe resume ~16:52 (rolling 60-min
+  window from the first 429 at 15:51 clears ~16:51); if that fails,
+  the run stays parked and the coordinator decides (wait longer vs
+  model switch vs mismatch-check change).
+
+- 2026-12-06 ~16:52 PT: RESUME #4 (probe after the rolling 60-min
+  window from the first 429 at 15:51 cleared ~16:51).
+- 2026-12-06 ~16:53 PT: RESUMED DRIVER ENDED A FIFTH TIME.
+  `run_end` tick_no 30, reason "model failed 5 ticks in a row",
+  all 5 `model_mismatch` — Free Pi STILL serving
+  `deepseek-v4-flash-0731`. Totals: 25 model failures, 5 segments,
+  5 identical ends, 0 successful model calls since tick_no 5
+  (15:47 PT, over an hour ago). The rolling-hour hypothesis is
+  dead too. RUN PARKED: no further blind resumes — each burns
+  ~1 game day of unguided clock advance. Log is resumable (same
+  `--resume` invocation). Game paused, daemon 8790 healthy, stack
+  intact. Next checkpoint: day-100 pace re-measurement is BLOCKED
+  until the run moves again. COORDINATOR DECISION NEEDED: wait
+  longer for Free Pi routing to recover, switch model (breaks the
+  M1-precedent comparability), or change the mismatch handling.
+  Monitor's turn ends here; successor re-dispatch with this brief.

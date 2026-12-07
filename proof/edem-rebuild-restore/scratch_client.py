@@ -2,7 +2,8 @@
 """Minimal client for the edem-rebuild-restore scratch daemon
 (HTTP 8801).
 
-Reads the bearer token from the scratch state dir. Usage:
+Reads the bearer <redacted> from the scratch state dir (override with
+EDEM_STATE_DIR). Usage:
   scratch_client.py health
   scratch_client.py resume              — resume the planner loop
   scratch_client.py pause               — pause the planner loop
@@ -16,11 +17,14 @@ POST /v1/actions/{name} with the kwargs dict as the body —
 /v1/act 404s.
 """
 import json
+import os
 import sys
 import urllib.request
 from pathlib import Path
 
-STATE = Path("/home/mikey/urist/scratch/edem-rebuild-restore/state")
+STATE = Path(os.environ.get(
+    "EDEM_STATE_DIR",
+    "/home/mikey/urist/scratch/edem-rebuild-restore/state"))
 BASE = "http://127.0.0.1:8801"
 
 

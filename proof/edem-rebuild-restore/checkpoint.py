@@ -56,8 +56,8 @@ def _backup_dirs() -> set[str]:
 
 
 def main(argv) -> int:
-    state_dir = Path(argv[1]) if len(argv) > 1 else SCRATCH / "state"
-    dest = Path(argv[2]) if len(argv) > 2 else SCRATCH / "presuspend-save"
+    state_dir = Path(argv[0]) if argv else SCRATCH / "state"
+    dest = Path(argv[1]) if len(argv) > 1 else SCRATCH / "presuspend-save"
     token = _token(state_dir)
     # A quicksave that reports "done" may have done nothing:
     # the worker returns done even when _quicksave_if_due bails

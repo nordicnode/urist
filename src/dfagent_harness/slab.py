@@ -305,10 +305,16 @@ def count_jobs(jobs: Any, job_type: Any) -> int:
 
 
 def _has_labor(citizens: Any, labor: str) -> bool:
+    """True when a sane citizen holds ``labor``. An insane
+    holder does not count (LP-21: mood 5/6/7 — he takes no
+    orders, so a work step gated on his labor would sit
+    unworked). Malformed input never raises."""
     if not isinstance(citizens, (list, tuple)):
         return False
     for citizen in citizens:
         if not isinstance(citizen, dict):
+            continue
+        if _is_insane(citizen):
             continue
         labors = citizen.get("labors")
         if isinstance(labors, list) and labor in labors:
@@ -366,8 +372,8 @@ def _labor_step(citizens: Any, labor: str, ghost_name: str,
                 exclude_professions: Any
                 ) -> Optional[dict[str, Any]]:
     """The labor_toggle step that enables ``labor`` for the slab
-    chain's next work step, or None when a holder exists (the
-    work step fires instead) or no citizen qualifies. One
+    chain's next work step, or None when a sane holder exists
+    (the work step fires instead) or no citizen qualifies. One
     toggle per tick per step — the caller returns this instead
     of the work step, so the chain advances one step at a time
     like every other rule."""

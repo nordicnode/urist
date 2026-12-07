@@ -112,11 +112,14 @@ at merge time.
 ### 2.2 Stress-gated dig
 
 - `dig_allowed(miners)` → False when no MINE holder is
-  category >= 2 (every holder breaking/highly stressed, or no
-  holder at all). When False, the dig rule stays silent and
-  decide() emits a `log` decision naming the reason ("no miner
-  able to dig — Logem at breaking point; waiting on stress
-  recovery or migrants") instead of proposing a doomed dig.
+  category >= 2 and sane (every holder breaking/highly
+  stressed, or insane, or no holder at all — LP-21: an insane
+  holder never counts, even at category >= 2, and the block
+  reason names his mood instead of the stress category). When
+  False, the dig rule stays silent and decide() emits a `log`
+  decision naming the reason ("no miner able to dig — Logem at
+  breaking point; waiting on stress recovery or migrants")
+  instead of proposing a doomed dig.
 - Wiring: the dig rule in decide() checks `dig_allowed` before
   proposing dig_to_completion.
 - UNVERIFIED: no dig_to_completion decision while Logem is

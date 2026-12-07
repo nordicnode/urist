@@ -2377,6 +2377,84 @@ class DecideLaborTests(unittest.TestCase):
         # No dig_site: no miner needed, no toggle.
         self.assertEqual(self._toggles(decide(state)), [])
 
+    def test_1b_insane_holders_do_not_meet_want(self):
+        # LP-21: two insane HERBALIST holders (want 2) at able
+        # stress (category 2, VG-49 values) — the want read
+        # met on the count before the fix, so the rule stayed
+        # silent while no sane dwarf held the labor.
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mad1", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Mad2", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (3, "Bomrek", "Peasant", True, []),
+        ])
+        for c in state["units"]["citizens"][:2]:
+            c["mood"] = 6
+            c["mood_name"] = "Raving"
+            c["stress"] = {"level": 50000, "category": 2}
+        toggles = self._toggles(decide(state))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "HERBALIST")
+        self.assertEqual(toggles[0].kwargs["unit"], 3)
+
+    def test_1b_insane_cook_holder_does_not_meet_want(self):
+        # LP-21: a single insane COOK holder (want 1) — the
+        # want read met before the fix, so no cook was ever
+        # enabled while the fort's only cook took no orders.
+        # HERBALIST / PLANT / BREWER are met by sane holders
+        # so the COOK want is the one under test.
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        _add_building(state, "Workshop", "Still", bid=8)
+        _add_building(state, "Workshop", "Kitchen", bid=9)
+        self._set_citizens(state, [
+            (1, "Sane1", "Herbalist", False,
+             ["HERBALIST", "PLANT"]),
+            (2, "Sane2", "Herbalist", False,
+             ["HERBALIST", "PLANT"]),
+            (3, "Brewer", "Brewer", False, ["BREWER"]),
+            (4, "Mad", "Cook", False, ["COOK"]),
+            (5, "Bomrek", "Peasant", True, []),
+        ])
+        mad = state["units"]["citizens"][3]
+        mad["mood"] = 6
+        mad["mood_name"] = "Raving"
+        mad["stress"] = {"level": 50000, "category": 2}
+        toggles = self._toggles(decide(state))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "COOK")
+        self.assertEqual(toggles[0].kwargs["unit"], 5)
+
+    def test_1c_insane_holders_do_not_meet_want(self):
+        # LP-21: an insane MINE holder (category 2, VG-49
+        # values) plus one sane holder — the want of two read
+        # met on the count before the fix, so no second miner
+        # was enabled while only one sane dwarf could mine.
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Mad", "Miner", True, ["MINE"]),
+            (2, "Sane", "Miner", False, ["MINE"]),
+            (3, "Bomrek", "Peasant", True, []),
+        ])
+        mad = state["units"]["citizens"][0]
+        mad["mood"] = 6
+        mad["mood_name"] = "Raving"
+        mad["stress"] = {"level": 50000, "category": 2}
+        dig_site = {"stairs": (95, 95, 175),
+                    "room": (94, 96, 174, 98, 98, 174),
+                    "surface_z": 175, "deep": True,
+                    "deep_xy": (95, 96)}
+        toggles = [d for d in decide(state, dig_site=dig_site)
+                   if d.action == "labor_toggle"
+                   and d.kwargs.get("labor") == "MINE"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["unit"], 3)
+        self.assertEqual(toggles[0].goal_key, "labor:MINE:3")
+
     # LP-26 Run B, 2026-12-02: the HERBALIST want scales with the
     # queued GatherPlants backlog. Live: 220 queued jobs, 2
     # herbalists (want met, rule silent), 8 idle dwarves, 1 gather
@@ -5821,6 +5899,30 @@ class StressWiringTests(unittest.TestCase):
         self.assertIn("at breaking point", held[0].reason)
         self.assertIn("Udil", held[0].reason)
 
+    def test_dig_held_when_only_miner_insane_at_category_two(self):
+        # LP-21, VG-49 values: the sole MINE holder is Raving
+        # at category 2 — able on stress, unable on sanity.
+        # Before the fix dig_allowed() counted him and the dig
+        # was proposed to a dwarf who takes no orders; the
+        # hold reason names the mood, never the category.
+        state = load_state()
+        for c in state["units"]["citizens"]:
+            if "MINE" in (c.get("labors") or []):
+                c["mood"] = 6
+                c["mood_name"] = "Raving"
+                c["stress"] = {"level": 50000, "category": 2}
+        decisions = decide(state, dig_site=self._dig_site())
+        self.assertFalse([d for d in decisions
+                          if d.action == "dig_to_completion"])
+        held = [d for d in decisions
+                if d.goal_key == "expansion:dig:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("Raving", held[0].reason)
+        self.assertIn("insane", held[0].reason)
+        self.assertIn("Udil", held[0].reason)
+        self.assertNotIn("stress category 2", held[0].reason)
+
     def test_deep_dig_held_when_only_miner_breaking(self):
         state = self._breaking_miner_state()
         decisions = decide(state, dig_site=self._deep_site())
@@ -9049,7 +9151,10 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
     text names the dig and the gate holding it. The state is
     the live Logem shape (_eat_state sole=True: citizen 15196,
     the able MINE holder, stress category 3); the fixture fort
-    is stone 0."""
+    is stone 0. Gate note (insane-holder-counts, coordinator
+    gate): the sole citizen is insane, so dig_allowed never
+    passes in the genuine 1d2 shape — the "gates pass" legs
+    below pin the miner blocker, not the dig."""
 
     def _state(self, mason=True, **kw):
         state = _eat_state(sole=True)
@@ -9073,33 +9178,41 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         return rows[0]
 
-    def test_1d2_names_slab_dig_when_gates_pass(self):
-        # Mason present, stone 0, site on hand: the 1d2 row
-        # names the dig as the lever, and rule 4a queues it in
-        # the same tick — no "no slab route" contradiction.
+    def test_1d2_names_miner_blocker_when_only_miner_insane(self):
+        # Mason present, stone 0, site on hand — but the sole
+        # citizen is insane, so the dig gate never passes here:
+        # dig_allowed skips insane miners (insane-holder-counts),
+        # and the 1d2 row names the true blocker instead of the
+        # dig. No "no mason's workshop built" claim, and no
+        # slab:dig — rule 4a rides the same gate, so the two
+        # agree (the §5 hold names it too, that tick).
         state = self._state(mason=True)
         decisions = decide(state, dig_site=self._site(),
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
-        self.assertIn("slab route is the lever", row.reason)
-        self.assertIn("dig down for stone", row.reason)
-        self.assertNotIn("no slab route", row.reason)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertIn("Melancholy (insane", row.reason)
         self.assertNotIn("no mason's workshop built", row.reason)
-        digs = [d for d in decisions
-                if d.goal_key == "slab:dig"]
-        self.assertEqual(len(digs), 1)
-        self.assertEqual(digs[0].action, "dig_to_completion")
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "expansion:dig:held"])
 
-    def test_1d2_names_slab_dig_when_mason_missing(self):
+    def test_1d2_names_miner_blocker_when_mason_missing(self):
         # The earlier leg through the same diagnosis: no
-        # mason's yet, stone 0 — the dig is still the lever.
+        # mason's yet, stone 0 — same shape, the only miner is
+        # the insane last dwarf, so the row names the miner
+        # blocker, never the false workshop claim.
         state = self._state(mason=False)
         decisions = decide(state, dig_site=self._site(),
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
-        self.assertIn("slab route is the lever", row.reason)
-        self.assertIn("dig down for stone", row.reason)
-        self.assertNotIn("no slab route", row.reason)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertNotIn("no mason's workshop built", row.reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig"])
 
     def test_1d2_names_gate_blocker_when_no_miner(self):
         # Gates failing: no "no mason's workshop built" claim,
@@ -9120,7 +9233,11 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
         self.assertTrue([d for d in decisions
                          if d.goal_key == "expansion:dig:held"])
 
-    def test_1d2_names_no_pick(self):
+    def test_1d2_names_miner_blocker_before_pick(self):
+        # No pick either — but the miner gate fails first, so
+        # the row names the miner blocker, not the pick. The
+        # pick gate is unreachable in the genuine 1d2 shape
+        # (the sole citizen is the insane miner).
         state = self._state(mason=True)
         state["items"]["picks"] = {"in_play": 0, "on_ground": 0,
                                    "held_by_citizen": 0,
@@ -9129,21 +9246,25 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
         self.assertIn("stone 0u", row.reason)
-        self.assertIn("no pick in play", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertNotIn("no pick in play", row.reason)
         self.assertNotIn("no mason's workshop built", row.reason)
 
-    def test_1d2_names_held_diagnosis_when_no_site(self):
-        # Gates pass but no site can be named: the step is the
-        # held diagnosis, and 1d2 names it as the lever.
+    def test_1d2_names_miner_blocker_when_no_site(self):
+        # No site can be named — and no miner either. The row
+        # names the miner blocker; no slab:dig:held is emitted
+        # (rule 4a rides the same gate), the §5 hold carries it.
         state = self._state(mason=True)
         decisions = decide(state, dig_site=None,
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
-        self.assertIn("slab route is the lever", row.reason)
-        self.assertIn("dig down for stone", row.reason)
-        held = [d for d in decisions
-                if d.goal_key == "slab:dig:held"]
-        self.assertEqual(len(held), 1)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertNotIn("no mason's workshop built", row.reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig:held"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "expansion:dig:held"])
 
     def test_1d2_control_stone_present_names_make(self):
         # No stone-0 control: stone on hand, mason present —
@@ -11064,6 +11185,51 @@ class TestPlannerIndustries(unittest.TestCase):
         self.assertEqual(toggles[0].kwargs["unit"], 15197)
         self.assertTrue(toggles[0].goal_key.startswith(
             "labor:FORGE_WEAPON:"))
+
+    def test_forge_build_held_when_only_forge_labor_holder_insane(self):
+        # LP-21: the only forge-labor holder is Raving at
+        # category 2 (VG-49 values) — before the fix the build
+        # fired for a forge nobody could work; now the build
+        # waits and the labor goes to a sane dwarf first.
+        state = self._forge_state()
+        state["units"]["citizens"][0]["labors"].append(
+            "FORGE_WEAPON")
+        mad = state["units"]["citizens"][0]
+        mad["mood"] = 6
+        mad["mood_name"] = "Raving"
+        mad["stress"] = {"level": 50000, "category": 2}
+        goals = self._goals(state)
+        self.assertNotIn("production:forge", goals)
+        decisions = decide(state, sites=_sites())
+        toggles = [d for d in decisions
+                   if d.action == "labor_toggle"
+                   and d.kwargs.get("labor") == "FORGE_WEAPON"]
+        self.assertEqual(len(toggles), 1)
+
+        self.assertNotEqual(toggles[0].kwargs["unit"], mad["id"])
+
+    def test_weaver_toggle_when_only_weaver_holder_insane(self):
+        # LP-21 (§11): the only WEAVER holder is Raving at
+        # category 2 (VG-49 values) — the want read met before
+        # the fix, so the loom's thread waited with no weaver
+        # to work it. Drink/food healthy, so rule 1b stays
+        # out of the way.
+        state = self._ind_state()
+        state["units"]["citizens"] = [
+            {"id": 1, "name": "Mad", "profession": "Weaver",
+             "idle": False, "labors": ["WEAVER"],
+             "stress": {"level": 50000, "category": 2},
+             "mood": 6, "mood_name": "Raving"},
+            {"id": 2, "name": "Bomrek", "profession": "Peasant",
+             "idle": True, "labors": [],
+             "stress": {"level": 0, "category": 3}},
+        ]
+        toggles = [d for d in decide(state, sites=_sites())
+                   if d.action == "labor_toggle"
+                   and d.kwargs.get("labor") == "WEAVER"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["unit"], 2)
+        self.assertEqual(toggles[0].goal_key, "labor:WEAVER:2")
 
     def test_forge_build_held_without_anvil(self):
         # No anvil on hand: no toggle, no build.

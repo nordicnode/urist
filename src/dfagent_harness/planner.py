@@ -1458,7 +1458,7 @@ def decide(state: dict[str, Any],
            depot_plan: Optional[dict[str, Any]] = None,
            farm_plan: Optional[dict[Any, Any]] = None,
            logged_farm_fallow: Optional[Any] = None,
-           eat_suspended: Optional[dict[int, int]] = None,
+           eat_suspended: Optional[dict[int, set[int]]] = None,
            construction_suspended: Optional[dict[int, Any]] = None,
            logged_suspended_constructions: Optional[Any] = None,
            suspended_reachable: Optional[Any] = None,
@@ -2183,11 +2183,16 @@ def decide(state: dict[str, Any],
     # CREATES one: it suspends his current long job once hunger
     # crosses the safety line (survival.HUNGER_EAT_SUSPEND, 30000
     # — well below the ~39.7k eat threshold and the 50885 berserk
-    # point), so he goes idle and Eat fires; after the meal it
-    # resumes the job (the Planner holds the unit -> job map and
-    # threads it in as ``eat_suspended`` — decide() cannot tell
-    # our suspension from the game's from state alone, so without
-    # the map there is no resume decision). Suspended types are
+    # point), so he goes idle and Eat fires — and re-suspends
+    # each NEW long job he takes at the boundary the first suspend
+    # creates (chain gap, live 2026-12-06: Mestthos chained
+    # gathers to hunger 44722 past a single suspend), so he stays
+    # idle until Eat fires; after the meal it resumes ALL of the
+    # jobs it suspended (the Planner holds the unit -> SET of jobs
+    # map, VG-35 shape, and threads it in as ``eat_suspended`` —
+    # decide() cannot tell our suspension from the game's from
+    # state alone, so without the map there is no resume
+    # decision). Suspended types are
     # the VG-29 allowlist (survival.EAT_SUSPENDABLE_JOBS):
     # PickupEquipment (proven live, ~5000 ticks per job, chained)
     # and GatherPlants (proven live, ~14000 ticks — VG-29), plus
@@ -5727,19 +5732,27 @@ class Planner:
         # once per in-game day, not every tick.
         self._distress_sig: Optional[tuple] = None
         self._distress_tick: Optional[int] = None
-        # VG-23 eat boundary: the resume map (unit id -> job id)
-        # for jobs rule 1e suspended and not yet resumed. decide()
-        # cannot tell our suspension from the game's from state
-        # alone, so the map lives here, is threaded into decide()
-        # each tick, and is updated from the suspend/resume
-        # outcomes in tick() below. It is re-derived from the
-        # durable journal at construction (run-review item 6,
-        # rebuild just below): a restart no longer loses it, so
-        # a job suspended by us is resumed after the meal even
-        # across a restart — see INTEGRATION-VG23.md. Only a
-        # journal failure leaves the map empty, and the rule
-        # then re-derives it from the next suspend.
-        self._eat_suspended: dict[int, int] = {}
+        # VG-23 eat boundary: the resume map (unit id -> SET of
+        # job ids) for jobs rule 1e suspended and not yet
+        # resumed. A SET, not one record (chain gap, live
+        # 2026-12-06: Mestthos #5412 suspended once on
+        # GatherPlants #364, took #265 instead and kept working
+        # to hunger 44722 — the VG-35 construction rule already
+        # re-suspends each new link this way): the rule
+        # re-suspends each new long job the dwarf takes at the
+        # boundary a suspend creates, and resumes ALL of them
+        # once fed. decide() cannot tell our suspension from
+        # the game's from state alone, so the map lives here,
+        # is threaded into decide() each tick, and is updated
+        # from the suspend/resume outcomes in tick() below. It
+        # is re-derived from the durable journal at construction
+        # (run-review item 6, rebuild just below): a restart no
+        # longer loses it, so a job suspended by us is resumed
+        # after the meal even across a restart — see
+        # INTEGRATION-VG23.md. Only a journal failure leaves
+        # the map empty, and the rule then re-derives it from
+        # the next suspend.
+        self._eat_suspended: dict[int, set[int]] = {}
         # Run-review item 6: rebuild the eat-suspended map from
         # the durable journal at construction — a restart wipes
         # the in-memory map, and without it the resume could
@@ -6421,8 +6434,9 @@ class Planner:
         and tick() threads it into decide() itself, updating it
         from the suspend/resume outcomes. The VG-34 construction
         map (``self._construction_suspended``) is threaded and
-        updated the same way, except its values are SETS of job
-        ids (VG-35: one entry per re-suspension).
+        updated the same way, and both maps hold SETS of job ids
+        per unit (VG-35: one entry per re-suspension — the eat
+        map since the chain-gap fix).
         """
         self.ticks += 1
         s = _summary(state)
@@ -6490,6 +6504,26 @@ class Planner:
                     del self._construction_suspended[_uid]
             else:
                 del self._construction_suspended[_uid]
+        # Chain gap: same normalization for the eat map (unit ->
+        # SET since the chain-gap fix; a legacy VG-23 int value
+        # reads as a one-element set). A malformed value drops
+        # out here, silent like the construction migration.
+        for _uid, _value in list(self._eat_suspended.items()):
+            if isinstance(_value, set):
+                continue
+            if isinstance(_value, int) \
+                    and not isinstance(_value, bool):
+                self._eat_suspended[_uid] = {_value}
+            elif isinstance(_value, (list, tuple, frozenset)):
+                _ids = {j for j in _value
+                        if isinstance(j, int)
+                        and not isinstance(j, bool)}
+                if _ids:
+                    self._eat_suspended[_uid] = _ids
+                else:
+                    del self._eat_suspended[_uid]
+            else:
+                del self._eat_suspended[_uid]
         # VG-34: same for construction-suspension records.
         try:
             self._prune_construction_suspended(state)
@@ -7050,9 +7084,10 @@ class Planner:
             citizens=citizens)
         self._last_attempt[d.goal_key] = now
         # VG-23: track the eat-suspension map from outcomes. A
-        # suspend that landed records (unit -> job) so the
-        # resume rule can fire after the meal; a resume that
-        # landed clears it. A failed suspend/resume leaves the
+        # suspend that landed adds its job to the unit's SET so
+        # the resume rule can fire after the meal; a resume that
+        # landed discards just that job. A failed suspend/resume
+        # leaves the
         # map untouched — the rule re-fires next tick (after
         # backoff for a non-transport failure). VG-34: a
         # suspend/resume rule 1e2 emitted (goal keys
@@ -7069,7 +7104,8 @@ class Planner:
         # construction map holds a SET per unit (one entry per
         # re-suspension) — a suspend adds, a resume discards
         # just that job, and the unit key goes when the set
-        # empties, so no suspended job is ever lost.
+        # empties, so no suspended job is ever lost. The eat
+        # map is a SET per unit too, since the chain-gap fix.
         # Stale-suspend reclassification (live S2 decisions
         # 3174/3202/3204/3205): an ok suspend whose detail says
         # already_gone suspended nothing — the job vanished
@@ -7130,7 +7166,16 @@ class Planner:
                         self._construction_suspended.setdefault(
                             _unit, set()).add(_job)
                     else:
-                        self._eat_suspended[_unit] = _job
+                        # Chain gap: the eat map is a SET per
+                        # unit (one entry per suspension) — a
+                        # re-suspend adds, never clobbers the
+                        # first job's entry. An already-gone
+                        # suspend never reaches here (the
+                        # _already_gone guard above), so a
+                        # re-suspend that lands already-gone
+                        # adds no ghost entry either.
+                        self._eat_suspended.setdefault(
+                            _unit, set()).add(_job)
                 else:
                     if _construction:
                         _jobs = self._construction_suspended.get(
@@ -7141,7 +7186,19 @@ class Planner:
                                 del self._construction_suspended[
                                     _unit]
                     else:
-                        self._eat_suspended.pop(_unit, None)
+                        # Resume discards just that job; the unit
+                        # key goes only when its set empties, so
+                        # a still-suspended link is never lost
+                        # with a resumed one. A legacy int value
+                        # (pre-normalization) clears on a match.
+                        _jobs = self._eat_suspended.get(_unit)
+                        if _jobs is not None:
+                            if isinstance(_jobs, set):
+                                _jobs.discard(_job)
+                                if not _jobs:
+                                    del self._eat_suspended[_unit]
+                            elif _jobs == _job:
+                                del self._eat_suspended[_unit]
         # Threat seal bookkeeping (military-invasion-response):
         # a lock the seal issued that landed records the door,
         # an unlock the stand-down issued that landed clears it.
@@ -7927,11 +7984,12 @@ class Planner:
         unblocks. A state missing the jobs or units section prunes
         nothing: a failed collect must not read as "gone" — the
         section gates (see _summary) are the same rule the rest of
-        decide() follows. VG-35: a value is one job id (the eat
-        map) or a set of them (the construction map, one entry
-        per re-suspension) — vanished jobs are dropped one at a
-        time and the unit key goes only when its set empties, so
-        a surviving job is never dropped with a vanished one. A
+        decide() follows. VG-35: a value is a set of job ids
+        (both maps, one entry per re-suspension; a legacy int
+        reads as a one-element set) — vanished jobs are dropped
+        one at a time and the unit key goes only when its set
+        empties, so a surviving job is never dropped with a
+        vanished one. A
         malformed value (not an int, not an iterable of ints)
         drops the whole unit record: an unparseable record can
         never resume, so keeping it would leak a stale entry."""
@@ -7965,8 +8023,8 @@ class Planner:
                     tick=s["tick"])
                 continue
             citizen = citizens.get(unit_id)
-            # Normalize once: the Planner stores ints (eat map)
-            # and sets (construction map); a list/tuple value is
+            # Normalize once: both maps store sets (the eat map
+            # since the chain-gap fix); a list/tuple value is
             # normalized to a set so the per-job drop below is one
             # code path, not three.
             if isinstance(value, (list, tuple, frozenset)):
@@ -8290,9 +8348,14 @@ class Planner:
                 "actions_failed": self.actions_failed,
                 "goals_in_backoff": len(self._last_failure),
                 # VG-23: jobs suspended for a meal and awaiting
-                # resume (unit -> job); a stuck count here names a
-                # dwarf who ate but whose job never resumed.
-                "eat_suspended_jobs": len(self._eat_suspended),
+                # resume (unit -> set of jobs, chain-gap fix);
+                # a stuck count here names a dwarf who ate but
+                # whose job never resumed. A legacy int value
+                # counts as one job.
+                "eat_suspended_jobs": sum(
+                    len(v) if isinstance(v, (set, list, tuple,
+                                             frozenset)) else 1
+                    for v in self._eat_suspended.values()),
                 # VG-34: jobs suspended for a workshop construction
                 # and awaiting resume (unit -> set of jobs, VG-35);
                 # a stuck count here names a dwarf whose

@@ -143,10 +143,12 @@ class GatherColdCacheRouteTests(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
-    def _call_snapshot(self, state, daemon, fake_assemble=True):
+    def _call_snapshot(self, state, daemon, fake_assemble=True,
+                       query=None):
         """Hit routes_observe.snapshot() for real. With
         fake_assemble the assembler is a spy returning a minimal
-        snapshot; otherwise assemble runs for real. Returns
+        snapshot; otherwise assemble runs for real. ``query``
+        passes the request query (default: no ?fresh=1). Returns
         (handler, captured-kwargs-or-None, daemon)."""
         ctx = ServerContext(
             bus=EventBus(), client=object(), poller=None,
@@ -175,9 +177,23 @@ class GatherColdCacheRouteTests(unittest.TestCase):
             self._patchers.append(spy)
             spy.start()
         handler = _CaptureHandler()
-        routes_observe.snapshot(ctx, handler, {}, "/v1/snapshot",
-                                None)
+        routes_observe.snapshot(ctx, handler, query or {},
+                                "/v1/snapshot", None)
         return handler, captured, daemon
+
+    def _warm_http_snapshot(self, daemon):
+        """Give the stub a recorded tick snapshot, so a fetch can
+        reach the fresh path while the loop is running: the
+        snapshot-pre-tick-guard gate 503s a loop-running fetch
+        while NO tick has recorded one yet, so the no-derive pin
+        below rides an explicit ?fresh=1 past a warm cache."""
+        daemon._last_http_snapshot = {
+            "snap": {"text": "snap", "tokens": 1, "sections": {},
+                     "wire_tokens": 1, "tick": 1000, "cuts": [],
+                     "suggestion": "", "cost": {}},
+            "tick": 1000, "loop_tick": 5,
+            "assembled_at": time.monotonic()}
+        return daemon
 
     def _daemon(self, loop_paused, gather_box, gather_count,
                 derive=_live_derive):
@@ -200,10 +216,17 @@ class GatherColdCacheRouteTests(unittest.TestCase):
     def test_loop_running_cold_cache_never_derives(self):
         # The tick owns the one derivation per tick: with the loop
         # running the route must NOT derive, and the cold cache
-        # rides to assemble untouched (None/None).
+        # rides to assemble untouched (None/None). The fetch rides
+        # an explicit ?fresh=1 past a warm snapshot cache: a
+        # loop-running fetch with NO tick recorded yet 503s at the
+        # snapshot-pre-tick-guard gate before any of this code
+        # runs, so the no-derive pin needs a fetch that reaches
+        # the fresh path.
         state = _state_0422_with_dead(logem=LOGEM_BREAKING)
-        daemon = self._daemon(False, None, None)
-        handler, captured, _ = self._call_snapshot(state, daemon)
+        daemon = self._warm_http_snapshot(
+            self._daemon(False, None, None))
+        handler, captured, _ = self._call_snapshot(
+            state, daemon, query={"fresh": ["1"]})
         self.assertEqual(handler.status, 200)
         self.assertEqual(daemon.derive_calls, [])
         self.assertIsNone(captured.get("gather_box"))
@@ -254,12 +277,18 @@ class GatherColdCacheRouteTests(unittest.TestCase):
         self.assertIn("gather", aff.lower())
 
     def test_rendered_no_gather_when_loop_running(self):
-        # Real assemble, loop running, cache cold: no gather
-        # family anywhere in the Affordances section.
+        # Real assemble, loop running, gather cache cold: no
+        # gather family anywhere in the Affordances section. The
+        # fetch rides an explicit ?fresh=1 past a warm snapshot
+        # cache (see test_loop_running_cold_cache_never_derives):
+        # a loop-running fetch with no tick recorded yet 503s at
+        # the warming gate instead of rendering.
         state = _state_0422_with_dead(logem=LOGEM_BREAKING)
-        daemon = self._daemon(False, None, None)
-        handler, _, _ = self._call_snapshot(state, daemon,
-                                            fake_assemble=False)
+        daemon = self._warm_http_snapshot(
+            self._daemon(False, None, None))
+        handler, _, _ = self._call_snapshot(
+            state, daemon, fake_assemble=False,
+            query={"fresh": ["1"]})
         self.assertEqual(handler.status, 200)
         self.assertEqual(daemon.derive_calls, [])
         aff = handler.payload["sections"]["affordances"]

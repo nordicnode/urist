@@ -30,12 +30,20 @@ repro2-threads.log):
 
 The fix (this branch) has two parts, both pinned here at the route:
 
-1. First-tick priority: while a planner tick that started with no
-   cached snapshot is in flight (Daemon._first_tick_in_flight,
-   set/cleared by _planner_loop), the fresh path 503s
-   COLLECT_IN_PROGRESS instead of taking rpc_lock. Once the
-   tick starts, no new fetch can take the lock ahead of it — at
-   most one in-flight fetch's collect can delay the tick.
+1. Cache-warming gate: while the loop is running and no tick has
+   recorded a snapshot yet, the fresh path 503s
+   COLLECT_IN_PROGRESS instead of taking rpc_lock. The gate is
+   evaluated at fetch time from the cache state itself — the
+   97aea38 flag it replaced (_first_tick_in_flight, set only
+   once the first tick started) left the ~50 s pre-tick window
+   unguarded, and a fetch arriving there took the free lock and
+   ran its own cold collect (snapshot-pre-tick-guard,
+   2026-12-07: the flag is gone; the route reads
+   _last_http_snapshot is None + not _loop_paused). Once the
+   first tick lands, no new fetch can take the lock ahead of
+   the warming tick — at most one in-flight fetch's collect can
+   delay the tick. A paused loop never ticks, so its fetches
+   still proceed (the m1_driver decision path).
 2. Never queue: the fresh path takes rpc_lock with a non-blocking
    acquire; a busy lock reads as a collect in flight and 503s
    COLLECT_IN_PROGRESS instead of hanging behind it. The same
@@ -134,7 +142,6 @@ class _StubDaemon:
         self._gather_box = None
         self._gather_brewable_unmarked = None
         self._last_http_snapshot = None
-        self._first_tick_in_flight = False
 
     def _derive_sites(self, state):
         raise AssertionError("_derive_sites must not run in this test")
@@ -202,9 +209,9 @@ class SnapshotFirstTickTests(unittest.TestCase):
                                 "/v1/snapshot", None)
         return handler, len(self.collect_calls) - before
 
-    def _daemon(self, warm=False, first_tick_in_flight=False):
+    def _daemon(self, warm=False, loop_paused=False):
         daemon = _StubDaemon(self.tmp.name)
-        daemon._first_tick_in_flight = first_tick_in_flight
+        daemon._loop_paused = loop_paused
         if warm:
             daemon._last_http_snapshot = {
                 "snap": dict(WARM_SNAP), "tick": 1000,
@@ -227,10 +234,13 @@ class SnapshotFirstTickTests(unittest.TestCase):
         self.assertFalse(handler.payload["fresh"])
 
     def test_empty_cache_lock_held_returns_503_without_collect(self):
-        """Empty cache + a collect already in flight (lock held by
-        another thread): 503 COLLECT_IN_PROGRESS, collect never
-        runs, and the call returns promptly instead of queueing
-        behind the holder. On the old code the route blocks on
+        """Empty cache + loop running + lock held by another
+        thread: 503 COLLECT_IN_PROGRESS, collect never runs, and
+        the call returns promptly instead of queueing behind the
+        holder. The warming gate fires first here (loop running,
+        nothing recorded) — the lock-busy branch itself is pinned
+        separately in test_snapshot_pre_tick_guard (loop paused,
+        lock held). On the old code the route blocks on
         `with ctx.rpc_lock:` and the worker never returns."""
         lock = threading.RLock()
         lock.acquire()
@@ -255,30 +265,35 @@ class SnapshotFirstTickTests(unittest.TestCase):
                          "COLLECT_IN_PROGRESS")
         self.assertEqual(result["n_collect"], 0)
 
-    def test_empty_cache_first_tick_in_flight_returns_503(self):
-        """Empty cache + planner first tick in flight, lock FREE:
-        503 COLLECT_IN_PROGRESS, collect never runs. The flag —
-        not the lock state — is what keeps a fresh fetch from
-        taking a momentarily free lock ahead of the waiting
-        planner. On the old code (no flag) the route takes the
-        free lock, collects, and returns 200."""
+    def test_empty_cache_loop_running_returns_503(self):
+        """Empty cache + loop running + lock FREE: 503
+        COLLECT_IN_PROGRESS with the warming detail, collect
+        never runs. This is the pre-tick window: the first tick
+        has not started yet, so no flag could be set — the gate
+        is the cache state itself (loop running, nothing
+        recorded). On the old code (97aea38 flag only) the route
+        took the free lock, collected, and returned 200."""
         self._setup_route_patches()
         handler, n_collect = self._call_snapshot(
-            self._daemon(first_tick_in_flight=True),
-            threading.RLock())
+            self._daemon(), threading.RLock())
         self.assertEqual(handler.status, 503)
         self.assertEqual(handler.payload["error"]["code"],
                          "COLLECT_IN_PROGRESS")
         self.assertTrue(handler.payload["error"]["detail"]
-                        ["first_tick_in_flight"])
+                        ["warming"])
+        self.assertNotIn("first_tick_in_flight",
+                         handler.payload["error"]["detail"])
         self.assertEqual(n_collect, 0)
 
-    def test_empty_cache_lock_free_collects(self):
-        """Empty cache, lock free, no tick in flight: the fresh
-        path proceeds exactly as before — 200, one collect."""
+    def test_empty_cache_loop_paused_collects(self):
+        """Empty cache, lock free, loop PAUSED: the fresh path
+        proceeds exactly as before — 200, one collect. A paused
+        loop never ticks, so there is no warming tick to protect;
+        this is the m1_driver decision path, and the gate must
+        not close it."""
         self._setup_route_patches()
         handler, n_collect = self._call_snapshot(
-            self._daemon(), threading.RLock())
+            self._daemon(loop_paused=True), threading.RLock())
         self.assertEqual(handler.status, 200)
         self.assertEqual(n_collect, 1)
         self.assertTrue(handler.payload["fresh"])
@@ -310,21 +325,21 @@ class SnapshotFirstTickTests(unittest.TestCase):
                          "COLLECT_IN_PROGRESS")
         self.assertEqual(result["n_collect"], 0)
 
-    def test_first_tick_flag_does_not_block_cached(self):
-        """The flag only gates the fresh path: warm cache + flag
-        set still serves 200 from cache."""
+    def test_warming_gate_does_not_block_cached(self):
+        """The gate only covers the fresh path: warm cache + loop
+        running still serves 200 from cache."""
         self._setup_route_patches()
         handler, n_collect = self._call_snapshot(
-            self._daemon(warm=True, first_tick_in_flight=True),
-            threading.RLock())
+            self._daemon(warm=True), threading.RLock())
         self.assertEqual(handler.status, 200)
         self.assertEqual(n_collect, 0)
         self.assertFalse(handler.payload["fresh"])
 
     def test_dense_fetchers_do_not_starve_planner(self):
         """Wedge shape end to end: 4 fetchers hammer the route
-        with the first-tick flag set while a planner thread waits
-        to acquire rpc_lock for its collect. With the fix every
+        with the loop running and the cache empty (the pre-tick /
+        first-tick window) while a planner thread waits to
+        acquire rpc_lock for its collect. With the fix every
         fetch 503s without touching the lock, so the planner
         acquires at once; on the old code each fetch takes the
         lock for its (simulated 0.5 s) collect, so ~8 fetches
@@ -332,7 +347,7 @@ class SnapshotFirstTickTests(unittest.TestCase):
         fetch-count bound is the deterministic old-code failure;
         the planner latency is the shape assertion."""
         lock = threading.RLock()
-        daemon = self._daemon(first_tick_in_flight=True)
+        daemon = self._daemon()
         stop = threading.Event()
         counts = {"ok": 0, "busy": 0}
         # Patches once: the simulated slow collect (0.5 s) is what

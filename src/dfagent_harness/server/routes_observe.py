@@ -168,23 +168,40 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             _json(handler, 200, snap)
             return
     t0 = time.monotonic()
-    # Planner-first-tick priority (2026-12-06): when the planner's
-    # first tick is in flight the route must not take rpc_lock for
-    # its own collect — the tick is the one that warms the cache
-    # this fetch would wait on, and a fresh fetch that wins the
-    # race holds the lock for the whole cold collect while the
-    # tick starves behind it (live 2026-12-06: 0 decisions in 9+
-    # min across two restarts; scratch repro2: first decision
-    # +120 s under dense fetches vs +50 s uncontended). Fail fast
-    # with a retryable 503; the caller retries after the first
-    # tick lands and the cached path above answers. A daemon
-    # without the flag (older code, test stubs) reads False.
+    # Snapshot-cache warming (2026-12-07): while the loop is
+    # running and no tick has recorded a snapshot yet, the fresh
+    # path 503s instead of taking rpc_lock for its own collect.
+    # The 97aea38 flag (_first_tick_in_flight) only covered the
+    # window AFTER the first tick started (~+51-66 s after daemon
+    # start); the ~50 s window between daemon start and the first
+    # tick's flag was unguarded, and a fetch arriving there took
+    # the free lock and ran its own cold collect (4.5-9.0 s on a
+    # small scratch fort, 30-40 s+ on a mature one), delaying
+    # cache-warm by +7 to +36 s — the Dec 6 deadlock shape,
+    # narrowed to the pre-tick window (live proof
+    # proof/snapshot-endpoint-live-proof/PROOF.md §4). The gate
+    # is evaluated here, at fetch time, from the cache state
+    # itself: the tick is the one that warms the cache this
+    # fetch would wait on, so until it lands no fetch may take
+    # the lock ahead of it. The cached path above is unaffected
+    # (it takes no lock), and a paused loop never ticks, so its
+    # fetches must still proceed — the m1_driver decision path
+    # runs with the loop paused (they take the try-acquire path
+    # below). A daemon without the attributes (older code, test
+    # stubs) reads cache-None + paused, i.e. the old behaviour:
+    # the fetch proceeds. Fail fast with a retryable 503; the
+    # caller retries after the first tick lands and the cached
+    # path above answers. The detail names the gate (warming)
+    # so a 503 from the pre-tick window is distinguishable
+    # from the lock-busy 503 below.
     if (ctx.daemon is not None
-            and getattr(ctx.daemon, "_first_tick_in_flight", False)):
+            and getattr(ctx.daemon, "_last_http_snapshot", None)
+            is None
+            and not getattr(ctx.daemon, "_loop_paused", True)):
         _error(handler, 503, "COLLECT_IN_PROGRESS",
-               "the planner's first tick is warming the snapshot "
-               "cache; retry after the first tick lands",
-               {"first_tick_in_flight": True})
+               "the snapshot cache is still warming; retry after "
+               "the first tick lands",
+               {"warming": True})
         return
     # Never queue behind a collect already in flight: the fresh
     # collect holds rpc_lock for its whole duration (minutes cold
@@ -198,10 +215,15 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
     # non-blocking acquire owns one level, and a `with` would
     # take a second level and leak one on exit.
     if not ctx.rpc_lock.acquire(blocking=False):
+        # No detail: the route cannot say whether the first tick
+        # is in flight (the 97aea38 flag is gone), and a
+        # ?fresh=1 fetch landing in the second half of tick 1 —
+        # cache already warm, lock held — would make a False
+        # there a lie. The warming branch above is the one that
+        # names its gate.
         _error(handler, 503, "COLLECT_IN_PROGRESS",
                "a snapshot collect is already in flight; retry "
-               "shortly",
-               {"first_tick_in_flight": False})
+               "shortly")
         return
     try:
         try:

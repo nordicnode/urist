@@ -9,11 +9,14 @@ original bug was that eval_run never passed a store at all, so
 every manifest reported lives=100/deaths=0 by construction.
 """
 import importlib.util
+import io
 import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -178,6 +181,121 @@ class TestEvalRunPassesStore(unittest.TestCase):
                 "log")
             self.assertEqual(
                 manifest["score_v1"]["dimensions"]["needs"], 75.0)
+
+
+class _FakeSnapResp:
+    """A urlopen response: the snapshot body as JSON bytes."""
+
+    def __init__(self, text: str):
+        self._body = json.dumps({"text": text}).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+#: The anchor snapshot: paused, 125-04-01, 7 citizens — what
+#: _anchor_loaded accepts.
+_GOOD_ANCHOR_TEXT = (
+    "paused: True\n"
+    "date: 125-04-01\n"
+    "Population: 7 citizens\n"
+    "Stocks: drink 38, food 32.")
+
+
+def _warming_503() -> urllib.error.HTTPError:
+    """The daemon's warming 503, as urlopen raises it."""
+    body = json.dumps({
+        "error": {
+            "code": "COLLECT_IN_PROGRESS",
+            "message": "the snapshot cache is still warming; retry "
+                       "after the first tick lands",
+            "detail": {"warming": True}}}).encode()
+    return urllib.error.HTTPError(
+        "http://127.0.0.1:9/v1/snapshot", 503, "Service Unavailable",
+        hdrs=None, fp=io.BytesIO(body))
+
+
+def _other_503(code: str) -> urllib.error.HTTPError:
+    body = json.dumps({
+        "error": {"code": code, "message": "not the anchor"}}).encode()
+    return urllib.error.HTTPError(
+        "http://127.0.0.1:9/v1/snapshot", 503, "Service Unavailable",
+        hdrs=None, fp=io.BytesIO(body))
+
+
+class TestAnchorLoadedWarmingRetry(unittest.TestCase):
+    """_anchor_loaded must wait out a warming snapshot 503, not
+    fail the suite (snapshot-pre-tick-guard: the route 503s
+    COLLECT_IN_PROGRESS while the first tick warms the cache, and
+    this check runs right after _wait_daemon_healthy — inside
+    that window)."""
+
+    def _run(self, urlopen_side_effect, monotonic_values):
+        eval_run = _load_eval_run()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            token = tmp / "token"
+            token.write_text("x" * 32)
+            sleeps: list[float] = []
+            with mock.patch("urllib.request.urlopen",
+                            side_effect=urlopen_side_effect), \
+                    mock.patch("time.sleep",
+                               side_effect=lambda s: sleeps.append(s)), \
+                    mock.patch("time.monotonic",
+                               side_effect=monotonic_values):
+                ok = eval_run._anchor_loaded(
+                    "http://127.0.0.1:9", token)
+            return ok, sleeps
+
+    def test_warming_503_then_success(self):
+        ok, sleeps = self._run(
+            [_warming_503(), _warming_503(),
+             _FakeSnapResp(_GOOD_ANCHOR_TEXT)],
+            [1000.0, 1001.0, 1002.0])
+        self.assertTrue(ok)
+        self.assertEqual(sleeps, [10.0, 10.0])
+
+    def test_non_retryable_503_fails_fast(self):
+        ok, sleeps = self._run(
+            [_other_503("GAME_NOT_RUNNING")], [1000.0])
+        self.assertFalse(ok)
+        self.assertEqual(sleeps, [])
+
+    def test_warming_503_past_deadline_fails(self):
+        # Deadline is entry + 150 s: a 503 after it fails fast
+        # instead of waiting forever on a daemon that never warms.
+        ok, sleeps = self._run(
+            [_warming_503()], [1000.0, 1200.0])
+        self.assertFalse(ok)
+        self.assertEqual(sleeps, [])
+
+    def test_malformed_503_body_fails_fast(self):
+        # Malformed-input rule: an unparseable 503 body is not
+        # retryable — it fails fast, never raises, never waits.
+        bad = urllib.error.HTTPError(
+            "http://127.0.0.1:9/v1/snapshot", 503,
+            "Service Unavailable", hdrs=None,
+            fp=io.BytesIO(b"not json"))
+        ok, sleeps = self._run([bad], [1000.0])
+        self.assertFalse(ok)
+        self.assertEqual(sleeps, [])
+
+    def test_warming_retry_does_not_consume_empty_text_retry(self):
+        # Warming retries are their own bounded loop: a 503, then
+        # an empty snapshot, then the anchor must still verify —
+        # the empty-text retry (sleep 30, one retry) is untouched.
+        ok, sleeps = self._run(
+            [_warming_503(), _FakeSnapResp(""),
+             _FakeSnapResp(_GOOD_ANCHOR_TEXT)],
+            [1000.0, 1001.0])
+        self.assertTrue(ok)
+        self.assertEqual(sleeps, [10.0, 30.0])
 
 
 if __name__ == "__main__":

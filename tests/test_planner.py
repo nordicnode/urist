@@ -9151,7 +9151,10 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
     text names the dig and the gate holding it. The state is
     the live Logem shape (_eat_state sole=True: citizen 15196,
     the able MINE holder, stress category 3); the fixture fort
-    is stone 0."""
+    is stone 0. Gate note (insane-holder-counts, coordinator
+    gate): the sole citizen is insane, so dig_allowed never
+    passes in the genuine 1d2 shape — the "gates pass" legs
+    below pin the miner blocker, not the dig."""
 
     def _state(self, mason=True, **kw):
         state = _eat_state(sole=True)
@@ -9175,33 +9178,41 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         return rows[0]
 
-    def test_1d2_names_slab_dig_when_gates_pass(self):
-        # Mason present, stone 0, site on hand: the 1d2 row
-        # names the dig as the lever, and rule 4a queues it in
-        # the same tick — no "no slab route" contradiction.
+    def test_1d2_names_miner_blocker_when_only_miner_insane(self):
+        # Mason present, stone 0, site on hand — but the sole
+        # citizen is insane, so the dig gate never passes here:
+        # dig_allowed skips insane miners (insane-holder-counts),
+        # and the 1d2 row names the true blocker instead of the
+        # dig. No "no mason's workshop built" claim, and no
+        # slab:dig — rule 4a rides the same gate, so the two
+        # agree (the §5 hold names it too, that tick).
         state = self._state(mason=True)
         decisions = decide(state, dig_site=self._site(),
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
-        self.assertIn("slab route is the lever", row.reason)
-        self.assertIn("dig down for stone", row.reason)
-        self.assertNotIn("no slab route", row.reason)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertIn("Melancholy (insane", row.reason)
         self.assertNotIn("no mason's workshop built", row.reason)
-        digs = [d for d in decisions
-                if d.goal_key == "slab:dig"]
-        self.assertEqual(len(digs), 1)
-        self.assertEqual(digs[0].action, "dig_to_completion")
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "expansion:dig:held"])
 
-    def test_1d2_names_slab_dig_when_mason_missing(self):
+    def test_1d2_names_miner_blocker_when_mason_missing(self):
         # The earlier leg through the same diagnosis: no
-        # mason's yet, stone 0 — the dig is still the lever.
+        # mason's yet, stone 0 — same shape, the only miner is
+        # the insane last dwarf, so the row names the miner
+        # blocker, never the false workshop claim.
         state = self._state(mason=False)
         decisions = decide(state, dig_site=self._site(),
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
-        self.assertIn("slab route is the lever", row.reason)
-        self.assertIn("dig down for stone", row.reason)
-        self.assertNotIn("no slab route", row.reason)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertNotIn("no mason's workshop built", row.reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig"])
 
     def test_1d2_names_gate_blocker_when_no_miner(self):
         # Gates failing: no "no mason's workshop built" claim,
@@ -9222,7 +9233,11 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
         self.assertTrue([d for d in decisions
                          if d.goal_key == "expansion:dig:held"])
 
-    def test_1d2_names_no_pick(self):
+    def test_1d2_names_miner_blocker_before_pick(self):
+        # No pick either — but the miner gate fails first, so
+        # the row names the miner blocker, not the pick. The
+        # pick gate is unreachable in the genuine 1d2 shape
+        # (the sole citizen is the insane miner).
         state = self._state(mason=True)
         state["items"]["picks"] = {"in_play": 0, "on_ground": 0,
                                    "held_by_citizen": 0,
@@ -9231,21 +9246,25 @@ class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
         self.assertIn("stone 0u", row.reason)
-        self.assertIn("no pick in play", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertNotIn("no pick in play", row.reason)
         self.assertNotIn("no mason's workshop built", row.reason)
 
-    def test_1d2_names_held_diagnosis_when_no_site(self):
-        # Gates pass but no site can be named: the step is the
-        # held diagnosis, and 1d2 names it as the lever.
+    def test_1d2_names_miner_blocker_when_no_site(self):
+        # No site can be named — and no miner either. The row
+        # names the miner blocker; no slab:dig:held is emitted
+        # (rule 4a rides the same gate), the §5 hold carries it.
         state = self._state(mason=True)
         decisions = decide(state, dig_site=None,
                            sites=_sites(), ghost_name="Litast")
         row = self._last_dwarf_row(decisions)
-        self.assertIn("slab route is the lever", row.reason)
-        self.assertIn("dig down for stone", row.reason)
-        held = [d for d in decisions
-                if d.goal_key == "slab:dig:held"]
-        self.assertEqual(len(held), 1)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertNotIn("no mason's workshop built", row.reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig:held"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "expansion:dig:held"])
 
     def test_1d2_control_stone_present_names_make(self):
         # No stone-0 control: stone on hand, mason present —

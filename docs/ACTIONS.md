@@ -556,11 +556,17 @@ or unit id. Labors are indexed by enum name (`u.status.labors.MINE`,
   naming the token and the closest legal values (e.g. `FARMING`
   → "did you mean PLANT?"; the full set is `UNIT_LABORS` in
   `actions.py`, generated from the live-probed runtime-enums
-  fixture).
+  fixture); the citizen is sane — an insane citizen (mood
+  Melancholy/Raving/Berserk) is refused as a precondition naming
+  the mood, before any Lua call (the snapshot lists him, LP-21,
+  but the helper can only match sane citizens;
+  proof/insane-dwarf-labor/PROOF.md).
 * **Postcondition:** the citizen's labor list in the observe `units`
   section contains (or lacks) the labor.
 * **Live evidence:** toggling CARPENTER on Deduk Stâkudunib off and
-  back on; toggling MINE on a citizen by id.
+  back on; toggling MINE on a citizen by id; the insane-dwarf
+  refusal and the sane off→on roundtrip on the scratch forts in
+  proof/insane-dwarf-labor/PROOF.md.
 
 ### `suspend_job(job_id, unit=None)` / `resume_job(job_id, unit=None)`
 

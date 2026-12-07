@@ -12,8 +12,20 @@ local ok, err = pcall(function()
   end
   local target = nil
   local matches = 0
+  -- An insane citizen matches the snapshot's rule (the citizen
+  -- list is sanity-ignoring, LP-21) but can never work, so the
+  -- toggle must refuse him by name. He is tracked separately:
+  -- a sane match wins (a name collision with a sane dwarf
+  -- still toggles the sane one), and only an insane-only
+  -- match reports the insanity — never "no such citizen".
+  -- Ghosts and dead-not-risen also pass isCitizen(u, true)
+  -- (VG-14/VG-15) but are not insane: the mood check (5/6/7,
+  -- LP-21) plus the liveness guards keep them out of this
+  -- branch, so they still read as "no such citizen".
+  local insane_target = nil
+  local insane_matches = 0
   for _, u in ipairs(df.global.world.units.active) do
-    if dfhack.units.isCitizen(u) then
+    if dfhack.units.isCitizen(u, true) then
       local hit = false
       if PARAMS.unit_id ~= -1 then
         hit = u.id == PARAMS.unit_id
@@ -21,10 +33,25 @@ local ok, err = pcall(function()
         hit = dfhack.TranslateName(dfhack.units.getVisibleName(u)) == PARAMS.name
       end
       if hit then
-        target = u
-        matches = matches + 1
+        if dfhack.units.isCitizen(u) then
+          target = u
+          matches = matches + 1
+        elseif not dfhack.units.isGhost(u)
+            and not dfhack.units.isDead(u)
+            and (u.mood == 5 or u.mood == 6 or u.mood == 7) then
+          insane_target = u
+          insane_matches = insane_matches + 1
+        end
       end
     end
+  end
+  if matches == 0 and insane_matches > 0 then
+    result = {ok = false, action = 'labor', kind = 'precondition',
+      error = dfhack.TranslateName(
+          dfhack.units.getVisibleName(insane_target))
+        .. ' is ' .. tostring(df.mood_type[insane_target.mood])
+        .. ' - insane dwarves cannot take labors'}
+    return
   end
   if matches == 0 then
     result = {ok = false, action = 'labor', kind = 'precondition',

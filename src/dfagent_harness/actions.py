@@ -3990,7 +3990,16 @@ def _validate_labor_token(labor: Any) -> None:
 
 def labor_toggle(client: DFHackClient, unit: str | int, labor: str,
                  on: bool, timeout: float = 30.0) -> ActionResult:
-    """Enable/disable a labor on one citizen, by name or unit id."""
+    """Enable/disable a labor on one citizen, by name or unit id.
+
+    An insane citizen is refused here, before any Lua call: the
+    snapshot lists him (LP-21 — the citizen list is
+    sanity-ignoring, so the survival rules can see him) but the
+    helper can only match sane citizens, so without this gate
+    the pre-check passes and the helper fails with the
+    misleading 'no such citizen'. The refusal names the mood —
+    the snapshot's mood_name already says why he is unusable.
+    """
     started = time.monotonic()
     # Labor-token guard: an unknown token fails here, before the
     # units read and before any Lua call, with a named reason
@@ -4009,6 +4018,12 @@ def labor_toggle(client: DFHackClient, unit: str | int, labor: str,
     target_before = _find_citizen(before, unit)
     if target_before is None:
         raise _Fail("precondition", f"no citizen matching {unit!r}")
+    insane = _insane_mood_name(target_before)
+    if insane is not None:
+        name = target_before.get("name") or repr(unit)
+        raise _Fail("precondition",
+                    f"{name} is {insane} - insane dwarves cannot "
+                    f"take labors")
     out = _helper_or_fail(client, "act_labor.lua", params, timeout=timeout)
     after = _read_section(client, "units", timeout=timeout)
     target_after = _find_citizen(after, out["id"])
@@ -4065,11 +4080,40 @@ def _year_tick(client: DFHackClient, timeout: float = 30.0
     return None
 
 
-#: df.mood_type values for the insane moods (planner LP-21):
+#: df.mood_type names for the insane moods (planner LP-21):
 #: 5 Melancholy, 6 Raving, 7 Berserk. An insane dwarf will not
 #: construct (VG-14), so a sole labor holder in one of these
-#: moods is no holder at all for the fail-fast below.
-_INSANE_MOODS = (5, 6, 7)
+#: moods is no holder at all for the fail-fast below. The dict
+#: is the single source of the rule: _INSANE_MOODS is its keys
+#: and _insane_mood_name is the reader labor_toggle's fail-fast
+#: uses so the refusal can say which insanity it is.
+#: idle._is_insane is the same rule (mood id or mood_name) in
+#: the planner's vocabulary.
+_INSANE_MOOD_ID_TO_NAME = {5: "Melancholy", 6: "Raving",
+                           7: "Berserk"}
+_INSANE_MOODS = tuple(_INSANE_MOOD_ID_TO_NAME)
+_INSANE_MOOD_NAMES = frozenset(_INSANE_MOOD_ID_TO_NAME.values())
+
+
+def _insane_mood_name(citizen: dict[str, Any]) -> Optional[str]:
+    """The insane mood name when the citizen record carries one,
+    else None. LP-21 rule: mood id 5/6/7 or mood_name
+    Melancholy/Raving/Berserk. A missing or malformed mood
+    (bool, non-int id, non-str name) reads as sane — fail open,
+    the same convention as _construction_labor_holders — and
+    never raises: this reads untrusted Lua JSON.
+    """
+    if not isinstance(citizen, dict):
+        return None
+    mood = citizen.get("mood")
+    if isinstance(mood, int) and not isinstance(mood, bool):
+        name = _INSANE_MOOD_ID_TO_NAME.get(mood)
+        if name is not None:
+            return name
+    name = citizen.get("mood_name")
+    if isinstance(name, str) and name in _INSANE_MOOD_NAMES:
+        return name
+    return None
 
 
 def _construction_labor_holders(

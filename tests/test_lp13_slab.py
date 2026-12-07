@@ -27,6 +27,9 @@ from dfagent_harness.slab import (  # noqa: E402
     ENGRAVE_SLAB_JOB_TYPE,
     SLAB_ITEM_TYPE,
     SLAB_JOB_SPECS,
+    _INSANE_MOOD_IDS,
+    _INSANE_MOOD_NAMES,
+    _first_without_labor,
     count_jobs,
     find_ghosts,
     next_slab_step,
@@ -55,6 +58,13 @@ LOGEM = {"id": 5073, "name": "Logem Uzolònul",
          "profession": "Farmer",
          "labors": ["BREWER", "HERBALIST", "MINE", "PLANT",
                     "STONE_CRAFT", "CARPENTER"]}
+# Live 129-07-03: Logem Raving (mood 6) — the same record with
+# the insanity on it. SANE is a second adult with a higher id,
+# so only the insane skip can pick him over Logem.
+INSANE_LOGEM = dict(LOGEM, mood=6, mood_name="Raving")
+SANE = {"id": 5074, "name": "Sane Dwarf", "profession": "Farmer",
+        "labors": ["BREWER", "HERBALIST", "MINE", "PLANT",
+                   "STONE_CRAFT", "CARPENTER"]}
 CHILD = {"id": 100, "name": "Kid", "profession": "Dwarven Child",
          "labors": []}
 
@@ -324,6 +334,99 @@ class TestSlabLaborToggles(unittest.TestCase):
             exclude_professions=("Dwarven Child", "Dwarven Baby"))
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "build_workshop")
+
+    def test_insane_never_takes_the_toggle(self):
+        # The only citizen is insane (live 129-07-03: Logem
+        # Raving, sole citizen, holds neither MASON nor
+        # DETAIL): no toggle fires — the work step fires
+        # instead, the no-candidate behaviour, not a doomed
+        # toggle that labor_toggle would refuse named.
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=[INSANE_LOGEM]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+        self.assertEqual(step["goal_key"], "slab:mason")
+
+    def test_insane_skipped_for_sane(self):
+        # Insane lowest id loses to a sane higher id: the
+        # toggle names the sane dwarf, never the insane one.
+        step = next_slab_step(
+            _summary(stone=1, mason=False,
+                     citizens=[INSANE_LOGEM, SANE]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["unit"], 5074)
+
+    def test_insane_by_mood_name_only_skipped(self):
+        # Melancholy by name only (no mood int on the record).
+        mel = dict(LOGEM, mood_name="Melancholy")
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=[mel]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertEqual(step["action"], "build_workshop")
+
+    def test_malformed_mood_reads_sane(self):
+        # Fail open: an unreadable mood never excludes a dwarf
+        # who might work, and never raises.
+        for mood in (True, 6.0, "6"):
+            bad = dict(LOGEM, mood=mood)
+            step = next_slab_step(
+                _summary(stone=1, mason=False, citizens=[bad]),
+                GHOST, [], {}, [[90, 90, 174]],
+                exclude_professions=("Dwarven Child", "Dwarven Baby"))
+            self.assertEqual(step["action"], "labor_toggle",
+                             f"mood {mood!r}")
+            self.assertEqual(step["kwargs"]["unit"], 5073)
+        lower = dict(LOGEM, mood_name="raving")  # lowercase
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=[lower]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertEqual(step["action"], "labor_toggle")
+
+
+class TestFirstWithoutLabor(unittest.TestCase):
+    """Direct tests on the selector: the lowest-id sane citizen
+    lacking the labor, or None."""
+
+    def test_insane_skipped(self):
+        out = _first_without_labor(
+            [INSANE_LOGEM, SANE], "MASON",
+            ("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(out)
+        self.assertEqual(out["id"], 5074)
+
+    def test_insane_only_is_none(self):
+        self.assertIsNone(_first_without_labor(
+            [INSANE_LOGEM], "MASON",
+            ("Dwarven Child", "Dwarven Baby")))
+        self.assertIsNone(_first_without_labor(
+            [INSANE_LOGEM], "DETAIL",
+            ("Dwarven Child", "Dwarven Baby")))
+
+    def test_malformed_mood_reads_sane(self):
+        for mood in (True, 6.0, "6"):
+            out = _first_without_labor(
+                [dict(LOGEM, mood=mood)], "MASON",
+                ("Dwarven Child", "Dwarven Baby"))
+            self.assertIsNotNone(out, f"mood {mood!r}")
+            self.assertEqual(out["id"], 5073)
+
+    def test_insane_moods_agree_with_planner(self):
+        """VG-49 pattern: the local insane-mood copy tracks
+        planner's — a drift here hands the slab toggle to a
+        dwarf who takes no orders."""
+        from dfagent_harness.planner import (
+            _INSANE_MOOD_IDS as _PLANNER_IDS,
+            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
+        )
+
+        self.assertEqual(_INSANE_MOOD_IDS, _PLANNER_IDS)
+        self.assertEqual(_INSANE_MOOD_NAMES, _PLANNER_NAMES)
 
 class TestNextSlabStepStoneZero(unittest.TestCase):
     """The stone-0 step (ghost-slab-stone-zero): the chain digs

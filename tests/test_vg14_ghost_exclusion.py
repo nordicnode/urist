@@ -404,10 +404,14 @@ class PlannerLastDwarfTests(unittest.TestCase):
     def test_slab_is_the_lever(self):
         # Stone 1 + a ghost name + workshop sites: the slab route
         # is the lever, named in the 1d2 log, and rule 4a queues
-        # it this same tick. LP-26 stress fix: the first step is
-        # the MASON toggle (nobody on the fort holds MASON — the
-        # toggle is a retained sequencing step under VG-55, not
-        # a requirement) — the build follows once the labor lands.
+        # it this same tick. The first step is the mason's
+        # workshop BUILD, not the MASON toggle: the sole citizen
+        # is insane (Berserk), so _first_without_labor skips him
+        # — the toggle would fail named at labor_toggle and the
+        # chain would loop on it every tick — and the chain falls
+        # through to the work step, the no-candidate behaviour
+        # (VG-55: no labor gates the build, so the build is not
+        # held for a labor nobody can take).
         state = _state_0703_with_ghosts()
         state["stocks"]["stone_units"] = 1
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
@@ -417,12 +421,14 @@ class PlannerLastDwarfTests(unittest.TestCase):
         by_goal = {d.goal_key: d for d in decisions}
         log = by_goal["survival:last-dwarf-insane"]
         self.assertIn("slab route is the lever", log.reason)
-        self.assertIn("enable MASON on Logem Uzolònul", log.reason)
-        self.assertIn("slab:mason:labor", by_goal)
-        mason = by_goal["slab:mason:labor"]
-        self.assertEqual(mason.action, "labor_toggle")
-        self.assertEqual(mason.kwargs,
-                         {"unit": 5073, "labor": "MASON", "on": True})
+        self.assertIn("build a mason's workshop "
+                      "(memorial for Dastot Thimshurushat)",
+                      log.reason)
+        self.assertNotIn("slab:mason:labor", by_goal)
+        self.assertIn("slab:mason", by_goal)
+        mason = by_goal["slab:mason"]
+        self.assertEqual(mason.action, "build_workshop")
+        self.assertEqual(mason.kwargs["kind"], "mason")
         self.assertIn("Dastot", mason.reason)
         self.assertFalse([d for d in decisions
                           if d.action == "designate_gather"])
@@ -432,15 +438,18 @@ class PlannerLastDwarfTests(unittest.TestCase):
     def test_ghost_name_from_state_list(self):
         # decide() with no ghost_name param: the effective name
         # comes from the state's own ghosts list, so the slab
-        # route still fires (1d2 and 4a never disagree).
+        # route still fires (1d2 and 4a never disagree). The
+        # step is the mason build, not the MASON toggle — the
+        # sole citizen is insane, so no toggle names him.
         state = _state_0703_with_ghosts()
         state["stocks"]["stone_units"] = 1
         decisions = decide(state, manager=True, dig_site=DEEP_SITE,
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0703)
         by_goal = {d.goal_key: d for d in decisions}
-        self.assertIn("slab:mason:labor", by_goal)
-        self.assertIn("Rakust", by_goal["slab:mason:labor"].reason)
+        self.assertNotIn("slab:mason:labor", by_goal)
+        self.assertIn("slab:mason", by_goal)
+        self.assertIn("Rakust", by_goal["slab:mason"].reason)
 
     def test_slab_in_progress_not_lost(self):
         # A slab job already queued: the route is in progress, not

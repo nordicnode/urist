@@ -96,9 +96,14 @@ at merge time.
   (category >= 2 before 1 before 0), then idle-first, then
   peasant, then lowest id WITHIN a band. Category 0 citizens
   are EXCLUDED from labor candidacy entirely (they cannot be
-  given a new labor); category 1 sorts last.
-- Wiring: planner rules 1b/1c use `rank_candidates` instead of
-  their inline sort.
+  given a new labor); category 1 sorts last. Insane citizens
+  (mood 5/6/7 Melancholy/Raving/Berserk, LP-21) are EXCLUDED
+  the same way: an insane dwarf takes no orders, so ranking
+  him is a doomed labor_toggle — and the category check alone
+  misses him when his stress reads calmer than breaking
+  (VG-49's Raving-with-category-2 case).
+- Wiring: planner rules 1b/1c, §11 and the forge toggle use
+  `rank_candidates` instead of their inline sort.
 - UNVERIFIED: no labor_toggle on a category-0 dwarf for a full
   planner cycle after deploy (live on Logem); in a multi-dwarf
   fort, a stressed dwarf is passed over for a calmer one

@@ -2019,6 +2019,15 @@ class DecideLaborTests(unittest.TestCase):
     def _toggles(self, decisions):
         return [d for d in decisions if d.action == "labor_toggle"]
 
+    def _make_insane(self, state, index):
+        """Mark citizens[index] Raving at category 2 (VG-49's
+        shape: mood 6, level 50000, category 2 — the case the
+        category check alone misses)."""
+        c = state["units"]["citizens"][index]
+        c["mood"] = 6
+        c["mood_name"] = "Raving"
+        c["stress"] = {"level": 50000, "category": 2}
+
     def test_enables_herbalist_when_only_one_holder(self):
         state = load_state()
         _set_stock(state, drink_units=0, food_units=0)
@@ -2070,6 +2079,40 @@ class DecideLaborTests(unittest.TestCase):
              ["HERBALIST", "PLANT", "BREWER", "COOK"]),
             (5, "Shorast", "Dwarven Child", True, []),
         ])
+        self.assertEqual(self._toggles(decide(state)), [])
+
+    def test_skips_insane_category_two_for_herbalist(self):
+        # Rule 1b, VG-49's case: the idle candidate is Raving
+        # at category 2 — the category check alone would rank
+        # him first (idle peasant); the toggle must name the
+        # sane dwarf instead.
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, []),
+            (3, "Solon", "Peasant", True, []),
+        ])
+        self._make_insane(state, 1)
+        toggles = self._toggles(decide(state))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "HERBALIST")
+        self.assertEqual(toggles[0].kwargs["unit"], 3)
+        self.assertEqual(toggles[0].goal_key, "labor:HERBALIST:3")
+
+    def test_insane_only_candidate_is_silent(self):
+        # The only candidate is insane: no toggle at all — the
+        # rule stays silent instead of emitting a doomed toggle
+        # that labor_toggle would refuse named.
+        state = load_state()
+        _set_stock(state, drink_units=0, food_units=0)
+        self._set_citizens(state, [
+            (1, "Mestthos", "Herbalist", False,
+             ["HERBALIST", "PLANT", "BREWER", "COOK"]),
+            (2, "Bomrek", "Peasant", True, []),
+        ])
+        self._make_insane(state, 1)
         self.assertEqual(self._toggles(decide(state)), [])
 
     def test_one_toggle_per_tick(self):
@@ -2184,6 +2227,49 @@ class DecideLaborTests(unittest.TestCase):
         self.assertEqual(len(toggles), 1)
         self.assertEqual(toggles[0].kwargs["unit"], 2)
         self.assertEqual(toggles[0].goal_key, "labor:MINE:2")
+
+    def test_mine_skips_insane_category_two(self):
+        # Rule 1c, VG-49's case: the idle candidate is Raving
+        # at category 2; the toggle must name the sane dwarf.
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Kogan", "Expedition Leader", False,
+             ["CARPENTER", "BREWER", "HERBALIST"]),
+            (2, "Logem", "Planter", True, ["HERBALIST", "PLANT"]),
+            (3, "Olon", "Planter", True, ["PLANT"]),
+        ])
+        self._make_insane(state, 1)
+        dig_site = {"stairs": (95, 95, 175),
+                    "room": (94, 96, 174, 98, 98, 174),
+                    "surface_z": 175, "deep": True,
+                    "deep_xy": (95, 96)}
+        toggles = self._toggles(decide(state, dig_site=dig_site))
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["labor"], "MINE")
+        self.assertEqual(toggles[0].kwargs["unit"], 3)
+        self.assertEqual(toggles[0].goal_key, "labor:MINE:3")
+
+    def test_mine_silent_when_only_candidate_insane(self):
+        # One MINE holder (want 2) and the only other adult
+        # insane: no toggle — the second-miner want goes
+        # unfilled this tick rather than landing on a dwarf who
+        # takes no orders. (The dig itself still proceeds on
+        # the able holder; only the toggle stays silent.)
+        state = load_state()
+        _set_stock(state, drink_units=60, food_units=45)
+        self._set_citizens(state, [
+            (1, "Kogan", "Expedition Leader", False,
+             ["MINE", "CARPENTER"]),
+            (2, "Logem", "Planter", True, ["HERBALIST", "PLANT"]),
+        ])
+        self._make_insane(state, 1)
+        dig_site = {"stairs": (95, 95, 175),
+                    "room": (94, 96, 174, 98, 98, 174),
+                    "surface_z": 175, "deep": True,
+                    "deep_xy": (95, 96)}
+        self.assertEqual(
+            self._toggles(decide(state, dig_site=dig_site)), [])
 
     def test_mine_silent_when_two_miners_exist(self):
         state = load_state()
@@ -10720,6 +10806,46 @@ class TestPlannerIndustries(unittest.TestCase):
                 if d.goal_key == "production:forge:held"]
         self.assertEqual(len(held), 1)
         self.assertEqual(held[0].action, "log")
+
+    def test_forge_toggle_skips_insane(self):
+        # VG-49's case at the forge toggle: every citizen is
+        # Raving at category 2 — no toggle, no build; the held
+        # log names the reason instead of a doomed build.
+        state = self._forge_state()
+        for c in state["units"]["citizens"]:
+            c["mood"] = 6
+            c["mood_name"] = "Raving"
+            c["stress"] = {"level": 50000, "category": 2}
+        goals = self._goals(state)
+        self.assertNotIn("production:forge", goals)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.action == "labor_toggle"
+             and d.kwargs.get("labor") == "FORGE_WEAPON"], [])
+        held = [d for d in decisions
+                if d.goal_key == "production:forge:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+
+    def test_forge_toggle_skips_insane_lowest_id(self):
+        # The lowest-id citizen (15196, the toggle's pick when
+        # all are sane) is Raving at category 2: the toggle
+        # names the next citizen, never him.
+        state = self._forge_state()
+        c = state["units"]["citizens"][0]
+        self.assertEqual(c["id"], 15196)
+        c["mood"] = 6
+        c["mood_name"] = "Raving"
+        c["stress"] = {"level": 50000, "category": 2}
+        decisions = decide(state, sites=_sites())
+        toggles = [d for d in decisions
+                   if d.action == "labor_toggle"
+                   and d.kwargs.get("labor") == "FORGE_WEAPON"]
+        self.assertEqual(len(toggles), 1)
+        self.assertEqual(toggles[0].kwargs["unit"], 15197)
+        self.assertTrue(toggles[0].goal_key.startswith(
+            "labor:FORGE_WEAPON:"))
 
     def test_forge_build_held_without_anvil(self):
         # No anvil on hand: no toggle, no build.

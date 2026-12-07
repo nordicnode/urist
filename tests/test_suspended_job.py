@@ -396,6 +396,61 @@ class TestDiagnoseBreakingPoint(unittest.TestCase):
         self.assertEqual(out["cause"], "breaking_point")
         self.assertIn("insane (Raving)", out["detail"])
 
+    def test_insane_only_brewer_is_breaking_point_not_no_worker(self):
+        # Audit of diagnose_job's _labor_holders use (:1255,
+        # the "no worker" verdict): Logem Raving is the ONLY
+        # BREWER holder and idle, so the holder count is 1 —
+        # no_worker cannot fire — and the VG-49 dwarf-side
+        # check names the stall breaking_point instead. The
+        # verdict was already right; this test pins it so a
+        # later change to _labor_holders cannot silently flip
+        # it to no_worker.
+        citizen = _citizen(id=5073, name="Logem Uzolònul",
+                           labors=["BREWER"], mood=6,
+                           mood_name="Raving",
+                           stress={"level": 100000, "category": 0})
+        job = _job(id=14107, type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT",
+                   pos=[111, 95, 65])
+        # The Still + brewables, so the workshop/material checks
+        # pass and the labor branch is what decides.
+        state = _state(
+            buildings=[_building(id=25, subtype="Still",
+                                 x1=110, y1=94, x2=112, y2=96, z=65,
+                                 center=[111, 95, 65])],
+            stocks={"brewable_stacks": 9, "brewable_plants": 9,
+                    "empty_barrels": 36},
+            citizens=[citizen])
+        out = diagnose_job(job, state, _old())
+        self.assertEqual(out["cause"], "breaking_point")
+        self.assertIn("insane (Raving)", out["detail"])
+        self.assertNotIn("no citizen has it enabled",
+                         out["detail"])
+
+    def test_insane_only_busy_holder_is_no_diagnosis(self):
+        # Same holder, busy (not idle): every holder is busy,
+        # so the job waits in the queue — no diagnosis, not a
+        # wrong verdict. The insane holder's busyness is read
+        # exactly as a sane holder's is.
+        citizen = _citizen(id=5073, name="Logem Uzolònul",
+                           labors=["BREWER"], idle=False, mood=6,
+                           mood_name="Raving",
+                           stress={"level": 100000, "category": 0})
+        citizen["job"] = {"type": "FellTree", "id": 9,
+                          "pos": [90, 90, 65]}
+        job = _job(id=14107, type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT",
+                   pos=[111, 95, 65])
+        state = _state(
+            buildings=[_building(id=25, subtype="Still",
+                                 x1=110, y1=94, x2=112, y2=96, z=65,
+                                 center=[111, 95, 65])],
+            stocks={"brewable_stacks": 9, "brewable_plants": 9,
+                    "empty_barrels": 36},
+            citizens=[citizen])
+        out = diagnose_job(job, state, _old())
+        self.assertIsNone(out)
+
     def test_melancholy_name_without_int_is_breaking_point(self):
         # The mood name alone names it (no mood int on the record).
         state = self._logem_state(mood_name="Melancholy")
@@ -907,6 +962,95 @@ class TestProbeCandidates(unittest.TestCase):
         self.assertEqual(d.probe_candidates(
             self._brew_state(100, [self._brew_job()],
                              [self._brewer()])), [])
+
+    def _logem_brewer(self):
+        # Logem Uzolònul's LIVE record (129 fort,
+        # region2-00125-04-12-00129-07-03): id 5073, mood 6,
+        # mood_name "Raving", stress 100000 / category 0,
+        # labors [BREWER, HERBALIST, MINE, PLANT], idle, sole
+        # living citizen. The pos is the fixture still's pos,
+        # not Logem's live pos (live pos in PROOF.md) — the
+        # filter under test reads mood, not pos.
+        return _citizen(id=5073, name="Logem Uzolònul", idle=True,
+                        labors=["BREWER", "HERBALIST", "MINE",
+                                "PLANT"],
+                        pos=[111, 95, 65], mood=6, mood_name="Raving",
+                        stress={"level": 100000, "category": 0})
+
+    def _fikod_brewer(self):
+        # Fikod Mistêmseng's LIVE record (gen2 fort,
+        # gen2-region7-00332-0-00334-05-23): id 4070, mood 6,
+        # mood_name "Raving", stress 54111 / category 0,
+        # profession Miller, idle. He holds NO counted labor
+        # live (MILLER + hauling only), so the BREWER token is
+        # the one staged field — the same staging the
+        # holder-counts track used when it added MASON to
+        # Logem's record. Pos as _logem_brewer.
+        return _citizen(id=4070, name="Fikod Mistêmseng",
+                        idle=True, labors=["BREWER"],
+                        pos=[111, 95, 65], mood=6, mood_name="Raving",
+                        profession="Miller",
+                        stress={"level": 54111, "category": 0})
+
+    def test_candidates_exclude_insane_only_idle_holder_logem(self):
+        # LP-21: Logem is the ONLY idle BREWER holder and he is
+        # Raving — the brew job must not become a probe
+        # candidate (a probe from his pos would waste the probe
+        # and misattribute his stall to pathing).
+        d = SuspendedJobDiagnoser()
+        state = self._brew_state(100, [self._brew_job()],
+                                 [self._logem_brewer()])
+        self.assertEqual(d.probe_candidates(state), [])
+        found = d.probe_candidates(
+            self._brew_state(100 + _old(), [self._brew_job()],
+                             [self._logem_brewer()]))
+        self.assertEqual(found, [])
+
+    def test_candidates_exclude_insane_only_idle_holder_fikod(self):
+        # Same shape on the second fort lineage: Fikod Raving,
+        # sole idle BREWER holder (token staged, see helper).
+        d = SuspendedJobDiagnoser()
+        d.probe_candidates(
+            self._brew_state(100, [self._brew_job()],
+                             [self._fikod_brewer()]))
+        found = d.probe_candidates(
+            self._brew_state(100 + _old(), [self._brew_job()],
+                             [self._fikod_brewer()]))
+        self.assertEqual(found, [])
+
+    def test_candidates_exclude_insane_by_mood_name_only(self):
+        # The mood name alone excludes (no mood int on the
+        # record) — the same rule as _is_mood_insane.
+        d = SuspendedJobDiagnoser()
+        holder = self._logem_brewer()
+        del holder["mood"]
+        holder["mood_name"] = "Melancholy"
+        d.probe_candidates(
+            self._brew_state(100, [self._brew_job()], [holder]))
+        found = d.probe_candidates(
+            self._brew_state(100 + _old(), [self._brew_job()],
+                             [holder]))
+        self.assertEqual(found, [])
+
+    def test_candidates_keep_only_sane_origin_when_mixed(self):
+        # An insane idle holder beside a sane idle holder: the
+        # job IS a candidate, but only from the sane holder's
+        # pos — Logem's pos must not appear as an origin. The
+        # sane holder stands at a different pos so the origin
+        # is distinguishable.
+        d = SuspendedJobDiagnoser()
+        holders = [self._logem_brewer(),
+                   self._brewer(uid=9322, name="Ustuth Olonrosat",
+                                pos=(109, 93, 65))]
+        d.probe_candidates(
+            self._brew_state(100, [self._brew_job()], holders))
+        found = d.probe_candidates(
+            self._brew_state(100 + _old(), [self._brew_job()],
+                             holders))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["holders"], [
+            {"id": 9322, "name": "Ustuth Olonrosat",
+             "pos": [109, 93, 65]}])
 
     def test_candidates_malformed_state_raises(self):
         d = SuspendedJobDiagnoser()

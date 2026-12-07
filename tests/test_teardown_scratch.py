@@ -32,6 +32,31 @@ sys.modules["teardown_scratch"] = ts
 _SPEC.loader.exec_module(ts)
 
 
+def _bind_free():
+    """A listening socket on an ephemeral 127.0.0.1 port, plus
+    the assigned port. The caller hands the socket to a child
+    (pass_fds) and closes its own copy, so the child is the
+    only listener and the port frees when the child dies —
+    no bind-close-rebind race, no fixed port to collide on."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    return sock, sock.getsockname()[1]
+
+
+def _free_port():
+    """An ephemeral port number, for fixtures that name a port
+    but never bind it (the fake-/proc tests): no fixed scratch
+    port anywhere in this file. The e2e test hardcoding HTTP
+    8798 and RPC 5013 failed twice in Phase 2 (2026-12-06/07)
+    — once per half — whenever a foreign scratch stack held
+    either port; the fake daemon and DF there hold real
+    ephemeral listeners instead."""
+    sock, port = _bind_free()
+    sock.close()
+    return port
+
+
 def _live():
     """A live stack pointing at dirs that exist only in the
     test's temp area, so a fake /proc entry can be made to
@@ -48,8 +73,8 @@ def _stack(**over):
         "df_dir": "/scratch/test/df",
         "state_dir": "/scratch/test/state",
         "display": ":112",
-        "http_port": 8798,
-        "df_port": 5013,
+        "http_port": _free_port(),
+        "df_port": _free_port(),
         "pids": {"daemon": 111, "df": 222, "xvfb": 333},
     }
     data.update(over)
@@ -71,7 +96,7 @@ class TestValidateStack(unittest.TestCase):
             _stack(display="112"), _stack(display=":x"),
             _stack(display=":99"),
             _stack(http_port=0), _stack(http_port=8766),
-            _stack(http_port="8798"), _stack(http_port=True),
+            _stack(http_port="12345"), _stack(http_port=True),
             _stack(df_port=5000), _stack(df_port=70000),
             _stack(pids=None), _stack(pids={}),
             _stack(pids={"daemon": None, "df": None,
@@ -214,62 +239,75 @@ class TestVerifyPid(FakeProc):
         self.assertEqual(status, "refuse")
 
     def test_daemon_ok(self):
+        stack = _stack()
         self.add(111, comm="python",
                  cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
-                          "daemon", "--port", "8798",
-                          "--df-port", "5013", "--state-dir",
+                          "daemon", "--port",
+                          str(stack["http_port"]),
+                          "--df-port", str(stack["df_port"]),
+                          "--state-dir",
                           "/scratch/test/state", "--display", ":112"],
                  cwd="/scratch/test")
-        status, _ = self.verify(111, "daemon")
+        status, _ = self.verify(111, "daemon", stack=stack)
         self.assertEqual(status, "ok")
 
     def test_daemon_via_scratch_daemon_ok(self):
+        stack = _stack()
         self.add(111, comm="python",
                  cmdline=["/x/.venv/bin/python",
                           "/x/scripts/scratch_daemon.py", "start",
-                          "--port", "8798", "--df-port", "5013",
+                          "--port", str(stack["http_port"]),
+                          "--df-port", str(stack["df_port"]),
                           "--state-dir", "/scratch/test/state"],
                  cwd="/scratch/test")
-        status, _ = self.verify(111, "daemon")
+        status, _ = self.verify(111, "daemon", stack=stack)
         self.assertEqual(status, "ok")
 
     def test_daemon_live_port_refused(self):
+        stack = _stack()
         self.add(111, comm="python",
                  cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
                           "daemon", "--port", "8766",
-                          "--df-port", "5013", "--state-dir",
+                          "--df-port", str(stack["df_port"]),
+                          "--state-dir",
                           "/scratch/test/state"],
                  cwd="/scratch/test")
-        status, reason = self.verify(111, "daemon")
+        status, reason = self.verify(111, "daemon", stack=stack)
         self.assertEqual(status, "refuse")
         self.assertIn("8766", reason)
 
     def test_daemon_live_state_dir_refused(self):
+        stack = _stack()
         self.add(111, comm="python",
                  cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
-                          "daemon", "--port", "8798",
-                          "--df-port", "5013", "--state-dir",
-                          "/live/state"],
+                          "daemon", "--port",
+                          str(stack["http_port"]),
+                          "--df-port", str(stack["df_port"]),
+                          "--state-dir", "/live/state"],
                  cwd="/scratch/test")
-        status, _ = self.verify(111, "daemon")
+        status, _ = self.verify(111, "daemon", stack=stack)
         self.assertEqual(status, "refuse")
 
     def test_daemon_wrong_state_dir_refused(self):
+        stack = _stack()
         self.add(111, comm="python",
                  cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
-                          "daemon", "--port", "8798",
-                          "--df-port", "5013", "--state-dir",
-                          "/scratch/other/state"],
+                          "daemon", "--port",
+                          str(stack["http_port"]),
+                          "--df-port", str(stack["df_port"]),
+                          "--state-dir", "/scratch/other/state"],
                  cwd="/scratch/test")
-        status, _ = self.verify(111, "daemon")
+        status, _ = self.verify(111, "daemon", stack=stack)
         self.assertEqual(status, "refuse")
 
     def test_daemon_not_a_daemon_refused(self):
+        stack = _stack()
         self.add(111, comm="python",
                  cmdline=["/x/.venv/bin/python", "/x/scripts/dfh.py",
-                          "start", "--port", "8798"],
+                          "start", "--port",
+                          str(stack["http_port"])],
                  cwd="/scratch/test")
-        status, _ = self.verify(111, "daemon")
+        status, _ = self.verify(111, "daemon", stack=stack)
         self.assertEqual(status, "refuse")
 
     def test_supervised_refused(self):
@@ -299,8 +337,9 @@ class TestLoadStack(unittest.TestCase):
     def test_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "stack.json"
-            ts.write_stack(path, _stack())
-            self.assertEqual(ts.load_stack(path, _live()), _stack())
+            stack = _stack()
+            ts.write_stack(path, stack)
+            self.assertEqual(ts.load_stack(path, _live()), stack)
 
     def test_missing_file(self):
         with self.assertRaises(ts.StackError):
@@ -314,11 +353,33 @@ class TestLoadStack(unittest.TestCase):
                 ts.load_stack(path, _live())
 
 
+#: A fake process that holds the listening socket handed to it
+#: on fd URIST_TEST_LISTEN_FD, then sleeps: the teardown check
+#: can see the listener go away when the process is killed.
+_LISTENER_SLEEPER = (
+    "import os, socket, time\n"
+    "_sock = socket.fromfd(int(os.environ["
+    "\"URIST_TEST_LISTEN_FD\"]), socket.AF_INET, "
+    "socket.SOCK_STREAM)\n"
+    "time.sleep(120)\n"
+)
+
+
 class TestEndToEnd(unittest.TestCase):
     """A real stack of fake processes: the python binary
     copied under the DF / Xvfb names (so comm matches), a
     temp dfh.py for the daemon. Teardown must stop all three
-    and check must then report the stack down."""
+    and check must then report the stack down.
+
+    The fake daemon and DF each hold a real listener on an
+    ephemeral port (bound 127.0.0.1:0 in setUp, handed to the
+    child by fd) so the teardown check genuinely sees a
+    listener go away — and so the test never depends on a
+    fixed scratch port being free. It used to hardcode HTTP
+    8798 and RPC 5013: any foreign scratch stack sitting on
+    either port made the post-teardown check report the stack
+    up (two false failures in Phase 2, 2026-12-06/07 — one
+    per half)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -328,17 +389,30 @@ class TestEndToEnd(unittest.TestCase):
         self.df_dir.mkdir()
         self.state_dir.mkdir()
         self.procs = []
+        self._socks = []
         sleeper = "import time; time.sleep(120)\n"
+        # Ephemeral ports, bound here and held by the children:
+        # bind 127.0.0.1:0, read back the assigned port, hand
+        # the socket to the child via pass_fds, then close the
+        # parent's copy so the child is the only listener.
+        http_sock, http_port = _bind_free()
+        df_sock, df_port = _bind_free()
+        self._socks = [http_sock, df_sock]
         # Fake DF: python binary named Dwarf_Fortress, cwd the
-        # scratch df dir, DISPLAY the stack display.
+        # scratch df dir, DISPLAY the stack display, holding
+        # the df-port listener.
         df_exe = self.root / "Dwarf_Fortress"
         shutil.copy(sys.executable, df_exe)
-        env = dict(os.environ, DISPLAY=":199")
+        env = dict(os.environ, DISPLAY=":199",
+                   URIST_TEST_LISTEN_FD=str(df_sock.fileno()))
         self.df = subprocess.Popen(
-            [str(df_exe), "-c", sleeper], cwd=str(self.df_dir),
+            [str(df_exe), "-c", _LISTENER_SLEEPER],
+            cwd=str(self.df_dir),
             env=env, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL)
+            stderr=subprocess.DEVNULL,
+            pass_fds=(df_sock.fileno(),))
         self.procs.append(self.df)
+        df_sock.close()
         # Fake Xvfb: python binary named Xvfb, display on the
         # cmdline.
         xvfb_exe = self.root / "Xvfb"
@@ -348,22 +422,29 @@ class TestEndToEnd(unittest.TestCase):
              "0", "1024x768x24"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.procs.append(self.xvfb)
-        # Fake daemon: temp dfh.py, daemon cmdline.
+        # Fake daemon: temp dfh.py, daemon cmdline, holding the
+        # http-port listener.
         dfh = self.root / "dfh.py"
-        dfh.write_text(sleeper)
+        dfh.write_text(_LISTENER_SLEEPER)
+        env = dict(os.environ,
+                   URIST_TEST_LISTEN_FD=str(http_sock.fileno()))
         self.daemon = subprocess.Popen(
             [sys.executable, str(dfh), "daemon", "--port",
-             "8798", "--df-port", "5013", "--state-dir",
+             str(http_port), "--df-port", str(df_port),
+             "--state-dir",
              str(self.state_dir), "--display", ":199"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            env=env, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(http_sock.fileno(),))
         self.procs.append(self.daemon)
+        http_sock.close()
         self.stack = {
             "track": "test-e2e",
             "df_dir": str(self.df_dir),
             "state_dir": str(self.state_dir),
             "display": ":199",
-            "http_port": 8798,
-            "df_port": 5013,
+            "http_port": http_port,
+            "df_port": df_port,
             "pids": {"daemon": self.daemon.pid,
                      "df": self.df.pid, "xvfb": self.xvfb.pid},
         }
@@ -380,6 +461,11 @@ class TestEndToEnd(unittest.TestCase):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
+        for sock in self._socks:
+            try:
+                sock.close()
+            except OSError:
+                pass
         self.tmp.cleanup()
 
     def test_teardown_stops_all_three(self):
@@ -389,6 +475,13 @@ class TestEndToEnd(unittest.TestCase):
             "Dwarf_Fortress")
         self.assertEqual(
             ts.read_proc(self.xvfb.pid, "/proc").comm, "Xvfb")
+        # The fake daemon and DF are real listeners on their
+        # ephemeral ports: the check must see the listeners go
+        # away, not just the PIDs. (If a child failed to hold
+        # its socket this fails here, loudly, instead of the
+        # test passing vacuously.)
+        self.assertFalse(ts.port_free(self.stack["http_port"]))
+        self.assertFalse(ts.port_free(self.stack["df_port"]))
         rc = ts.main(["check", "--stack", str(self.stack_file)])
         self.assertEqual(rc, 1, "check must report the stack up")
         rc = ts.main(["teardown", "--stack", str(self.stack_file),
@@ -417,8 +510,9 @@ class TestEndToEnd(unittest.TestCase):
             rc = ts.main(["record", "--track", "t",
                           "--df-dir", "/x/df", "--state-dir",
                           "/x/state", "--display", ":99",
-                          "--http-port", "8798", "--df-port",
-                          "5013", "--out", str(out)])
+                          "--http-port", str(_free_port()),
+                          "--df-port", str(_free_port()),
+                          "--out", str(out)])
             self.assertEqual(rc, 2)
             self.assertFalse(out.exists())
 

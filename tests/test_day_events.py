@@ -955,6 +955,50 @@ class TestReportKind(unittest.TestCase):
             report_kind("Udil cancels Construct Building: Needs logs",
                         "CANCEL_JOB"))
 
+    def test_insanity_types_map_to_mood(self):
+        # Live-grounded (1003-announcement corpus, fort
+        # region2-00125-04-12-00129-07-03; see
+        # proof/mood-detection-announcement-type/PROOF.md):
+        # melancholy + "stark raving mad" ->
+        # CITIZEN_LOST_TO_STRESS (180, 7/7 hits), berserk ->
+        # BERSERK_CITIZEN (94, 2/2). None of these texts carries a
+        # mood substring, so the type is what puts them in the feed.
+        self.assertEqual(
+            report_kind("Lòr Mebzuthkin, Carpenter is stricken by "
+                        "melancholy!", "CITIZEN_LOST_TO_STRESS"),
+            "mood")
+        self.assertEqual(
+            report_kind("Bomrek Bêngengkadol, Herbalist has gone stark "
+                        "raving mad!", "CITIZEN_LOST_TO_STRESS"),
+            "mood")
+        self.assertEqual(
+            report_kind("Äs Oslanlumash, Miner has gone berserk!",
+                        "BERSERK_CITIZEN"),
+            "mood")
+
+    def test_insanity_adjacent_types_stay_unmapped(self):
+        # Deliberately excluded: stressed is not insane, a tantrum
+        # is not insanity, and the possessed tantrum is neither.
+        # None of these texts carries a mood substring either, so
+        # the feed still drops them.
+        for name in ("STRESSED_CITIZEN", "CITIZEN_TANTRUM",
+                     "POSSESSED_TANTRUM"):
+            with self.subTest(name=name):
+                self.assertIsNone(
+                    report_kind("Urist McUrist is throwing a tantrum!",
+                                name))
+
+    def test_numeric_insanity_type_falls_back_to_substring(self):
+        # _coerce_announcement_type accepts name strings only: a
+        # raw numeric type (180/94) is not a type and falls back to
+        # the text, never a raise. The Lua side resolves names, so
+        # this is the malformed-row path, not the live one.
+        self.assertIsNone(
+            report_kind("Äs Oslanlumash, Miner has gone berserk!", 94))
+        self.assertIsNone(
+            report_kind("Bomrek Bêngengkadol, Herbalist has gone stark "
+                        "raving mad!", 180))
+
 
 class TestReadDayEventsAnnouncementType(unittest.TestCase):
     def test_typed_mood_report_is_kept_verbatim(self):

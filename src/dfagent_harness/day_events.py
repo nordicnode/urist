@@ -203,6 +203,17 @@ _ANNOUNCEMENT_KIND_BY_TYPE = {
     "ARTIFACT_BEGUN": "mood",
     "MADE_ARTIFACT": "mood",
     "NAMED_ARTIFACT": "mood",
+    # Insanity: live-grounded (1003-announcement corpus, fort
+    # region2-00125-04-12-00129-07-03; see
+    # proof/mood-detection-announcement-type/PROOF.md):
+    # melancholy + "stark raving mad" -> CITIZEN_LOST_TO_STRESS
+    # (180, 7/7 hits), berserk -> BERSERK_CITIZEN (94, 2/2 hits).
+    # Deliberately unmapped: STRESSED_CITIZEN (179),
+    # CITIZEN_TANTRUM (181), POSSESSED_TANTRUM (283), CANCEL_JOB
+    # (103). Catatonic has zero corpus occurrences — no type
+    # observed, do not guess one.
+    "CITIZEN_LOST_TO_STRESS": "mood",
+    "BERSERK_CITIZEN": "mood",
     # Ambushes: every AMBUSH_* value the game fires.
     "AMBUSH_DEFENDER": "ambush",
     "AMBUSH_RESIDENT": "ambush",

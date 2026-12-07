@@ -1,0 +1,1570 @@
+{
+  "phase": "C",
+  "events": [
+    {
+      "slice": 1,
+      "advanced": 3006,
+      "tick": "124859",
+      "date": "125-04-21",
+      "drink": 36,
+      "bus": 17,
+      "watch": 26
+    }
+  ],
+  "start": {
+    "tick": "116045",
+    "date": "125-04-13",
+    "drink": 32,
+    "brewable": 3,
+    "barrels": 19,
+    "paused": true,
+    "workshops": [
+      [
+        "Carpenters",
+        7
+      ]
+    ]
+  },
+  "baseline": {
+    "bus": 2,
+    "watch": 11
+  },
+  "still_pos": [
+    95,
+    108,
+    175
+  ],
+  "build": {
+    "ok": true,
+    "action": "build_workshop",
+    "before": {
+      "building_count": 1
+    },
+    "after": {
+      "building_count": 2,
+      "building": {
+        "id": 8,
+        "z": 175,
+        "type_id": 13,
+        "y2": 110,
+        "construction_stage": 3,
+        "contained_items": 1,
+        "type": "Workshop",
+        "center": [
+          96,
+          109,
+          175
+        ],
+        "jobs": 0,
+        "subtype": "Still",
+        "x2": 97,
+        "x1": 95,
+        "y1": 108
+      }
+    },
+    "reason": "still workshop #8 built at [96, 109, 175] (construction_stage 3)",
+    "error_kind": null,
+    "detail": {
+      "kind": "still",
+      "pos": [
+        95,
+        108,
+        175
+      ],
+      "building_id": 8,
+      "stage_at_placement": 0,
+      "tick_budget": 38000.0,
+      "ticks_elapsed": null,
+      "stage_final": 3
+    },
+    "took_ms": 49094,
+    "mechanism": "lua",
+    "fix": null
+  },
+  "after_build": {
+    "tick": "120197",
+    "date": "125-04-17",
+    "drink": 32,
+    "brewable": 3,
+    "barrels": 19,
+    "paused": true,
+    "workshops": [
+      [
+        "Carpenters",
+        7
+      ],
+      [
+        "Still",
+        8
+      ]
+    ]
+  },
+  "brew_task": {
+    "ok": true,
+    "action": "task:brew",
+    "reason": "brew x1 completed on building #8",
+    "detail": "brew x1 completed on building #8",
+    "evidence": {
+      "job_ids": [
+        101
+      ]
+    },
+    "took_ms": 33923
+  },
+  "watch_rows": [
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5412,
+      "job_id": 81,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 101347
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5407,
+      "job_id": 83,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 101613
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5409,
+      "job_id": 85,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 101632
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5411,
+      "job_id": 86,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 102494
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 87,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 102675
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 88,
+      "job_type": "CustomReaction",
+      "year": 125,
+      "pos": [
+        93,
+        105,
+        175
+      ],
+      "tick": 106362
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5413,
+      "job_id": 84,
+      "job_type": "Fish",
+      "year": 125,
+      "pos": [
+        163,
+        123,
+        175
+      ],
+      "tick": 107182
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5413,
+      "job_id": 89,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 108384
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 90,
+      "job_type": "CustomReaction",
+      "year": 125,
+      "pos": [
+        93,
+        105,
+        175
+      ],
+      "tick": 112149
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 91,
+      "job_type": "CustomReaction",
+      "year": 125,
+      "pos": [
+        93,
+        105,
+        175
+      ],
+      "tick": 114047
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 92,
+      "job_type": "CustomReaction",
+      "year": 125,
+      "pos": [
+        93,
+        105,
+        175
+      ],
+      "tick": 115976
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5412,
+      "job_id": 93,
+      "job_type": "Sleep",
+      "year": 125,
+      "pos": [
+        22,
+        32,
+        179
+      ],
+      "tick": 118194
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5409,
+      "job_id": 94,
+      "job_type": "Sleep",
+      "year": 125,
+      "pos": [
+        6,
+        9,
+        181
+      ],
+      "tick": 118367
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5412,
+      "job_id": 95,
+      "job_type": "ConstructBuilding",
+      "year": 125,
+      "pos": [
+        96,
+        109,
+        175
+      ],
+      "tick": 120090
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5411,
+      "job_id": 96,
+      "job_type": "Sleep",
+      "year": 125,
+      "pos": [
+        25,
+        23,
+        180
+      ],
+      "tick": 120292
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5408,
+      "job_id": 97,
+      "job_type": "Sleep",
+      "year": 125,
+      "pos": [
+        8,
+        41,
+        179
+      ],
+      "tick": 120888
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5407,
+      "job_id": 98,
+      "job_type": "Sleep",
+      "year": 125,
+      "pos": [
+        135,
+        8,
+        178
+      ],
+      "tick": 121121
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 99,
+      "job_type": "Sleep",
+      "year": 125,
+      "pos": [
+        76,
+        61,
+        178
+      ],
+      "tick": 121549
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5413,
+      "job_id": 100,
+      "job_type": "Sleep",
+      "year": 125,
+      "pos": [
+        54,
+        30,
+        179
+      ],
+      "tick": 121618
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5412,
+      "job_id": 101,
+      "job_type": "CustomReaction",
+      "year": 125,
+      "pos": [
+        96,
+        109,
+        175
+      ],
+      "tick": 121839
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5412,
+      "job_id": 105,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        96,
+        109,
+        175
+      ],
+      "tick": 122358
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5408,
+      "job_id": 102,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 122656
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5407,
+      "job_id": 103,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 123109
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5409,
+      "job_id": 104,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 123265
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5410,
+      "job_id": 107,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 123475
+    },
+    {
+      "kind": "JOB_COMPLETED",
+      "worker_id": 5411,
+      "job_id": 108,
+      "job_type": "Drink2",
+      "year": 125,
+      "pos": [
+        97,
+        95,
+        175
+      ],
+      "tick": 124237
+    }
+  ],
+  "bus_rows": [
+    {
+      "seq": 40,
+      "id": "evt-40",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 114047,
+      "year": 125,
+      "at": 1796639408,
+      "source": "eventful",
+      "data": {
+        "job_id": 91,
+        "job_type": "CustomReaction",
+        "worker_id": 5410,
+        "pos": [
+          93,
+          105,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:91:CustomReaction:125:114047"
+    },
+    {
+      "seq": 48,
+      "id": "evt-48",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 115976,
+      "year": 125,
+      "at": 1796639429,
+      "source": "eventful",
+      "data": {
+        "job_id": 92,
+        "job_type": "CustomReaction",
+        "worker_id": 5410,
+        "pos": [
+          93,
+          105,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:92:CustomReaction:125:115976"
+    },
+    {
+      "seq": 57,
+      "id": "evt-57",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 118194,
+      "year": 125,
+      "at": 1796639578,
+      "source": "eventful",
+      "data": {
+        "job_id": 93,
+        "job_type": "Sleep",
+        "worker_id": 5412,
+        "pos": [
+          22,
+          32,
+          179
+        ]
+      },
+      "dedup_key": "job_completed:93:Sleep:125:118194"
+    },
+    {
+      "seq": 58,
+      "id": "evt-58",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 118367,
+      "year": 125,
+      "at": 1796639578,
+      "source": "eventful",
+      "data": {
+        "job_id": 94,
+        "job_type": "Sleep",
+        "worker_id": 5409,
+        "pos": [
+          6,
+          9,
+          181
+        ]
+      },
+      "dedup_key": "job_completed:94:Sleep:125:118367"
+    },
+    {
+      "seq": 60,
+      "id": "evt-60",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 120090,
+      "year": 125,
+      "at": 1796639578,
+      "source": "eventful",
+      "data": {
+        "job_id": 95,
+        "job_type": "ConstructBuilding",
+        "worker_id": 5412,
+        "pos": [
+          96,
+          109,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:95:ConstructBuilding:125:120090"
+    },
+    {
+      "seq": 62,
+      "id": "evt-62",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 120292,
+      "year": 125,
+      "at": 1796639607,
+      "source": "eventful",
+      "data": {
+        "job_id": 96,
+        "job_type": "Sleep",
+        "worker_id": 5411,
+        "pos": [
+          25,
+          23,
+          180
+        ]
+      },
+      "dedup_key": "job_completed:96:Sleep:125:120292"
+    },
+    {
+      "seq": 63,
+      "id": "evt-63",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 120888,
+      "year": 125,
+      "at": 1796639607,
+      "source": "eventful",
+      "data": {
+        "job_id": 97,
+        "job_type": "Sleep",
+        "worker_id": 5408,
+        "pos": [
+          8,
+          41,
+          179
+        ]
+      },
+      "dedup_key": "job_completed:97:Sleep:125:120888"
+    },
+    {
+      "seq": 65,
+      "id": "evt-65",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 121121,
+      "year": 125,
+      "at": 1796639624,
+      "source": "eventful",
+      "data": {
+        "job_id": 98,
+        "job_type": "Sleep",
+        "worker_id": 5407,
+        "pos": [
+          135,
+          8,
+          178
+        ]
+      },
+      "dedup_key": "job_completed:98:Sleep:125:121121"
+    },
+    {
+      "seq": 66,
+      "id": "evt-66",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 121549,
+      "year": 125,
+      "at": 1796639624,
+      "source": "eventful",
+      "data": {
+        "job_id": 99,
+        "job_type": "Sleep",
+        "worker_id": 5410,
+        "pos": [
+          76,
+          61,
+          178
+        ]
+      },
+      "dedup_key": "job_completed:99:Sleep:125:121549"
+    },
+    {
+      "seq": 67,
+      "id": "evt-67",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 121618,
+      "year": 125,
+      "at": 1796639624,
+      "source": "eventful",
+      "data": {
+        "job_id": 100,
+        "job_type": "Sleep",
+        "worker_id": 5413,
+        "pos": [
+          54,
+          30,
+          179
+        ]
+      },
+      "dedup_key": "job_completed:100:Sleep:125:121618"
+    },
+    {
+      "seq": 68,
+      "id": "evt-68",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 121839,
+      "year": 125,
+      "at": 1796639624,
+      "source": "eventful",
+      "data": {
+        "job_id": 101,
+        "job_type": "CustomReaction",
+        "worker_id": 5412,
+        "pos": [
+          96,
+          109,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:101:CustomReaction:125:121839"
+    },
+    {
+      "seq": 70,
+      "id": "evt-70",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 122358,
+      "year": 125,
+      "at": 1796639656,
+      "source": "eventful",
+      "data": {
+        "job_id": 105,
+        "job_type": "Drink2",
+        "worker_id": 5412,
+        "pos": [
+          96,
+          109,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:105:Drink2:125:122358"
+    },
+    {
+      "seq": 71,
+      "id": "evt-71",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 122656,
+      "year": 125,
+      "at": 1796639656,
+      "source": "eventful",
+      "data": {
+        "job_id": 102,
+        "job_type": "Drink2",
+        "worker_id": 5408,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:102:Drink2:125:122656"
+    },
+    {
+      "seq": 72,
+      "id": "evt-72",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 123109,
+      "year": 125,
+      "at": 1796639656,
+      "source": "eventful",
+      "data": {
+        "job_id": 103,
+        "job_type": "Drink2",
+        "worker_id": 5407,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:103:Drink2:125:123109"
+    },
+    {
+      "seq": 73,
+      "id": "evt-73",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 123265,
+      "year": 125,
+      "at": 1796639656,
+      "source": "eventful",
+      "data": {
+        "job_id": 104,
+        "job_type": "Drink2",
+        "worker_id": 5409,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:104:Drink2:125:123265"
+    },
+    {
+      "seq": 74,
+      "id": "evt-74",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 123475,
+      "year": 125,
+      "at": 1796639656,
+      "source": "eventful",
+      "data": {
+        "job_id": 107,
+        "job_type": "Drink2",
+        "worker_id": 5410,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:107:Drink2:125:123475"
+    },
+    {
+      "seq": 75,
+      "id": "evt-75",
+      "type": "job_completed",
+      "severity": "info",
+      "urgency": "low",
+      "tick": 124237,
+      "year": 125,
+      "at": 1796639656,
+      "source": "eventful",
+      "data": {
+        "job_id": 108,
+        "job_type": "Drink2",
+        "worker_id": 5411,
+        "pos": [
+          97,
+          95,
+          175
+        ]
+      },
+      "dedup_key": "job_completed:108:Drink2:125:124237"
+    }
+  ],
+  "completed_in_watch_log": true,
+  "slices": 1,
+  "final": {
+    "bus": 17,
+    "watch": 26,
+    "bus_rows": [
+      {
+        "seq": 40,
+        "id": "evt-40",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 114047,
+        "year": 125,
+        "at": 1796639408,
+        "source": "eventful",
+        "data": {
+          "job_id": 91,
+          "job_type": "CustomReaction",
+          "worker_id": 5410,
+          "pos": [
+            93,
+            105,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:91:CustomReaction:125:114047"
+      },
+      {
+        "seq": 48,
+        "id": "evt-48",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 115976,
+        "year": 125,
+        "at": 1796639429,
+        "source": "eventful",
+        "data": {
+          "job_id": 92,
+          "job_type": "CustomReaction",
+          "worker_id": 5410,
+          "pos": [
+            93,
+            105,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:92:CustomReaction:125:115976"
+      },
+      {
+        "seq": 57,
+        "id": "evt-57",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 118194,
+        "year": 125,
+        "at": 1796639578,
+        "source": "eventful",
+        "data": {
+          "job_id": 93,
+          "job_type": "Sleep",
+          "worker_id": 5412,
+          "pos": [
+            22,
+            32,
+            179
+          ]
+        },
+        "dedup_key": "job_completed:93:Sleep:125:118194"
+      },
+      {
+        "seq": 58,
+        "id": "evt-58",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 118367,
+        "year": 125,
+        "at": 1796639578,
+        "source": "eventful",
+        "data": {
+          "job_id": 94,
+          "job_type": "Sleep",
+          "worker_id": 5409,
+          "pos": [
+            6,
+            9,
+            181
+          ]
+        },
+        "dedup_key": "job_completed:94:Sleep:125:118367"
+      },
+      {
+        "seq": 60,
+        "id": "evt-60",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 120090,
+        "year": 125,
+        "at": 1796639578,
+        "source": "eventful",
+        "data": {
+          "job_id": 95,
+          "job_type": "ConstructBuilding",
+          "worker_id": 5412,
+          "pos": [
+            96,
+            109,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:95:ConstructBuilding:125:120090"
+      },
+      {
+        "seq": 62,
+        "id": "evt-62",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 120292,
+        "year": 125,
+        "at": 1796639607,
+        "source": "eventful",
+        "data": {
+          "job_id": 96,
+          "job_type": "Sleep",
+          "worker_id": 5411,
+          "pos": [
+            25,
+            23,
+            180
+          ]
+        },
+        "dedup_key": "job_completed:96:Sleep:125:120292"
+      },
+      {
+        "seq": 63,
+        "id": "evt-63",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 120888,
+        "year": 125,
+        "at": 1796639607,
+        "source": "eventful",
+        "data": {
+          "job_id": 97,
+          "job_type": "Sleep",
+          "worker_id": 5408,
+          "pos": [
+            8,
+            41,
+            179
+          ]
+        },
+        "dedup_key": "job_completed:97:Sleep:125:120888"
+      },
+      {
+        "seq": 65,
+        "id": "evt-65",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 121121,
+        "year": 125,
+        "at": 1796639624,
+        "source": "eventful",
+        "data": {
+          "job_id": 98,
+          "job_type": "Sleep",
+          "worker_id": 5407,
+          "pos": [
+            135,
+            8,
+            178
+          ]
+        },
+        "dedup_key": "job_completed:98:Sleep:125:121121"
+      },
+      {
+        "seq": 66,
+        "id": "evt-66",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 121549,
+        "year": 125,
+        "at": 1796639624,
+        "source": "eventful",
+        "data": {
+          "job_id": 99,
+          "job_type": "Sleep",
+          "worker_id": 5410,
+          "pos": [
+            76,
+            61,
+            178
+          ]
+        },
+        "dedup_key": "job_completed:99:Sleep:125:121549"
+      },
+      {
+        "seq": 67,
+        "id": "evt-67",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 121618,
+        "year": 125,
+        "at": 1796639624,
+        "source": "eventful",
+        "data": {
+          "job_id": 100,
+          "job_type": "Sleep",
+          "worker_id": 5413,
+          "pos": [
+            54,
+            30,
+            179
+          ]
+        },
+        "dedup_key": "job_completed:100:Sleep:125:121618"
+      },
+      {
+        "seq": 68,
+        "id": "evt-68",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 121839,
+        "year": 125,
+        "at": 1796639624,
+        "source": "eventful",
+        "data": {
+          "job_id": 101,
+          "job_type": "CustomReaction",
+          "worker_id": 5412,
+          "pos": [
+            96,
+            109,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:101:CustomReaction:125:121839"
+      },
+      {
+        "seq": 70,
+        "id": "evt-70",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 122358,
+        "year": 125,
+        "at": 1796639656,
+        "source": "eventful",
+        "data": {
+          "job_id": 105,
+          "job_type": "Drink2",
+          "worker_id": 5412,
+          "pos": [
+            96,
+            109,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:105:Drink2:125:122358"
+      },
+      {
+        "seq": 71,
+        "id": "evt-71",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 122656,
+        "year": 125,
+        "at": 1796639656,
+        "source": "eventful",
+        "data": {
+          "job_id": 102,
+          "job_type": "Drink2",
+          "worker_id": 5408,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:102:Drink2:125:122656"
+      },
+      {
+        "seq": 72,
+        "id": "evt-72",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 123109,
+        "year": 125,
+        "at": 1796639656,
+        "source": "eventful",
+        "data": {
+          "job_id": 103,
+          "job_type": "Drink2",
+          "worker_id": 5407,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:103:Drink2:125:123109"
+      },
+      {
+        "seq": 73,
+        "id": "evt-73",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 123265,
+        "year": 125,
+        "at": 1796639656,
+        "source": "eventful",
+        "data": {
+          "job_id": 104,
+          "job_type": "Drink2",
+          "worker_id": 5409,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:104:Drink2:125:123265"
+      },
+      {
+        "seq": 74,
+        "id": "evt-74",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 123475,
+        "year": 125,
+        "at": 1796639656,
+        "source": "eventful",
+        "data": {
+          "job_id": 107,
+          "job_type": "Drink2",
+          "worker_id": 5410,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:107:Drink2:125:123475"
+      },
+      {
+        "seq": 75,
+        "id": "evt-75",
+        "type": "job_completed",
+        "severity": "info",
+        "urgency": "low",
+        "tick": 124237,
+        "year": 125,
+        "at": 1796639656,
+        "source": "eventful",
+        "data": {
+          "job_id": 108,
+          "job_type": "Drink2",
+          "worker_id": 5411,
+          "pos": [
+            97,
+            95,
+            175
+          ]
+        },
+        "dedup_key": "job_completed:108:Drink2:125:124237"
+      }
+    ],
+    "watch_rows": [
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5412,
+        "job_id": 81,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 101347
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5407,
+        "job_id": 83,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 101613
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5409,
+        "job_id": 85,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 101632
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5411,
+        "job_id": 86,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 102494
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 87,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 102675
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 88,
+        "job_type": "CustomReaction",
+        "year": 125,
+        "pos": [
+          93,
+          105,
+          175
+        ],
+        "tick": 106362
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5413,
+        "job_id": 84,
+        "job_type": "Fish",
+        "year": 125,
+        "pos": [
+          163,
+          123,
+          175
+        ],
+        "tick": 107182
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5413,
+        "job_id": 89,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 108384
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 90,
+        "job_type": "CustomReaction",
+        "year": 125,
+        "pos": [
+          93,
+          105,
+          175
+        ],
+        "tick": 112149
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 91,
+        "job_type": "CustomReaction",
+        "year": 125,
+        "pos": [
+          93,
+          105,
+          175
+        ],
+        "tick": 114047
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 92,
+        "job_type": "CustomReaction",
+        "year": 125,
+        "pos": [
+          93,
+          105,
+          175
+        ],
+        "tick": 115976
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5412,
+        "job_id": 93,
+        "job_type": "Sleep",
+        "year": 125,
+        "pos": [
+          22,
+          32,
+          179
+        ],
+        "tick": 118194
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5409,
+        "job_id": 94,
+        "job_type": "Sleep",
+        "year": 125,
+        "pos": [
+          6,
+          9,
+          181
+        ],
+        "tick": 118367
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5412,
+        "job_id": 95,
+        "job_type": "ConstructBuilding",
+        "year": 125,
+        "pos": [
+          96,
+          109,
+          175
+        ],
+        "tick": 120090
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5411,
+        "job_id": 96,
+        "job_type": "Sleep",
+        "year": 125,
+        "pos": [
+          25,
+          23,
+          180
+        ],
+        "tick": 120292
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5408,
+        "job_id": 97,
+        "job_type": "Sleep",
+        "year": 125,
+        "pos": [
+          8,
+          41,
+          179
+        ],
+        "tick": 120888
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5407,
+        "job_id": 98,
+        "job_type": "Sleep",
+        "year": 125,
+        "pos": [
+          135,
+          8,
+          178
+        ],
+        "tick": 121121
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 99,
+        "job_type": "Sleep",
+        "year": 125,
+        "pos": [
+          76,
+          61,
+          178
+        ],
+        "tick": 121549
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5413,
+        "job_id": 100,
+        "job_type": "Sleep",
+        "year": 125,
+        "pos": [
+          54,
+          30,
+          179
+        ],
+        "tick": 121618
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5412,
+        "job_id": 101,
+        "job_type": "CustomReaction",
+        "year": 125,
+        "pos": [
+          96,
+          109,
+          175
+        ],
+        "tick": 121839
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5412,
+        "job_id": 105,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          96,
+          109,
+          175
+        ],
+        "tick": 122358
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5408,
+        "job_id": 102,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 122656
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5407,
+        "job_id": 103,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 123109
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5409,
+        "job_id": 104,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 123265
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5410,
+        "job_id": 107,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 123475
+      },
+      {
+        "kind": "JOB_COMPLETED",
+        "worker_id": 5411,
+        "job_id": 108,
+        "job_type": "Drink2",
+        "year": 125,
+        "pos": [
+          97,
+          95,
+          175
+        ],
+        "tick": 124237
+      }
+    ],
+    "state": {
+      "tick": "124859",
+      "date": "125-04-21",
+      "drink": 36,
+      "brewable": 2,
+      "barrels": 19,
+      "paused": true,
+      "workshops": [
+        [
+          "Carpenters",
+          7
+        ],
+        [
+          "Still",
+          8
+        ]
+      ]
+    }
+  }
+}

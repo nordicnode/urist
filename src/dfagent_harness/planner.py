@@ -7084,6 +7084,30 @@ class Planner:
                 and effective_ok and not _already_gone):
             _unit = d.kwargs.get("unit")
             _job = d.kwargs.get("job_id")
+            # Name-issued suspend/resume: the decision may carry
+            # a dwarf NAME in kwargs["unit"] (the catalog invites
+            # one, and the model passes one); the action resolved
+            # it to its int id from a fresh units read and carried
+            # the resolved id in result.detail["unit"] (plus
+            # "unit_name"). Record against the resolved id — the
+            # unit the action actually verified (VG-26: still on
+            # the job, on suspend) and suspended/resumed for — so
+            # a name-issued suspend lands in the map and a
+            # name-issued resume clears it. The id comes from the
+            # action's own detail, never from a second name lookup
+            # here, so this cannot record against a different unit
+            # than the action acted on (an ambiguous name is the
+            # action's resolution to own, and the map follows the
+            # action). A non-dict detail (a test double's Mock
+            # attribute) reads as no resolved unit, and the kwargs
+            # value stands; a detail with no int unit (None when
+            # no unit was given) likewise changes nothing.
+            _detail = getattr(result, "detail", None)
+            if isinstance(_detail, dict):
+                _resolved = _detail.get("unit")
+                if (isinstance(_resolved, int)
+                        and not isinstance(_resolved, bool)):
+                    _unit = _resolved
             if (isinstance(_unit, int)
                     and not isinstance(_unit, bool)
                     and isinstance(_job, int)

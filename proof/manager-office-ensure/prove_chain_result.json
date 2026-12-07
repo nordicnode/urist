@@ -1,0 +1,766 @@
+{
+  "source_save": "/home/mikey/urist/third_party/df_47_05/data/save/gen2-region7-00332-0-00338-01-19",
+  "loaded": {
+    "focus": "dwarfmode/Default",
+    "date": "338-01-19",
+    "citizens": 61
+  },
+  "baseline_manager_seat": [],
+  "baseline_rooms": {
+    "chairs": 1,
+    "unassigned_chairs": 0,
+    "offices": [
+      [
+        42,
+        13521,
+        "Meager Office"
+      ]
+    ]
+  },
+  "baseline_workshops": [
+    "Carpenters",
+    "Clothiers",
+    "Craftsdwarfs",
+    "Kitchen",
+    "Loom",
+    "Still"
+  ],
+  "baseline_raw_stacks": 37,
+  "baseline_pm_jobs": [],
+  "baseline_orders_n": 176,
+  "baseline_orders_untouched": true,
+  "baseline_jobs_n": 28,
+  "p1_ensure_no_manager": {
+    "ok": false,
+    "reason": "cannot ensure the manager's office: no manager appointed \u2014 manager orders are never worked without one",
+    "took_s": 0.0
+  },
+  "p0_order": {
+    "order_id": 192,
+    "reason": "manager order #192: PrepareMeal x10 (left 10/10)",
+    "left": 10
+  },
+  "p2_appointed": true,
+  "p2_appoint_rows": [
+    {
+      "id": 1,
+      "tick": 22747,
+      "action": "ui:appoint_noble",
+      "ok": 1,
+      "result": "Kib Rakustzim appointed manager",
+      "detail": null,
+      "decider": "rule",
+      "fallback_reason": "safety_net"
+    }
+  ],
+  "p2_ensured": true,
+  "p2_office_rows": [
+    {
+      "id": 4,
+      "tick": 22747,
+      "action": "ensure_manager_office",
+      "ok": null,
+      "result": "deferred: non-survival budget cap reached (1 per tick)",
+      "detail": null,
+      "decider": "rule",
+      "fallback_reason": "safety_net"
+    },
+    {
+      "id": 8,
+      "tick": 22747,
+      "action": "ensure_manager_office",
+      "ok": 1,
+      "result": "made and placed chair #45 and assigned it as manager #13524's office (Meager Office)",
+      "detail": "{\"manager_id\": 13524, \"building_id\": 45}",
+      "decider": "rule",
+      "fallback_reason": "safety_net"
+    }
+  ],
+  "p2_office_readback": [
+    [
+      45,
+      "Meager Office"
+    ]
+  ],
+  "p2_office_pos": [
+    112,
+    99,
+    65
+  ],
+  "p0_dispatch_watch": {
+    "label": "P0",
+    "polls": [
+      {
+        "t": 20.0,
+        "pm_jobs": [
+          {
+            "id": 15583,
+            "worker": 12520,
+            "pos": [
+              104,
+              97,
+              65
+            ],
+            "suspend": false,
+            "job_item_count": 1
+          }
+        ],
+        "left_192": 10,
+        "left_16": 7,
+        "left_p2b": null,
+        "kib": {
+          "pos": [
+            125,
+            72,
+            65
+          ],
+          "job": null,
+          "job_id": null,
+          "idle": true,
+          "sleepiness": 26660
+        },
+        "kib_near_office": false,
+        "aban": {
+          "pos": [
+            104,
+            97,
+            65
+          ],
+          "job": "PrepareMeal",
+          "job_id": 15583,
+          "idle": false,
+          "sleepiness": 40782
+        },
+        "catten": {
+          "pos": [
+            115,
+            105,
+            65
+          ],
+          "job": null,
+          "job_id": null,
+          "idle": true,
+          "sleepiness": 31585
+        }
+      }
+    ],
+    "first_job": {
+      "id": 15583,
+      "worker": 12520,
+      "pos": [
+        104,
+        97,
+        65
+      ],
+      "suspend": false,
+      "job_item_count": 1
+    },
+    "first_job_dump": {
+      "ok": true,
+      "jobs": [
+        {
+          "general_refs": [
+            {
+              "type": "BUILDING_HOLDER"
+            },
+            {
+              "unit_id": 12520,
+              "type": "UNIT_WORKER"
+            }
+          ],
+          "id": 15583,
+          "flags": {
+            "working": true,
+            "31": false,
+            "specific_dropoff": false,
+            "30": false,
+            "do_now": false,
+            "item_lost": false,
+            "suspend": false,
+            "28": false,
+            "27": false,
+            "26": false,
+            "25": false,
+            "noise": 0,
+            "17": false,
+            "store_item": false,
+            "on_break": false,
+            "quality": 0,
+            "22": false,
+            "bringing": false,
+            "by_manager": true,
+            "fetching": false,
+            "20": false,
+            "21": false,
+            "19": false,
+            "29": false,
+            "special": false,
+            "24": false,
+            "23": false,
+            "15": false,
+            "repeat": false
+          },
+          "pos": [
+            104,
+            97,
+            65
+          ],
+          "type": "PrepareMeal",
+          "job_items": [
+            {
+              "item_subtype": -1,
+              "flags5": 0,
+              "unk_v43_1": 0,
+              "reaction_id": -1,
+              "mat_index": -1,
+              "vector_id": 80,
+              "reagent_index": -1,
+              "flags4": 0,
+              "reaction_class": "",
+              "metal_ore": -1,
+              "unk_v43_3": -1,
+              "min_dimension": -1,
+              "unk_v43_4": 0,
+              "mat_type": -1,
+              "item_type": -1,
+              "quantity": 1,
+              "unk_v43_2": -1,
+              "has_material_reaction_product": "",
+              "has_tool_use": -1
+            }
+          ],
+          "fields": {
+            "unk4": 0,
+            "order_id": 16,
+            "hist_figure_id": -1,
+            "job_subtype": -1,
+            "mat_index": -1,
+            "race": -1,
+            "unk5": -1,
+            "recheck_cntdn": 0,
+            "id": 15583,
+            "cur_path_index": 0,
+            "improvement": -1,
+            "unk11": -1,
+            "wait_timer": 0,
+            "mat_type": -1,
+            "posting_index": -1,
+            "item_type": -1,
+            "reaction_name": "",
+            "expire_timer": 0,
+            "job_type": 115,
+            "completion_timer": 76,
+            "item_subtype": -1
+          },
+          "job_type_num": 115,
+          "worker": 12520,
+          "specific_refs": []
+        }
+      ],
+      "probe": "job_dump"
+    },
+    "done": true,
+    "elapsed_s": 89.7
+  },
+  "p2b_order": {
+    "order_id": 193,
+    "done": false,
+    "left": 2,
+    "raw_before": 36,
+    "raw_after": 34,
+    "wait_s": 647.2,
+    "watch": {
+      "label": "P2b",
+      "polls": [
+        {
+          "t": 20.0,
+          "pm_jobs": [
+            {
+              "id": 15583,
+              "worker": 12520,
+              "pos": [
+                104,
+                97,
+                65
+              ],
+              "suspend": false,
+              "job_item_count": 1
+            }
+          ],
+          "left_192": 10,
+          "left_16": 6,
+          "left_p2b": 2,
+          "kib": {
+            "pos": [
+              118,
+              38,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 28975
+          },
+          "kib_near_office": false,
+          "aban": {
+            "pos": [
+              116,
+              46,
+              65
+            ],
+            "job": "PrepareMeal",
+            "job_id": 15583,
+            "idle": false,
+            "sleepiness": 43097
+          },
+          "catten": {
+            "pos": [
+              107,
+              94,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 33901
+          }
+        },
+        {
+          "t": 110.6,
+          "pm_jobs": [
+            {
+              "id": 15583,
+              "worker": 12520,
+              "pos": [
+                104,
+                97,
+                65
+              ],
+              "suspend": false,
+              "job_item_count": 1
+            }
+          ],
+          "left_192": 10,
+          "left_16": 5,
+          "left_p2b": 2,
+          "kib": {
+            "pos": [
+              129,
+              58,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 31287
+          },
+          "kib_near_office": false,
+          "aban": {
+            "pos": [
+              139,
+              38,
+              64
+            ],
+            "job": "PrepareMeal",
+            "job_id": 15583,
+            "idle": false,
+            "sleepiness": 45410
+          },
+          "catten": {
+            "pos": [
+              102,
+              99,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 36213
+          }
+        },
+        {
+          "t": 201.8,
+          "pm_jobs": [
+            {
+              "id": 15583,
+              "worker": 12520,
+              "pos": [
+                104,
+                97,
+                65
+              ],
+              "suspend": false,
+              "job_item_count": 1
+            }
+          ],
+          "left_192": 10,
+          "left_16": 5,
+          "left_p2b": 2,
+          "kib": {
+            "pos": [
+              109,
+              24,
+              64
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 33595
+          },
+          "kib_near_office": false,
+          "aban": {
+            "pos": [
+              104,
+              97,
+              65
+            ],
+            "job": "PrepareMeal",
+            "job_id": 15583,
+            "idle": false,
+            "sleepiness": 47716
+          },
+          "catten": {
+            "pos": [
+              120,
+              75,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 38520
+          }
+        },
+        {
+          "t": 295.8,
+          "pm_jobs": [
+            {
+              "id": 15583,
+              "worker": 12520,
+              "pos": [
+                104,
+                97,
+                65
+              ],
+              "suspend": false,
+              "job_item_count": 1
+            }
+          ],
+          "left_192": 10,
+          "left_16": 4,
+          "left_p2b": 2,
+          "kib": {
+            "pos": [
+              56,
+              4,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 35906
+          },
+          "kib_near_office": false,
+          "aban": {
+            "pos": [
+              104,
+              97,
+              65
+            ],
+            "job": "PrepareMeal",
+            "job_id": 15583,
+            "idle": false,
+            "sleepiness": 50028
+          },
+          "catten": {
+            "pos": [
+              107,
+              111,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 40832
+          }
+        },
+        {
+          "t": 389.4,
+          "pm_jobs": [
+            {
+              "id": 15583,
+              "worker": 8709,
+              "pos": [
+                104,
+                97,
+                65
+              ],
+              "suspend": false,
+              "job_item_count": 1
+            }
+          ],
+          "left_192": 10,
+          "left_16": 3,
+          "left_p2b": 2,
+          "kib": {
+            "pos": [
+              51,
+              23,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 38214
+          },
+          "kib_near_office": false,
+          "aban": {
+            "pos": [
+              105,
+              94,
+              65
+            ],
+            "job": "Sleep",
+            "job_id": 15734,
+            "idle": false,
+            "sleepiness": 44235
+          },
+          "catten": {
+            "pos": [
+              125,
+              26,
+              64
+            ],
+            "job": "PrepareMeal",
+            "job_id": 15583,
+            "idle": false,
+            "sleepiness": 43138
+          }
+        },
+        {
+          "t": 482.2,
+          "pm_jobs": [
+            {
+              "id": 15583,
+              "worker": 8709,
+              "pos": [
+                104,
+                97,
+                65
+              ],
+              "suspend": false,
+              "job_item_count": 1
+            }
+          ],
+          "left_192": 10,
+          "left_16": 2,
+          "left_p2b": 2,
+          "kib": {
+            "pos": [
+              60,
+              14,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 40524
+          },
+          "kib_near_office": false,
+          "aban": {
+            "pos": [
+              105,
+              94,
+              65
+            ],
+            "job": "Sleep",
+            "job_id": 15734,
+            "idle": false,
+            "sleepiness": 307
+          },
+          "catten": {
+            "pos": [
+              112,
+              79,
+              65
+            ],
+            "job": "PrepareMeal",
+            "job_id": 15583,
+            "idle": false,
+            "sleepiness": 45451
+          }
+        },
+        {
+          "t": 574.6,
+          "pm_jobs": [
+            {
+              "id": 15583,
+              "worker": 8709,
+              "pos": [
+                104,
+                97,
+                65
+              ],
+              "suspend": false,
+              "job_item_count": 1
+            }
+          ],
+          "left_192": 10,
+          "left_16": 2,
+          "left_p2b": 2,
+          "kib": {
+            "pos": [
+              106,
+              88,
+              65
+            ],
+            "job": "Drink2",
+            "job_id": 15805,
+            "idle": false,
+            "sleepiness": 42836
+          },
+          "kib_near_office": false,
+          "aban": {
+            "pos": [
+              75,
+              63,
+              65
+            ],
+            "job": null,
+            "job_id": null,
+            "idle": true,
+            "sleepiness": 2577
+          },
+          "catten": {
+            "pos": [
+              104,
+              97,
+              65
+            ],
+            "job": "PrepareMeal",
+            "job_id": 15583,
+            "idle": false,
+            "sleepiness": 47760
+          }
+        }
+      ],
+      "first_job": {
+        "id": 15583,
+        "worker": 12520,
+        "pos": [
+          104,
+          97,
+          65
+        ],
+        "suspend": false,
+        "job_item_count": 1
+      },
+      "first_job_dump": {
+        "ok": true,
+        "jobs": [
+          {
+            "general_refs": [
+              {
+                "type": "BUILDING_HOLDER"
+              },
+              {
+                "unit_id": 12520,
+                "type": "UNIT_WORKER"
+              }
+            ],
+            "id": 15583,
+            "flags": {
+              "working": true,
+              "31": false,
+              "specific_dropoff": false,
+              "30": false,
+              "do_now": false,
+              "item_lost": false,
+              "suspend": false,
+              "28": false,
+              "27": false,
+              "26": false,
+              "25": false,
+              "noise": 0,
+              "17": false,
+              "store_item": false,
+              "on_break": false,
+              "quality": 0,
+              "22": false,
+              "bringing": false,
+              "by_manager": true,
+              "fetching": false,
+              "20": false,
+              "21": false,
+              "19": false,
+              "29": false,
+              "special": false,
+              "24": false,
+              "23": false,
+              "15": false,
+              "repeat": false
+            },
+            "pos": [
+              104,
+              97,
+              65
+            ],
+            "type": "PrepareMeal",
+            "job_items": [
+              {
+                "item_subtype": -1,
+                "flags5": 0,
+                "unk_v43_1": 0,
+                "reaction_id": -1,
+                "mat_index": -1,
+                "vector_id": 80,
+                "reagent_index": -1,
+                "flags4": 0,
+                "reaction_class": "",
+                "metal_ore": -1,
+                "unk_v43_3": -1,
+                "min_dimension": -1,
+                "unk_v43_4": 0,
+                "mat_type": -1,
+                "item_type": -1,
+                "quantity": 1,
+                "unk_v43_2": -1,
+                "has_material_reaction_product": "",
+                "has_tool_use": -1
+              }
+            ],
+            "fields": {
+              "unk4": 0,
+              "order_id": 16,
+              "hist_figure_id": -1,
+              "job_subtype": -1,
+              "mat_index": -1,
+              "race": -1,
+              "unk5": -1,
+              "recheck_cntdn": 0,
+              "id": 15583,
+              "cur_path_index": 0,
+              "improvement": -1,
+              "unk11": -1,
+              "wait_timer": 0,
+              "mat_type": -1,
+              "posting_index": -1,
+              "item_type": -1,
+              "reaction_name": "",
+              "expire_timer": 0,
+              "job_type": 115,
+              "completion_timer": -1,
+              "item_subtype": -1
+            },
+            "job_type_num": 115,
+            "worker": 12520,
+            "specific_refs": []
+          }
+        ],
+        "probe": "job_dump"
+      },
+      "done": false,
+      "elapsed_s": 647.2
+    }
+  }
+}

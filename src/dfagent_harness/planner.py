@@ -5592,6 +5592,25 @@ class Planner:
         # the doors stay locked until a human or the model
         # unlocks them — a restart must never silently unseal.
         self._threat_sealed_doors: set[int] = set()
+        # Manager-office chain (2026-12-06, decision 3040): a
+        # manager the loop appointed has no office until one is
+        # ensured — orders sit unvalidated without it, and the
+        # office is invisible to the snapshot (rooms.lua is not
+        # an observe section), so no rule can fire on it. The
+        # Planner remembers instead: a successful manager
+        # appoint arms the ensure (see the ui: branch in tick()),
+        # and the next tick with a manager injects the
+        # ensure_manager_office decision (see tick(), after
+        # _decide_tick). A landed ensure clears the arm (see
+        # _finish_action). The arm is earned ONLY by an appoint
+        # this run observes — a first-tick arm from the manager
+        # verdict alone was tried and reverted: it injected an
+        # unasked action into every fresh Planner's first tick
+        # (44 offline tick tests broke on the extra row), and a
+        # manager appointed before a restart is already covered
+        # by task:cook's internal office ensure. Per daemon run,
+        # never persisted.
+        self._manager_office_pending = False
         # The backoff memory: goal_key -> failure record {"t",
         # "action", "kwargs", "reason"}. A failed goal waits
         # ``backoff_s`` before retry (see tick()). The record
@@ -6494,6 +6513,37 @@ class Planner:
             self.journal.log_event(
                 "planner_error", f"decide() failed: {exc}", tick=tick)
             return records
+        # Manager-office chain (2026-12-06, decision 3040): the
+        # loop appointed a manager and never ensured his office,
+        # so orders sat unvalidated while the model had already
+        # created them — the order of appoint -> office -> order
+        # lives here, not in the model. The flag is armed by a
+        # successful manager appoint (ui: branch below) and
+        # ONLY by that: a first-tick arm from the manager
+        # verdict alone was tried and reverted — it injected an
+        # unasked action into every fresh Planner's first tick.
+        # The injected decision flows through the normal
+        # machinery below — budget, backoff, batch verification,
+        # journal — and is skipped when the tick already carries
+        # an office ensure (a model-posted one), so the loop
+        # never double-spends the slot. A manager verdict of
+        # False clears a stale arm: there is no office to ensure
+        # for a manager who is gone, and the next appoint
+        # re-arms.
+        if manager is False:
+            self._manager_office_pending = False
+        if (self._manager_office_pending and manager is True
+                and not any(d.action == "ensure_manager_office"
+                            for d in decisions)):
+            decisions.append(Decision(
+                2, "nobles", "ensure the manager's office",
+                ("manager appointed with no office ensured yet — "
+                 "manager orders sit unvalidated without one "
+                 "(live 2026-12-06, decision 3040)"),
+                "ensure_manager_office", {},
+                goal_key="nobles:manager-office",
+                decider="rule",
+                fallback_reason=SAFETY_NET_REASON))
         # Prerequisite chain (planner-prerequisite-chain): a build
         # or queue that cannot run for want of stone is replaced
         # with the dig that produces it, or held with the reason
@@ -6715,6 +6765,17 @@ class Planner:
                     citizens=s["citizen_list"])
                 if ok:
                     _spend(d)
+                    # Manager-office chain: a manager appoint
+                    # that landed arms the office ensure for the
+                    # next tick (see _manager_office_pending).
+                    # This branch is the single place every
+                    # manager appoint flows through — rule 3 and
+                    # the safety net alike — so the chain holds
+                    # whichever decider appointed.
+                    if (d.action == "ui:appoint_noble"
+                            and d.kwargs.get("position")
+                            == "manager"):
+                        self._manager_office_pending = True
                 continue
             started = time.monotonic()
             # GLM Tier 1 (read safety): execute the action
@@ -6997,6 +7058,15 @@ class Planner:
                         and d.goal_key.startswith(
                             "threat:unseal:")):
                     self._threat_sealed_doors.discard(_bid)
+        # Manager-office chain: any ensure_manager_office that
+        # landed clears the arm — no goal-key ownership check
+        # here, unlike the seal above: the office is the one
+        # manager's, singular, so a model-posted ensure that
+        # landed means the office exists in the game whichever
+        # row asked for it. A failed ensure leaves the arm set,
+        # so the loop retries next tick (after backoff).
+        if effective_ok and d.action == "ensure_manager_office":
+            self._manager_office_pending = False
         if effective_ok:
             self.actions_ok += 1
         else:

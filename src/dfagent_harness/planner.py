@@ -7984,11 +7984,12 @@ class Planner:
         unblocks. A state missing the jobs or units section prunes
         nothing: a failed collect must not read as "gone" — the
         section gates (see _summary) are the same rule the rest of
-        decide() follows. VG-35: a value is one job id (the eat
-        map) or a set of them (the construction map, one entry
-        per re-suspension) — vanished jobs are dropped one at a
-        time and the unit key goes only when its set empties, so
-        a surviving job is never dropped with a vanished one. A
+        decide() follows. VG-35: a value is a set of job ids
+        (both maps, one entry per re-suspension; a legacy int
+        reads as a one-element set) — vanished jobs are dropped
+        one at a time and the unit key goes only when its set
+        empties, so a surviving job is never dropped with a
+        vanished one. A
         malformed value (not an int, not an iterable of ints)
         drops the whole unit record: an unparseable record can
         never resume, so keeping it would leak a stale entry."""

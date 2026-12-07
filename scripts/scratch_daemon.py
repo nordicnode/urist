@@ -48,6 +48,7 @@ import importlib.util
 import json
 import os
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -96,7 +97,60 @@ def default_df_dir() -> Path:
     return repo_root() / "scratch" / "m2-embark" / "df"
 
 
+def _git_common_dir(checkout: Path) -> Path | None:
+    """The git common dir for ``checkout``, or None when git
+    cannot answer (no git binary, not a repo, timeout, a
+    common dir that is not a ``.git`` dir). A linked
+    worktree's common dir is the MAIN checkout's ``.git`` —
+    that is the property the live-tree lookup relies on.
+    Returns the resolved absolute path."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse",
+             "--git-common-dir"],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.strip()
+    if not out:
+        return None
+    try:
+        common = Path(out)
+        if not common.is_absolute():
+            common = checkout / common
+        common = common.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if common.name != ".git":
+        return None
+    return common
+
+
 def main_df_dir() -> Path:
+    """The LIVE DF tree: ``<main checkout>/third_party/df_47_05``.
+
+    The main checkout is the parent of the git common dir, so
+    the live tree resolves to the main checkout even when this
+    script runs from a linked worktree — a worktree's own
+    ``third_party/df_47_05`` copy is a different directory
+    from the live tree and must NOT be refused, and the real
+    live tree must be refused from ANY checkout. Resolving it
+    from this file's own repo_root instead (the old code)
+    got both directions wrong in a worktree: it refused the
+    worktree's own DF copy as "the main DF tree", and it let
+    a worktree invocation point at the real live tree without
+    the identity guard firing (the only thing then standing
+    between a scratch daemon and the live fort was the
+    incidental region5 absence). When git cannot answer (no
+    git, not a repo), fall back to this checkout's own tree:
+    the script's own tree is still refused, which is the
+    fail-closed direction for a non-git copy.
+    """
+    common = _git_common_dir(repo_root())
+    if common is not None:
+        return common.parent / "third_party" / "df_47_05"
     return repo_root() / "third_party" / "df_47_05"
 
 
@@ -137,7 +191,10 @@ def validate_setup(state_dir: Path | str, df_dir: Path | str,
 
     Every guard names the live thing it protects: the state dir
     must not be the live state dir, the ports must not be the
-    live ports, df_dir must not be the main DF tree, and the
+    live ports, df_dir must not be the main DF tree (the MAIN
+    checkout's tree, resolved via the git common dir — see
+    :func:`main_df_dir` — so a worktree's own DF copy passes
+    and the live tree is refused from any checkout), and the
     proof fort (region5) must actually be present under df_dir.
     ``dfh`` is the loaded scripts/dfh.py module (for the live
     default state dir) — None resolves it lazily so pure

@@ -668,20 +668,46 @@ class TestEatBoundary(unittest.TestCase):
                           mood=7, mood_name="Berserk")],
             [_pickup_job()], eat_now=329), [])
 
-    def test_no_second_suspend_while_one_pending(self):
-        # Unit 1 already has job 5754 suspended and pending resume;
-        # a second PickupEquipment job (5756, the next chain link)
-        # is not suspended on top of it — one unit, one record.
-        self.assertEqual(eat_boundary_actions(
-            [_eat_citizen(hunger=35000, job=_pickup(5756))],
-            [_pickup_job(), _pickup_job(5756, suspend=True)],
-            eat_now=329, eat_suspended={1: 5754}), [])
+    def test_chain_gap_re_suspends_new_job(self):
+        # Chain gap (live S2, 2026-12-06 — the edem PROOF.md
+        # finding): Mestthos Zassezuk #5412 was suspended once
+        # (decision 99, tick 182189, GatherPlants #364, ok=1),
+        # then took a NEW gather (#265) and kept working to
+        # hunger 44722 — the old one-record map stayed silent
+        # while the chain ran. The fix re-suspends each new
+        # link: a still-hungry dwarf in the map whose current
+        # job is a NEW unsuspended suspendable job gets that
+        # job suspended too. Both map shapes read: the legacy
+        # int and the VG-35 set.
+        for emap in ({5412: 364}, {5412: {364}}):
+            with self.subTest(emap=emap):
+                got = eat_boundary_actions(
+                    [_eat_citizen(uid=5412, name="Mestthos Zassezuk",
+                                  hunger=44722,
+                                  job={"type": "GatherPlants",
+                                       "id": 265, "pos": [1, 2, 3]})],
+                    [{"id": 364, "type": "GatherPlants",
+                      "pos": [1, 2, 3], "suspend": True},
+                     {"id": 265, "type": "GatherPlants",
+                      "pos": [1, 2, 3], "suspend": False}],
+                    eat_now=329, eat_suspended=emap)
+                self.assertEqual(len(got), 1)
+                self.assertEqual(got[0]["action"], "suspend_job")
+                self.assertEqual(got[0]["kwargs"],
+                                 {"job_id": 265, "unit": 5412})
+                self.assertEqual(got[0]["goal_key"],
+                                 "needs:eat-suspend:5412")
 
     def test_dead_band_holds_for_gather_plants(self):
-        # VG-29: the dead band (at most one suspend per hunger
-        # cycle; resume below 10000) is unchanged in shape by the
-        # widening — a GatherPlants job suspended at 35000 gets no
-        # second suspend while still hungry, and resumes once fed.
+        # VG-29: the dead band (at most one suspend per JOB per
+        # hunger cycle — the 20000-tick 30000/10000 band means a
+        # resumed dwarf needs 20000 more ticks of hunger to
+        # re-trigger; resume below 10000) is unchanged in shape
+        # by the widening — a GatherPlants job suspended at
+        # 35000 gets no second suspend of THAT job while still
+        # hungry, and resumes once fed. (A NEW job taken at the
+        # boundary IS suspended — the chain-gap fix; see
+        # test_chain_gap_re_suspends_new_job.)
         gather = {"type": "GatherPlants", "id": 5816,
                   "pos": [1, 2, 3]}
         gather_job = {"id": 5816, "type": "GatherPlants",
@@ -855,6 +881,102 @@ class TestEatBoundary(unittest.TestCase):
         self.assertEqual(eat_boundary_actions(
             [_eat_citizen(hunger=35000, job=gather)],
             [gather_job], eat_now=329), [])
+
+    def test_re_suspension_accumulates_across_job_types(self):
+        # The third boundary, VG-35 shape: two jobs already
+        # suspended, the dwarf took a GatherPlants job next —
+        # it is suspended too, and the set grows to three.
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=40000,
+                          job={"type": "GatherPlants", "id": 5901,
+                               "pos": [1, 2, 3]})],
+            [_pickup_job(5830, suspend=True),
+             _pickup_job(5846, suspend=True),
+             {"id": 5901, "type": "GatherPlants",
+              "pos": [1, 2, 3], "suspend": False}],
+            eat_now=329, eat_suspended={1: {5830, 5846}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "suspend_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5901, "unit": 1})
+
+    def test_resume_all_suspended_jobs_once_fed(self):
+        # VG-35 invariant for the eat rule: no suspended job
+        # may be lost — once fed, EVERY suspended job gets its
+        # own resume decision (one per job id, same goal key).
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=None)],
+            [_pickup_job(5830, suspend=True),
+             _pickup_job(5846, suspend=True)],
+            eat_now=329, eat_suspended={1: {5830, 5846}})
+        self.assertEqual(len(got), 2)
+        self.assertTrue(all(d["action"] == "resume_job"
+                            for d in got))
+        self.assertEqual({d["kwargs"]["job_id"] for d in got},
+                         {5830, 5846})
+        self.assertTrue(all(d["kwargs"]["unit"] == 1 for d in got))
+        self.assertTrue(all(d["goal_key"]
+                            == "needs:eat-resume:1" for d in got))
+
+    def test_resume_skips_vanished_job_but_resumes_survivor(self):
+        # One suspended job vanished (the Planner prunes it);
+        # the survivor still gets its resume.
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=None)],
+            [_pickup_job(5846, suspend=True)],
+            eat_now=329, eat_suspended={1: {5830, 5846}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "resume_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5846, "unit": 1})
+
+    def test_no_re_suspend_when_new_job_is_need_job(self):
+        # The fall-through must not suspend a need job: the
+        # dwarf in the map is now on Eat (the meal started) —
+        # suspending it would block the need it serves.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000,
+                          job={"type": "Eat", "id": 99,
+                               "pos": [1, 2, 3]})],
+            [_pickup_job(5754, suspend=True),
+             {"id": 99, "type": "Eat", "pos": [1, 2, 3],
+              "suspend": False}],
+            eat_now=329, eat_suspended={1: {5754}}), [])
+
+    def test_no_re_suspend_when_other_rule_owns_unit(self):
+        # VG-34, belt-and-braces: a unit in BOTH maps (the
+        # other rule suspended his job too) is not
+        # re-suspended by the eat rule — the other rule owns
+        # its resume trigger.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=_pickup(5756))],
+            [_pickup_job(5754, suspend=True),
+             _pickup_job(5756)],
+            eat_now=329, eat_suspended={1: {5754}},
+            other_suspended={1: {5754}}), [])
+
+    def test_no_re_suspend_without_food(self):
+        # The fall-through still respects the food gate: a
+        # still-hungry dwarf on a new long job with nothing
+        # in stock to eat gains no meal from a suspend.
+        self.assertEqual(eat_boundary_actions(
+            [_eat_citizen(hunger=35000, job=_pickup(5756))],
+            [_pickup_job(5754, suspend=True),
+             _pickup_job(5756)],
+            eat_now=0, eat_suspended={1: {5754}}), [])
+
+    def test_set_map_value_with_bad_member_still_reads_valid_job(self):
+        # A malformed member in the set (a str job id) is
+        # dropped, never raised over — the valid job still
+        # resumes once fed.
+        got = eat_boundary_actions(
+            [_eat_citizen(hunger=1019, job=None)],
+            [_pickup_job(5754, suspend=True)],
+            eat_now=329, eat_suspended={1: {5754, "x"}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["action"], "resume_job")
+        self.assertEqual(got[0]["kwargs"],
+                         {"job_id": 5754, "unit": 1})
 
     def test_resume_readopted_when_map_lost_but_job_attached(self):
         # Run-review item 6: the resume map is per daemon run, so

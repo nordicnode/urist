@@ -340,10 +340,19 @@ def waiting_work(summary: Any) -> dict[str, Any]:
 
 
 def _holders(citizens: Any, labor: str) -> int:
+    """Sane citizens holding ``labor``. An insane holder does
+    not count (LP-21: mood 5/6/7 — he takes no orders, so a
+    want reading met on him alone leaves queued work with no
+    hands: ``idle_hands_step`` stays silent; and the
+    craft/meal gates read a holder exists when none sane
+    does, so they send the breaking dwarf to queue work
+    nobody can do instead of naming the missing labor.
+    Malformed input never raises."""
     if not isinstance(citizens, (list, tuple)):
         return 0
     return sum(1 for c in citizens
                if isinstance(c, dict)
+               and not _is_insane(c)
                and isinstance(c.get("labors"), list)
                and labor in c["labors"])
 

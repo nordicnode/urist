@@ -222,6 +222,74 @@ class TestDescribeMassIdleness(unittest.TestCase):
             idle.describe_mass_idleness(_summary(citizens)))
 
 
+class TestHolders(unittest.TestCase):
+    """LP-21: _holders counts sane holders only — an insane
+    holder takes no orders, so a want reading met on him
+    alone leaves queued work with no hands."""
+
+    def _logem(self, labors=("COOK",), **over):
+        # Live 129-07-03: Logem Uzolònul, id 5073, mood 6,
+        # mood_name "Raving", stress 100000/category 0.
+        c = _citizen(5073, idle=True, category=0,
+                     labors=list(labors), mood=6,
+                     mood_name="Raving")
+        c["name"] = "Logem Uzolònul"
+        c.update(over)
+        return c
+
+    def test_insane_only_holder_does_not_count(self):
+        self.assertEqual(
+            idle._holders([self._logem()], "COOK"), 0)
+
+    def test_insane_by_mood_name_only_does_not_count(self):
+        logem = self._logem()
+        del logem["mood"]
+        self.assertEqual(idle._holders([logem], "COOK"), 0)
+
+    def test_insane_moods_five_and_seven_do_not_count(self):
+        for mood, name in ((5, "Melancholy"), (7, "Berserk")):
+            with self.subTest(mood=mood):
+                self.assertEqual(
+                    idle._holders(
+                        [self._logem(mood=mood, mood_name=name)],
+                        "COOK"),
+                    0)
+
+    def test_insane_plus_sane_counts_one(self):
+        sane = _citizen(5407, idle=False, labors=["COOK"])
+        self.assertEqual(
+            idle._holders([self._logem(), sane], "COOK"), 1)
+
+    def test_sane_only_holder_counts(self):
+        sane = _citizen(5407, idle=False, labors=["COOK"])
+        self.assertEqual(idle._holders([sane], "COOK"), 1)
+
+    def test_malformed_mood_reads_sane(self):
+        # Fail open, the _is_insane convention: an unreadable
+        # mood must never silently exclude a dwarf who might
+        # work.
+        c = _citizen(5407, idle=False, labors=["COOK"],
+                     mood="x", mood_name="none")
+        self.assertEqual(idle._holders([c], "COOK"), 1)
+
+    def test_malformed_never_raises(self):
+        for bad in (None, "x", 5, {}, [None, "x", {}],
+                    [{"id": 1}, {"id": 1, "labors": "COOK"}]):
+            with self.subTest(bad=repr(bad)[:40]):
+                self.assertEqual(idle._holders(bad, "COOK"), 0)
+
+    def test_insane_moods_agree_with_planner(self):
+        """VG-49 pattern: the local insane-mood copy tracks
+        planner's — a drift here counts an insane holder
+        toward the want again."""
+        from dfagent_harness.planner import (  # noqa: E402
+            _INSANE_MOOD_IDS as _PLANNER_IDS,
+            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
+        )
+        self.assertEqual(idle._INSANE_MOOD_IDS, _PLANNER_IDS)
+        self.assertEqual(idle._INSANE_MOOD_NAMES, _PLANNER_NAMES)
+
+
 class TestIdleHandsStep(unittest.TestCase):
     def _idle_citizens(self, n_idle=6, n_busy=1):
         citizens = [_citizen(i, idle=True) for i in range(n_idle)]
@@ -333,6 +401,58 @@ class TestIdleHandsStep(unittest.TestCase):
             citizens.append(c)
         citizens.append(_citizen(100, idle=False))
         jobs = [{"type": "GatherPlants", "id": 1}]
+        self.assertIsNone(idle.idle_hands_step(
+            _summary(citizens, jobs=jobs)))
+
+    def test_insane_only_cook_holder_still_toggles(self):
+        # LP-21: the only COOK holder is insane (live 129:
+        # Logem, mood 6 Raving) and COOK's want is 1 — the
+        # want must read unmet, so an idle sane dwarf gets
+        # the toggle instead of the rule staying silent.
+        citizens = self._idle_citizens()
+        logem = _citizen(5073, idle=True, category=0,
+                         labors=["COOK"], mood=6,
+                         mood_name="Raving")
+        logem["name"] = "Logem Uzolònul"
+        citizens.append(logem)
+        jobs = [{"type": "PrepareMeal", "id": 1}]
+        step = idle.idle_hands_step(
+            _summary(citizens, jobs=jobs))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["kwargs"]["labor"], "COOK")
+        self.assertEqual(step["kwargs"]["unit"], 0)
+        self.assertIn("only 0 holder(s)", step["reason"])
+
+    def test_insane_only_mine_holders_still_toggle(self):
+        # MINE's want is 2 and both holders are insane
+        # (Logem 5073, Fikod 4070 — both live Raving) — the
+        # want must read 0 of 2, not met.
+        citizens = self._idle_citizens()
+        for cid, name in ((5073, "Logem Uzolònul"),
+                          (4070, "Fikod Mistêmseng")):
+            insane = _citizen(cid, idle=True, category=0,
+                              labors=["MINE"], mood=6,
+                              mood_name="Raving")
+            insane["name"] = name
+            citizens.append(insane)
+        jobs = [{"type": "Dig", "id": i} for i in range(3)]
+        step = idle.idle_hands_step(
+            _summary(citizens, jobs=jobs))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["kwargs"]["labor"], "MINE")
+        self.assertEqual(step["kwargs"]["unit"], 0)
+        self.assertIn("only 0 holder(s)", step["reason"])
+
+    def test_insane_plus_sane_holder_meets_want(self):
+        # One sane COOK holder meets the want even with an
+        # insane one beside him — the rule stays silent.
+        citizens = self._idle_citizens()
+        citizens[0]["labors"] = ["COOK"]
+        logem = _citizen(5073, idle=True, category=0,
+                         labors=["COOK"], mood=6,
+                         mood_name="Raving")
+        citizens.append(logem)
+        jobs = [{"type": "PrepareMeal", "id": 1}]
         self.assertIsNone(idle.idle_hands_step(
             _summary(citizens, jobs=jobs)))
 
@@ -472,6 +592,23 @@ class TestBreakingInterventions(unittest.TestCase):
         self.assertIn("nobody holds STONE_CRAFT", text)
         self.assertIn("craftsdwarf's workshop #12", text)
 
+    def test_craft_route_insane_only_holder_names_labor(self):
+        # Audit of the second _holders use (idle.py:619): the
+        # only STONE_CRAFT holder is insane (Logem's live
+        # record shape, different id) — the line must read
+        # "nobody holds STONE_CRAFT", not send the breaking
+        # dwarf to queue a craft nobody can work.
+        c = self._breaking([{"need": "CraftObject", "level": 5,
+                             "focus": -70330}])
+        insane = _citizen(5074, idle=True, category=0,
+                          labors=["STONE_CRAFT"], mood=6,
+                          mood_name="Raving")
+        buildings = [_workshop(12, "Craftsdwarfs")]
+        text = idle.breaking_interventions(
+            _summary([c, insane], buildings=buildings), c)
+        self.assertIn("nobody holds STONE_CRAFT", text)
+        self.assertNotIn("(idle, no craft queued)", text)
+
     def test_craft_route_names_queue_when_ready(self):
         c = self._breaking([{"need": "CraftObject", "level": 5,
                              "focus": -70330},
@@ -497,6 +634,22 @@ class TestBreakingInterventions(unittest.TestCase):
         text = idle.breaking_interventions(
             _summary([c], buildings=buildings, food_stacks=1), c)
         self.assertIn("nobody holds COOK", text)
+
+    def test_meal_route_insane_only_holder_names_labor(self):
+        # Audit of the third _holders use (idle.py:653): the
+        # only COOK holder is insane — "nobody holds COOK",
+        # not "order a meal" nobody can cook.
+        c = self._breaking([{"need": "EatGoodMeal", "level": 5,
+                             "focus": -28132}])
+        insane = _citizen(5074, idle=True, category=0,
+                          labors=["COOK"], mood=6,
+                          mood_name="Raving")
+        buildings = [_workshop(13, "Kitchen")]
+        text = idle.breaking_interventions(
+            _summary([c, insane], buildings=buildings,
+                     food_stacks=1), c)
+        self.assertIn("nobody holds COOK", text)
+        self.assertNotIn("(idle, no meal queued)", text)
 
     def test_socialize_route_names_meeting_area(self):
         c = self._breaking([{"need": "Socialize", "level": 1,

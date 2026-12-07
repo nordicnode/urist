@@ -1,0 +1,1468 @@
+{
+  "save": "gen2-region7-00332-0-00334-07-15",
+  "targets": [
+    {
+      "pos": [
+        171,
+        176,
+        65
+      ],
+      "features": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 171,
+          "2": 176,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": true,
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 4,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 3,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "cranberry leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "cranberry flower",
+            "timing_2": 119999
+          },
+          "3": {
+            "timing_1": 120000,
+            "in_season": false,
+            "id": "FRUIT",
+            "name": "cranberry",
+            "timing_2": 200000
+          }
+        },
+        "year_tick": 219118,
+        "species": "CRANBERRY",
+        "update_order": 6,
+        "grow_counter": 91385,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": true
+      },
+      "round1": {
+        "pos": [
+          171,
+          176,
+          65
+        ],
+        "unmark": {
+          "changed": 0,
+          "already": 1
+        },
+        "jobs_before_remark": 2,
+        "remark": {
+          "changed": 1,
+          "already": 0
+        },
+        "outcome": {
+          "result": "fertile",
+          "job_id": 6521,
+          "latency_wall_s": 3.2,
+          "latency_ticks": 312,
+          "bursts": 1,
+          "tick": 219430
+        }
+      },
+      "features_after_r1": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 171,
+          "2": 176,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": true,
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 4,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 3,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "cranberry leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "cranberry flower",
+            "timing_2": 119999
+          },
+          "3": {
+            "timing_1": 120000,
+            "in_season": false,
+            "id": "FRUIT",
+            "name": "cranberry",
+            "timing_2": 200000
+          }
+        },
+        "year_tick": 219430,
+        "species": "CRANBERRY",
+        "update_order": 6,
+        "grow_counter": 91416,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": true
+      }
+    },
+    {
+      "pos": [
+        173,
+        179,
+        65
+      ],
+      "features": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 173,
+          "2": 179,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": true,
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 4,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 2,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "celery leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "celery umbel",
+            "timing_2": 119999
+          }
+        },
+        "year_tick": 219430,
+        "species": "CELERY",
+        "update_order": 4,
+        "grow_counter": 100903,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": false
+      },
+      "round1": {
+        "pos": [
+          173,
+          179,
+          65
+        ],
+        "unmark": {
+          "changed": 0,
+          "already": 1
+        },
+        "jobs_before_remark": 1,
+        "remark": {
+          "changed": 1,
+          "already": 0
+        },
+        "outcome": {
+          "result": "fertile",
+          "job_id": 6522,
+          "latency_wall_s": 3.1,
+          "latency_ticks": 309,
+          "bursts": 1,
+          "tick": 219739
+        }
+      },
+      "features_after_r1": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 173,
+          "2": 179,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": true,
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 4,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 2,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "celery leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "celery umbel",
+            "timing_2": 119999
+          }
+        },
+        "year_tick": 219739,
+        "species": "CELERY",
+        "update_order": 4,
+        "grow_counter": 100934,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": false
+      }
+    }
+  ],
+  "controls": [],
+  "state_before": {
+    "paused": true,
+    "year": 334,
+    "year_tick": 219118,
+    "tick": 212
+  },
+  "residuals_from_sweep": [],
+  "control_plan": {
+    "(171, 176, 65)": [
+      [
+        172,
+        168,
+        65
+      ],
+      [
+        161,
+        179,
+        65
+      ]
+    ],
+    "(173, 179, 65)": [
+      [
+        169,
+        175,
+        65
+      ],
+      [
+        178,
+        161,
+        65
+      ]
+    ]
+  },
+  "control_results": [
+    {
+      "pos": [
+        172,
+        168,
+        65
+      ],
+      "for": [
+        171,
+        176,
+        65
+      ],
+      "features": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 172,
+          "2": 168,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": "<unreadable>",
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 5,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 3,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "cranberry leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "cranberry flower",
+            "timing_2": 119999
+          },
+          "3": {
+            "timing_1": 120000,
+            "in_season": false,
+            "id": "FRUIT",
+            "name": "cranberry",
+            "timing_2": 200000
+          }
+        },
+        "year_tick": 219739,
+        "species": "CRANBERRY",
+        "update_order": 1,
+        "grow_counter": 40395,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": true
+      },
+      "round1": {
+        "pos": [
+          172,
+          168,
+          65
+        ],
+        "unmark": {
+          "changed": 0,
+          "already": 1
+        },
+        "jobs_before_remark": 1,
+        "remark": {
+          "changed": 1,
+          "already": 0
+        },
+        "outcome": {
+          "result": "fertile",
+          "job_id": 6523,
+          "latency_wall_s": 3.1,
+          "latency_ticks": 322,
+          "bursts": 1,
+          "tick": 220061
+        }
+      }
+    },
+    {
+      "pos": [
+        161,
+        179,
+        65
+      ],
+      "for": [
+        171,
+        176,
+        65
+      ],
+      "features": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 161,
+          "2": 179,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": "<unreadable>",
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 4,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 3,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "cranberry leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "cranberry flower",
+            "timing_2": 119999
+          },
+          "3": {
+            "timing_1": 120000,
+            "in_season": false,
+            "id": "FRUIT",
+            "name": "cranberry",
+            "timing_2": 200000
+          }
+        },
+        "year_tick": 220061,
+        "species": "CRANBERRY",
+        "update_order": 3,
+        "grow_counter": 86440,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": true
+      },
+      "round1": {
+        "pos": [
+          161,
+          179,
+          65
+        ],
+        "unmark": {
+          "changed": 0,
+          "already": 1
+        },
+        "jobs_before_remark": 0,
+        "remark": {
+          "changed": 1,
+          "already": 0
+        },
+        "outcome": {
+          "result": "fertile",
+          "job_id": 6526,
+          "latency_wall_s": 3.1,
+          "latency_ticks": 303,
+          "bursts": 1,
+          "tick": 220364
+        }
+      }
+    },
+    {
+      "pos": [
+        169,
+        175,
+        65
+      ],
+      "for": [
+        173,
+        179,
+        65
+      ],
+      "features": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 169,
+          "2": 175,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": true,
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 4,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 2,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "celery leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "celery umbel",
+            "timing_2": 119999
+          }
+        },
+        "year_tick": 220364,
+        "species": "CELERY",
+        "update_order": 4,
+        "grow_counter": 89075,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": false
+      },
+      "round1": {
+        "pos": [
+          169,
+          175,
+          65
+        ],
+        "unmark": {
+          "changed": 0,
+          "already": 1
+        },
+        "jobs_before_remark": 0,
+        "remark": {
+          "changed": 1,
+          "already": 0
+        },
+        "outcome": {
+          "result": "fertile",
+          "job_id": 6527,
+          "latency_wall_s": 3.1,
+          "latency_ticks": 304,
+          "bursts": 1,
+          "tick": 220668
+        }
+      }
+    },
+    {
+      "pos": [
+        178,
+        161,
+        65
+      ],
+      "for": [
+        173,
+        179,
+        65
+      ],
+      "features": {
+        "damage_flags": {
+          "is_drowning": "<unreadable>",
+          "31": "<unreadable>",
+          "21": "<unreadable>",
+          "27": "<unreadable>",
+          "11": "<unreadable>",
+          "12": "<unreadable>",
+          "13": "<unreadable>",
+          "14": "<unreadable>",
+          "16": "<unreadable>",
+          "15": "<unreadable>",
+          "is_burning": "<unreadable>",
+          "17": "<unreadable>",
+          "28": "<unreadable>",
+          "29": "<unreadable>",
+          "19": "<unreadable>",
+          "26": "<unreadable>",
+          "9": "<unreadable>",
+          "25": "<unreadable>",
+          "24": "<unreadable>",
+          "22": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "is_dead": "<unreadable>",
+          "23": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "20": "<unreadable>",
+          "30": "<unreadable>",
+          "18": "<unreadable>"
+        },
+        "pos": {
+          "1": 178,
+          "2": 161,
+          "3": 65
+        },
+        "flags": {
+          "is_shrub": true,
+          "15": "<unreadable>",
+          "14": "<unreadable>",
+          "13": "<unreadable>",
+          "5": "<unreadable>",
+          "6": "<unreadable>",
+          "7": "<unreadable>",
+          "8": "<unreadable>",
+          "12": "<unreadable>",
+          "2": "<unreadable>",
+          "3": "<unreadable>",
+          "4": "<unreadable>",
+          "10": "<unreadable>",
+          "11": "<unreadable>",
+          "9": "<unreadable>",
+          "watery": "<unreadable>"
+        },
+        "tile": {
+          "tiletype": "Shrub",
+          "traffic": "<no traffic field>",
+          "occupancy": {
+            "item": "<unreadable>",
+            "unit_grounded": "<unreadable>",
+            "carve_track_south": "<unreadable>",
+            "30": "<unreadable>",
+            "moss": "<unreadable>",
+            "27": "<unreadable>",
+            "arrow_variant": "<unreadable>",
+            "29": "<unreadable>",
+            "unk13_noncitizen_unit": "<unreadable>",
+            "28": "<unreadable>",
+            "heavy_aquifer": "<unreadable>",
+            "dig_marked": "<unreadable>",
+            "dig_auto": "<unreadable>",
+            "unk23": "<unreadable>",
+            "unk16": "<unreadable>",
+            "arrow_color": 0,
+            "spoor": "<unreadable>",
+            "no_grow": "<unreadable>",
+            "carve_track_west": "<unreadable>",
+            "carve_track_north": "<unreadable>",
+            "unit": "<unreadable>",
+            "31": "<unreadable>",
+            "unk17": "<unreadable>",
+            "carve_track_east": "<unreadable>",
+            "monster_lair": "<unreadable>",
+            "building": 0,
+            "edge_flow_in": "<unreadable>"
+          },
+          "liquid": "<no liquid field>",
+          "designation": {
+            "liquid_type": "<unreadable>",
+            "subterranean": "<unreadable>",
+            "dig": 0,
+            "pile": "<unreadable>",
+            "water_stagnant": "<unreadable>",
+            "flow_size": 0,
+            "feature_local": "<unreadable>",
+            "light": true,
+            "traffic": 0,
+            "outside": true,
+            "flow_forbid": "<unreadable>",
+            "liquid_static": "<unreadable>",
+            "rained": "<unreadable>",
+            "water_salt": "<unreadable>",
+            "smooth": 0,
+            "feature_global": "<unreadable>",
+            "water_table": "<unreadable>",
+            "hidden": "<unreadable>",
+            "biome": 4,
+            "geolayer_index": 3
+          },
+          "attrs": {
+            "shape": 17,
+            "caption": "shrub",
+            "variant": -1,
+            "special": 0,
+            "direction": "--------",
+            "material": 12
+          }
+        },
+        "growths_n": 2,
+        "ok": true,
+        "in_season_growths": 1,
+        "growths": {
+          "1": {
+            "timing_1": -1,
+            "in_season": true,
+            "id": "LEAVES",
+            "name": "celery leaf",
+            "timing_2": -1
+          },
+          "2": {
+            "timing_1": 60000,
+            "in_season": false,
+            "id": "FLOWERS",
+            "name": "celery umbel",
+            "timing_2": 119999
+          }
+        },
+        "year_tick": 220668,
+        "species": "CELERY",
+        "update_order": 8,
+        "grow_counter": 57470,
+        "site_id": -1,
+        "hitpoints": 100000,
+        "brewable": false
+      },
+      "round1": {
+        "pos": [
+          178,
+          161,
+          65
+        ],
+        "unmark": {
+          "changed": 0,
+          "already": 1
+        },
+        "jobs_before_remark": 0,
+        "remark": {
+          "changed": 1,
+          "already": 0
+        },
+        "outcome": {
+          "result": "fertile",
+          "job_id": 6530,
+          "latency_wall_s": 3.1,
+          "latency_ticks": 303,
+          "bursts": 1,
+          "tick": 220971
+        }
+      }
+    }
+  ],
+  "round2_targets": []
+}

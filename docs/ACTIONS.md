@@ -759,13 +759,25 @@ discriminator is the tile (live `Shrub` vs dead `ShrubDead`).
   cannot be cleared, so the hint says to pick a different site
   instead of sending the model to gather it.
 
-Residual (open, 2026-12-05): 4 live shrubs out of 2,070 never
-produced a job in the sweep and still failed a 30 s re-trial
-((39,48,65), (106,68,65), (171,176,65), (173,179,65)); 6 more
-live shrubs that failed the sweep produced jobs on re-trial, so
-live-shrub sterility is at least partly transient. No rule for
-those four is known yet — they are not dead, not one species, and
-not one growth-timing pattern.
+Residual (open, 2026-12-05; re-measured 2026-12-07): 4 live
+shrubs out of 2,070 never produced a job in the sweep and still
+failed a 30 s re-trial ((39,48,65), (106,68,65), (171,176,65),
+(173,179,65)); 6 more live shrubs that failed the sweep produced
+jobs on re-trial, so live-shrub sterility is at least partly
+transient. No rule for those four is known yet — they are not
+dead, not one species, and not one growth-timing pattern.
+Re-measurement on the closest available save
+(gen2-region7-00332-0-00334-07-15 — the 336-09-04 save is not
+on the VM): a whole-field re-sweep found 0 residuals out of
+1,584 live shrubs; (39,48,65) and (106,68,65) hold no plant at
+all, and (171,176,65) CRANBERRY and (173,179,65) CELERY are
+fertile at normal latency (jobs in one ~3 s burst, 309–312
+ticks — indistinguishable from same-species controls, and from
+each other on every readable feature: tile, growth timings,
+water, traffic). No stable sterile class was found, so no new
+rule was added and the gather timeout was left alone — the
+current behaviour (treat residuals as unknown) stands. See
+`proof/live-shrub-sterility-residual/PROOF.md`.
 
 ### A consumed mark with no job is a failure, not a harvest
 

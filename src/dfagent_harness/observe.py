@@ -810,19 +810,39 @@ def render_text(state: dict[str, Any]) -> str:
 
     stocks = state.get("stocks")
     if stocks:
-        # VG-17: the eat-now number rides on the Stocks line so a
-        # reader sees it without a second look — food_units counts
-        # inedible stock. Only on collects new enough to carry it.
+        # VG-17 / audit #13: the food number is the TOTAL
+        # (food_units counts inedible stock) and edible raw is
+        # its eat-now subset — the same gloss as the assembler
+        # head ("food N total (edible raw M)"), so the two
+        # renderings agree on what each number means. "u" is
+        # units; "in N stacks" states the unit/stack relation
+        # (one stack = one item pile holding several units).
+        # The incl./excl. detail only rides on collects new
+        # enough to carry edible_raw_units: the VG-17 Lua also
+        # added fruit + prepared meals to the food sums, so the
+        # detail is only asserted for those collects. An old
+        # collect still reads "food N total", never a bare
+        # "food N" — exactly as the assembler head does.
         edible_raw = stocks.get("edible_raw_units")
-        edible_txt = (
-            f", edible raw {edible_raw}u"
-            if isinstance(edible_raw, int)
-            and not isinstance(edible_raw, bool) else "")
+        if isinstance(edible_raw, int) and not isinstance(edible_raw, bool):
+            food_txt = (
+                f"food {stocks.get('food_units')}u total "
+                f"in {stocks.get('food_stacks')} stacks "
+                f"(incl. rotten/forbidden/process-only plants "
+                f"+ prepared meals), "
+                f"edible raw {edible_raw}u (eat-now subset: "
+                f"raw edibles only, excl. rotten/forbidden/"
+                f"meals)"
+            )
+        else:
+            food_txt = (
+                f"food {stocks.get('food_units')}u total "
+                f"in {stocks.get('food_stacks')} stacks"
+            )
         lines.append(
             f"Stocks: drink {stocks.get('drink_units')}u "
-            f"({stocks.get('drink_stacks')} stacks), "
-            f"food {stocks.get('food_units')}u "
-            f"({stocks.get('food_stacks')} stacks){edible_txt}, "
+            f"in {stocks.get('drink_stacks')} stacks, "
+            f"{food_txt}, "
             f"seeds {stocks.get('seeds_units')}, "
             f"wood {stocks.get('wood_units')}, "
             f"stone {stocks.get('stone_units')}u, "

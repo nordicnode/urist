@@ -363,6 +363,10 @@ class TestSnapshotRendering(unittest.TestCase):
         self.assertIn("food 25 total", short)
 
     def test_observe_line_carries_edible_raw(self):
+        # Audit #13 gloss, same as the assembler head: food is
+        # the total (incl. inedible + meals) and edible raw is
+        # its eat-now subset; "in N stacks" states the
+        # unit/stack relation. Exact strings pinned.
         state = load_state()
         state["stocks"]["food_units"] = 346
         state["stocks"]["food_stacks"] = 187
@@ -370,15 +374,54 @@ class TestSnapshotRendering(unittest.TestCase):
         text = render_text(state)
         line = [ln for ln in text.split("\n")
                 if ln.startswith("Stocks:")][0]
-        self.assertIn("food 346u (187 stacks), edible raw 329u", line)
+        self.assertIn(
+            "food 346u total in 187 stacks "
+            "(incl. rotten/forbidden/process-only plants "
+            "+ prepared meals), "
+            "edible raw 329u (eat-now subset: raw edibles "
+            "only, excl. rotten/forbidden/meals)",
+            line,
+        )
 
     def test_observe_line_without_key_is_unchanged(self):
+        # Old collect, no edible_raw key: no edible-raw clause
+        # and no VG-17 incl./excl. detail — but the food number
+        # is still labelled the total, never a bare "food N",
+        # exactly as the assembler head does.
         state = load_state()
         text = render_text(state)
         line = [ln for ln in text.split("\n")
                 if ln.startswith("Stocks:")][0]
         self.assertNotIn("edible raw", line)
-        self.assertIn("food 45u (9 stacks)", line)
+        self.assertNotIn("incl. rotten", line)
+        self.assertIn("food 45u total in 9 stacks", line)
+
+    def test_observe_gloss_agrees_with_assembler_head(self):
+        # The two renderings must agree on what the numbers
+        # mean: same fixture, both call food the total and
+        # edible raw its eat-now subset, and each number
+        # appears exactly once per rendering.
+        st = {"stocks": {"drink_units": 9, "food_units": 346,
+                         "food_stacks": 187, "edible_raw_units": 329,
+                         "edible_raw_stacks": 177, "wood_units": 211,
+                         "stone_units": 500, "by_material": []}}
+        head, _short = _stocks(st, None, 0)
+        head = head.split("\n")[0]
+        state = load_state()
+        state["stocks"].update(st["stocks"])
+        line = [ln for ln in render_text(state).split("\n")
+                if ln.startswith("Stocks:")][0]
+        for rendering in (head, line):
+            self.assertIn("food 346", rendering)
+            self.assertIn("total", rendering)
+            self.assertIn("edible raw 329", rendering)
+            self.assertEqual(rendering.count("edible raw"), 1)
+            self.assertNotIn("food 346,", rendering)
+        # Observe states the subset relationship in words;
+        # the head states it by nesting edible raw inside the
+        # food entry ("food 346 total (edible raw 329)").
+        self.assertIn("eat-now subset", line)
+        self.assertIn("food 346 total (edible raw 329)", head)
 
 
 class TestEventsEatNow(unittest.TestCase):

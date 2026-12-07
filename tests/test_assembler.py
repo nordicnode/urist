@@ -1291,6 +1291,168 @@ class TestSuggest(unittest.TestCase):
         self.assertIn("dig down for stone", out)
         self.assertNotIn("queue_job brew", out)
 
+    def _slab_food_stone_zero_state(self, mason=True, miner=True):
+        # Food half of _slab_stone_zero_state: dying-insane of
+        # hunger, food in stock (edible_raw 25, above the
+        # _dying_food_low warn line of 15), ghost named, stone
+        # 0. Drink 120 keeps the proactive brew fallback quiet
+        # so the fall-through reads clean.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — insane: he will not "
+                          "eat reliably even with food in "
+                          "stock, so cooking will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        workshops = [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]
+        if mason:
+            workshops.append({"id": 26, "type": "Workshop",
+                              "subtype": "Masons"})
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": workshops})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 25
+        st["stocks"]["edible_raw_units"] = 25
+        st["stocks"]["edible_raw_stacks"] = 2
+        st["stocks"]["stone_units"] = 0
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        st["items"] = {"by_type": []}
+        if miner:
+            st["units"]["citizens"][0]["labors"] = ["MINE"]
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        return st, items, sites
+
+    def test_dying_dwarf_food_insane_with_ghost_suggests_slab(self):
+        # Food half of the drink-branch slab route (ghost-slab):
+        # a dwarf dying insane of hunger with food in stock, a
+        # named ghost haunting, stone on hand — the suggestion
+        # must surface the slab route, not the proactive cook.
+        # Fixture values are the live S2 drink-branch ones
+        # (Stukos thirst 70301, drink 33, ghost Goden Zonurvad,
+        # stone 500, site (96, 105, 175)) with the hunger half
+        # substituted: food in stock reads edible_raw 25, above
+        # the _dying_food_low warn line (15).
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — insane: he will not "
+                          "eat reliably even with food in "
+                          "stock, so cooking will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 25
+        st["stocks"]["edible_raw_units"] = 25
+        st["stocks"]["edible_raw_stacks"] = 2
+        st["stocks"]["stone_units"] = 500
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        st["items"] = {"by_type": []}
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertIn("memorial", out)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertNotIn("queue_job cook", out)
+        self.assertNotIn("run the cook task", out)
+
+    def test_dying_dwarf_food_insane_with_ghost_suggests_slab_offline(self):
+        # Same case, M1-driver text (live=False): the slab route
+        # names the ghost and the reason cooking will not save
+        # the dwarf.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Edem is starving "
+                          "(hunger 60000) — insane: he will not "
+                          "eat reliably even with food in "
+                          "stock, so cooking will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 120
+        st["stocks"]["food_units"] = 25
+        st["stocks"]["edible_raw_units"] = 25
+        st["stocks"]["edible_raw_stacks"] = 2
+        st["stocks"]["stone_units"] = 500
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        st["items"] = {"by_type": []}
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        out = suggest(st, items, sites=sites, live=False)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertIn("slab route lays the ghost to rest", out)
+        self.assertNotIn("run the cook task", out)
+
+    def test_dying_dwarf_food_insane_stone_zero_digs(self):
+        # Food half of the drink stone-zero dig test: workshop
+        # present + stone 0, gates passing, site on hand — the
+        # suggestion is the concrete dig for stone, not the
+        # proactive cook.
+        st, items, sites = self._slab_food_stone_zero_state(
+            mason=True)
+        out = suggest(st, items, sites=sites, live=True,
+                      dig_site=self._dig_site())
+        self.assertIn("dig_to_completion", out)
+        self.assertIn("dig down for stone", out)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertIn("mode=down-stair", out)
+        self.assertNotIn("queue_job cook", out)
+        self.assertNotIn("run the cook task", out)
+
+    def test_dying_dwarf_food_insane_stone_zero_no_site(self):
+        # Gates pass but no dig site on hand: the suggestion is
+        # the held diagnosis naming the dig, never a cook.
+        st, items, sites = self._slab_food_stone_zero_state(
+            mason=True)
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertIn("slab blocked on stone", out)
+        self.assertIn("dig down for stone", out)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertNotIn("queue_job cook", out)
+        self.assertNotIn("run the cook task", out)
+
+    def test_dying_dwarf_food_insane_stone_zero_mason_missing(self):
+        # The earlier leg through the same suggestion: no
+        # mason's yet, stone 0 — the dig is still suggested.
+        st, items, sites = self._slab_food_stone_zero_state(
+            mason=False)
+        out = suggest(st, items, sites=sites, live=True,
+                      dig_site=self._dig_site())
+        self.assertIn("dig_to_completion", out)
+        self.assertIn("dig down for stone", out)
+        self.assertNotIn("queue_job cook", out)
+
+    def test_dying_dwarf_food_insane_stone_zero_gates_fail_no_slab(self):
+        # Stone 0 AND the dig gates failing (no able miner):
+        # the slab route is blocked, so no slab is suggested
+        # and the fall-through applies as before — the live S1
+        # shape (Logem Raving, 1 citizen, no able miner).
+        st, items, sites = self._slab_food_stone_zero_state(
+            mason=True, miner=False)
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertNotIn("memorial", out or "")
+        self.assertNotIn("slab", (out or "").lower())
+        self.assertNotIn("cook", (out or "").lower())
+
     def test_proactive_still_suggestion_without_drink_item(self):
         # M1 run #7 tick 1: drink 32 is above the attention warn
         # threshold (20), so no drink item fired and the model got

@@ -69,6 +69,8 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from .moods import is_insane as _is_insane
+
 __all__ = [
     "CONSTRUCT_SLAB_JOB_TYPE",
     "ENGRAVE_SLAB_JOB_TYPE",
@@ -137,32 +139,6 @@ GHOST_PROFESSION_PREFIX = "Ghostly "
 #: at labor_toggle and the chain would loop on it every tick).
 MASON_LABOR = "MASON"
 DETAIL_LABOR = "DETAIL"
-
-#: Insane moods (planner _INSANE_MOOD_IDS / _INSANE_MOOD_NAMES,
-#: idle._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES, stress
-#: _INSANE_MOOD_IDS / _INSANE_MOOD_NAMES, actions
-#: _INSANE_MOOD_ID_TO_NAME — the same rule, restated here so
-#: this module keeps its shape; pinned by the drift test in
-#: tests/test_lp13_slab.py, VG-49 pattern).
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
-
-
-def _is_insane(citizen: Any) -> bool:
-    """True when the record carries an insane mood, by id or
-    name (planner._is_mood_insane, same rule). A missing or
-    malformed mood reads as sane — fail open, the same
-    convention as the other copies: an unreadable record must
-    never raise here, and never silently exclude a dwarf who
-    might work."""
-    if not isinstance(citizen, dict):
-        return False
-    mood = citizen.get("mood")
-    if (isinstance(mood, int) and not isinstance(mood, bool)
-            and mood in _INSANE_MOOD_IDS):
-        return True
-    name = citizen.get("mood_name")
-    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
 
 #: "<name>, Ghostly <profession> has risen and is haunting ..."
 #: or "<name>, Ghostly <profession> is following <dwarf> ..."

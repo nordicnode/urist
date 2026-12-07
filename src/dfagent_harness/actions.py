@@ -73,6 +73,8 @@ from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
 from . import farm_plan, observe
+from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
+                    insane_mood_name)
 
 __all__ = [
     "ActionResult",
@@ -4084,36 +4086,25 @@ def _year_tick(client: DFHackClient, timeout: float = 30.0
 #: 5 Melancholy, 6 Raving, 7 Berserk. An insane dwarf will not
 #: construct (VG-14), so a sole labor holder in one of these
 #: moods is no holder at all for the fail-fast below. The dict
-#: is the single source of the rule: _INSANE_MOODS is its keys
-#: and _insane_mood_name is the reader labor_toggle's fail-fast
-#: uses so the refusal can say which insanity it is.
-#: idle._is_insane is the same rule (mood id or mood_name) in
-#: the planner's vocabulary.
-_INSANE_MOOD_ID_TO_NAME = {5: "Melancholy", 6: "Raving",
-                           7: "Berserk"}
+#: is the canonical moods.INSANE_MOOD_ID_TO_NAME (aliased here
+#: so the existing names keep working); _INSANE_MOODS is its
+#: keys and _insane_mood_name is the reader labor_toggle's
+#: fail-fast uses so the refusal can say which insanity it is.
+#: moods.is_insane is the same rule (mood id or mood_name) in
+#: boolean form.
+_INSANE_MOOD_ID_TO_NAME = INSANE_MOOD_ID_TO_NAME
 _INSANE_MOODS = tuple(_INSANE_MOOD_ID_TO_NAME)
-_INSANE_MOOD_NAMES = frozenset(_INSANE_MOOD_ID_TO_NAME.values())
+_INSANE_MOOD_NAMES = INSANE_MOOD_NAMES
 
 
-def _insane_mood_name(citizen: dict[str, Any]) -> Optional[str]:
-    """The insane mood name when the citizen record carries one,
-    else None. LP-21 rule: mood id 5/6/7 or mood_name
-    Melancholy/Raving/Berserk. A missing or malformed mood
-    (bool, non-int id, non-str name) reads as sane — fail open,
-    the same convention as _construction_labor_holders — and
-    never raises: this reads untrusted Lua JSON.
-    """
-    if not isinstance(citizen, dict):
-        return None
-    mood = citizen.get("mood")
-    if isinstance(mood, int) and not isinstance(mood, bool):
-        name = _INSANE_MOOD_ID_TO_NAME.get(mood)
-        if name is not None:
-            return name
-    name = citizen.get("mood_name")
-    if isinstance(name, str) and name in _INSANE_MOOD_NAMES:
-        return name
-    return None
+#: The canonical moods.insane_mood_name (lp21-shared-helper),
+#: aliased under this module's old name so labor_toggle's
+#: fail-fast and the tests keep reading it. A missing or
+#: malformed mood (bool, non-int id, non-str name) reads as
+#: sane — fail open, the same convention as
+#: _construction_labor_holders — and never raises: this reads
+#: untrusted Lua JSON.
+_insane_mood_name = insane_mood_name
 
 
 def _construction_labor_holders(

@@ -27,8 +27,6 @@ from dfagent_harness.slab import (  # noqa: E402
     ENGRAVE_SLAB_JOB_TYPE,
     SLAB_ITEM_TYPE,
     SLAB_JOB_SPECS,
-    _INSANE_MOOD_IDS,
-    _INSANE_MOOD_NAMES,
     _first_without_labor,
     _has_labor,
     count_jobs,
@@ -454,17 +452,16 @@ class TestFirstWithoutLabor(unittest.TestCase):
             self.assertIsNotNone(out, f"mood {mood!r}")
             self.assertEqual(out["id"], 5073)
 
-    def test_insane_moods_agree_with_planner(self):
-        """VG-49 pattern: the local insane-mood copy tracks
-        planner's — a drift here hands the slab toggle to a
+    def test_insane_check_is_the_canonical_helper(self):
+        """lp21-shared-helper: slab._is_insane IS
+        moods.is_insane — the local copy is deleted, so there
+        is nothing left to drift (replaces the VG-49 drift
+        test). A drift here would hand the slab toggle to a
         dwarf who takes no orders."""
-        from dfagent_harness.planner import (
-            _INSANE_MOOD_IDS as _PLANNER_IDS,
-            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
-        )
+        from dfagent_harness import moods
+        from dfagent_harness import slab
 
-        self.assertEqual(_INSANE_MOOD_IDS, _PLANNER_IDS)
-        self.assertEqual(_INSANE_MOOD_NAMES, _PLANNER_NAMES)
+        self.assertIs(slab._is_insane, moods.is_insane)
 
 
 
@@ -526,17 +523,16 @@ class TestHasLabor(unittest.TestCase):
                     [{"labors": "not-a-list"}]):
             self.assertFalse(_has_labor(bad, "MASON"), f"{bad!r}")
 
-    def test_insane_moods_agree_with_planner(self):
-        """VG-49 pattern: the local insane-mood copy tracks
-        planner's — a drift here counts an insane MASON holder
-        as hands for the slab chain (or skips a sane one)."""
-        from dfagent_harness.planner import (
-            _INSANE_MOOD_IDS as _PLANNER_IDS,
-            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
-        )
+    def test_insane_check_is_the_canonical_helper(self):
+        """lp21-shared-helper: slab._is_insane IS
+        moods.is_insane — the local copy is deleted, so there
+        is nothing left to drift (replaces the VG-49 drift
+        test). A drift here would count an insane MASON holder
+        as hands for the slab chain (or skip a sane one)."""
+        from dfagent_harness import moods
+        from dfagent_harness import slab
 
-        self.assertEqual(_INSANE_MOOD_IDS, _PLANNER_IDS)
-        self.assertEqual(_INSANE_MOOD_NAMES, _PLANNER_NAMES)
+        self.assertIs(slab._is_insane, moods.is_insane)
 
 
 

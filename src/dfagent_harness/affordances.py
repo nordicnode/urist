@@ -113,6 +113,7 @@ from typing import Any, Optional
 from . import industries as _industries
 from . import materials as _materials
 from . import prerequisite as _prerequisite
+from .moods import INSANE_MOOD_IDS
 
 __all__ = [
     "FAMILIES",
@@ -696,8 +697,13 @@ def _forge(state: Any, sites: Any) -> Optional[dict[str, Any]]:
 #: 5 Melancholy, 6 Raving, 7 Berserk. An insane dwarf will not
 #: construct (VG-14), so a sole labor holder in one of these
 #: moods is no holder at all — the same bar the build_workshop
-#: fail-fast uses (actions._INSANE_MOODS).
-_INSANE_MOODS = (5, 6, 7)
+#: fail-fast uses (actions._INSANE_MOODS). The tuple is the
+#: canonical moods.INSANE_MOOD_IDS (lp21-shared-helper). The
+#: check below reads the mood INT only, deliberately: it
+#: mirrors the fail-fast's int read, so it stays int-only
+#: rather than widening to moods.is_insane (which also reads
+#: mood_name) — behaviour unchanged.
+_INSANE_MOODS = tuple(INSANE_MOOD_IDS)
 
 
 def _own_labor_block(state: Any, kind: str

@@ -40,6 +40,9 @@ change them here too.
 import re
 from typing import Any, Optional
 
+from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
+                    is_insane as _is_insane)
+
 STRESS_WORDS = {
     0: "at breaking point",
     1: "highly stressed",
@@ -191,23 +194,6 @@ def rank_candidates(citizens: list[dict[str, Any]]
     return [citizen for _, citizen in ranked]
 
 
-#: Insane moods (planner _INSANE_MOOD_IDS / _INSANE_MOOD_NAMES,
-#: idle._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES — the same pair,
-#: restated so this module keeps zero harness imports).
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
-
-
-def _is_insane(citizen: dict[str, Any]) -> bool:
-    """True when the record carries an insane mood, by id or
-    name (idle._is_insane, same rule)."""
-    mood = citizen.get("mood")
-    if _is_int(mood) and mood in _INSANE_MOOD_IDS:
-        return True
-    name = citizen.get("mood_name")
-    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
-
-
 def dig_allowed(miners: list[dict[str, Any]]) -> bool:
     """Whether a dig may be proposed (STRESS.md §2.2).
 
@@ -255,16 +241,15 @@ def dig_block_reason(miners: list[dict[str, Any]]
     _, category, words = classify(worst)
     if _is_insane(worst):
         # Name the mood: the mood_name when the record carries
-        # one, else the mood id's name (planner
-        # _insane_mood_label, same mapping), else "insane".
+        # one, else the mood id's name (moods
+        # INSANE_MOOD_ID_TO_NAME, same mapping), else "insane".
         mood_name = worst.get("mood_name")
         if isinstance(mood_name, str) \
-                and mood_name in _INSANE_MOOD_NAMES:
+                and mood_name in INSANE_MOOD_NAMES:
             mood_txt = mood_name
         else:
             mood = worst.get("mood")
-            mood_txt = ({5: "Melancholy", 6: "Raving",
-                         7: "Berserk"}.get(mood, "insane")
+            mood_txt = (INSANE_MOOD_ID_TO_NAME.get(mood, "insane")
                         if _is_int(mood) else "insane")
         return (f"no miner able to dig — {_citizen_name(worst)} "
                 f"is {mood_txt} (insane, takes no orders); "

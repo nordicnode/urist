@@ -55,6 +55,8 @@ from __future__ import annotations
 import math
 from typing import Any, Optional
 
+from .moods import is_insane as _is_mood_insane
+
 __all__ = [
     "TICKS_PER_DAY",
     "FOOD_DAYS_WARN",
@@ -832,10 +834,6 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
                 other.add(uid)
     food = (eat_now if isinstance(eat_now, int)
             and not isinstance(eat_now, bool) else 0)
-    # Deferred import (the survival_attention_items precedent):
-    # planner imports this module, so a top-level import would be
-    # circular. _is_mood_insane is the one canonical check.
-    from .planner import _is_mood_insane
     out: list[dict[str, Any]] = []
     for citizen in citizens:
         if not isinstance(citizen, dict):
@@ -1294,10 +1292,6 @@ def suspended_construction_actions(
         can_resume = {j for j in reachable
                       if isinstance(j, int)
                       and not isinstance(j, bool)}
-    # Deferred import (the eat_boundary_actions precedent):
-    # planner imports this module, so a top-level import would be
-    # circular. _is_mood_insane is the one canonical check.
-    from .planner import _is_mood_insane
     able = False
     for citizen in citizens:
         if not isinstance(citizen, dict):
@@ -1536,10 +1530,6 @@ def construction_boundary_actions(citizens: Any, jobs: Any,
             if (isinstance(uid, int) and not isinstance(uid, bool)
                     and _as_job_id_set(value)):
                 eat_map.add(uid)
-    # Deferred import (the eat_boundary_actions precedent):
-    # planner imports this module, so a top-level import would be
-    # circular. _is_mood_insane is the one canonical check.
-    from .planner import _is_mood_insane
     # Pending workshop constructions: unsuspended, unworked, at a
     # Workshop center. A suspended construction never runs until
     # resumed, so it is not a starvation this rule can fix.
@@ -1853,8 +1843,7 @@ def survival_attention_items(summary: Any, trends: Any,
             if _sole is not None:
                 _name = _sole.get("name") \
                     if isinstance(_sole.get("name"), str) else None
-                from .planner import _is_mood_insane as _mood_insane
-                _insane = _mood_insane(_sole)
+                _insane = _is_mood_insane(_sole)
             _ghosts_n = len(ghosts) if isinstance(ghosts, list) else 0
             _who = f": {_name}" if _name else ""
             _state_txt = (" — insane, will not eat or drink"
@@ -2112,11 +2101,11 @@ def dying_citizens(citizens: Any) -> list[dict[str, Any]]:
     other half can still fire the row). A malformed citizen list
     reads as no dying dwarves, never a raise: unknown is never
     read as dying, and the P0 item must never fire on a guessed
-    counter. ``insane`` is the canonical mood check (deferred
-    import — planner imports this module, so a top-level import
-    would be circular); a record whose mood cannot be read is
-    sane here, the same fail-open as _is_mood_insane itself."""
-    from .planner import _is_mood_insane
+    counter. ``insane`` is the canonical mood check
+    (moods.is_insane, top-level import — moods imports nothing
+    from the harness, so no cycle); a record whose mood cannot
+    be read is sane here, the same fail-open as _is_mood_insane
+    itself."""
     if not isinstance(citizens, list):
         return []
     out: list[dict[str, Any]] = []
@@ -2184,7 +2173,6 @@ def stuck_hungry_citizens(citizens: Any, jobs: Any,
     already-suspended job is a harmless verified no-op, while
     a hidden stuck dwarf is the failure this exists to fix.
     """
-    from .planner import _is_mood_insane
     if not isinstance(citizens, list):
         return []
     food = (eat_now if isinstance(eat_now, int)
@@ -2477,7 +2465,6 @@ def survival_block_text(summary: Any, trends: Any,
     # lever; name it and stop.
     if n_citizens == 1 and isinstance(citizens, list) \
             and len(citizens) == 1:
-        from .planner import _is_mood_insane
         _sole = citizens[0]
         if isinstance(_sole, dict) and _is_mood_insane(_sole):
             _name = _sole.get("name")

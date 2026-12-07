@@ -31,6 +31,8 @@ from dfhack_rpc import DFHackClient
 
 from . import observe
 from .actions import _run_helper, nobles as probe_nobles
+from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
+                    is_insane as _is_insane)
 
 __all__ = ["appoint_noble", "create_stockpile", "set_cursor", "get_cursor",
            "ensure_map_view", "get_focus", "df_window_id", "dismiss_dialog",
@@ -468,44 +470,19 @@ def _adult_citizens(client: DFHackClient,
             if c.get("profession") != "Dwarven Child"]
 
 
-#: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
-#: 7 Berserk — the same pair planner._INSANE_MOOD_IDS /
-#: _INSANE_MOOD_NAMES, idle._is_insane and stress._is_insane
-#: carry, restated so this module keeps zero harness imports
-#: beyond observe/actions. The collect labels the citizen record
-#: with both the int and the name, so the caller can tell an
-#: insane citizen from a sane one.
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
-_INSANE_MOOD_LABELS = {5: "Melancholy", 6: "Raving", 7: "Berserk"}
-
-
-def _is_insane(citizen: Any) -> bool:
-    """True when a citizen record carries an insane mood, by id
-    or name. A missing or malformed mood reads as sane — the
-    same fail-open as planner._is_mood_insane: an unreadable
-    record must never silently drop a dwarf from the chooser,
-    and the chooser itself is the backstop (an insane dwarf
-    simply never appears in it)."""
-    if not isinstance(citizen, dict):
-        return False
-    mood = citizen.get("mood")
-    if (isinstance(mood, int) and not isinstance(mood, bool)
-            and mood in _INSANE_MOOD_IDS):
-        return True
-    name = citizen.get("mood_name")
-    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
-
-
 def _insane_label(citizen: dict[str, Any]) -> str:
     """'Melancholy' / 'Raving' / 'Berserk' for an insane citizen,
-    'insane' when the mood cannot be named."""
+    'insane' when the mood cannot be named. The name-first
+    order is kept from the pre-unification copy (see
+    planner._insane_mood_label): on a record whose id and name
+    disagree, the name wins. The sets/map are the canonical
+    moods ones (lp21-shared-helper)."""
     name = citizen.get("mood_name")
-    if isinstance(name, str) and name in _INSANE_MOOD_NAMES:
+    if isinstance(name, str) and name in INSANE_MOOD_NAMES:
         return name
     mood = citizen.get("mood")
     if isinstance(mood, int) and not isinstance(mood, bool):
-        return _INSANE_MOOD_LABELS.get(mood, "insane")
+        return INSANE_MOOD_ID_TO_NAME.get(mood, "insane")
     return "insane"
 
 

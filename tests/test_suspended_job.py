@@ -1523,19 +1523,16 @@ class TestTablesGrounded(unittest.TestCase):
             self.assertEqual(mine_keys, want_keys,
                              f"{name}: stocks {mine_keys} != {want_keys}")
 
-    def test_insane_moods_agree_with_planner(self):
-        """VG-49: the local insane-mood copy tracks planner's —
-        a drift here misdiagnoses an insane dwarf's stall as a
-        path problem (or vice versa)."""
-        from dfagent_harness.planner import (
-            _INSANE_MOOD_IDS,
-            _INSANE_MOOD_NAMES,
-        )
+    def test_insane_check_is_the_canonical_helper(self):
+        """lp21-shared-helper: suspended_job._is_mood_insane IS
+        moods.is_insane — the local copy is deleted, so there
+        is nothing left to drift (replaces the VG-49 drift
+        test). A drift here misdiagnoses an insane dwarf's
+        stall as a path problem (or vice versa)."""
+        from dfagent_harness import moods
 
-        self.assertEqual(suspended_job._INSANE_MOOD_IDS,
-                         _INSANE_MOOD_IDS)
-        self.assertEqual(suspended_job._INSANE_MOOD_NAMES,
-                         _INSANE_MOOD_NAMES)
+        self.assertIs(suspended_job._is_mood_insane,
+                      moods.is_insane)
 
     def test_material_alternatives_agree_with_job_alternatives(self):
         """LP-26: _JOB_MATERIAL_ALTERNATIVES tracks

@@ -60,6 +60,7 @@ The daemon (phase 4) will call :func:`act`; see ``docs/ACTIONS.md``.
 from __future__ import annotations
 
 import contextvars
+import difflib
 import threading
 import time
 from contextlib import contextmanager
@@ -77,6 +78,7 @@ __all__ = [
     "ActionResult",
     "ACTIONS",
     "DIG_MODES",
+    "UNIT_LABORS",
     "WORKSHOP_CATALOG",
     "CONSTRUCTION_LABOR_BY_ITEM_TYPE",
     "WORKSHOP_CONSTRUCTION_LABORS",
@@ -3825,10 +3827,176 @@ def build_depot(client: DFHackClient, pos: tuple[int, int, int],
                                      final.get("construction_stage")})
 
 
+#: Every df.unit_labor name (the farming labor is PLANT,
+#: not FARMING/FARMER). Generated from the grounded source,
+#: tests/fixtures/runtime-enums-0.47.05-r8.json
+#: (unit_labors, 83 names probed live on DF 0.47.05 +
+#: DFHack 0.47.05-r8, verified 2026-12-04) — never
+#: hand-edit this set: regenerate it from the fixture
+#: and keep test_actions.TestLabor
+#: .test_unit_labors_matches_runtime_fixture green.
+#: The brief for this guard said 84; the fixture
+#: carries 83 — the fixture is the authority.
+UNIT_LABORS: frozenset[str] = frozenset({
+    "ALCHEMIST",
+    "ANIMALCARE",
+    "ANIMALTRAIN",
+    "ARCHITECT",
+    "BEEKEEPING",
+    "BONE_CARVE",
+    "BONE_SETTING",
+    "BOOKBINDING",
+    "BOWYER",
+    "BREWER",
+    "BUILD_CONSTRUCTION",
+    "BUILD_ROAD",
+    "BURN_WOOD",
+    "BUTCHER",
+    "CARPENTER",
+    "CLEAN",
+    "CLEAN_FISH",
+    "CLOTHESMAKER",
+    "COOK",
+    "CUTWOOD",
+    "CUT_GEM",
+    "DETAIL",
+    "DIAGNOSE",
+    "DISSECT_FISH",
+    "DISSECT_VERMIN",
+    "DRESSING_WOUNDS",
+    "DYER",
+    "ENCRUST_GEM",
+    "EXTRACT_STRAND",
+    "FEED_WATER_CIVILIANS",
+    "FISH",
+    "FORGE_ARMOR",
+    "FORGE_FURNITURE",
+    "FORGE_WEAPON",
+    "GELD",
+    "GLASSMAKER",
+    "GLAZING",
+    "HANDLE_VEHICLES",
+    "HAUL_ANIMALS",
+    "HAUL_BODY",
+    "HAUL_FOOD",
+    "HAUL_FURNITURE",
+    "HAUL_ITEM",
+    "HAUL_REFUSE",
+    "HAUL_STONE",
+    "HAUL_TRADE",
+    "HAUL_WATER",
+    "HAUL_WOOD",
+    "HERBALIST",
+    "HUNT",
+    "LEATHER",
+    "LYE_MAKING",
+    "MAKE_CHEESE",
+    "MASON",
+    "MECHANIC",
+    "METAL_CRAFT",
+    "MILK",
+    "MILLER",
+    "MINE",
+    "OPERATE_PUMP",
+    "PAPERMAKING",
+    "PLANT",
+    "POTASH_MAKING",
+    "POTTERY",
+    "PRESSING",
+    "PROCESS_PLANT",
+    "PULL_LEVER",
+    "RECOVER_WOUNDED",
+    "REMOVE_CONSTRUCTION",
+    "SHEARER",
+    "SIEGECRAFT",
+    "SIEGEOPERATE",
+    "SMELT",
+    "SOAP_MAKER",
+    "SPINNER",
+    "STONE_CRAFT",
+    "SURGERY",
+    "SUTURING",
+    "TANNER",
+    "TRAPPER",
+    "WAX_WORKING",
+    "WEAVER",
+    "WOOD_CRAFT",
+})
+
+#: Tokens the model keeps guessing that are NOT df.unit_labor
+#: names, and the legal labor each one means. Grounded in the
+#: catalog (labor_toggle params) and in live failures: FARMING /
+#: FARMER failed with "unknown labor" in the affordance A/B arms,
+#: PLANT_GATHERER failed the same way until 2026-11-26, and the
+#: planner notes the labor token is MINE, not MINER. The alias
+#: wins over difflib below: difflib alone suggests PAPERMAKING
+#: for FARMING and SHEARER for FARMER, which would mislead.
+_LABOR_ALIASES: dict[str, str] = {
+    "FARMING": "PLANT",
+    "FARMER": "PLANT",
+    "PLANT_GATHERER": "HERBALIST",
+    "MINER": "MINE",
+}
+
+
+#: Sample of legal labors named in the guard's reason when no
+#: closer suggestion exists, so the model can always
+#: self-correct from the error text.
+_LABOR_SAMPLE = ("Valid labors include MINE, CARPENTER, BREWER, "
+                 "PLANT, HERBALIST.")
+
+
+def _labor_suggestions(labor: str) -> list[str]:
+    """Closest legal labors for an unknown token, best first.
+
+    A case-insensitive exact match (``plant`` -> ``PLANT``) or a
+    known alias (``FARMING`` -> ``PLANT``) wins outright; only
+    when neither fires does difflib offer edit-distance
+    neighbours. At most 3, all members of :data:`UNIT_LABORS`.
+    """
+    upper = labor.upper()
+    if upper in UNIT_LABORS and upper != labor:
+        return [upper]
+    if upper in _LABOR_ALIASES:
+        return [_LABOR_ALIASES[upper]]
+    return difflib.get_close_matches(
+        labor, sorted(UNIT_LABORS), n=3, cutoff=0.6)
+
+
+def _validate_labor_token(labor: Any) -> None:
+    """Fail fast on a labor token that is not a df.unit_labor name.
+
+    Raises :class:`_Fail` (precondition) naming the token and the
+    closest legal values, BEFORE any read or Lua call — an unknown
+    token used to reach act_labor.lua and die there as
+    ``(lua command):426: unknown labor: ...``. A non-string token
+    is a precondition too, never a TypeError out of act().
+    """
+    if not isinstance(labor, str):
+        raise _Fail("precondition",
+                    f"labor must be a string naming a df.unit_labor, "
+                    f"got {type(labor).__name__}: {labor!r:.80} — "
+                    + _LABOR_SAMPLE)
+    if labor in UNIT_LABORS:
+        return
+    suggestions = _labor_suggestions(labor)
+    reason = (f"unknown labor {labor!r:.80}: not a df.unit_labor name")
+    if suggestions:
+        reason += f" — did you mean {', '.join(suggestions)}?"
+    else:
+        reason += " — " + _LABOR_SAMPLE
+    raise _Fail("precondition", reason)
+
+
 def labor_toggle(client: DFHackClient, unit: str | int, labor: str,
                  on: bool, timeout: float = 30.0) -> ActionResult:
     """Enable/disable a labor on one citizen, by name or unit id."""
     started = time.monotonic()
+    # Labor-token guard: an unknown token fails here, before the
+    # units read and before any Lua call, with a named reason
+    # (the token + the closest legal values) instead of dying
+    # inside act_labor.lua as "unknown labor: ...".
+    _validate_labor_token(labor)
     if isinstance(unit, str) and not unit:
         raise _Fail("precondition", "empty unit name")
     params: dict[str, Any] = {"unit_id": -1, "name": "", "labor": labor,

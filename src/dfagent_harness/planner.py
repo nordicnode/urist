@@ -648,6 +648,52 @@ def _held_brews(summary: dict[str, Any]) -> int:
                 "BREW_DRINK_FROM_PLANT_GROWTH"))
 
 
+def _brewer_count(summary: dict[str, Any]) -> Optional[int]:
+    """Sane BREWER holders in the summary's citizen list, or
+    None when the summary carries no labor info at all
+    (stuck-brew-jobs, 2026-12-06).
+
+    The count drives the held-brew cap in :func:`_brew_affordable`
+    (2 held brews per brewer). An insane-mood holder is excluded:
+    he takes no jobs, so he is not brewing capacity. Fail-open:
+    a summary with no citizen list, or with citizens that carry
+    no ``labors`` list at all (an old collect, or a hand-built
+    summary), returns None — no labor info means no cap, exactly
+    as before. But a summary WITH labor info and zero brewers
+    returns 0: nobody can brew, so no brew is affordable.
+    Malformed citizen rows (non-dict, non-list labors) are
+    skipped, never counted — the same fail-open convention
+    :func:`_held_brews` uses."""
+    citizens = summary.get("citizen_list")
+    if not isinstance(citizens, list):
+        return None
+    has_labor_info = False
+    count = 0
+    for citizen in citizens:
+        if not isinstance(citizen, dict):
+            continue
+        labors = citizen.get("labors")
+        if not isinstance(labors, list):
+            continue
+        has_labor_info = True
+        if "BREWER" in labors and not _is_mood_insane(citizen):
+            count += 1
+    if not has_labor_info:
+        return None
+    return count
+
+
+#: Held brews allowed per sane BREWER holder (stuck-brew-jobs,
+#: 2026-12-06): brewers are the bottleneck, not the queue — a
+#: brew takes ~1500–2800 ticks once taken, so a queue deeper than
+#: 2 per brewer adds no throughput, only wait time (past the
+#: diagnoser's 2400-tick gate: the live false-stuck rows) and rot
+#: exposure (live batch 2: plants rotted while jobs waited, and
+#: Aban cancelled two brews for rotten plants). With 2 brewers
+#: the fort-wide cap is 4 held brews; live batches were 4–6.
+_BREWS_PER_BREWER = 2
+
+
 def _brew_affordable(summary: dict[str, Any]) -> int:
     """Brew copies queueable right now (VG-47): queue_job's
     fail-fast needs 1 brewable plant + 1 empty barrel per copy,
@@ -666,13 +712,21 @@ def _brew_affordable(summary: dict[str, Any]) -> int:
     brewable stacks, not the units — 57 units in 3 stacks brew
     3 drinks. The cap applies only when the summary carries
     the count (an old collect without it keeps the units cap,
-    exactly as the fail-fast does for the same collect)."""
+    exactly as the fail-fast does for the same collect). The
+    brewer cap (stuck-brew-jobs, 2026-12-06): total HELD brews
+    (queued + in flight) at most ``_BREWS_PER_BREWER`` per sane
+    BREWER holder — the queue must not run ahead of the dwarves
+    who work it. Fail-open when the summary carries no labor
+    info (see :func:`_brewer_count`)."""
     held = _held_brews(summary)
     caps = [_brewable_plants(summary) - held,
             (summary.get("barrels") or 0) - held]
     stacks = summary.get("brewable_stacks")
     if isinstance(stacks, int) and not isinstance(stacks, bool):
         caps.append(stacks - held)
+    brewers = _brewer_count(summary)
+    if brewers is not None:
+        caps.append(_BREWS_PER_BREWER * brewers - held)
     return max(0, min(caps))
 
 

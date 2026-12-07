@@ -9527,11 +9527,21 @@ class Daemon:
         unavailable (the observe raises), suppression is skipped
         for the tick — never act on a diagnosis that was not
         produced.
+
+        Stuck-brew-jobs (2026-12-06): before observe, the
+        reachability probe runs (see
+        :meth:`_stuck_job_reachability`) and its sets reach
+        observe as ``reachable`` / ``probed`` — a ``not_taken``
+        verdict now needs a probe behind it. A ``queue_wait``
+        diagnosis journals under its own kind,
+        ``job_queue_wait``, never as ``job_stuck``.
         """
         diagnosed = True
         try:
+            reachable, probed = self._stuck_job_reachability(state)
             for diagnosis in self._suspended_jobs.observe(
-                    state, suppressed=set(self._suppressed_jobs)):
+                    state, reachable=reachable, probed=probed,
+                    suppressed=set(self._suppressed_jobs)):
                 if diagnosis.get("job_id") in self._suppressed_jobs:
                     # A suppressed job's cause changed: it is not
                     # stuck any more, it is suppressed — the
@@ -9543,6 +9553,12 @@ class Daemon:
                     self.journal.log_event(
                         "construction_suspended",
                         diagnosis["detail"],
+                        tick=state["status"]["year_tick"])
+                elif diagnosis.get("cause") == "queue_wait":
+                    # A queue wait is not stuck: it journals under
+                    # its own kind, never as job_stuck.
+                    self.journal.log_event(
+                        "job_queue_wait", diagnosis["detail"],
                         tick=state["status"]["year_tick"])
                 else:
                     self.journal.log_event(
@@ -9927,6 +9943,117 @@ class Daemon:
         # the center match lives in exactly one place.
         from .survival import _workshop_at_center
         return _workshop_at_center(records, pos)
+
+    def _stuck_job_reachability(
+            self, state: dict[str, Any]
+            ) -> tuple[set[int], set[int]]:
+        """(reachable, probed) job ids for the stuck-job probe
+        (stuck-brew-jobs, 2026-12-06).
+
+        For each probe candidate this tick's diagnoser reports
+        (``SuspendedJobDiagnoser.probe_candidates``: past the age
+        gate, unassigned, attributable labor, at least one idle
+        holder), run probe_site once per idle holder, from the
+        holder's pos to the job's workshop footprint (the
+        building rect when it resolves, else 1x1 at the job pos),
+        stopping at the first success. ``reachable`` is the job
+        ids with a path from at least one idle holder;
+        ``probed`` is the job ids probed from EVERY idle holder
+        with no path found — the only jobs that may receive the
+        diagnoser's ``not_taken`` verdict. A probe failure (or a
+        holder with no path AND a failed probe for another
+        holder) degrades to "not probed": the job is in neither
+        set, so the diagnoser reads ``unknown`` — never a false
+        no-path, never a dead tick. No candidates, no client, or
+        a malformed state reads as (set(), set()): the common
+        case costs zero RPC. Never raises.
+        """
+        try:
+            candidates = self._suspended_jobs.probe_candidates(state)
+            if not candidates or self.client is None:
+                return set(), set()
+            from .actions import _run_helper
+            reachable: set[int] = set()
+            probed: set[int] = set()
+            for cand in candidates:
+                try:
+                    job_id = cand.get("job_id")
+                    footprint = cand.get("footprint")
+                    holders = cand.get("holders")
+                    if not isinstance(job_id, int) \
+                            or isinstance(job_id, bool):
+                        continue
+                    if not isinstance(footprint, dict):
+                        continue
+                    if not isinstance(holders, list) or not holders:
+                        continue
+                    x = footprint.get("x")
+                    y = footprint.get("y")
+                    z = footprint.get("z")
+                    width = footprint.get("width")
+                    height = footprint.get("height")
+                    if not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in (x, y, z, width, height)):
+                        continue
+                    if width < 1 or height < 1:
+                        continue
+                    all_probed = True
+                    for holder in holders:
+                        if not isinstance(holder, dict):
+                            all_probed = False
+                            continue
+                        pos = holder.get("pos")
+                        if (not isinstance(pos, (list, tuple))
+                                or len(pos) != 3
+                                or not all(isinstance(v, int)
+                                           and not isinstance(v, bool)
+                                           for v in pos)):
+                            all_probed = False
+                            continue
+                        try:
+                            probe = _run_helper(
+                                self.client, "probe_site.lua",
+                                {"x": x, "y": y, "z": z,
+                                 "width": width, "height": height,
+                                 "from_x": pos[0],
+                                 "from_y": pos[1],
+                                 "from_z": pos[2]})
+                        except Exception:  # noqa: BLE001 - one
+                            # bad probe never blocks the others,
+                            # and an unknown path never counts as
+                            # probed.
+                            all_probed = False
+                            continue
+                        if not isinstance(probe, dict):
+                            all_probed = False
+                            continue
+                        found = probe.get("reachable")
+                        if found is True:
+                            reachable.add(job_id)
+                            break
+                        if found is not False:
+                            # No definitive answer (missing or
+                            # non-bool): this holder was not
+                            # probed.
+                            all_probed = False
+                            continue
+                        # False: no path from this holder; try
+                        # the next one.
+                    if job_id in reachable:
+                        continue
+                    if all_probed:
+                        probed.add(job_id)
+                except Exception:  # noqa: BLE001 - one bad
+                    # candidate never blocks the others.
+                    continue
+            return reachable, probed
+        except Exception as exc:  # noqa: BLE001 - the probe is
+            # advisory; a broken read degrades to no probe this
+            # tick, never a dead tick.
+            print(f"dfh planner: stuck-job reachability probe "
+                  f"failed: {exc}", flush=True)
+            return set(), set()
 
     def _suspended_construction_reachable(
             self, state: dict[str, Any]) -> set[int]:

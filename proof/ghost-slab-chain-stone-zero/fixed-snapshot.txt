@@ -1,0 +1,320 @@
+Erushtathtat, 129-07-07 (tick 209687) paused: True focus: dwarfmode/Default.
+
+SURVIVAL — ACT FIRST, before anything else this tick: Logem Uzolònul is the last living citizen and insane — he will not eat or drink, so no brew, cook, or gather can save him. The only levers are memorial slabs for the ghosts, or new migrants. Do not queue food or drink for him.
+
+Suggested action: gather the brewing materials first — need 1 brewable plant stack, have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor); need 1 brewable plant, have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor). Only then run the brew task (POST /v1/tasks/brew).
+
+Attention (most urgent first):
+  [P0] SURVIVAL: Logem Uzolònul is dying of thirst (thirst 65670) — insane: he will not drink reliably even with drink in stock, so brewing will not save him.
+  [P0] SURVIVAL: Logem Uzolònul is starving (hunger 95382) — insane: he will not eat, so cooking will not save him.
+  [P1] Logem Uzolònul is at breaking point — no production is proposed for them; what would unblock it is stress recovery, a calmer dwarf, or migrants. Logem Uzolònul is raving — insane dwarves take no orders and will not work, eat, or drink reliably, so no labor or job can be assigned to them. The fort can only wait for the mood to pass and keep drink and food where he can reach them. If a ghost is battering him, the slab route is the lever: engrave a slab for the named ghost and place it as a memorial.
+  [P1] Justice: Case 0: Disorderly Conduct — accused unit 2672, victim unit 5680, 6 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 1: Disorderly Conduct — accused unit 2672, victim unit 5680, 7 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 2: Disorderly Conduct — accused unit 2672, victim unit 5682, 7 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 3: Disorderly Conduct — accused unit 2672, victim unit 5682, 7 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 4: Disorderly Conduct — accused unit 2672, victim unit 5682, 7 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 5: Disorderly Conduct — accused unit 2672, victim unit 5680, 5 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 6: crime of unknown kind (mode 7) — accused Logem Uzolònul, victim unknown, 2 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 7: Disorderly Conduct — accused Logem Uzolònul, victim unit 2672, 2 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 8: crime of unknown kind (mode 6) — accused unit 5068, victim unknown, 0 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] Justice: Case 9: Disorderly Conduct — accused Logem Uzolònul, victim unit 5416, 0 witness(es); needs the player's conviction; sentenced to 1 month(s) in prison Awaiting player conviction — the harness never picks a convict.
+    Briefing: A crime has been recorded in the fortress — witnessed and reported. The case lists the accused, the victim, and the witnesses.
+    Why it matters: Whether the case needs the player's conviction (murder always does; mandate violations usually do not), and whether a sheriff or captain of the guard is appointed to carry the sentence out. With no officer, cases pile up and nothing is punished.
+    Options: Read the case (accused, victim, witnesses) and decide the conviction yourself — the harness never picks a convict. If no sheriff is appointed, appoint one on the nobles screen first, and build restraints before you do: an unprepared fort turns every sentence into a beating.
+    Cost of ignoring: Ignoring a case costs nothing at once — there is no statute of limitations, so the backlog only grows, and the law works swiftly down the list once an officer is appointed.
+    Wiki: justice, hammerer, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P1] NAKED: Logem Uzolònul — missing upper body, lower body, and footwear. Unhappy thoughts from nudity stack toward a tantrum.
+    Briefing: A dwarf has no clothes, is barefoot, or is wearing tattered clothing (X or XX wear). Clothes are armor level 0 items made at a clothier's shop from cloth, which is woven at a loom from thread.
+    Why it matters: The unhappy thoughts stack: nudity, missing upper or lower body, missing footwear, and tattered clothing each add one, and stacked unhappiness ends in a tantrum. Footwear matters twice — bare feet step in contaminants.
+    Options: Make the missing garments at the clothier's shop (shoes first, then upper body, then lower body). If there is no cloth, weave thread at a loom; if there is no loom, build one; if there is no thread, gather webs or grow fiber. Trade for clothes at a caravan if the chain cannot make them.
+    Cost of ignoring: Ignoring it stacks unhappy thoughts until a dwarf snaps. A tattered garment stays an unhappy thought even while the dwarf is covered.
+  [P1] Only 1 living citizen left: Logem Uzolònul — insane, will not eat or drink. 11 ghost(s) haunt the fort. The fort falls when the last dwarf dies — the only levers are memorial slabs for the ghosts, or new migrants.
+    Briefing: Only one living citizen is left. Ghosts are not citizens — the count is living dwarves only — so this is the fort's true last dwarf, and the fort falls when they die.
+    Why it matters: Whether the last dwarf is sane: an insane dwarf will not eat or drink, so food and drink cannot save them. The only levers are memorial slabs for the haunting ghosts, or new migrants.
+    Options: Lay the ghosts to rest with memorial slabs (mason's workshop, stone, engraved with the ghost's name, placed as a memorial). If no slab route exists, say so plainly: the fort is lost, and no gather, brew, or cook job changes that.
+    Cost of ignoring: Queueing food for a dwarf who will not eat wastes the fort's last ticks. The fort ends by extinction the moment the last dwarf dies.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: äs Oslanlumash Vathezoddom is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Olon Medtobalod is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Lòr Mebzuthkin is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Zulban Rithgemesh is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Mestthos Zassezuk is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Litast Aknûnònul is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Bomrek Bêngengkadol is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Sazir Zozstukos Ralâthtîrdug is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Dastot Thimshurushat is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Catten Tiristkol is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Mûthkat Gatizdumat is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P2] JAIL SHORT: 1 restraint(s) short of the 1 requested (about one tenth of the population, wiki rule). Build restraints first — a beating is what an unprepared fort gets.
+    Briefing: The fort has fewer restraints (chains and cages in a dungeon) than the fortress guard requests — about one tenth of the population.
+    Why it matters: A crime calling for imprisonment with no free restraint is downgraded to a beating, and a hammering with no free chain is downgraded too. A chain lets the prisoner move in a 3x3 cube to eat, drink, and sleep; a caged prisoner must be fed and watered by others or they die.
+    Options: Build restraints before appointing a sheriff: a chain from one metal bar at a metalsmith's forge, or a rope from one cloth at a clothier's shop. Place a bed, table, and chair within one tile of each chain.
+    Cost of ignoring: A short jail turns prison sentences into beatings, which can kill the criminal.
+    Wiki: justice, restraint, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P2] 1 citizen(s) past a distress line: Logem Uzolònul (starving/thirsty/exhausted/stressed) — check drink/food stocks first (the usual cause).
+    Briefing: A citizen is past a distress line — starving, thirsty, miserable, or wounded. Distress is the fort's early warning: it precedes tantrums, madness, and dwarf-on-dwarf killing.
+    Why it matters: Whether drink and food stocks are holding, and how many citizens are affected. Chronic stress from an earlier shortage outlives the shortage itself.
+    Options: Fix the stocks first (brew, cook, gather). There is no hospital zone yet; a wounded dwarf gets no treatment beyond rest.
+    Cost of ignoring: Ignoring distress risks a tantrum spiral: one berserk dwarf can kill others, and each death stresses the survivors further.
+    Wiki: status-icon, weapon, dwarf-fortress — full page: /v1/wiki/status-icon (or search: /v1/wiki?q=<question>)
+  [P3] 2 crundles (wild animals) are deep underground, in the caverns, 122 levels below the fort, at (147, 36, z53). They were already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P3] a reacher (wild animal) is deep underground, in the caverns, 89 levels below the fort, at (159, 176, z86). It was already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P3] 13 crundles (wild animals) are deep underground, in the caverns, 150 levels below the fort, at (87, 156, z25). They were already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P3] 4 magma crabs (wild animals) are deep underground, in the caverns, 165 levels below the fort, at (174, 22, z10). They were already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P3] a demon (wild animal) is deep underground, in the caverns, 172 levels below the fort, at (174, 62, z3). It was already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P3] a crocodile cave (wild animal) is deep underground, in the caverns, 51 levels below the fort, at (46, 108, z124). It was already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  (+23 lower-priority items not shown)
+
+Affordances — read before proposing: a BLOCKED action will fail; propose its unblock step instead.
+  ready: carpenter, gather
+  BLOCKED brew: need 1 brewable plant stack, have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor)
+  BLOCKED cook: no Kitchen built — build a kitchen first (build_workshop kind=kitchen at 103, 100, 175)
+  BLOCKED craft: no craftsdwarf's workshop built — build a craftsdwarf's workshop first (build_workshop kind=craftsdwarf at 103, 100, 175)
+  BLOCKED weave: no loom built — build a loom first (build_workshop kind=loom at 103, 100, 175)
+  BLOCKED garments: no clothier's shop built — build a clothier's shop first (build_workshop kind=clothier at 103, 100, 175)
+  BLOCKED slab: no mason's workshop built — need 1 stone (boulder), have 0 — dig stone first (designate_dig — needs a dwarf with the MINER labor and a pick); only then build a mason's workshop first (build_workshop kind=mason at 103, 100, 175)
+  BLOCKED smelt: no smelter built — need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface); only then build a smelter first (build_workshop kind=smelter at 103, 100, 175)
+  BLOCKED forge: no metalsmith's forge built — need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface); only then build a metalsmith's forge first (build_workshop kind=forge at 103, 100, 175)
+  BLOCKED charcoal: no wood furnace built — need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface); only then build a wood furnace first (build_workshop kind=woodfurnace at 103, 100, 175)
+  build: ready: still; mason blocked (need 1 stone (boulder), have 0 — dig stone first (designate_dig — needs a dwarf with the MINER labor and a pick)); smelter, forge blocked (need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface)); kitchen blocked (no citizen holds COOK — enable COOK on a citizen first (labor_toggle)); carpenter blocked (no citizen holds CARPENTER — enable CARPENTER on a citizen first (labor_toggle)); craftsdwarf blocked (no citizen holds WOOD_CRAFT — enable WOOD_CRAFT on a citizen first (labor_toggle)); loom blocked (no citizen holds WEAVER — enable WEAVER on a citizen first (labor_toggle)); clothier blocked (no citizen holds CLOTHESMAKER — enable CLOTHESMAKER on a citizen first (labor_toggle))
+  BLOCKED dig: no miner able to dig — Logem Uzolònul at breaking point (stress category 0); waiting on stress recovery or migrants
+
+Opportunities: none identified.
+
+Goals: none recorded yet.
+
+Population: 1 living citizens (1 idle, 1 wounded), 11 ghosts, 12 dead, 51 animals, 0 hostiles, 89 active units (reconciled).
+
+Stocks: drink 25, food 325 total (edible raw 325), wood 83, stone 0, brewable plants 0 stacks (0 plants; 1 stack = 1 brew), 0 more brews possible (fort-wide), brewable ungathered in the field: 90 shrubs (gather box [161, 54, 175, 171, 64, 175]), empty barrels 37, food stacks 175, raw food stacks 175.
+  By material: CREATURE:SPIDER_CAVE:SILK 2228, PLANT:PECAN:WOOD 43, CREATURE:SPIDER_CAVE_GIANT:SILK 39, PLANT:ALMOND:WOOD 30, PLANT:PEACH:SEED 29, PLANT:MUSHROOM_HELMET_PLUMP:DRINK 25, PLANT:PECAN:SEED 17, PLANT:MUSKMELON:SEED 16.
+
+Gather: gather plants at [161, 54, 175, 171, 64, 175] (designate_gather) — 90 unmarked brewable shrubs there.
+
+Kitchen: 110 exclusions, 110 Cook on seeds (the vanilla seed-cooking ban).
+  Cook-forbidden brewables: none.
+  Brew-forbidden brewables: none.
+
+Clothing: cloth 5, thread 2272 (spider cave 2228, spider cave giant 39), leather 0, dye 0.
+  Cover: 1 citizens, 0 covered, Logem Uzolònul naked.
+  Need: none. Chain: 2272 thread un-woven, 5 cloth, no loom.
+  Shops: loom 0, clothier 0, tanner 0, dyer 0.
+
+Materials (have / need for the next jobs):
+  - Brew: need 1 brewable plant stack, have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor)
+  - Brew: need 1 brewable plant, have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor)
+
+Units: 1 citizens.
+  Ghosts (11): äs Oslanlumash Vathezoddom, Olon Medtobalod, Lòr Mebzuthkin, Zulban Rithgemesh, Mestthos Zassezuk, Litast Aknûnònul, Bomrek Bêngengkadol, Sazir Zozstukos Ralâthtîrdug, Dastot Thimshurushat, Catten Tiristkol, Mûthkat Gatizdumat.
+  Dead — not yet risen (12): Rakust Cattenaval, Ral Dalzatolin, Cog Letmossazir, Moldath Talinnomal, Amost Kàsushat, Kogan Tekkudrigòth, Solon Bimlegon, Olon Melbillûrit, Avuz Nishzuntîr, Shorast Bomrekishen, Atîs Ginettun, Kikrost Ingishkonad.
+  Exceptions (distressed / wounded / needy):
+  - Logem Uzolònul, a citizen dwarf (expedition leader) is at (131, 65, z175), idle. Very hungry; very thirsty; exhausted, needs sleep; highly stressed; wounded (1 wound); in a raving mood.
+  By profession: expedition leader 1.
+
+Entities by race: BIRD_RAVEN 20, CRUNDLE 15, MAGMA_CRAB 4, DOG 2, CAT 2, DEMON_5 1, TOAD_GIANT_CAVE 1, REACHER 1, CROCODILE_CAVE 1, GOAT 1, WATER_BUFFALO 1, BIRD_GOOSE 1.
+  Total active units: 89 (reconciled).
+  No hostiles.
+
+Buildings: Carpenters bldg_7 (built) at (93,105,175), Still bldg_8 (built) at (95,108,175), Kitchen: none.
+  Farm plots: FarmPlot bldg_9 (built) at (97,104,175)-(99,106,175), crop: BILBERRY, FarmPlot bldg_17 (built) at (94,96,174)-(96,98,174), crop: MUSHROOM_HELMET_PLUMP.
+  Other: Stockpile bldg_10 at (98,96,175), Bed bldg_11 at (93,103,175), Bed bldg_12 at (94,101,175), Bed bldg_13 at (95,101,175), Bed bldg_14 at (96,101,175), Bed bldg_15 at (97,100,175), Bed bldg_16 at (93,101,175), Bed bldg_18 at (94,100,175), Bed bldg_21 at (96,100,175).
+  Counts: Bed x8, FarmPlot x2, Stockpile x1.
+
+Dig (deep): down-stair at (95,96) into the stone below the dug room — the shallow room is dug out, so the fort digs deeper for stone. To dig, propose designate_dig with no box or mode — the harness digs this site.
+
+Jobs: 59 active.
+  By type: GatherPlants 57 (oldest 1752 ticks), RecoverWounded 1 (oldest 1752 ticks), GiveWater 1 (oldest 1752 ticks).
+
+Stuck jobs: none — no job has sat unassigned past the stuck threshold.
+
+Blocked: build_workshop (kind=loom, pos=[103, 100, 175]) — retry in 98s (no citizen holds WEAVER — a loom workshop's construction job can only be claimed by a dwarf with one of those labors; enable WEAVER on a dwarf first (labor_toggle) and retry).
+
+Work queue: nothing pending — every decision this tick was executed or logged.
+
+Reports:
+  - [y129 t188570] The weather has cleared.
+  - [y129 t201600] Autumn has come.
+  - [y129 t202560] It has started raining.
+
+Areas (49):
+  - Stockpile (stockpile): x0..x191, y0..y191, z167..z181.
+  - Cavern (cavern): x0..x191, y0..y191, z19..z113.
+  - Cavern (cavern): x0..x191, y0..y191, z123..z129.
+  - Cavern (cavern): x0..x191, y0..y191, z0..z4.
+  - Cavern (cavern): x0..x191, y0..y191, z10..z10.
+  - Cavern (cavern): x0..x175, y0..y127, z11..z11.
+  - Cavern (cavern): x48..x95, y160..y191, z86..z106.
+  - Cavern (cavern): x48..x191, y64..y191, z7..z7.
+  - Cavern (cavern): x48..x191, y64..y191, z6..z6.
+  - Cavern (cavern): x48..x79, y144..y175, z73..z86.
+  - Cavern (cavern): x0..x47, y112..y191, z11..z11.
+  - Cavern (cavern): x96..x175, y0..y95, z12..z12.
+  - Cavern (cavern): x0..x79, y0..y47, z12..z12.
+  - Cavern (cavern): x16..x79, y0..y47, z13..z13.
+  - Cavern (cavern): x0..x47, y96..y127, z66..z70.
+  ... and 34 more.
+  Survey: not surveyed yet.
+
+Placement (verified free + reachable):
+  furniture 1x1: (97,101,175) off the path dwarves walk, but far from any hostile; (96,99,175) off the path dwarves walk, but far from any hostile; (95,102,175) off the path dwarves walk, but far from any hostile.
+  workshop 3x3: (103,100,175) far from any hostile, but off the path dwarves walk; (103,99,175) far from any hostile, but off the path dwarves walk; (110,107,175) far from any hostile, but off the path dwarves walk.
+
+Trade: no depot. Build one: wagon-accessible, near the stockpiles. no caravan. broker: none appointed.
+Buy: books 5 (? in stock).
+Sell: 94 trade goods ready, value 13665.
+
+Military: Squad state unknown. No door to lock (no seal possible).
+Threat: none in range. Last hostile: none.
+
+Levers: none built yet.
+
+Burrows: none defined yet.
+Civilian alert: none (Inactive).
+
+Isolated water (not a flood): 2 tiles, max depth 7, at (162, 122, z174) — no lived room threatened.
+Isolated water (not a flood): 6 tiles, max depth 7, at (169, 126, z174) — no lived room threatened.
+Isolated water (not a flood): 2 tiles, max depth 7, at (173, 131, z174) — no lived room threatened.
+
+Events (most urgent first):
+  [P1] unit_death: unit_id=6973
+  [P1] unit_death: unit_id=6963
+  [P1] new_arrival: unit_id=6253, name=, race=TROGLODYTE, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=6435, name=, race=BLIND_CAVE_OGRE, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=6845, name=, race=GORLAK, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=6963, name=, race=TROGLODYTE, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=6964, name=, race=TROGLODYTE, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=6965, name=, race=TROGLODYTE, kind=visitor, role=visitor, at_baseline=True
+
+Recent decisions (did they work?):
+  - appoint a manager: logged
+  - appoint a sheriff: logged
+  - build a loom: no citizen holds WEAVER — a loom workshop's construction job can only be claimed by a dwarf with one of those labors; enable WEAVER on a dwarf first (labor_toggle) and retry

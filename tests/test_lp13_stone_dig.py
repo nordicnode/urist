@@ -18,7 +18,9 @@ from dfagent_harness.stone_dig import (  # noqa: E402
     deep_column_tile,
     deep_dig_plan,
     deep_room_box,
+    dig_gate,
     is_open,
+    next_dig_plan,
 )
 
 DIG_SITE = {"stairs": (95, 95, 175),
@@ -209,6 +211,114 @@ class TestDeepDigPlan(unittest.TestCase):
         self.assertEqual(plan["box"], [90, 92, 53, 92, 98, 53])
         self.assertIn("z53", plan["reason"])
         self.assertNotIn("z173", plan["reason"])
+
+
+class TestDigGate(unittest.TestCase):
+    """dig_gate (ghost-slab-chain-stone-zero): the single
+    definition of the stone-0 dig gates for planner.decide
+    (rules 1d2/4a, §5) and the assembler slab suggestion. The
+    summary shape is the planner _summary's (stone, has_stocks,
+    citizen_list, picks); the site is the §5 shape from the
+    planner slab tests (stairs (97, 97, 175), room z174)."""
+
+    def _summary(self, stone=0, miner=True, category=3,
+                 picks=None):
+        citizens = []
+        if miner:
+            citizens.append({"id": 15196, "labors": ["MINE"],
+                             "stress": {"level": 0,
+                                        "category": category}})
+        summary = {"has_stocks": True, "stone": stone,
+                   "citizen_list": citizens,
+                   "picks": picks if picks is not None else {}}
+        return summary
+
+    def _site(self):
+        return {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "surface_z": 175}
+
+    def test_gates_passing_returns_plan(self):
+        gate = dig_gate(self._summary(), self._site())
+        self.assertTrue(gate["ready"])
+        self.assertTrue(gate["allowed"])
+        self.assertFalse(gate["no_pick"])
+        self.assertIsNone(gate["hold_reason"])
+        self.assertEqual(gate["plan"], next_dig_plan(self._site()))
+
+    def test_stone_present_does_not_bind(self):
+        # Stone on hand: the gates do not bind (allowed stays
+        # True, as §5 reads it) and no plan is offered.
+        gate = dig_gate(self._summary(stone=5), self._site())
+        self.assertFalse(gate["ready"])
+        self.assertIsNone(gate["plan"])
+        self.assertTrue(gate["allowed"])
+
+    def test_no_stocks_does_not_bind(self):
+        summary = self._summary()
+        summary["has_stocks"] = False
+        summary["stone"] = None
+        gate = dig_gate(summary, self._site())
+        self.assertFalse(gate["ready"])
+        self.assertIsNone(gate["plan"])
+        self.assertTrue(gate["allowed"])
+
+    def test_no_able_miner_holds(self):
+        gate = dig_gate(self._summary(miner=False), self._site())
+        self.assertFalse(gate["ready"])
+        self.assertIsNone(gate["plan"])
+        self.assertFalse(gate["allowed"])
+        self.assertIn("no miner able to dig", gate["hold_reason"])
+
+    def test_breaking_miner_holds(self):
+        gate = dig_gate(self._summary(category=0), self._site())
+        self.assertFalse(gate["allowed"])
+        self.assertIn("breaking point", gate["hold_reason"])
+
+    def test_no_pick_holds(self):
+        gate = dig_gate(
+            self._summary(picks={"in_play": 0, "on_ground": 0,
+                                 "held_by_citizen": 0,
+                                 "forbidden": 0}),
+            self._site())
+        self.assertTrue(gate["allowed"])
+        self.assertTrue(gate["no_pick"])
+        self.assertFalse(gate["ready"])
+        self.assertIsNone(gate["plan"])
+
+    def test_unknown_picks_never_hold(self):
+        # No picks section at all: unknown, never a hold.
+        gate = dig_gate(self._summary(picks={}), self._site())
+        self.assertFalse(gate["no_pick"])
+        self.assertTrue(gate["ready"])
+
+    def test_no_site_is_held_diagnosis(self):
+        # Gates pass but no site can be named: ready stays True
+        # with plan None — the slab chain reads that pair as the
+        # held diagnosis ("slab:dig:held"), not silence (the
+        # merged ghost-slab-stone-zero shape).
+        gate = dig_gate(self._summary(), None)
+        self.assertTrue(gate["allowed"])
+        self.assertTrue(gate["ready"])
+        self.assertIsNone(gate["plan"])
+
+    def test_malformed_summary_never_raises(self):
+        for bad in (None, "x", 42, []):
+            gate = dig_gate(bad, self._site())
+            self.assertFalse(gate["ready"])
+            self.assertFalse(gate["allowed"])
+            self.assertIsNotNone(gate["hold_reason"])
+
+    def test_malformed_miner_record_is_held_not_crash(self):
+        # GLM T3b-2 shape: a MINE holder whose stress record is
+        # unreadable — the TypeError guard holds the dig and
+        # names it, never raises out of the gate.
+        summary = self._summary()
+        summary["citizen_list"][0]["stress"] = "unreadable"
+        gate = dig_gate(summary, self._site())
+        self.assertFalse(gate["allowed"])
+        self.assertFalse(gate["ready"])
+        self.assertIn("unreadable", gate["hold_reason"])
 
 
 if __name__ == "__main__":

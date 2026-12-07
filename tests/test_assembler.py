@@ -1185,9 +1185,11 @@ class TestSuggest(unittest.TestCase):
         self.assertNotIn("run the brew task", out)
 
     def test_dying_dwarf_drink_insane_no_stone_no_slab(self):
-        # Same case with no stone (live S2: stone 0): the slab
-        # route is blocked, so no slab is suggested and the
-        # fall-through applies as before.
+        # Same case with no stone (live S2: stone 0) AND no able
+        # miner (this fixture's citizens hold no MINE): the dig
+        # gates fail, so the slab route is blocked and the
+        # fall-through applies as before. Stone 0 alone no longer
+        # blocks it — see the dig tests below.
         items = [{"priority": 0, "kind": "dying_dwarf",
                   "text": "SURVIVAL: Stukos is dying of thirst "
                           "(thirst 70301) — insane: he will not "
@@ -1211,6 +1213,83 @@ class TestSuggest(unittest.TestCase):
         out = suggest(st, items, sites=sites, live=True)
         self.assertNotIn("memorial", out or "")
         self.assertNotIn("slab", (out or "").lower())
+
+    def _slab_stone_zero_state(self, mason=True, miner=True):
+        # Dying-insane-of-thirst state, drink in stock, ghost
+        # named, stone 0 — the ghost-slab-chain-stone-zero leg.
+        # ``miner`` gives citizen 0 the MINE labor (stress
+        # category 3, the live Athelunol shape) so the dig gates
+        # pass; without it the gates fail.
+        items = [{"priority": 0, "kind": "dying_dwarf",
+                  "text": "SURVIVAL: Stukos is dying of thirst "
+                          "(thirst 70301) — insane: he will not "
+                          "drink reliably even with drink in "
+                          "stock, so brewing will not save him.",
+                  "unit_id": 1, "pos": None,
+                  "at_baseline": False}]
+        workshops = [{"id": 25, "type": "Workshop",
+                      "subtype": "Still"}]
+        if mason:
+            workshops.append({"id": 26, "type": "Workshop",
+                              "subtype": "Masons"})
+        st = _state(buildings={
+            "summary": [{"type": "Workshop", "count": 1}],
+            "list": workshops})
+        st["stocks"] = dict(st["stocks"])
+        st["stocks"]["drink_units"] = 33
+        st["stocks"]["stone_units"] = 0
+        st["units"] = dict(st["units"])
+        st["units"]["ghosts"] = [
+            {"id": 900, "name": "Goden Zonurvad",
+             "profession": "Herbalist", "race": "DWARF",
+             "pos": [75, 105, 66], "kind": "ghost", "role": None}]
+        if miner:
+            st["units"]["citizens"][0]["labors"] = ["MINE"]
+        sites = {"workshop_sites": [(96, 105, 175)]}
+        return st, items, sites
+
+    def _dig_site(self):
+        # The §5 site shape (planner slab tests): stairs
+        # (97, 97, 175), room z174.
+        return {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "surface_z": 175}
+
+    def test_dying_dwarf_drink_insane_stone_zero_digs(self):
+        # Workshop present + stone 0, gates passing, site on
+        # hand: the suggestion is the concrete dig for stone
+        # (the same §5 plan rule 4a queues), not the proactive
+        # brew — the S2 decisions 1435-1441 failure, fixed.
+        st, items, sites = self._slab_stone_zero_state(mason=True)
+        out = suggest(st, items, sites=sites, live=True,
+                      dig_site=self._dig_site())
+        self.assertIn("dig_to_completion", out)
+        self.assertIn("dig down for stone", out)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertIn("mode=down-stair", out)
+        self.assertNotIn("queue_job brew", out)
+        self.assertNotIn("build_farm_plot", out)
+
+    def test_dying_dwarf_drink_insane_stone_zero_no_site(self):
+        # Gates pass but no dig site on hand: the suggestion is
+        # the held diagnosis naming the dig, never a brew/farm.
+        st, items, sites = self._slab_stone_zero_state(mason=True)
+        out = suggest(st, items, sites=sites, live=True)
+        self.assertIn("slab blocked on stone", out)
+        self.assertIn("dig down for stone", out)
+        self.assertIn("Goden Zonurvad", out)
+        self.assertNotIn("queue_job brew", out)
+        self.assertNotIn("build_farm_plot", out)
+
+    def test_dying_dwarf_drink_insane_stone_zero_mason_missing(self):
+        # The earlier leg through the same suggestion: no
+        # mason's yet, stone 0 — the dig is still suggested.
+        st, items, sites = self._slab_stone_zero_state(mason=False)
+        out = suggest(st, items, sites=sites, live=True,
+                      dig_site=self._dig_site())
+        self.assertIn("dig_to_completion", out)
+        self.assertIn("dig down for stone", out)
+        self.assertNotIn("queue_job brew", out)
 
     def test_proactive_still_suggestion_without_drink_item(self):
         # M1 run #7 tick 1: drink 32 is above the attention warn

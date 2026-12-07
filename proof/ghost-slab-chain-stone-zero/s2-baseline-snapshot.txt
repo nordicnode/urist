@@ -1,0 +1,223 @@
+Mörulethad, 334-07-15 (tick 218906) paused: True focus: dwarfmode/Default.
+
+SURVIVAL — ACT FIRST, before anything else this tick:
+  Edible food is CRITICAL: 5u left.
+  DO THIS FIRST: Suggested action: run the cook task (POST /v1/tasks/cook) — the fort is short on food.
+
+Suggested action: run the cook task (POST /v1/tasks/cook) — the fort is short on food.
+
+Attention (most urgent first):
+  [P1] Kib Rakustzim (Carpenter) is in a Secretive mood (announced), claimed a Carpenters Mood already active when monitoring started; the dwarf goes insane after 50,000 ticks idle without the workshop or materials. Every demanded material is on hand.
+    Briefing: A dwarf has been taken by a strange mood. They will claim a workshop and demand specific materials to build an artifact.
+    Why it matters: Which materials they demand — the game tells you when they claim the workshop. If the materials are not available, the dwarf goes insane (berserk, melancholy, or catatonic) and usually dies.
+    Options: Provide the demanded materials (check the workshop claim), or accept the loss. Do not forbid the workshop they claimed.
+    Cost of ignoring: An unfulfilled mood almost always kills the dwarf, and a berserk dwarf can kill others.
+    Wiki: strange-mood, shell, magic — full page: /v1/wiki/strange-mood (or search: /v1/wiki?q=<question>)
+  [P1] Kib Logemabras (Dwarven Baby) is in a unknown mood (announced), no workshop claimed yet Mood already active when monitoring started; the dwarf goes insane after 50,000 ticks idle without the workshop or materials.
+    Briefing: A dwarf has been taken by a strange mood. They will claim a workshop and demand specific materials to build an artifact.
+    Why it matters: Which materials they demand — the game tells you when they claim the workshop. If the materials are not available, the dwarf goes insane (berserk, melancholy, or catatonic) and usually dies.
+    Options: Provide the demanded materials (check the workshop claim), or accept the loss. Do not forbid the workshop they claimed.
+    Cost of ignoring: An unfulfilled mood almost always kills the dwarf, and a berserk dwarf can kill others.
+    Wiki: strange-mood, shell, magic — full page: /v1/wiki/strange-mood (or search: /v1/wiki?q=<question>)
+  [P1] Cog Kêshshakkilrud (Dwarven Baby) is in a unknown mood (announced), no workshop claimed yet Mood already active when monitoring started; the dwarf goes insane after 50,000 ticks idle without the workshop or materials.
+    Briefing: A dwarf has been taken by a strange mood. They will claim a workshop and demand specific materials to build an artifact.
+    Why it matters: Which materials they demand — the game tells you when they claim the workshop. If the materials are not available, the dwarf goes insane (berserk, melancholy, or catatonic) and usually dies.
+    Options: Provide the demanded materials (check the workshop claim), or accept the loss. Do not forbid the workshop they claimed.
+    Cost of ignoring: An unfulfilled mood almost always kills the dwarf, and a berserk dwarf can kill others.
+    Wiki: strange-mood, shell, magic — full page: /v1/wiki/strange-mood (or search: /v1/wiki?q=<question>)
+  [P1] Stukos Unollorbam is in a unknown mood Mood already active when monitoring started; the dwarf goes insane after 50,000 ticks idle without the workshop or materials.
+    Briefing: A dwarf has been taken by a strange mood. They will claim a workshop and demand specific materials to build an artifact.
+    Why it matters: Which materials they demand — the game tells you when they claim the workshop. If the materials are not available, the dwarf goes insane (berserk, melancholy, or catatonic) and usually dies.
+    Options: Provide the demanded materials (check the workshop claim), or accept the loss. Do not forbid the workshop they claimed.
+    Cost of ignoring: An unfulfilled mood almost always kills the dwarf, and a berserk dwarf can kill others.
+    Wiki: strange-mood, shell, magic — full page: /v1/wiki/strange-mood (or search: /v1/wiki?q=<question>)
+  [P1] Kikrost ôsustasob is in a unknown mood Mood already active when monitoring started; the dwarf goes insane after 50,000 ticks idle without the workshop or materials.
+    Briefing: A dwarf has been taken by a strange mood. They will claim a workshop and demand specific materials to build an artifact.
+    Why it matters: Which materials they demand — the game tells you when they claim the workshop. If the materials are not available, the dwarf goes insane (berserk, melancholy, or catatonic) and usually dies.
+    Options: Provide the demanded materials (check the workshop claim), or accept the loss. Do not forbid the workshop they claimed.
+    Cost of ignoring: An unfulfilled mood almost always kills the dwarf, and a berserk dwarf can kill others.
+    Wiki: strange-mood, shell, magic — full page: /v1/wiki/strange-mood (or search: /v1/wiki?q=<question>)
+  [P1] Food is CRITICAL: 5 edible units left. The fort will run out in days.
+    Briefing: Food is running out. Food is cooked at a Kitchen from raw ingredients — a meal needs 1 raw food stack — or gathered and fished raw.
+    Why it matters: How many days of food are left, and whether a Kitchen exists. Raw plants can be eaten uncooked, but cooking stretches them further.
+    Options: Cook meals at the Kitchen (a manager order — the fort needs an appointed manager; a direct cook job produces nothing), gather plants, or fish. If the kitchen is missing, build one — it needs stone.
+    Cost of ignoring: Ignoring low food starves dwarves. Hungry dwarves work slowly, grow unhappy, and eventually die.
+    Wiki: kitchen, cook, tallow — full page: /v1/wiki/kitchen (or search: /v1/wiki?q=<question>)
+  [P1] GHOST: Kivish Alåthudiz is haunting the fort. No mason's workshop and no stone — dig stone first, then build a mason's workshop so a memorial slab can be made to lay them to rest.
+    Briefing: A ghost haunts the fort — a citizen who died without a memorial. Ghosts follow the living, frighten them, and never leave on their own.
+    Why it matters: Only a memorial slab laid to rest ends it. The slab is made at a mason's workshop from stone, engraved with the ghost's name, and placed as a memorial.
+    Options: Build a mason's workshop if there is none — the build needs 1 stone, so dig stone first if there is none in stock — make a slab, engrave it for the ghost, and place the memorial. The ghost must be named — a blank slab does not lay them to rest.
+    Cost of ignoring: Ignoring a ghost keeps frightening dwarves and adds stress to a fort that may already be on the edge.
+    Wiki: slab, ghost, intelligent-undead — full page: /v1/wiki/slab (or search: /v1/wiki?q=<question>)
+  [P2] a kobold (visitor) is on the surface, at (57, 25, z65). It was already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P2] a troll (visitor) is underground, 30 levels below the fort, at (148, 0, z35). It was already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P2] a gorlak (visitor) is underground, 27 levels below the fort, at (20, 175, z38). It was already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P2] a dwarf (diplomat) is on the surface, at (96, 98, z65). It was already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P2] 4 dwarfs (merchant) are on the surface, 1 level above the fort, at (87, 190, z66). They were already here when monitoring started.
+    Briefing: A new creature has entered the map — a visitor, a wild animal, or livestock. Visitors may petition to stay, trade, or just pass through.
+    Why it matters: Whether it is hostile, and how close it is to your dwarves. A wild animal near the fort is a threat; a visitor at the edge is usually not.
+    Options: Watch it, or leave it alone. The line above already names what it is, where it is, and how close it is to your dwarves. If it is hostile and close, the harness locks the fort's doors when it closes in; there is no military to muster yet.
+    Cost of ignoring: Ignoring a hostile creature near your dwarves risks a dwarf being attacked. Ignoring a harmless visitor costs nothing.
+    Wiki: immigration, agent, war — full page: /v1/wiki/immigration (or search: /v1/wiki?q=<question>)
+  [P2] MASS IDLENESS: 12 of 17 adult dwarves are idle; work waiting: 3 CustomReaction job(s) queued; 2 PrepareMeal job(s) queued; 1 CarveUpwardStaircase job(s) queued; 3 brew(s) queued at stills; Carpenters #4 idle with nothing queued; Still #25 idle with nothing queued; 5 farm plot(s) fallow. Idle dwarves do not pick up jobs they hold no labor for — enable the missing labor on an idle dwarf (labor_toggle) or queue the work (queue_job / designate_gather).
+  [P2] JAIL SHORT: 3 restraint(s) short of the 3 requested (about one tenth of the population, wiki rule). Build restraints first — a beating is what an unprepared fort gets.
+    Briefing: The fort has fewer restraints (chains and cages in a dungeon) than the fortress guard requests — about one tenth of the population.
+    Why it matters: A crime calling for imprisonment with no free restraint is downgraded to a beating, and a hammering with no free chain is downgraded too. A chain lets the prisoner move in a 3x3 cube to eat, drink, and sleep; a caged prisoner must be fed and watered by others or they die.
+    Options: Build restraints before appointing a sheriff: a chain from one metal bar at a metalsmith's forge, or a rope from one cloth at a clothier's shop. Place a bed, table, and chair within one tile of each chain.
+    Cost of ignoring: A short jail turns prison sentences into beatings, which can kill the criminal.
+    Wiki: justice, restraint, dungeon-zone — full page: /v1/wiki/justice (or search: /v1/wiki?q=<question>)
+  [P2] TATTERED: Udib Kinrigòth (ARMOR X), Kib Rakustzim (ARMOR XX), Tirist Rigòthnóton (ARMOR X) (+4 more) — worn at X or XX wear. Replace now; a tattered garment is an unhappy thought even when the dwarf is covered.
+    Briefing: A dwarf has no clothes, is barefoot, or is wearing tattered clothing (X or XX wear). Clothes are armor level 0 items made at a clothier's shop from cloth, which is woven at a loom from thread.
+    Why it matters: The unhappy thoughts stack: nudity, missing upper or lower body, missing footwear, and tattered clothing each add one, and stacked unhappiness ends in a tantrum. Footwear matters twice — bare feet step in contaminants.
+    Options: Make the missing garments at the clothier's shop (shoes first, then upper body, then lower body). If there is no cloth, weave thread at a loom; if there is no loom, build one; if there is no thread, gather webs or grow fiber. Trade for clothes at a caravan if the chain cannot make them.
+    Cost of ignoring: Ignoring it stacks unhappy thoughts until a dwarf snaps. A tattered garment stays an unhappy thought even while the dwarf is covered.
+  (+27 lower-priority items not shown)
+
+Affordances — read before proposing: a BLOCKED action will fail; propose its unblock step instead.
+  ready: craft, carpenter, dig, gather
+  BLOCKED brew: need 4 in total (1 brewable plant stack each), have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor)
+  BLOCKED weave: no loom built — build a loom first (build_workshop kind=loom) — no verified free site on hand; use a verified site from Placement
+  BLOCKED garments: no clothier's shop built — build a clothier's shop first (build_workshop kind=clothier) — no verified free site on hand; use a verified site from Placement
+  BLOCKED slab: no mason's workshop built — need 1 stone (boulder), have 0 — dig stone first (designate_dig — needs a dwarf with the MINER labor and a pick); only then build a mason's workshop first (build_workshop kind=mason)
+  BLOCKED smelt: no smelter built — need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface); only then build a smelter first (build_workshop kind=smelter)
+  BLOCKED forge: no metalsmith's forge built — need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface); only then build a metalsmith's forge first (build_workshop kind=forge) — and no anvil in stock (the build consumes it): trade for one at the depot
+  BLOCKED charcoal: no wood furnace built — need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface); only then build a wood furnace first (build_workshop kind=woodfurnace)
+  build: ready: still, kitchen, carpenter, craftsdwarf, loom, clothier; mason blocked (need 1 stone (boulder), have 0 — dig stone first (designate_dig — needs a dwarf with the MINER labor and a pick)); smelter, forge blocked (need 1 stone, have 0 — dig for stone first (the deep-stone dig — stone comes from below the surface)); no verified free site on hand — use a verified site from Placement
+  farm: all 5 fallow plot(s) are above ground (sunlit) — only above-ground crops can be planted there; underground crops (plump helmets, cave wheat, pig tails, sweet pods, quarry bushes, dimple cups) need a plot below the surface (build_farm_plot underground); an above-ground crop must also grow in its plot's biome — plots in one fort can sit in different biomes, so do not guess a crop: run the farm task (POST /v1/tasks/farm), which probes each plot's light and biome and plants a crop that grows there
+
+Opportunities: none identified.
+
+Goals: none recorded yet.
+
+Population: 24 living citizens (19 idle, 8 wounded), 1 ghosts, 4 dead, 44 animals, 0 hostiles, 81 active units (reconciled).
+
+Stocks: drink 171, food 47 total (edible raw 5), wood 515, stone 0, brewable plants 0 stacks (0 plants; 1 stack = 1 brew), unusable brewable stacks: 5 rotten — gather fresh plants, 3 brews already queued or in progress — 0 more brews possible (fort-wide), brewable ungathered in the field: 776 shrubs (gather box [64, 50, 65, 74, 60, 65]), empty barrels 9, food stacks 23, raw food stacks 23.
+  By material: CREATURE:SPIDER_CAVE:SILK 413, PLANT:CHESTNUT:WOOD 93, PLANT:ASH:WOOD 80, PLANT:OAK:WOOD 67, PLANT:FINGER_MILLET:DRINK 66, PLANT:WILLOW:WOOD 59, PLANT:ALMOND:WOOD 52, PLANT:FINGER_MILLET:SEED 44.
+
+Gather: gather plants at [64, 50, 65, 74, 60, 65] (designate_gather) — 776 unmarked brewable shrubs there.
+
+Kitchen: 117 exclusions, 110 Cook on seeds (the vanilla seed-cooking ban).
+  Cook-forbidden brewables: none.
+  Brew-forbidden brewables: VINE_WHIP, GRASS_LONGLAND, POTATO, RADISH, RYE, WHITE_MILLET, SPELT.
+
+Clothing: cloth 0, thread 434 (spider cave 413, spider cave giant 21), leather 0, dye 0.
+  Cover: 20 citizens, 13 covered, Udib Kinrigòth tattered ARMOR (X), Kib Rakustzim tattered ARMOR (XX), Tirist Rigòthnóton tattered ARMOR (X) (+more).
+  Need: 7 upper, 1 lower. Chain: 434 thread un-woven, 0 cloth, no loom.
+  Shops: loom 0, clothier 0, tanner 0, dyer 0.
+
+Materials (have / need for the next jobs):
+  - Brew: need 4 in total (1 brewable plant stack each), have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor)
+  - Brew: need 4 in total (1 brewable plant each), have 0 — gather plants first (designate_gather on a shrub-rich box — needs a dwarf with the HERBALIST labor)
+
+Units: 24 citizens.
+  Ghosts (1): Kivish Alåthudiz.
+  Dead — not yet risen (4): Kel Sûbildoren, Tosid Kolîd, Id Ilromkadôl, Fikod Mistêmseng.
+  Exceptions (distressed / wounded / needy):
+  - Udib Kinrigòth, a citizen dwarf (manager) is at (93, 93, z65), idle. Getting hungry; thirsty.
+  - Goden Zonurvad, a citizen dwarf (herbalist) is at (99, 94, z65), idle. Thirsty; stressed.
+  - Cog Melbilatöl, a citizen dwarf (herbalist) is at (110, 99, z65), doing MakeCrafts. Very thirsty; wounded (1 wound).
+  - Kib Rakustzim, a citizen dwarf (carpenter) is at (113, 101, z65), doing StrangeMoodCarpenter. Hungry; wounded (1 wound); in a secretive mood.
+  - Bëmbul Ustuthvúsh, a citizen dwarf (fish cleaner) is at (101, 97, z65), drinking. Hungry; thirsty; wounded (1 wound).
+  - Iden Lisatkikrost, a citizen dwarf (cook) is at (104, 97, z65), cooking a meal. Hungry; getting thirsty; very tired.
+  - Mistêm Solozîton, a citizen dwarf (expedition leader) is at (99, 96, z65), idle. Very hungry; thirsty; getting tired.
+  - Limul Momuzrabed, a citizen dwarf (herbalist) is at (95, 97, z65), idle. Thirsty.
+  ... and 11 more.
+  By profession: Herbalist 6, Dwarven Baby 4, Dwarven Child 3, manager 1, Carpenter 1, Fish Cleaner 1, Cook 1, expedition leader 1.
+
+Entities by race: YAK 8, MAGMA_CRAB 4, DEMON_11 4, CAVE_BLOB 3, SKUNK 2, DOG 2, CAT 2, BIRD_DUCK 2, LLAMA 2, GIANT_THRIPS 1, MOLEMARIAN 1, GIANT_SNAIL 1.
+  Total active units: 81 (reconciled).
+  No hostiles.
+
+Buildings: Still bldg_1 (built) at (101,97,65), Kitchen bldg_2 (built) at (104,97,65), Carpenters bldg_4 (built) at (102,94,65), Craftsdwarfs bldg_19 (built) at (110,99,65), Still bldg_25 (built) at (111,95,65), Carpenters bldg_33 (built) at (113,101,65).
+  Farm plots: FarmPlot bldg_3 (built) at (101,99,65)-(103,101,65), crop: fallow, FarmPlot bldg_8 (built) at (106,96,65)-(108,98,65), crop: fallow, FarmPlot bldg_14 (built) at (105,100,65)-(107,102,65), crop: fallow, FarmPlot bldg_15 (built) at (107,93,65)-(109,95,65), crop: fallow, FarmPlot bldg_32 (built) at (107,103,65)-(109,105,65), crop: fallow.
+  Other: Wagon bldg_0 at (97,95,65), Bed bldg_5 at (104,95,65), Bed bldg_6 at (100,99,65), Bed bldg_7 at (104,94,65), Bed bldg_9 at (105,95,65), Bed bldg_10 at (105,94,65), Bed bldg_12 at (104,99,65), Stockpile bldg_13 at (104,105,65), Bed bldg_16 at (105,99,65), Bed bldg_17 at (106,99,65) ... and 12 more.
+  Counts: Bed x20, FarmPlot x5, Wagon x1, Stockpile x1.
+
+Dig (deep): down-stair at (92,96) into the stone below the dug room — the shallow room is dug out, so the fort digs deeper for stone. To dig, propose designate_dig with no box or mode — the harness digs this site.
+
+Jobs: 10 active.
+  By type: CustomReaction 3 (oldest 0 ticks), PrepareMeal 2 (oldest 0 ticks), Drink2 1 (oldest 0 ticks), StrangeMoodCarpenter 1 (oldest 0 ticks), MakeCrafts 1 (oldest 0 ticks), Sleep 1 (oldest 0 ticks), CarveUpwardStaircase 1 (oldest 0 ticks).
+  Queued at workshops: Still bldg_1: brew x3.
+  Blocked/cancelled: 3.
+    - CustomReaction (job_6285), 0 ticks old (no reason given)
+    - CustomReaction (job_6286), 0 ticks old (no reason given)
+    - CustomReaction (job_6287), 0 ticks old (no reason given)
+
+Stuck jobs: none — no job has sat unassigned past the stuck threshold.
+
+Blocked: nothing in backoff.
+
+Work queue: nothing pending — every decision this tick was executed or logged.
+
+Reports:
+  - [y334 t217530] The merchants need a trade depot to unload their goods.
+  - [y334 t218700] Kib Rakustzim, Carpenter withdraws from society...
+  - [y334 t218900] Kib Rakustzim has claimed a Carpenter's Workshop.
+
+Areas (30):
+  - Stockpile (stockpile): x0..x191, y0..y191, z63..z69.
+  - Cavern (cavern): x0..x191, y0..y191, z45..z50.
+  - Cavern (cavern): x0..x191, y0..y191, z35..z40.
+  - Cavern (cavern): x0..x191, y0..y191, z3..z9.
+  - Cavern (cavern): x0..x191, y0..y191, z29..z32.
+  - Cavern (cavern): x32..x191, y0..y191, z17..z17.
+  - Cavern (cavern): x0..x175, y0..y191, z18..z18.
+  - Cavern (cavern): x48..x127, y0..y79, z16..z16.
+  - Cavern (cavern): x96..x159, y0..y127, z19..z19.
+  - Cavern (cavern): x0..x95, y96..y175, z19..z19.
+  - Cavern (cavern): x16..x127, y144..y191, z16..z16.
+  - Cavern (cavern): x96..x175, y0..y95, z20..z20.
+  - Cavern (cavern): x144..x191, y0..y79, z16..z16.
+  - Cavern (cavern): x96..x175, y144..y191, z18..z18.
+  - Cavern (cavern): x0..x47, y16..y95, z19..z19.
+  ... and 15 more.
+  Survey: not surveyed yet.
+
+Placement: unavailable (no placement cache yet).
+
+Trade: no depot. Build one: wagon-accessible, near the stockpiles. no caravan. broker: none appointed.
+Buy: food 120 (47 in stock), books 5 (? in stock).
+Sell: 37 trade goods ready, value 79989.
+
+Military: Squad state unknown. No door to lock (no seal possible).
+Threat: none in range. Last hostile: none.
+
+Levers: none built yet.
+
+Burrows: none defined yet.
+Civilian alert: none (Inactive).
+
+Isolated water (not a flood): 10 tiles, max depth 6, at (67, 124, z65) — no lived room threatened.
+Isolated water (not a flood): 2 tiles, max depth 5, at (70, 124, z65) — no lived room threatened.
+
+Events (most urgent first):
+  [P1] new_arrival: unit_id=1, name=Brufukudeedis, race=KOBOLD, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=14292, name=, race=TROLL, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=14293, name=, race=GORLAK, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=653, name=Ral Mondûlfikod, race=DWARF, kind=visitor, role=diplomat, at_baseline=True
+  [P1] new_arrival: unit_id=14299, name=Thob Lolokbothon, race=DWARF, kind=visitor, role=merchant, at_baseline=True
+  [P1] new_arrival: unit_id=14301, name=Sibrek Mörulbâsen, race=DWARF, kind=visitor, role=visitor, at_baseline=True
+  [P1] new_arrival: unit_id=14302, name=Feb Abanrâluk, race=DWARF, kind=visitor, role=merchant, at_baseline=True
+  [P1] new_arrival: unit_id=14304, name=Zasit Thîdasnomal, race=DWARF, kind=visitor, role=visitor, at_baseline=True
+
+Recent history: no decisions recorded yet.

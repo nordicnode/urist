@@ -9038,6 +9038,125 @@ class DecideSlabStoneZeroTests(unittest.TestCase):
         self.assertEqual(digs[0].goal_key, "slab:dig")
 
 
+class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
+    """Rule 1d2 at stone 0 (ghost-slab-chain-stone-zero): the
+    last-dwarf-insane diagnosis used to call next_slab_step in
+    the old form (no dig plan, no gates), so with a workshop
+    present and stone 0 it logged "no slab can be made and no
+    mason's workshop built" — false about the workshop, naming
+    no dig — in the same tick rule 4a queued the slab dig. The
+    1d2 call now rides the shared dig gate, and the stone-0
+    text names the dig and the gate holding it. The state is
+    the live Logem shape (_eat_state sole=True: citizen 15196,
+    the able MINE holder, stress category 3); the fixture fort
+    is stone 0."""
+
+    def _state(self, mason=True, **kw):
+        state = _eat_state(sole=True)
+        citizen = state["units"]["citizens"][0]
+        citizen["mood"] = 7
+        citizen["mood_name"] = "Melancholy"
+        if mason:
+            _add_building(state, "Workshop", subtype="Masons")
+        return state
+
+    def _site(self, **kw):
+        site = {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "surface_z": 175}
+        site.update(kw)
+        return site
+
+    def _last_dwarf_row(self, decisions):
+        rows = [d for d in decisions
+                if d.goal_key == "survival:last-dwarf-insane"]
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def test_1d2_names_slab_dig_when_gates_pass(self):
+        # Mason present, stone 0, site on hand: the 1d2 row
+        # names the dig as the lever, and rule 4a queues it in
+        # the same tick — no "no slab route" contradiction.
+        state = self._state(mason=True)
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        row = self._last_dwarf_row(decisions)
+        self.assertIn("slab route is the lever", row.reason)
+        self.assertIn("dig down for stone", row.reason)
+        self.assertNotIn("no slab route", row.reason)
+        self.assertNotIn("no mason's workshop built", row.reason)
+        digs = [d for d in decisions
+                if d.goal_key == "slab:dig"]
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].action, "dig_to_completion")
+
+    def test_1d2_names_slab_dig_when_mason_missing(self):
+        # The earlier leg through the same diagnosis: no
+        # mason's yet, stone 0 — the dig is still the lever.
+        state = self._state(mason=False)
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        row = self._last_dwarf_row(decisions)
+        self.assertIn("slab route is the lever", row.reason)
+        self.assertIn("dig down for stone", row.reason)
+        self.assertNotIn("no slab route", row.reason)
+
+    def test_1d2_names_gate_blocker_when_no_miner(self):
+        # Gates failing: no "no mason's workshop built" claim,
+        # and the dig's real blocker is named (the §5 hold log
+        # names it too, that tick).
+        state = self._state(mason=True)
+        state["units"]["citizens"][0]["stress"] = {
+            "level": 0, "category": 0}
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        row = self._last_dwarf_row(decisions)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("digs down for stone", row.reason)
+        self.assertIn("no miner able to dig", row.reason)
+        self.assertNotIn("no mason's workshop built", row.reason)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "expansion:dig:held"])
+
+    def test_1d2_names_no_pick(self):
+        state = self._state(mason=True)
+        state["items"]["picks"] = {"in_play": 0, "on_ground": 0,
+                                   "held_by_citizen": 0,
+                                   "forbidden": 0}
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        row = self._last_dwarf_row(decisions)
+        self.assertIn("stone 0u", row.reason)
+        self.assertIn("no pick in play", row.reason)
+        self.assertNotIn("no mason's workshop built", row.reason)
+
+    def test_1d2_names_held_diagnosis_when_no_site(self):
+        # Gates pass but no site can be named: the step is the
+        # held diagnosis, and 1d2 names it as the lever.
+        state = self._state(mason=True)
+        decisions = decide(state, dig_site=None,
+                           sites=_sites(), ghost_name="Litast")
+        row = self._last_dwarf_row(decisions)
+        self.assertIn("slab route is the lever", row.reason)
+        self.assertIn("dig down for stone", row.reason)
+        held = [d for d in decisions
+                if d.goal_key == "slab:dig:held"]
+        self.assertEqual(len(held), 1)
+
+    def test_1d2_control_stone_present_names_make(self):
+        # No stone-0 control: stone on hand, mason present —
+        # the lever is the make step, never "no slab route".
+        state = self._state(mason=True)
+        _set_stock(state, stone_units=1)
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        row = self._last_dwarf_row(decisions)
+        self.assertIn("slab route is the lever", row.reason)
+        self.assertNotIn("no slab route", row.reason)
+
+
 class SafetyNetTests(unittest.TestCase):
     """The safety net (breaking-dwarf-early-response): rules
     1f/1g/1h/1i fire on a MODEL tick too. Before this,

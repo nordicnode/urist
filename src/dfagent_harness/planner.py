@@ -1997,6 +1997,24 @@ def decide(state: dict[str, Any],
     eat_warn_hit = eat_now is not None and eat_now <= food_warn
     kitchen = _workshop(s, "Kitchen")
 
+    # -- Stone-dig gates (ghost-slab-stone-zero, chain) ------------
+    # Rule 1d2's slab diagnosis, rule 4a's slab stone-0 step and
+    # rule 5's expansion dig share these gates (an able miner, a
+    # pick in play) and the §5 dig plan — they read only the
+    # summary, so they are computed once here instead of once
+    # per rule, and up here because 1d2 sits above 4a. The
+    # single definition is stone_dig.dig_gate (the assembler
+    # suggestion uses the same one). The §5 hold logs (LP-stress
+    # / LP-21 / the 2026-12-02 no-pick hold) stay in §5, where
+    # the drink check reads the decisions so far.
+    from .stone_dig import dig_gate as _dig_gate_fn
+    _gate = _dig_gate_fn(s, dig_site)
+    _dig_allowed = _gate["allowed"]
+    _dig_hold_reason = _gate["hold_reason"]
+    _no_pick_at_all = _gate["no_pick"]
+    _slab_dig_plan = _gate["plan"]
+    _slab_dig_ready = _gate["ready"]
+
     # -- 1d2. Survival: last dwarf insane (VG-14, LP-23) ---------
     # The fort with exactly one living citizen, and he is insane:
     # gathering food cannot save a dwarf who will not eat (live:
@@ -2025,7 +2043,8 @@ def decide(state: dict[str, Any],
         _slab_step = _slab_step_fn(
             s, ghost_name, s["jobs"], s["items_by_type"],
             workshop_sites, engraved_slabs=engraved_slabs,
-            place_site=slab_site)
+            place_site=slab_site,
+            dig_plan=_slab_dig_plan, dig_ready=_slab_dig_ready)
         _last_name = _living[0].get("name") or "the last dwarf"
         _mood = _living[0].get("mood_name")
         _mood_txt = (f"{_mood} — insane"
@@ -2045,8 +2064,19 @@ def decide(state: dict[str, Any],
             if not ghost_name:
                 _no_slab = "no ghost is known by name"
             elif s["stone"] is not None and s["stone"] < 1:
-                _no_slab = (f"stone {s['stone']}u — no slab can be "
-                            f"made and no mason's workshop built")
+                # Stone 0 (ghost-slab-chain-stone-zero): the slab
+                # route is not "no mason's workshop" — the workshop
+                # cannot be built without stone either, and the
+                # unblock is the dig, so name the dig and the gate
+                # holding it (a passing gate never reaches this
+                # branch: the step above is the dig, or the held
+                # diagnosis, and the text names it instead).
+                _hold = _dig_hold_reason or (
+                    "no pick in play" if _no_pick_at_all else
+                    "no stone-bearing dig site could be named")
+                _no_slab = (f"stone {s['stone']}u — no slab can "
+                            f"be made until the fort digs down "
+                            f"for stone ({_hold})")
             elif not workshop_sites:
                 _no_slab = ("no verified workshop site for a "
                             "mason's workshop")
@@ -3797,35 +3827,6 @@ def decide(state: dict[str, Any],
                     goal_key=f"labor:{_labor}:{_chosen['id']}"))
                 break  # one toggle per tick
 
-    # -- Stone-dig gates (ghost-slab-stone-zero) ------------------------
-    # Rule 4a's slab stone-0 step and rule 5's expansion dig share
-    # these gates (an able miner, a pick in play) — they read only
-    # the summary, so they are computed once here instead of once
-    # per rule. The §5 hold logs (LP-stress / LP-21 / the
-    # 2026-12-02 no-pick hold) stay in §5, where the drink check
-    # reads the decisions so far.
-    _dig_allowed = True
-    _dig_hold_reason: Optional[str] = None
-    if has_s and s["stone"] == 0:
-        from .stress import dig_allowed, dig_block_reason
-        _mine_holders = [c for c in s["citizen_list"]
-                         if isinstance(c, dict)
-                         and isinstance(c.get("labors"), list)
-                         and "MINE" in c["labors"]]
-        try:
-            _dig_allowed = dig_allowed(_mine_holders)
-            if not _dig_allowed:
-                _dig_hold_reason = dig_block_reason(_mine_holders)
-        except TypeError:
-            _dig_allowed = False
-            _dig_hold_reason = (
-                "no miner able to dig — a MINE holder's stress "
-                "record is unreadable; waiting on stress recovery "
-                "or migrants")
-    _picks = s.get("picks") or {}
-    _no_pick_at_all = (isinstance(_picks, dict)
-                       and _picks.get("in_play") == 0)
-
     # -- 4a. Memorial slab (LP-13) --------------------------------------
     # One step at a time (build mason -> make slab -> engrave ->
     # place). The module's mason-build step carries sites[0] as a
@@ -3850,13 +3851,6 @@ def decide(state: dict[str, Any],
     # stays quiet and the §5 hold log names the blocker,
     # and when the gates pass but no plan can be named the
     # chain logs the diagnosis instead of going silent.
-    _slab_dig_plan = None
-    _slab_dig_ready = False
-    if has_s and s["stone"] == 0 and _dig_allowed \
-            and not _no_pick_at_all:
-        from .stone_dig import next_dig_plan
-        _slab_dig_plan = next_dig_plan(dig_site)
-        _slab_dig_ready = True
     from .slab import next_slab_step
     _slab = next_slab_step(
         s, ghost_name, s["jobs"], s["items_by_type"],

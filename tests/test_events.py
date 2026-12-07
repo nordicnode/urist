@@ -1591,6 +1591,120 @@ class TestDiffDetectorJobAccounting(unittest.TestCase):
                          {"queued": 2, "completed": 1,
                           "cancelled": 0, "vanished": 1})
 
+    def test_typed_completion_does_not_corroborate_other_type(self):
+        # The mis-bucket (2026-12-07 live repro): a watcher
+        # completion for id 7 as PlantSeeds, then a FellTree job
+        # reuses id 7 and vanishes. The typed corroboration must
+        # NOT count the FellTree vanishing as completed — it is a
+        # different job that reused the id (a reload re-bases the
+        # counter). The stale entry is dropped, so a later reuse
+        # of the id also counts vanished.
+        self.det.note_watcher_completions([{
+            "type": "job_completed",
+            "data": {"job_id": 7, "job_type": "PlantSeeds"}}])
+        live = [{"id": 7, "type": "FellTree", "pos": [110, 98, 32]}]
+        self.det.detect(self._jobs_state(live))
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_completed"), [])
+        vanished = by_type(found, "job_vanished")
+        self.assertEqual(
+            sorted((e["data"]["job_type"], e["data"]["count"])
+                   for e in vanished),
+            [("FellTree", 1)])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 0,
+                          "cancelled": 0, "vanished": 1})
+        # No PlantSeeds row: the corroboration counted nothing
+        # event-side (pre-baseline, unseeded).
+        self.assertNotIn("PlantSeeds", deltas)
+        for key, d in deltas.items():
+            self.assertEqual(
+                d["queued"],
+                d["completed"] + d["cancelled"] + d["vanished"],
+                key)
+        # The stale entry was dropped on the mismatch: a second
+        # FellTree job reusing id 7 also counts vanished.
+        live2 = [{"id": 7, "type": "FellTree", "pos": [110, 98, 32]}]
+        self.det.detect(self._jobs_state(live2))
+        self.det.detect(self._jobs_state([]))
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 2, "completed": 0,
+                          "cancelled": 0, "vanished": 2})
+
+    def test_typed_completion_corroborates_same_type(self):
+        # The same-type case still corroborates: a watcher
+        # completion for id 7 as FellTree, then a FellTree job 7
+        # vanishes, counts completed. (The untyped form is pinned
+        # by test_watcher_completion_counts_as_completed.)
+        self.det.note_watcher_completions([{
+            "type": "job_completed",
+            "data": {"job_id": 7, "job_type": "FellTree"}}])
+        live = [{"id": 7, "type": "FellTree", "pos": [110, 98, 32]}]
+        self.det.detect(self._jobs_state(live))
+        found = self.det.detect(self._jobs_state([]))
+        self.assertEqual(by_type(found, "job_vanished"), [])
+        deltas = self.store.take_job_accounting([], consume=False)
+        self.assertEqual(deltas["FellTree"],
+                         {"queued": 1, "completed": 1,
+                          "cancelled": 0, "vanished": 0})
+
+    def test_malformed_job_type_against_typed_and_untyped(self):
+        # A vanishing job whose record carries a missing, blank,
+        # or non-string type keys as "?" (or its str) — it must
+        # never match a typed corroboration, but the untyped
+        # (wildcard) note still corroborates it.
+        cases = [
+            ("missing type", {}, "?"),
+            ("blank type", {"type": ""}, "?"),
+            ("whitespace type", {"type": "   "}, "?"),
+            ("null type", {"type": None}, "?"),
+            ("non-string type", {"type": 5}, "5"),
+        ]
+        tmps = []
+
+        def _state(jobs):
+            s = copy.deepcopy(self.base)
+            s["jobs"]["list"] = jobs
+            s["jobs"]["count"] = len(jobs)
+            return s
+
+        try:
+            for label, extra, key in cases:
+                for note_kind, want in (("typed", "vanished"),
+                                        ("untyped", "completed")):
+                    with self.subTest(label=label, note=note_kind):
+                        tmp = tempfile.TemporaryDirectory()
+                        tmps.append(tmp)
+                        from dfagent_harness.store import Store
+                        store = Store(Path(tmp.name) / "world.db")
+                        det = ev.DiffDetector(accounting=store)
+                        job = {"id": 7, "pos": [110, 98, 32]}
+                        job.update(extra)
+
+                        if note_kind == "typed":
+                            det.note_watcher_completions([{
+                                "type": "job_completed",
+                                "data": {"job_id": 7,
+                                         "job_type": "PlantSeeds"}}])
+                        det.detect(_state([job]))
+                        if note_kind == "untyped":
+                            det.note_completed([7])
+                        det.detect(_state([]))
+                        deltas = store.take_job_accounting(
+                            [], consume=False)
+                        done = {"completed": 1, "cancelled": 0,
+                                "vanished": 0} if want == "completed" \
+                            else {"completed": 0, "cancelled": 0,
+                                  "vanished": 1}
+                        self.assertEqual(
+                            deltas[key],
+                            {"queued": 1, **done})
+        finally:
+            for tmp in tmps:
+                tmp.cleanup()
+
     def test_vanishing_with_cancels_counts_as_cancelled(self):
         live = [{"id": 7, "type": "ConstructBuilding",
                  "pos": [100, 85, 42]}]

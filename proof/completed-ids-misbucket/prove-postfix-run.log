@@ -1,0 +1,36 @@
+[11:05:38] Phase A: designate single dig tile via HTTP
+[11:05:38] dig A: ok=True reason=1 tiles designated Default in rect [79, 60, 177, 79, 60, 177]
+[11:05:38] unpause (HTTP)
+[11:05:49] job A completed: id=87 type=Dig (watcher Dig completions: 1)
+[11:05:49] dig corridor via RPC: ok=False reason=dig designation not verified: wanted 150 tiles designated Default, observed 147 designated tiles in the rect
+[11:06:24] stale map fattened: 55 Dig completions in the log
+[11:06:24] old daemon store after A: Dig={'queued': 46, 'completed': 46, 'cancelled': 0, 'vanished': 0}
+[11:06:24] stopping old daemon (SIGTERM to recorded pid)
+[11:07:06] reloading save: kill DF, relaunch, load-save (daemon down)
+[11:07:06] killing scratch DF pids [62107] (cwd-verified)
+[11:07:08] pristine save re-restored (pruned 2 dirs): region2-00125-04-01
+[11:07:08] scratch DF wrapper pid 63488
+[11:07:19] reloaded: focus=dwarfmode/Default paused=True tick=101323 A-tile shape=4
+[11:07:19] designating B shrub box (set 1) via RPC
+[11:07:22] gather B set 1: ok=True reason=marked 33 shrub(s) in [95, 105, 175, 114, 124, 175]; 33 GatherPlants job(s) spawned
+[11:07:22] live GatherPlants after set 1: 33
+[11:08:23] unmark B between sets: ok=True reason=unmarked 33 shrub(s) in [95, 105, 175, 114, 124, 175]; designation verified clear but 20 GatherPlants job(s) remain at their tiles (game does not remove them — see docs/ACTIONS.md)
+[11:08:26] gather B set 2: ok=True reason=marked 26 shrub(s) in [95, 105, 175, 114, 124, 175]; 25 GatherPlants job(s) spawned
+[11:08:26] B jobs spawned: 44 GatherPlants jobs, ids 96..147, job A id 87 reused: False
+[11:08:26] stale completions in log: 70 distinct ids
+[11:08:26] B join: cross-type stale=29 [98, 99, 101, 104, 105, 107, 108, 110, 113, 114] same-type stale=0 [] no stale=15
+[11:08:26] starting new daemon (replay state dir -> full log replay, unseeded detector)
+[11:08:26] replay start: deleted drain-offset.json (full-log replay on first drain)
+[11:08:26] daemon pid 63886 on port 8801
+[11:08:53] new daemon healthy: pid=63886 ok=True
+[11:08:53] teardown record rc=0: teardown_scratch: stack recorded: /home/hatch/workspace/df-agent-harness/scratch/completed-ids-misbucket/stack.json
+teardown_scratch:   daemon: 63886
+teardown_scratch:   df: 63499
+teardown_scratch:   xvfb: 62088
+[11:08:53] new daemon store at baseline: GatherPlants={'queued': 44, 'completed': 0, 'cancelled': 0, 'vanished': 0} (all types: {'Drink2': {'queued': 5, 'completed': 5, 'cancelled': 0, 'vanished': 0}, 'Fish': {'queued': 1, 'completed': 0, 'cancelled': 0, 'vanished': 0}, 'Dig': {'queued': 100, 'completed': 65, 'cancelled': 0, 'vanished': 0}, 'GatherPlants': {'queued': 44, 'completed': 0, 'cancelled': 0, 'vanished': 0}})
+[11:08:53] gather run: unpausing (re-unpause on every outcome check)
+[11:14:21] new daemon store final: GatherPlants={'queued': 44, 'completed': 31, 'cancelled': 0, 'vanished': 13}
+[11:14:21] GatherPlants completion rows by id: {123: 1, 122: 1, 124: 1, 125: 1, 126: 1, 127: 1, 128: 1, 129: 1, 98: 1, 130: 1, 100: 1, 101: 1, 132: 1, 103: 1, 133: 1, 104: 1, 105: 1, 107: 1, 108: 1, 112: 1, 142: 1, 114: 1, 144: 1, 117: 1, 145: 1, 109: 1, 136: 1, 119: 1, 147: 1, 110: 1, 140: 1} — legit B completions: 31, dropped B (no row): 13
+[11:14:21] window: GatherPlants queued=44 outcomes=44 reconcile=True
+[11:14:21] NOTE: 31 legit B completions fold into both expectations — see JSON
+[11:14:21] FIXED: GatherPlants completed=31 == post-fix expectation (dropped-same 0 + legit 31); the 9 dropped cross-type reuses counted vanished/cancelled, not completed

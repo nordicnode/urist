@@ -171,7 +171,9 @@ food 38u (both above the lines).
   per type per batch, with the count) and tallies it in the Store's
   job accounting — unless the watcher already corroborated it (an
   eventful `JOB_COMPLETED` for the id arrived in the drain before
-  the diff), in which case it counts as completed, or a "cancels"
+  the diff, for the same job type — a corroboration carries its
+  completing job's type, and a stale one for a different type
+  under a reused id does not corroborate), in which case it counts as completed, or a "cancels"
   report arrived in the same batch, in which case it counts as
   cancelled. The snapshot's Jobs section renders the per-type
   accounting (queued = completed + cancelled + vanished) once the

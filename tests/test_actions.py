@@ -5046,10 +5046,49 @@ class TestSuspendResumeJob(unittest.TestCase):
         self.assertTrue(r.ok, r.reason)
         self.assertTrue(self._job()["suspend"])
 
-    def test_resume_is_idempotent(self):
+    def test_resume_already_clear_flag_is_precondition(self):
+        # Rebuild+restore (live decision 221, tick 181185: resume
+        # GatherPlants #391 ok=1 on a job that was never suspended
+        # in the rewound game): a resume whose flag is already
+        # clear must fail closed as a precondition — clearing an
+        # already-clear flag is a no-op, and ok=1 for doing
+        # nothing is a lie the journal rebuild then replays. The
+        # helper is never called: no flag is written.
+        r = actions.act(self.client, "resume_job", job_id=5754)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("not suspended", r.reason)
+        self.assertFalse(self._job()["suspend"])
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": False}),
+                         self.game.calls)
+
+    def test_resume_with_suspended_key_set_still_ok(self):
+        # jobs.lua emits "suspend"; "suspended" is the legacy
+        # alternate the planner honours (assembler.py R2-3) — a
+        # job carrying only the alternate key, set, is still a
+        # suspended job, so the flag-set precondition passes.
+        self.game.jobs[0] = {"id": 5754, "type": "PickupEquipment",
+                             "pos": [29, 22, 180],
+                             "suspended": True}
         r = actions.resume_job(self.client, 5754)
         self.assertTrue(r.ok, r.reason)
         self.assertFalse(self._job()["suspend"])
+        self.assertEqual(r.before, {"suspend": True})
+
+    def test_resume_with_suspended_key_clear_is_precondition(self):
+        # Same alternate key, clear: not suspended, so the
+        # resume fails closed like the "suspend" spelling.
+        self.game.jobs[0] = {"id": 5754, "type": "PickupEquipment",
+                             "pos": [29, 22, 180],
+                             "suspended": False}
+        r = actions.act(self.client, "resume_job", job_id=5754)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("not suspended", r.reason)
+        self.assertNotIn(("act_job_suspend.lua",
+                          {"job_id": 5754, "suspend": False}),
+                         self.game.calls)
 
     def test_suspend_missing_job_is_precondition(self):
         r = actions.act(self.client, "suspend_job", job_id=9999)

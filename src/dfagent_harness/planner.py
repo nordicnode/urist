@@ -6456,8 +6456,10 @@ class Planner:
                 "planner_error", f"prune_failures failed: {exc}",
                 tick=tick)
         # VG-23: drop eat-suspension records whose job or citizen
-        # is gone, so a vanished job never blocks a resume that
-        # cannot happen (same advisory shape as _prune_failures).
+        # is gone, or whose job is present but not suspended, so
+        # a vanished job never blocks a resume that cannot happen
+        # — and a rewound job never gets a phantom resume (same
+        # advisory shape as _prune_failures).
         try:
             self._prune_eat_suspended(state)
         except Exception as exc:  # noqa: BLE001 - prune is advisory
@@ -7906,11 +7908,21 @@ class Planner:
                              state: dict[str, Any]) -> None:
         """Shared body of the eat / construction prunes (VG-23 /
         VG-34): drop suspension records whose job or citizen is
-        gone. A record survives only while its job is still in the
-        world jobs list and its citizen is still among the living
-        citizens and sane — an insane citizen will never eat or
-        construct, so his suspended job is never resumed by the
-        owning rule (rule 1d2 owns that state instead). Each drop
+        gone — or whose job is present but no longer suspended.
+        A record survives only while its job is still in the
+        world jobs list WITH its suspend flag set and its citizen
+        is still among the living citizens and sane — an insane
+        citizen will never eat or construct, so his suspended job
+        is never resumed by the owning rule (rule 1d2 owns that
+        state instead). Rebuild+restore (live decision 221, tick
+        181185): after a save restore rewinds the game, the
+        rebuilt map can hold a job id that EXISTS in the rewound
+        game but was never suspended there — the flag is the game
+        state, so a present-but-unsuspended job is not ours in
+        this game state, exactly like a gone job. Dropping it
+        here means no phantom resume ever fires (no failure, no
+        backoff); the flag-set precondition in resume_job is the
+        last line for a direct call with a stale id. Each drop
         is journalled (never silent), like the failure-memory
         unblocks. A state missing the jobs or units section prunes
         nothing: a failed collect must not read as "gone" — the
@@ -7926,8 +7938,9 @@ class Planner:
         s = _summary(state)
         if not s["has_jobs"] or not s["has_units"]:
             return
-        job_ids = {j.get("id") for j in s["jobs"]
-                   if isinstance(j, dict)}
+        job_by_id = {j.get("id"): j for j in s["jobs"]
+                     if isinstance(j, dict)}
+        job_ids = set(job_by_id)
         citizens = {c.get("id"): c for c in s["citizen_list"]
                     if isinstance(c, dict)
                     and isinstance(c.get("id"), int)
@@ -7971,6 +7984,19 @@ class Planner:
                     reason = (f"{label} unit #{unit_id} (job "
                               f"#{job_id}) is insane and "
                               f"{insane_verb}")
+                elif not (job_by_id[job_id].get("suspend") is True
+                          or job_by_id[job_id].get("suspended")
+                          is True):
+                    # The job exists but its flag is clear: it
+                    # was never suspended in this game state
+                    # (the rebuild+restore shape — a stale id
+                    # from the pre-restore journal) or it was
+                    # already resumed. Either way there is
+                    # nothing to resume, so the record drops
+                    # instead of firing a phantom resume.
+                    reason = (f"{label} job #{job_id} for unit "
+                              f"#{unit_id} is not suspended in "
+                              f"the game state")
                 else:
                     continue
                 if isinstance(value, set):
@@ -7985,9 +8011,9 @@ class Planner:
                     tick=s["tick"])
 
     def _prune_eat_suspended(self, state: dict[str, Any]) -> None:
-        """Drop eat-suspension records whose job or citizen is gone
-        (VG-23). See :meth:`_prune_suspended_map` for the shared
-        body."""
+        """Drop eat-suspension records whose job or citizen is gone,
+        or whose job is present but not suspended (VG-23). See
+        :meth:`_prune_suspended_map` for the shared body."""
         self._prune_suspended_map(
             self._eat_suspended, "eat-suspended",
             "eat_suspended_pruned", "will not eat", state)
@@ -7995,7 +8021,8 @@ class Planner:
     def _prune_construction_suspended(self, state: dict[str, Any]
                                       ) -> None:
         """Drop construction-suspension records whose job or
-        citizen is gone (VG-34). See :meth:`_prune_suspended_map`
+        citizen is gone, or whose job is present but not
+        suspended (VG-34). See :meth:`_prune_suspended_map`
         for the shared body."""
         self._prune_suspended_map(
             self._construction_suspended, "construction-suspended",

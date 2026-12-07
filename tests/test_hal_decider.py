@@ -8,11 +8,14 @@ fort. The malformed-input table for validate_decision_body
 follows the repo's malformed-input rule (400, never a crash).
 """
 
+import http.server
 import json
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -830,6 +833,336 @@ class TestCliFlagResolution(unittest.TestCase):
                          _HAL_DECIDER.DAEMON_URL)
         self.assertEqual(str(args.state_dir),
                          str(_HAL_DECIDER.default_state_dir()))
+
+
+class _ScriptedHandler(http.server.BaseHTTPRequestHandler):
+    """Serves scripted responses per path: ``server.script``
+    maps a path to a list of ``(status, payload, delay_s)``;
+    each request pops the next entry for its path (the last
+    entry repeats) and counts requests per path on
+    ``server.counts``. Bearer auth is enforced like the real
+    daemon (401 without the token)."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _serve(self):
+        if self.command == "POST":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            self._send(401, {"error": {"code": "UNAUTHORIZED",
+                                       "message": "no token"}})
+            return
+        script = self.server.script.get(self.path)
+        if script is None:
+            self._send(404, {"error": {"code": "NOT_FOUND",
+                                       "message": self.path}})
+            return
+        idx = self.server.counts.get(self.path, 0)
+        status, payload, delay = script[min(idx, len(script) - 1)]
+        self.server.counts[self.path] = idx + 1
+        if delay:
+            time.sleep(delay)
+        self._send(status, payload)
+
+    def _send(self, status, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._serve()
+
+    def do_POST(self):
+        self._serve()
+
+
+class _ScriptedServer:
+    """A threaded stub daemon on 127.0.0.1:0, scripted per
+    path. Used as a context manager; ``url`` is the base."""
+
+    def __init__(self, script):
+        self.script = script
+        self.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), _ScriptedHandler)
+        self.server.script = script
+        self.server.counts = {}
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+        return False
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def count(self, path):
+        return self.server.counts.get(path, 0)
+
+
+def _prompt_ok():
+    return (200, {
+        "messages": [{"role": "system", "content": "sys"},
+                     {"role": "user", "content": "usr"}],
+        "system": "sys", "user": "usr", "snapshot_tick": 1234,
+        "loop_tick": 7, "catalog_omitted": [],
+        "inbox_waiting": False, "decider_loop_tick": 7}, 0)
+
+
+def _snapshot_ok():
+    return (200, {"snapshot_tick": 1234, "snapshot_age_s": 1.5,
+                  "loop_tick": 7, "text": SNAPSHOT, "tokens": 10,
+                  "fresh": False}, 0)
+
+
+def _journal_ok():
+    return (200, {"decisions": []}, 0)
+
+
+def _daemon_error(code, status=503):
+    return (status, {"error": {"code": code,
+                               "message": code.lower()}}, 0)
+
+
+class _FakeClock:
+    """A clock advanced only by sleep: the retry loop runs on
+    it without any real waiting."""
+
+    def __init__(self):
+        self.t = 0.0
+        self.sleeps = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += seconds
+
+
+class TestFetchRetry(unittest.TestCase):
+    """The worker-timeout fix (hal-decider-worker-timeout):
+    fetch waits out a cold snapshot cache within a bounded
+    budget, fails fast when the daemon is down, and keeps the
+    post on the short timeout. All offline, against the
+    scripted stub — no live daemon, no live fort."""
+
+    def test_warm_fetch_succeeds_first_try(self):
+        script = {"/v1/decider/prompt": [_prompt_ok()],
+                  "/v1/snapshot": [_snapshot_ok()]}
+        with _ScriptedServer(script) as stub:
+            snapshot, prompt = _HAL_DECIDER._fetch_context(
+                stub.url, TOKEN)
+        self.assertEqual(snapshot["snapshot_tick"], 1234)
+        self.assertEqual(prompt["loop_tick"], 7)
+        self.assertEqual(stub.count("/v1/decider/prompt"), 1)
+        self.assertEqual(stub.count("/v1/snapshot"), 1)
+
+    def test_cold_prompt_waits_then_succeeds(self):
+        # The 2026-12-06 live shape: the prompt 503s
+        # NO_SNAPSHOT while the cache is cold, then answers
+        # once the first tick warms it. The worker must wait,
+        # not die — and must poll the PROMPT (lock-free), never
+        # a snapshot fetch that would barge the cold collect.
+        clock = _FakeClock()
+        script = {"/v1/decider/prompt": [
+            _daemon_error("NO_SNAPSHOT"),
+            _daemon_error("NO_SNAPSHOT"),
+            _daemon_error("NO_SNAPSHOT"), _prompt_ok()],
+            "/v1/snapshot": [_snapshot_ok()]}
+        with _ScriptedServer(script) as stub:
+            snapshot, prompt = _HAL_DECIDER._fetch_context(
+                stub.url, TOKEN, sleep=clock.sleep, now=clock.now)
+        self.assertEqual(snapshot["snapshot_tick"], 1234)
+        self.assertEqual(prompt["loop_tick"], 7)
+        self.assertEqual(stub.count("/v1/decider/prompt"), 4)
+        self.assertEqual(stub.count("/v1/snapshot"), 1)
+        self.assertEqual(clock.sleeps, [10.0, 10.0, 10.0])
+
+    def test_snapshot_collect_in_progress_retries(self):
+        # The snapshot route's fast 503 (deadlock fix): the
+        # first tick is in flight, or a collect holds rpc_lock.
+        # Retryable — the loop goes back to the prompt probe
+        # and waits for the cache to warm.
+        clock = _FakeClock()
+        script = {"/v1/decider/prompt": [_prompt_ok()],
+                  "/v1/snapshot": [
+                      _daemon_error("COLLECT_IN_PROGRESS"),
+                      _daemon_error("COLLECT_IN_PROGRESS"),
+                      _snapshot_ok()]}
+        with _ScriptedServer(script) as stub:
+            snapshot, _prompt = _HAL_DECIDER._fetch_context(
+                stub.url, TOKEN, sleep=clock.sleep, now=clock.now)
+        self.assertEqual(snapshot["snapshot_tick"], 1234)
+        self.assertEqual(stub.count("/v1/snapshot"), 3)
+        self.assertEqual(clock.sleeps, [10.0, 10.0])
+
+    def test_prompt_timeout_retries(self):
+        # A timeout is "daemon busy", not "daemon down": the
+        # visit waits for the next attempt instead of dying.
+        # The stub stalls 0.6 s once; the attempt timeout is
+        # 0.2 s, so attempt 1 times out and attempt 2 answers.
+        clock = _FakeClock()
+        script = {"/v1/decider/prompt": [
+            (200, _prompt_ok()[1], 0.6), _prompt_ok()],
+            "/v1/snapshot": [_snapshot_ok()]}
+        with _ScriptedServer(script) as stub:
+            snapshot, _prompt = _HAL_DECIDER._fetch_context(
+                stub.url, TOKEN, request_timeout=0.2,
+                sleep=clock.sleep, now=clock.now)
+        self.assertEqual(snapshot["snapshot_tick"], 1234)
+        self.assertEqual(stub.count("/v1/decider/prompt"), 2)
+
+    def test_connection_refused_fails_fast(self):
+        # Daemon down: the visit must die at once, NOT wait
+        # out the 240 s budget. A closed port refuses instantly;
+        # the wall time proves no budget was waited out.
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        t0 = time.monotonic()
+        with self.assertRaises(SystemExit) as ctx:
+            _HAL_DECIDER._fetch_context(
+                f"http://127.0.0.1:{port}", TOKEN)
+        elapsed = time.monotonic() - t0
+        self.assertIn("daemon down", str(ctx.exception))
+        self.assertLess(elapsed, 10.0)
+
+    def test_persistently_cold_exhausts_budget(self):
+        # The cache never warms: the fetch ends after the
+        # budget (not after one attempt, not never) with a
+        # message that names the cold cache and the next visit.
+        clock = _FakeClock()
+        script = {"/v1/decider/prompt": [
+            _daemon_error("NO_SNAPSHOT")]}
+        with _ScriptedServer(script) as stub:
+            with self.assertRaises(SystemExit) as ctx:
+                _HAL_DECIDER._fetch_context(
+                    stub.url, TOKEN, budget=1.0, poll_interval=0.1,
+                    sleep=clock.sleep, now=clock.now)
+        self.assertIn("still cold", str(ctx.exception))
+        self.assertIn("1s", str(ctx.exception))
+        self.assertIn("next visit", str(ctx.exception))
+        self.assertGreaterEqual(
+            stub.count("/v1/decider/prompt"), 5)
+        self.assertLessEqual(stub.count("/v1/decider/prompt"), 15)
+        self.assertGreaterEqual(clock.t, 0.99)
+
+    def test_non_retryable_prompt_error_fails_fast(self):
+        # A 503 that is NOT a cold cache (bad catalog) must
+        # not burn the budget retrying something unfixable.
+        clock = _FakeClock()
+        script = {"/v1/decider/prompt": [
+            _daemon_error("CATALOG_INCOMPLETE")]}
+        with _ScriptedServer(script) as stub:
+            with self.assertRaises(SystemExit) as ctx:
+                _HAL_DECIDER._fetch_context(
+                    stub.url, TOKEN, sleep=clock.sleep,
+                    now=clock.now)
+        self.assertIn("CATALOG_INCOMPLETE", str(ctx.exception))
+        self.assertEqual(stub.count("/v1/decider/prompt"), 1)
+        self.assertEqual(clock.sleeps, [])
+
+    def test_timeouts_are_120_snapshot_30_everything_else(self):
+        # Pins the configured values: the snapshot fetch gets
+        # the raised 120 s (a warm fresh collect is 30-40 s,
+        # the old 30 s timed out on 18 of 20 attempts), the
+        # prompt/journal/post keep 30 s. Proved by the timeout
+        # kwarg urlopen actually receives.
+        seen = {}
+
+        class _Resp:
+            def __init__(self, payload):
+                self._body = json.dumps(payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return self._body
+
+        def _routed(req, timeout=None):
+            path = req.full_url.split("/", 3)[3]
+            seen[path] = timeout
+            if "prompt" in path:
+                return _Resp(_prompt_ok()[1])
+            if "snapshot" in path:
+                return _Resp(_snapshot_ok()[1])
+            if "decision" in path:
+                return _Resp({"ok": True, "base_snapshot_tick": 1000,
+                              "base_loop_tick": 0, "actions": 1,
+                              "replaced": False})
+            return _Resp({"decisions": []})
+
+        real_urlopen = urllib.request.urlopen
+        urllib.request.urlopen = _routed
+        try:
+            # No real server: urlopen is faked, so any base URL
+            # works — the timeouts are what this test pins.
+            base = "http://127.0.0.1:9"
+            snapshot, prompt = _HAL_DECIDER._fetch_context(
+                base, TOKEN)
+            self.assertEqual(snapshot["snapshot_tick"], 1234)
+            journal = _HAL_DECIDER._request(
+                "GET", f"{base}/v1/journal?limit=20", TOKEN)
+            self.assertEqual(journal, {"decisions": []})
+            result = _HAL_DECIDER._request(
+                "POST", f"{base}/v1/decider/decision",
+                TOKEN, body={"base_snapshot_tick": 1000,
+                             "actions": []})
+            self.assertTrue(result["ok"])
+        finally:
+            urllib.request.urlopen = real_urlopen
+        self.assertEqual(seen["v1/decider/prompt"], 30.0)
+        self.assertEqual(seen["v1/snapshot"], 120.0)
+        self.assertEqual(seen["v1/journal?limit=20"], 30.0)
+        self.assertEqual(seen["v1/decider/decision"], 30.0)
+
+    def test_fetch_cli_waits_out_slow_snapshot(self):
+        # Behavioural proof of the raised timeout (31 s > the
+        # old 30 s): the stub's snapshot answers after a 31 s
+        # collect and the real CLI fetch succeeds. The old code
+        # would have exited 1 at ~30 s.
+        script = {"/v1/decider/prompt": [_prompt_ok()],
+                  "/v1/snapshot": [
+                      (200, _snapshot_ok()[1], 31)],
+                  "/v1/journal?limit=20": [_journal_ok()]}
+        with _ScriptedServer(script) as stub:
+            root = Path(__file__).resolve().parent.parent
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "token").write_text(TOKEN + "\n")
+                t0 = time.monotonic()
+                proc = subprocess.run(
+                    [sys.executable, "scripts/hal_decider.py",
+                     "fetch",
+                     "--daemon-url", stub.url,
+                     "--state-dir", tmp],
+                    cwd=root, capture_output=True, text=True,
+                    timeout=120)
+                elapsed = time.monotonic() - t0
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["snapshot_tick"], 1234)
+        self.assertGreaterEqual(elapsed, 31.0)
+        self.assertLess(elapsed, 60.0)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,17 @@
+{
+  "mode": "new",
+  "script": "/home/hatch/workspace/df-agent-harness-worktrees/hal-decider-worker-timeout/scripts/hal_decider.py",
+  "daemon_pid": 46308,
+  "http_listen_s": 1.5,
+  "fetch_start_s": 5.0,
+  "fetch_elapsed_s": 86.5,
+  "fetch_returncode": 0,
+  "fetch_stderr": "",
+  "fetch_snapshot_tick": 102634,
+  "fetch_loop_tick": 1,
+  "cache_warm_prompt_200_s": 90.2,
+  "journal_baseline_id": 7,
+  "first_journal_decision_s": 90.2,
+  "timeline": "/home/hatch/workspace/df-agent-harness-worktrees/hal-decider-worker-timeout/proof/hal-decider-worker-timeout/live-proof-new.jsonl",
+  "wall_start": "2026-12-07 07:35:51"
+}

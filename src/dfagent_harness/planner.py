@@ -1896,10 +1896,13 @@ def decide(state: dict[str, Any],
         for _labor, _want, _shop in _labor_wants:
             if _shop is not None and _workshop(s, _shop) is None:
                 continue
+            # LP-21: an insane holder counts as no holder — he
+            # takes no orders, so the want is not met by him.
             _holders = [c for c in s["citizen_list"]
                         if isinstance(c, dict)
                         and isinstance(c.get("labors"), list)
-                        and _labor in c["labors"]]
+                        and _labor in c["labors"]
+                        and not _is_mood_insane(c)]
             if len(_holders) >= _want:
                 continue
             _candidates = [c for c in s["citizen_list"]
@@ -1952,10 +1955,14 @@ def decide(state: dict[str, Any],
     # carries the unit id so a failed toggle backs off only that
     # dwarf. The labor token is MINE (unit_labors[1]), not MINER.
     if has_u and dig_site is not None:
+        # LP-21: an insane MINE holder counts as no holder —
+        # he takes no orders, so the want of two is not met
+        # by him.
         _mine_holders = [c for c in s["citizen_list"]
                          if isinstance(c, dict)
                          and isinstance(c.get("labors"), list)
-                         and "MINE" in c["labors"]]
+                         and "MINE" in c["labors"]
+                         and not _is_mood_insane(c)]
         if len(_mine_holders) < 2:
             _candidates = [c for c in s["citizen_list"]
                            if isinstance(c, dict)
@@ -3793,10 +3800,14 @@ def decide(state: dict[str, Any],
                     ("CLOTHESMAKER", "Clothiers", _cloth_n)):
                 if _workshop(s, _shop) is None or _stock < 1:
                     continue
+                # LP-21: an insane holder counts as no holder —
+                # he takes no orders, so the want is not met
+                # by him.
                 _holders = [c for c in s["citizen_list"]
                             if isinstance(c, dict)
                             and isinstance(c.get("labors"), list)
-                            and _labor in c["labors"]]
+                            and _labor in c["labors"]
+                            and not _is_mood_insane(c)]
                 if _holders:
                     continue
                 _candidates = [c for c in s["citizen_list"]
@@ -4098,12 +4109,16 @@ def decide(state: dict[str, Any],
                     and isinstance(_anvil, int) and _anvil >= 1):
                 _site = _first_free_site(workshop_sites, decisions)
                 if _site is not None:
+                    # LP-21: an insane forge-labor holder counts
+                    # as no holder — he takes no orders, so a
+                    # forge built for him would sit unclaimed.
                     _forge_holders = [
                         c for c in s["citizen_list"]
                         if isinstance(c, dict)
                         and isinstance(c.get("labors"), list)
                         and any(_lab in c["labors"]
-                                for _lab in _FORGE_LABORS)]
+                                for _lab in _FORGE_LABORS)
+                        and not _is_mood_insane(c)]
                     if _forge_holders:
                         decisions.append(Decision(
                             4, "production", "build a forge",

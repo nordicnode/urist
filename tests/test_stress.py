@@ -39,7 +39,7 @@ def citizen(cid, category, level=0, idle=False, profession="Peasant",
     """A snapshot citizen dict. ``stress`` overrides the stress
     dict outright (for malformed shapes); otherwise it is built
     from category/level. ``mood`` / ``mood_name`` carry the
-    LP-21 mood when given."""
+    LP-21 mood when the citizen is insane."""
     c = {"id": cid, "name": name if name is not None else f"Dwarf{cid}",
          "idle": idle, "profession": profession}
     if labors is not None:
@@ -254,6 +254,41 @@ class TestDigAllowed(unittest.TestCase):
         self.assertTrue(dig_allowed([citizen(2, 3)]))
         self.assertTrue(dig_allowed([citizen(2, 1), citizen(3, 6)]))
 
+    def test_insane_category_two_holder_does_not_count(self):
+        # VG-49 fixture values (test_suspended_job.py: an
+        # insane dwarf whose stress record reads calmer):
+        # Raving, mood 6, stress level 50000 / category 2.
+        # Category alone would call him able — the sanity
+        # rule, not the category, excludes him.
+        raving = citizen(5073, 2, level=50000, name="Logem",
+                         labors=["MINE"], mood=6, mood_name="Raving")
+        self.assertFalse(dig_allowed([raving]))
+
+    def test_insane_by_mood_name_only_does_not_count(self):
+        # The mood name alone names it (no mood int on the
+        # record) — same rule as planner._is_mood_insane.
+        melancholy = citizen(5073, 2, level=50000, name="Logem",
+                             labors=["MINE"], mood_name="Melancholy")
+        self.assertFalse(dig_allowed([melancholy]))
+
+    def test_insane_holder_plus_sane_able_counts(self):
+        # The insane holder is skipped, the sane able holder
+        # still counts — the fix excludes, it does not poison
+        # the pool.
+        raving = citizen(5073, 2, level=50000, name="Logem",
+                         labors=["MINE"], mood=6, mood_name="Raving")
+        self.assertTrue(dig_allowed([raving, citizen(2, 3)]))
+
+    def test_malformed_mood_reads_sane(self):
+        # A mood the LP-21 rule cannot read is sane (fail
+        # open, never raise): a float id, a bool id, a
+        # non-str name — the category still decides.
+        for mood_kw in ({"mood": 6.0}, {"mood": True},
+                        {"mood_name": 6}, {"mood_name": None}):
+            miner = citizen(2, 2, name="Calm", labors=["MINE"],
+                            **mood_kw)
+            self.assertTrue(dig_allowed([miner]), f"{mood_kw!r}")
+
     def test_malformed(self):
         bad = [
             ("non-list miners", "not a list"),
@@ -290,6 +325,46 @@ class TestDigBlockReason(unittest.TestCase):
             dig_block_reason([]),
             "no miner able to dig — no citizen holds MINE; "
             "waiting on stress recovery or migrants")
+
+    def test_insane_worst_holder_named_not_categorised(self):
+        # The only holder is insane at category 2: the reason
+        # names the mood, never the stress category — "Content
+        # (stress category 2)" would contradict the block.
+        raving = citizen(5073, 2, level=50000, name="Logem",
+                         labors=["MINE"], mood=6, mood_name="Raving")
+        reason = dig_block_reason([raving])
+        self.assertEqual(
+            reason,
+            "no miner able to dig — Logem is Raving (insane, "
+            "takes no orders); waiting on a sane miner (labor "
+            "toggle or migrants)")
+        self.assertNotIn("stress category", reason)
+
+    def test_mood_name_only_insane_named(self):
+        melancholy = citizen(5073, 2, level=50000, name="Logem",
+                             labors=["MINE"],
+                             mood_name="Melancholy")
+        reason = dig_block_reason([melancholy])
+        self.assertIn("Logem is Melancholy (insane", reason)
+
+    def test_mood_id_only_insane_named(self):
+        # No mood_name on the record: the mood id's name is
+        # used (planner _insane_mood_label, same mapping).
+        berserk = citizen(5073, 2, level=50000, name="Logem",
+                          labors=["MINE"], mood=7)
+        reason = dig_block_reason([berserk])
+        self.assertIn("Logem is Berserk (insane", reason)
+
+    def test_insane_holder_with_sane_breaking_worst_names_breaking(self):
+        # Worst is still lowest category, then lowest id: the
+        # sane breaking holder is named, not the insane
+        # category-2 one — the insanity branch fires only
+        # when the worst holder himself is insane.
+        raving = citizen(5074, 2, level=50000, name="Urist",
+                         labors=["MINE"], mood=6, mood_name="Raving")
+        reason = dig_block_reason([raving, LOGEM()])
+        self.assertIn("Logem at breaking point (stress category 0)",
+                      reason)
 
     def test_malformed(self):
         with self.assertRaises(TypeError):

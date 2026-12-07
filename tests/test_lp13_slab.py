@@ -30,6 +30,7 @@ from dfagent_harness.slab import (  # noqa: E402
     _INSANE_MOOD_IDS,
     _INSANE_MOOD_NAMES,
     _first_without_labor,
+    _has_labor,
     count_jobs,
     find_ghosts,
     next_slab_step,
@@ -388,6 +389,43 @@ class TestSlabLaborToggles(unittest.TestCase):
             exclude_professions=("Dwarven Child", "Dwarven Baby"))
         self.assertEqual(step["action"], "labor_toggle")
 
+    def test_insane_holder_does_not_fire_work_step(self):
+        # LP-21: the only MASON holder is insane (Logem's live
+        # record shape — id 5073, Raving — with the MASON token
+        # added; the labor token is a plain enum value, the
+        # mood/id/name are the live ones). Before the fix the
+        # chain fired the build with no working mason; now the
+        # toggle goes to the sane dwarf lacking MASON.
+        insane_mason = dict(
+            LOGEM, labors=LOGEM["labors"] + ["MASON"],
+            mood=6, mood_name="Raving")
+        sane = {"id": 5001, "name": "Sane", "profession": "Peasant",
+                "labors": []}
+        step = next_slab_step(
+            _summary(stone=1, mason=False,
+                     citizens=[insane_mason, sane]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5001, "labor": "MASON", "on": True})
+        self.assertEqual(step["goal_key"], "slab:mason:labor")
+
+    def test_insane_only_holder_fires_work_step(self):
+        # Nobody can take the toggle (the insane holder has
+        # the labor, nobody else exists): the work step fires
+        # as before — the fix never invents a toggle.
+        insane_mason = dict(
+            LOGEM, labors=LOGEM["labors"] + ["MASON"],
+            mood=6, mood_name="Raving")
+        step = next_slab_step(
+            _summary(stone=1, mason=False, citizens=[insane_mason]),
+            GHOST, [], {}, [[90, 90, 174]],
+            exclude_professions=("Dwarven Child", "Dwarven Baby"))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["goal_key"], "slab:mason")
+
 
 class TestFirstWithoutLabor(unittest.TestCase):
     """Direct tests on the selector: the lowest-id sane citizen
@@ -427,6 +465,80 @@ class TestFirstWithoutLabor(unittest.TestCase):
 
         self.assertEqual(_INSANE_MOOD_IDS, _PLANNER_IDS)
         self.assertEqual(_INSANE_MOOD_NAMES, _PLANNER_NAMES)
+
+
+
+class TestHasLabor(unittest.TestCase):
+    """LP-21: _has_labor counts sane holders only — an insane
+    holder is not hands for the slab chain's work step."""
+
+    def _insane_mason(self, **over):
+        # Logem's live record shape (129-07-03: id 5073,
+        # Raving, mood 6) with the MASON token added — the
+        # mood/id/name are live, only the labor token is set.
+        rec = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"],
+                   mood=6, mood_name="Raving")
+        rec.update(over)
+        return rec
+
+    def test_insane_holder_does_not_count(self):
+        self.assertFalse(_has_labor([self._insane_mason()], "MASON"))
+
+    def test_insane_category_two_holder_does_not_count(self):
+        # VG-49 values: Raving at stress category 2 — the
+        # category cannot mask the insanity here either
+        # (_has_labor reads no category at all).
+        rec = self._insane_mason(
+            stress={"level": 50000, "category": 2})
+        self.assertFalse(_has_labor([rec], "MASON"))
+
+    def test_insane_by_mood_name_only_does_not_count(self):
+        rec = self._insane_mason()
+        del rec["mood"]
+        self.assertFalse(_has_labor([rec], "MASON"))
+
+    def test_sane_holder_counts(self):
+        mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"])
+        self.assertTrue(_has_labor([mason], "MASON"))
+
+    def test_insane_plus_sane_counts(self):
+        mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"])
+        self.assertTrue(
+            _has_labor([self._insane_mason(), mason], "MASON"))
+
+    def test_other_labor_does_not_count(self):
+        mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"])
+        self.assertFalse(_has_labor([mason], "DETAIL"))
+
+    def test_malformed_mood_reads_sane(self):
+        # A mood the LP-21 rule cannot read is sane (fail
+        # open, never raise): a float id, a bool id, a
+        # non-str name.
+        for mood_kw in ({"mood": 6.0}, {"mood": True},
+                        {"mood_name": 6}):
+            rec = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"],
+                       **mood_kw)
+            self.assertTrue(_has_labor([rec], "MASON"),
+                            f"{mood_kw!r}")
+
+    def test_malformed_input_never_raises(self):
+        for bad in (None, "not a list", [None], ["not-a-dict"],
+                    [{"labors": "not-a-list"}]):
+            self.assertFalse(_has_labor(bad, "MASON"), f"{bad!r}")
+
+    def test_insane_moods_agree_with_planner(self):
+        """VG-49 pattern: the local insane-mood copy tracks
+        planner's — a drift here counts an insane MASON holder
+        as hands for the slab chain (or skips a sane one)."""
+        from dfagent_harness.planner import (
+            _INSANE_MOOD_IDS as _PLANNER_IDS,
+            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
+        )
+
+        self.assertEqual(_INSANE_MOOD_IDS, _PLANNER_IDS)
+        self.assertEqual(_INSANE_MOOD_NAMES, _PLANNER_NAMES)
+
+
 
 class TestNextSlabStepStoneZero(unittest.TestCase):
     """The stone-0 step (ghost-slab-stone-zero): the chain digs

@@ -191,13 +191,33 @@ def rank_candidates(citizens: list[dict[str, Any]]
     return [citizen for _, citizen in ranked]
 
 
+#: Insane moods (planner _INSANE_MOOD_IDS / _INSANE_MOOD_NAMES,
+#: idle._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES — the same pair,
+#: restated so this module keeps zero harness imports).
+_INSANE_MOOD_IDS = frozenset({5, 6, 7})
+_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
+
+
+def _is_insane(citizen: dict[str, Any]) -> bool:
+    """True when the record carries an insane mood, by id or
+    name (idle._is_insane, same rule)."""
+    mood = citizen.get("mood")
+    if _is_int(mood) and mood in _INSANE_MOOD_IDS:
+        return True
+    name = citizen.get("mood_name")
+    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
+
+
 def dig_allowed(miners: list[dict[str, Any]]) -> bool:
     """Whether a dig may be proposed (STRESS.md §2.2).
 
     ``miners`` is the citizens holding MINE. False when no holder
-    is category >= 2 — every holder breaking/highly stressed, or
-    no holder at all. Raises TypeError on a non-list, a non-dict
-    miner, or a miner classify() rejects.
+    is category >= 2 and sane — every holder breaking/highly
+    stressed, or insane, or no holder at all. An insane holder
+    never counts, even at category >= 2 (LP-21: mood 5/6/7 — he
+    takes no orders, so a dig he alone could work is a
+    designation nobody claims). Raises TypeError on a non-list,
+    a non-dict miner, or a miner classify() rejects.
     """
     if not isinstance(miners, list):
         raise TypeError(
@@ -207,6 +227,8 @@ def dig_allowed(miners: list[dict[str, Any]]) -> bool:
             raise TypeError(
                 "miner must be a dict, got "
                 f"{type(miner).__name__}")
+        if _is_insane(miner):
+            continue
         if classify(miner)[1] >= ABLE_MIN_CATEGORY:
             return True
     return False
@@ -217,8 +239,11 @@ def dig_block_reason(miners: list[dict[str, Any]]
     """The log-decision reason when dig_allowed() is False, else
     None. Names the worst holder (lowest category, then lowest
     id) so the model sees WHO cannot dig, not just that the dig
-    is off the table. Raises TypeError on the same malformed
-    inputs dig_allowed() rejects.
+    is off the table — and when that holder is insane, names the
+    mood instead of the stress category (an insane category-2
+    holder reads "Content", which would mislead). Raises
+    TypeError on the same malformed inputs dig_allowed()
+    rejects.
     """
     if dig_allowed(miners):
         return None
@@ -228,6 +253,23 @@ def dig_block_reason(miners: list[dict[str, Any]]
     worst = min(miners,
                 key=lambda m: (classify(m)[1], _citizen_id(m)))
     _, category, words = classify(worst)
+    if _is_insane(worst):
+        # Name the mood: the mood_name when the record carries
+        # one, else the mood id's name (planner
+        # _insane_mood_label, same mapping), else "insane".
+        mood_name = worst.get("mood_name")
+        if isinstance(mood_name, str) \
+                and mood_name in _INSANE_MOOD_NAMES:
+            mood_txt = mood_name
+        else:
+            mood = worst.get("mood")
+            mood_txt = ({5: "Melancholy", 6: "Raving",
+                         7: "Berserk"}.get(mood, "insane")
+                        if _is_int(mood) else "insane")
+        return (f"no miner able to dig — {_citizen_name(worst)} "
+                f"is {mood_txt} (insane, takes no orders); "
+                "waiting on a sane miner (labor toggle or "
+                "migrants)")
     return (f"no miner able to dig — {_citizen_name(worst)} "
             f"{words} (stress category {category}); waiting on "
             "stress recovery or migrants")
@@ -393,23 +435,6 @@ def breaking_dwarf_items(citizens: list[dict[str, Any]]
         if item is not None:
             out.append(item)
     return out
-
-
-#: Insane moods (planner _INSANE_MOOD_IDS / _INSANE_MOOD_NAMES,
-#: idle._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES — the same pair,
-#: restated so this module keeps zero harness imports).
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
-
-
-def _is_insane(citizen: dict[str, Any]) -> bool:
-    """True when the record carries an insane mood, by id or
-    name (idle._is_insane, same rule)."""
-    mood = citizen.get("mood")
-    if _is_int(mood) and mood in _INSANE_MOOD_IDS:
-        return True
-    name = citizen.get("mood_name")
-    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
 
 
 def stressed_dwarf_item(citizen: dict[str, Any],

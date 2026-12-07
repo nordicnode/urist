@@ -4458,7 +4458,17 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     NOT written — a failed suspend must never be mistaken for a
     fired one, and the decision retries next tick from fresh
     state. Resume has no dwarf check: a suspended dwarf is idle
-    by design, so only the job's existence is re-verified.
+    by design, so only the job's existence is re-verified — plus
+    its flag: a resume whose flag is already clear fails closed
+    as a precondition ("not suspended"), because clearing an
+    already-clear flag is a no-op that used to verify ok=1 (live
+    decision 221, tick 181185: a resume fired through the journal
+    rebuild on a job id from the pre-restore journal — the job
+    existed in the rewound game but was never suspended there).
+    The flag is read under both spellings — jobs.lua emits
+    "suspend", "suspended" is the legacy alternate the planner
+    honours — so the precondition and the before/after reporting
+    agree.
     Stale-suspend reclassification (live S2 decisions 3174/3202/
     3204/3205): when ``known_jobs`` — the tick-start jobs
     list act() derived from the tick's observe state — contains
@@ -4552,7 +4562,25 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     if suspend and unit is not None:
         _verify_unit_still_on_job(client, job_id, unit,
                                   timeout=timeout)
-    before = target_before.get("suspend") is True
+    before = (target_before.get("suspend") is True
+              or target_before.get("suspended") is True)
+    if not suspend and not before:
+        # A resume of a job that was never suspended (or was
+        # already resumed) is a no-op: the flag-clear writes
+        # nothing and the re-read below would verify ok=1 for
+        # doing nothing. Fail closed as a precondition instead —
+        # the flag is NOT written. The planner's prune drops
+        # the stale map entry on the next tick (the job is not
+        # suspended in this game state), so a failed resume
+        # backs the goal off at most once and never chases a
+        # ghost; a genuinely suspended job is untouched by this
+        # (its flag is set, so the precondition passes).
+        raise _Fail(
+            "precondition",
+            f"job #{job_id} is not suspended (its suspend flag "
+            f"is already clear — it was never suspended in this "
+            f"game state, or it was already resumed) — flag NOT "
+            f"written; decide again next tick from a fresh state")
     out = _helper_or_fail(client, "act_job_suspend.lua",
                           {"job_id": job_id, "suspend": suspend},
                           timeout=timeout)
@@ -4659,9 +4687,13 @@ def resume_job(client: DFHackClient, job_id: int,
     Verification: the flag reads clear on the jobs-section
     re-read. The game re-dispatches the job at the next boundary.
     Immediately before writing, the action re-verifies from a
-    fresh read that the job still exists (VG-26); there is no
-    dwarf-on-it check on resume — a suspended dwarf is idle by
-    design.
+    fresh read that the job still exists (VG-26) and that its
+    suspend flag is set — a resume of a job that was never
+    suspended (or was already resumed), e.g. a stale id from a
+    pre-restore journal, fails closed as a precondition instead
+    of reporting ok=1 for clearing an already-clear flag (live
+    decision 221, tick 181185). There is no dwarf-on-it check
+    on resume — a suspended dwarf is idle by design.
     """
     return _set_job_suspended(client, job_id, False, unit=unit,
                               timeout=timeout)

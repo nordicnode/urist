@@ -33,6 +33,7 @@ from dfagent_harness.planner import (  # noqa: E402
     state_summary,
 )
 from dfagent_harness import actions, digging  # noqa: E402
+from dfagent_harness.stone_dig import next_dig_plan  # noqa: E402
 from dfagent_harness.actions import ActionResult  # noqa: E402
 from dfagent_harness.assembler import _history  # noqa: E402
 from dfagent_harness.daemon import evaluate_goal  # noqa: E402
@@ -8092,6 +8093,129 @@ class DecideIdleHandsAndMeetingAreaTests(unittest.TestCase):
         for b in builds:
             self.assertNotEqual(b.kwargs["pos"],
                                 zone[0].kwargs["pos"])
+
+
+
+class DecideSlabStoneZeroTests(unittest.TestCase):
+    """Rule 4a at stone 0 (ghost-slab-stone-zero): the chain digs
+    for stone instead of going silent, or logs the diagnosis
+    when no stone-bearing site can be named. The fixture fort
+    (Athelunol dump) is stone 0 with an able MINE holder
+    (citizen 15196, stress category 3) and no picks section
+    (unknown, never a hold) — the §5 gates pass on it."""
+
+    def _site(self, **kw):
+        site = {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "surface_z": 175}
+        site.update(kw)
+        return site
+
+    def test_ghost_stone_zero_digs_for_slab(self):
+        # Mason missing, stone 0, site on hand: exactly one dig,
+        # named for the slab — rule 5's generic dig is deduped
+        # away (identical action + kwargs), not doubled.
+        state = load_state()
+        site = self._site()
+        decisions = decide(state, dig_site=site, sites=_sites(),
+                           ghost_name="Litast")
+        digs = [d for d in decisions
+                if d.action == "dig_to_completion"]
+        self.assertEqual(len(digs), 1)
+        dig = digs[0]
+        self.assertEqual(dig.goal_key, "slab:dig")
+        self.assertIn("Litast", dig.decision)
+        self.assertIn("stone is 0u", dig.reason)
+        plan = next_dig_plan(site)
+        self.assertEqual(dig.kwargs["box"], plan["box"])
+        self.assertEqual(dig.kwargs["mode"], plan["mode"])
+        self.assertEqual(dig.kwargs["surface_z"], plan["surface_z"])
+        self.assertEqual(dig.kwargs["entrance"], plan["entrance"])
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "expansion:dig"])
+
+    def test_ghost_stone_zero_mason_present_digs(self):
+        state = load_state()
+        _add_building(state, "Workshop", subtype="Masons")
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        digs = [d for d in decisions
+                if d.action == "dig_to_completion"]
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].goal_key, "slab:dig")
+
+    def test_ghost_stone_zero_no_site_logs_diagnosis(self):
+        state = load_state()
+        decisions = decide(state, dig_site=None, sites=_sites(),
+                           ghost_name="Litast")
+        held = [d for d in decisions
+                if d.goal_key == "slab:dig:held"]
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].action, "log")
+        self.assertIn("Litast", held[0].reason)
+        self.assertIn("stone is 0u", held[0].reason)
+        self.assertIn("dig down for stone", held[0].reason)
+        self.assertFalse([d for d in decisions
+                          if d.action == "dig_to_completion"])
+
+    def test_no_able_miner_stays_silent(self):
+        # The §5 hold log names the blocker; the chain queues no
+        # dig nobody can claim.
+        state = load_state()
+        for c in state["units"]["citizens"]:
+            if "MINE" in (c.get("labors") or []):
+                c["stress"] = {"level": 0, "category": 0}
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "expansion:dig:held"])
+
+    def test_no_pick_stays_silent(self):
+        state = load_state()
+        state["items"]["picks"] = {"in_play": 0, "on_ground": 0,
+                                   "held_by_citizen": 0,
+                                   "forbidden": 0}
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "slab:dig"])
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "expansion:dig:held"])
+
+    def test_no_ghost_keeps_expansion_dig(self):
+        # No ghost known: the route does not run, and the §5 dig
+        # is untouched — the fix changes nothing there.
+        state = load_state()
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites())
+        digs = [d for d in decisions
+                if d.action == "dig_to_completion"]
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].goal_key, "expansion:dig")
+        self.assertFalse([d for d in decisions
+                          if d.goal_key.startswith("slab:")])
+
+    def test_drink_crisis_does_not_yield_slab_dig(self):
+        # Deliberately NO drink yield on the slab dig (unlike
+        # §5's): the budgets are separate (survival 2, other
+        # 1), so the dig cannot displace a drink action — and
+        # live decision 1504 shows the slab-chain dig
+        # proceeding with drink 19 < 20. Drink 0 + an idle
+        # still queues drink:brew, and the slab dig still
+        # fires alongside it.
+        state = load_state()
+        _set_stock(state, drink_stacks=0, drink_units=0)
+        _add_building(state, "Workshop", subtype="Still")
+        decisions = decide(state, dig_site=self._site(),
+                           sites=_sites(), ghost_name="Litast")
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "drink:brew"])
+        digs = [d for d in decisions
+                if d.action == "dig_to_completion"]
+        self.assertEqual(len(digs), 1)
+        self.assertEqual(digs[0].goal_key, "slab:dig")
 
 
 class SafetyNetTests(unittest.TestCase):

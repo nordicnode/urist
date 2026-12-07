@@ -324,7 +324,26 @@ re-verified live: RE-VERIFIED / ALREADY-IMPLEMENTED.**
 - No change to `_holders` / `_has_labor` (sibling's scope), no
   LP-21 shared-helper refactor (explicitly out of scope).
 
+Gate results: offline suite green — 7609 passed, 2 skipped, 13
+deselected, 1700 subtests passed in 396 s (exact AGENTS.md
+invocation, 2026-12-07); `ruff check` clean (ruff 0.17.6);
+pre-push self-review in `proof/insane-dig-allowed/SELF-REVIEW.md`
+(pass, one defect caught and fixed in review: a swallowed
+`def test_mood_name_only_insane_named` line, restored, diff
+purely additive +37/−0 in tests).
+
 ## Teardown
 
-[TO FILL: teardown_scratch.py teardown + check exit codes, PIDs
-gone, ports 5016/8801 free, display :116 socket free.]
+`scripts/teardown_scratch.py teardown --stack
+scratch/insane-dig-allowed/stack.json` (2026-12-07, after the
+before/after leg): daemon pid 3657 already gone (stopped
+deliberately during E2), DF pid 2431 SIGKILLed, Xvfb pid 2395
+SIGTERM/exited. `teardown_scratch.py check` after: exit 0,
+"stack 'insane-dig-allowed' is DOWN" — all three PIDs gone,
+ports 5016/8801 free, display :116 free. No other track's stack
+touched (displays :118/:120, daemons 8803/8804 left running).
+Scratch files (drivers, probes, logs, jsonl) remain in
+`scratch/insane-dig-allowed/` (gitignored) as the evidence trail;
+the save was never written to (clean base restored, never
+modified by the track — the fort's own play, including 5407's
+death and Litast's melancholy, happened in the scratch copy).

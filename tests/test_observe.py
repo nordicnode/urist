@@ -149,8 +149,8 @@ class TestRenderText(unittest.TestCase):
 
     def test_stocks_line(self):
         text = render_text(self.state)
-        self.assertIn("drink 60u (12 stacks)", text)
-        self.assertIn("food 45u (9 stacks)", text)
+        self.assertIn("drink 60u in 12 stacks", text)
+        self.assertIn("food 45u total in 9 stacks", text)
         self.assertIn("wood 3", text)
 
     def test_every_citizen_rendered(self):

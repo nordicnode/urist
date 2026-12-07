@@ -551,8 +551,12 @@ or unit id. Labors are indexed by enum name (`u.status.labors.MINE`,
 `CUTWOOD`, `CARPENTER`, `HERBALIST`, …).
 
 * **Preconditions:** the citizen exists; the labor name is a valid
-  `df.unit_labor` enum name (an unknown name is a precondition
-  failure from the helper).
+  `df.unit_labor` enum name — an unknown name fails fast in the
+  Python action layer, before any Lua call, as a precondition
+  naming the token and the closest legal values (e.g. `FARMING`
+  → "did you mean PLANT?"; the full set is `UNIT_LABORS` in
+  `actions.py`, generated from the live-probed runtime-enums
+  fixture).
 * **Postcondition:** the citizen's labor list in the observe `units`
   section contains (or lacks) the labor.
 * **Live evidence:** toggling CARPENTER on Deduk Stâkudunib off and

@@ -23,13 +23,22 @@ exact model prompt (system + user), and the recent journal
 decisions, so the worker agent can decide up to the tick's
 action budget (at most 6 actions, the model's own cap; the
 planner's per-tick execution cap still applies) in the same
-action JSON the model returns. ``post`` validates the decision
-locally with the same validator the daemon route uses, drops any
-suspend_job the recent journal already shows suspended ok=1
-with no resume since (the stale-suspend 3171 -> 3174 guard —
-fail-open: a journal fetch failure posts unguarded), then POSTs
-it with ``base_snapshot_tick`` (and ``base_loop_tick``)
-from the snapshot it was decided from. The token is read from
+action JSON the model returns. ``fetch`` waits out a cold
+snapshot cache instead of dying on it: it polls the lock-free
+``/v1/decider/prompt`` (which 503s NO_SNAPSHOT while the cache
+is empty and never takes the RPC lock, so the poll can never
+barge ahead of the planner's first cold collect the way a
+snapshot fetch can) and only then fetches the snapshot — the
+whole fetch phase is bounded by FETCH_BUDGET_S, and a daemon
+that is down (connection refused) still fails fast at once.
+``post`` validates the decision locally with the same validator
+the daemon route uses, drops any suspend_job the recent journal
+already shows suspended ok=1 with no resume since (the
+stale-suspend 3171 -> 3174 guard — fail-open: a journal fetch
+failure posts unguarded), then POSTs it with
+``base_snapshot_tick`` (and ``base_loop_tick``) from the
+snapshot it was decided from. The post keeps the short 30 s
+timeout: only the fetch waits. The token is read from
 ``DFH_AGENT_TOKEN`` or ``<state-dir>/token`` and is never
 printed or logged.
 
@@ -41,7 +50,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -66,6 +77,85 @@ DEFAULT_STATE_DIR_NAME = "df-agent-harness-scratch-s2"
 #: How many recent journal decisions fetch carries: enough to
 #: see what the last ticks did, small enough to stay cheap.
 RECENT_DECISIONS = 20
+
+#: Snapshot fetch timeout (120 s): a fresh collect takes 30-40 s
+#: on a mature fort (scratch 2026-12-05, routes_observe.py) — the
+#: old 30 s timed out on 18 of 20 attempts there — so 120 s is
+#: 3x headroom. It deliberately does NOT cover a cold collect
+#: (minutes live): the prompt probe waits the cold window out
+#: instead of sitting in a collect, so a snapshot fetch only
+#: ever pays for a warm collect or the cached path (~2 ms).
+#: The prompt, journal, and post calls keep the 30 s timeout:
+#: they are cheap cache reads / a single inbox write, and a
+#: slow one is a wedged daemon, not a cold cache.
+SNAPSHOT_TIMEOUT_S = 120.0
+REQUEST_TIMEOUT_S = 30.0
+
+#: Total fetch-phase budget (240 s): the live cold window
+#: (daemon resume -> warm snapshot cache) ran ~4 min (deploy
+#: 2026-12-06 ~10:45 PT: resume 18:42:14 UTC, first decisions
+#: ~18:46) to ~7 min (crash recovery ~11:18 PT: resume
+#: 19:03:28 UTC, cache warm ~19:10:30). 240 s covers a visit
+#: landing in the last 4 min of the window; a longer window
+#: costs at most one missed visit (the next 5-min visit
+#: retries) instead of a visit that spans the cadence. 240 s
+#: fetch + the 30 s post + seconds for prompt/journal stays
+#: inside the 300 s cron cadence, so the CLI's own blocking
+#: never pushes a visit past the next tick; the cron's own
+#: timeout is 900 s. The per-attempt timeouts are capped by
+#: the remaining budget, so the phase can never overshoot it
+#: by more than one attempt's timeout.
+FETCH_BUDGET_S = 240.0
+
+#: Poll interval while the cache is cold: the first tick lands
+#: one planner interval (30 s) after daemon start and the cold
+#: window is minutes, so 10 s polling is ~24 cheap probes max.
+FETCH_POLL_INTERVAL_S = 10.0
+
+#: The retryable cold-cache codes, one per endpoint: the prompt
+#: route 503s NO_SNAPSHOT while _last_http_snapshot is empty,
+#: the snapshot route 503s COLLECT_IN_PROGRESS while the
+#: planner's first tick is in flight or a collect holds
+#: rpc_lock (planner-first-tick-deadlock, 2026-12-06). Any
+#: other HTTP error fails the visit at once — retrying a 401
+#: or a CATALOG_INCOMPLETE for 240 s would only burn the
+#: visit. A timeout is retryable on either endpoint: it means
+#: the server is busy collecting, not down.
+RETRYABLE_PROMPT_CODES = frozenset({"NO_SNAPSHOT"})
+RETRYABLE_SNAPSHOT_CODES = frozenset({"COLLECT_IN_PROGRESS"})
+
+
+class FetchError(Exception):
+    """A failed daemon request, raised by :func:`_request`.
+
+    ``str(exc)`` is the legacy ``hal_decider: ...`` message the
+    CLI has always printed (exit 1) — callers that fail fast
+    raise ``SystemExit(str(exc))`` and the observable output is
+    unchanged. ``kind``/``code`` let the fetch retry loop tell
+    "daemon down" (connection refused — fail fast) from "daemon
+    busy collecting" (a retryable 503 or a timeout — wait)."""
+
+    def __init__(self, kind: str, message: str,
+                 code: str | None = None,
+                 status: int | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.code = code
+        self.status = status
+
+
+def _error_code(detail: object) -> str | None:
+    """The daemon error code (``COLLECT_IN_PROGRESS``,
+    ``NO_SNAPSHOT``, ...) out of a parsed error body, or None
+    when the body is not the daemon's ``{"error": {"code":
+    ...}}`` shape."""
+    if not isinstance(detail, dict):
+        return None
+    error = detail.get("error")
+    if not isinstance(error, dict):
+        return None
+    code = error.get("code")
+    return code if isinstance(code, str) else None
 
 
 def default_state_dir() -> Path:
@@ -97,7 +187,8 @@ def read_token(state_dir: Path) -> str:
 
 
 def _request(method: str, url: str, token: str,
-             body: dict | None = None, timeout: float = 30.0) -> dict:
+             body: dict | None = None,
+             timeout: float = REQUEST_TIMEOUT_S) -> dict:
     headers = {"Authorization": f"Bearer {token}"}
     data = None
     if body is not None:
@@ -113,12 +204,106 @@ def _request(method: str, url: str, token: str,
             detail = json.loads(exc.read().decode("utf-8"))
         except Exception:  # noqa: BLE001 - raw status is the report
             detail = {"error": {"message": exc.reason}}
-        raise SystemExit(
+        raise FetchError(
+            "http",
             f"hal_decider: {method} {url} -> HTTP {exc.code}: "
-            f"{json.dumps(detail)}") from exc
+            f"{json.dumps(detail)}",
+            code=_error_code(detail), status=exc.code) from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise FetchError(
+            "timeout",
+            f"hal_decider: {method} {url} timed out after "
+            f"{timeout:.0f}s") from exc
     except urllib.error.URLError as exc:
-        raise SystemExit(
+        reason = exc.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise FetchError(
+                "timeout",
+                f"hal_decider: {method} {url} timed out after "
+                f"{timeout:.0f}s") from exc
+        if isinstance(reason, ConnectionRefusedError):
+            raise FetchError(
+                "connection_refused",
+                f"hal_decider: {method} {url} failed: {exc} "
+                f"(daemon down — failing fast, no retry)") from exc
+        raise FetchError(
+            "unreachable",
             f"hal_decider: {method} {url} failed: {exc}") from exc
+
+
+def _fetch_context(base: str, token: str, *,
+                   budget: float = FETCH_BUDGET_S,
+                   poll_interval: float = FETCH_POLL_INTERVAL_S,
+                   snapshot_timeout: float = SNAPSHOT_TIMEOUT_S,
+                   request_timeout: float = REQUEST_TIMEOUT_S,
+                   sleep=time.sleep,
+                   now=time.monotonic) -> tuple[dict, dict]:
+    """Fetch (snapshot, prompt) with a bounded cold-cache wait.
+
+    The prompt is probed FIRST: ``GET /v1/decider/prompt`` is a
+    pure cache read — no rpc_lock, no collect — that 503s
+    NO_SNAPSHOT while the snapshot cache is empty, so polling
+    it can never barge ahead of the planner's first cold
+    collect the way a snapshot fetch can (a snapshot fetch in
+    the pre-first-tick window takes the free lock and runs its
+    own cold collect, minutes on a mature fort, while the
+    planner starves behind it). Once the prompt answers 200
+    the cache is warm and the snapshot fetch takes the cached
+    path (~2 ms). A snapshot 503 COLLECT_IN_PROGRESS — or a
+    timeout on either call — loops back to the prompt probe
+    and waits, until the budget runs out. Connection refused
+    (daemon down) and any non-retryable HTTP error fail the
+    visit at once. Budget exhaustion raises SystemExit: the
+    visit posts nothing, the loop keeps playing rule-only,
+    and the next 5-min visit retries. ``sleep``/``now`` are
+    injectable so the tests can run the loop on a fake clock.
+    """
+    deadline = now() + budget
+    last_error: FetchError | None = None
+    while True:
+        remaining = deadline - now()
+        if remaining <= 0:
+            raise SystemExit(
+                f"hal_decider: snapshot cache still cold after "
+                f"{budget:.0f}s ({last_error}); no decision "
+                f"this visit — the loop keeps playing rule-only, "
+                f"the next visit retries")
+        try:
+            prompt = _request(
+                "GET", f"{base}/v1/decider/prompt", token,
+                timeout=min(request_timeout, remaining))
+        except FetchError as exc:
+            if exc.kind == "timeout" or (
+                    exc.kind == "http"
+                    and exc.code in RETRYABLE_PROMPT_CODES):
+                last_error = exc
+            else:
+                # Connection refused (daemon down), a 401, a
+                # CATALOG_INCOMPLETE: retrying cannot fix it
+                # inside this visit — fail fast.
+                raise SystemExit(str(exc)) from exc
+        else:
+            # The cache is warm: the snapshot's cached path
+            # answers in milliseconds. The timeout still gets
+            # the raised value — if the daemon restarted in
+            # the gap between the two calls, this fetch takes
+            # the fresh path, and a warm collect needs 30-40 s.
+            remaining = deadline - now()
+            try:
+                snapshot = _request(
+                    "GET", f"{base}/v1/snapshot", token,
+                    timeout=min(snapshot_timeout,
+                                max(remaining, 5.0)))
+            except FetchError as exc:
+                if exc.kind == "timeout" or (
+                        exc.kind == "http"
+                        and exc.code in RETRYABLE_SNAPSHOT_CODES):
+                    last_error = exc
+                else:
+                    raise SystemExit(str(exc)) from exc
+            else:
+                return snapshot, prompt
+        sleep(min(poll_interval, max(deadline - now(), 0.0)))
 
 
 def drop_already_suspended(
@@ -208,10 +393,13 @@ def drop_already_suspended(
 def cmd_fetch(args: argparse.Namespace) -> int:
     token = read_token(args.state_dir)
     base = args.daemon_url.rstrip("/")
-    snapshot = _request("GET", f"{base}/v1/snapshot", token)
-    prompt = _request("GET", f"{base}/v1/decider/prompt", token)
-    journal = _request(
-        "GET", f"{base}/v1/journal?limit={RECENT_DECISIONS}", token)
+    snapshot, prompt = _fetch_context(base, token)
+    try:
+        journal = _request(
+            "GET", f"{base}/v1/journal?limit={RECENT_DECISIONS}",
+            token)
+    except FetchError as exc:
+        raise SystemExit(str(exc)) from exc
     out = {
         "snapshot_tick": snapshot.get("snapshot_tick"),
         "snapshot_age_s": snapshot.get("snapshot_age_s"),
@@ -256,7 +444,7 @@ def cmd_post(args: argparse.Namespace) -> int:
         journal = _request(
             "GET", f"{base}/v1/journal?limit={RECENT_DECISIONS}",
             token)
-    except SystemExit as exc:
+    except FetchError as exc:
         print(f"hal_decider: journal guard unavailable ({exc}); "
               f"posting unguarded", file=sys.stderr)
         kept, dropped = entry["actions"], []
@@ -287,8 +475,11 @@ def cmd_post(args: argparse.Namespace) -> int:
               "nothing posted (the daemon falls back to the rule "
               "engine this tick)", file=sys.stderr)
         return 0
-    result = _request("POST", f"{base}/v1/decider/decision",
-                      token, body=entry)
+    try:
+        result = _request("POST", f"{base}/v1/decider/decision",
+                          token, body=entry)
+    except FetchError as exc:
+        raise SystemExit(str(exc)) from exc
     print(json.dumps(result, indent=2))
     return 0
 

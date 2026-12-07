@@ -188,7 +188,8 @@ def _accounting_key(job_type: Any) -> str:
 #: drink, however much is in stock. diagnose_death reads the last
 #: sample's mood so an insanity death is never diagnosed as a
 #: supply failure (Stukos Unollorbam, live S2: died melancholy
-#: with thirst 74184 and drink 29 in stock, a verified walkable
+#: with thirst 73909 and drink 29 in stock; on scratch Stukos
+#: died melancholy with thirst 74184 and a verified walkable
 #: path to the still).
 _INSANE_MOOD_IDS = frozenset({5, 6, 7})
 _INSANE_MOOD_NAMES = frozenset({"melancholy", "raving", "berserk"})

@@ -383,15 +383,16 @@ class TestDiagnoseDeath(unittest.TestCase):
 
     def test_thirst_while_insane_names_insanity_not_supply(self):
         # Stukos Unollorbam (live S2): died melancholy with thirst
-        # 74184 and drink 29 in stock — an insanity death, never a
-        # supply failure.
+        # 73909 and drink 29 in stock — an insanity death, never a
+        # supply failure. (74184 was the scratch fort's Stukos,
+        # not the live one — see proof/stukos-fixture-discrepancy.)
         cause, ref = diagnose_death(
-            42, [{"tick": 1200, "thirst": 74184, "hunger": 1000,
+            42, [{"tick": 1200, "thirst": 73909, "hunger": 1000,
                   "sleepiness": 1000, "wounds": [],
                   "mood": 5, "mood_name": "Melancholy"}])
         self.assertIn("died of thirst while insane", cause)
         self.assertIn("melancholy", cause)
-        self.assertIn("74184", cause)
+        self.assertIn("73909", cause)
         self.assertIn("would not drink", cause)
         self.assertIn("not a supply failure", cause)
         self.assertIn("slab", cause)

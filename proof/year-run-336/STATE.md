@@ -92,3 +92,48 @@ Brief: `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_
   food 52. NOTE: background `sleep` monitor was SIGTERMed when the
   turn ended — long background waits do not survive turn end;
   monitoring continues via per-check-in foreground polls.
+
+- 2026-12-06 ~15:56 PT: monitor check-in (this agent). Tick 115803,
+  date 125-04-13, 12.07 days covered in 13.8 min wall (~68 s/day,
+  still early pace). Journal 114 rows. BUT: 2 model failures already
+  logged — Free Pi HTTP 429 `hourly_ceiling` at tick_no 6 (15:51) and
+  7 (15:54). Last successful model call tick_no 5 (15:47).
+- 2026-12-06 ~15:58 PT: tick 115957, 12.20 days, 3rd consecutive
+  429 (tick_no 8). No successful model call since 15:47.
+- 2026-12-06 ~16:01 PT: DRIVER ENDED. `run_end` tick_no 10, reason
+  "model failed 5 ticks in a row", tick 116111, 12.32 days covered.
+  Failure sequence: 429 hourly_ceiling x3 (ticks 6-8), then
+  `model_mismatch` x2 (ticks 9-10) — Free Pi served
+  `deepseek-v4-flash-0731` instead of requested
+  `deepseek-v4.1-flash-1017` and the driver rejects the mismatch.
+  Game verified PAUSED at exit. Daemon 8790 healthy throughout.
+- 2026-12-06 ~16:03 PT: RESUME #1 (pid 3778097), same log
+  `--resume logs/m1-year-run-336.jsonl`, all original args.
+  Resumed at tick 116111.
+- 2026-12-06 ~16:04 PT: RESUMED DRIVER ENDED TOO. `run_end`
+  tick_no 15, reason "model failed 5 ticks in a row", tick 117188
+  (~13.2 days covered). All 5 failures `model_mismatch`, Free Pi
+  still serving `deepseek-v4-flash-0731` for every call. Driver
+  dead again; daemon healthy (200). Each failed segment burns
+  ~0.9 game days of unguided clock advance, so resumes are NOT
+  being retried blindly — next resume after a wait for Free Pi
+  routing to recover. Model is NOT being switched (scope pins
+  Free Pi deepseek-v4.1-flash-1017; a switch is the coordinator's
+  call, not the monitor's).
+
+- 2026-12-06 ~16:19 PT: RESUME #2 (pid 3793090), same log, after a
+  ~15 min wait for Free Pi routing to recover.
+- 2026-12-06 ~16:20 PT: RESUMED DRIVER ENDED A THIRD TIME. `run_end`
+  tick_no 20, reason "model failed 5 ticks in a row", last clock
+  tick 118167, date 125-04-15, ~14.07 days covered. All 5 failures
+  again `model_mismatch` — Free Pi still serving
+  `deepseek-v4-flash-0731` on every call. Totals: 15 model failures,
+  0 successful model calls since tick_no 5 (15:47 PT). Three
+  segments, three identical ends. This is a persistent provider-side
+  condition now (~30 min), not a blip: first 429 hourly_ceiling
+  (15:51-15:57), then consistent wrong-model serving from 16:01.
+  The served model answers in ~1.9 s (vs ~58 s mean for the right
+  model) — looks like a fallback route. Game paused at exit;
+  daemon healthy. Next: wait to ~16:45, resume #3; if that fails,
+  retry at the 17:00 top of hour. A model switch or mismatch-check
+  change is the coordinator's call, not the monitor's.

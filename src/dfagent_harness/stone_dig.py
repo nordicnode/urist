@@ -1,6 +1,8 @@
 """LP-13 deeper-stone dig: the stage machine that takes the fort
 from the dug-out soil room to stone one level down. Pure functions
-only — no harness imports, no RPC, no live game.
+only — no top-level harness imports, no RPC, no live game
+(dig_gate lazy-imports .stress inside the function, so the module
+stays importable without the harness).
 
 Why this module exists (live fort Erushtathtat, verified by the
 coordinator 2026-11-29): stone is 0; the kitchen build needs
@@ -78,6 +80,7 @@ __all__ = [
     "OPEN_CLASSES",
     "is_open",
     "deep_room_box",
+    "dig_gate",
     "deep_column_tile",
     "deep_dig_plan",
     "shallow_dig_plan",
@@ -369,3 +372,66 @@ def next_dig_plan(dig_site: Any) -> Optional[dict[str, Any]]:
             deep_room_centre_class=dig_site.get(
                 "deep_room_centre_class"))
     return shallow_dig_plan(dig_site)
+
+
+def dig_gate(summary: Any, dig_site: Any) -> dict[str, Any]:
+    """The shared stone-dig gate (ghost-slab-stone-zero, chain):
+    whether a dig for stone can be claimed right now, and the
+    §5 plan when it can. The single definition for every caller
+    that digs for stone at stone 0 — planner.decide (rules 1d2
+    and 4a, and §5's hold logs) and the assembler's slab-step
+    suggestion — so the gate cannot drift between the decision
+    and the guidance the model reads. The gates are the §5
+    ones, verbatim: an able miner (stress.dig_allowed over the
+    MINE holders) and a pick in play (a missing picks section
+    is unknown, never a hold). Returns {"plan", "ready",
+    "allowed", "no_pick", "hold_reason"}: "plan" is the
+    next_dig_plan(dig_site) result when the gates pass, else
+    None; "ready" is True exactly when the gates pass (an able
+    miner, a pick in play) — even when no plan can be named,
+    because the slab chain reads plan-None + ready-True as the
+    held diagnosis ("slab:dig:held"), not silence (the merged
+    ghost-slab-stone-zero shape); "allowed"/"no_pick"/
+    "hold_reason" are the §5 values (allowed stays True when
+    stone is not 0 or the stocks are unreadable — the gates
+    only bind at stone 0).
+    Never raises: a malformed summary reads as the gates
+    failing (ready False, allowed False, hold reason naming
+    the unreadable input), and the stress TypeError guard is
+    the planner block's own (GLM T3b-2). The stress import is
+    lazy so this module stays importable without the harness.
+    """
+    out: dict[str, Any] = {"plan": None, "ready": False,
+                           "allowed": True, "no_pick": False,
+                           "hold_reason": None}
+    if not isinstance(summary, dict):
+        out["allowed"] = False
+        out["hold_reason"] = ("no miner able to dig — the "
+                              "observe summary is unreadable")
+        return out
+    stone = summary.get("stone")
+    has_stocks = summary.get("has_stocks")
+    picks = summary.get("picks") or {}
+    out["no_pick"] = (isinstance(picks, dict)
+                      and picks.get("in_play") == 0)
+    if not (has_stocks and stone == 0):
+        return out
+    from .stress import dig_allowed, dig_block_reason
+    mine_holders = [c for c in summary.get("citizen_list") or []
+                    if isinstance(c, dict)
+                    and isinstance(c.get("labors"), list)
+                    and "MINE" in c["labors"]]
+    try:
+        out["allowed"] = dig_allowed(mine_holders)
+        if not out["allowed"]:
+            out["hold_reason"] = dig_block_reason(mine_holders)
+    except TypeError:
+        out["allowed"] = False
+        out["hold_reason"] = (
+            "no miner able to dig — a MINE holder's stress "
+            "record is unreadable; waiting on stress recovery "
+            "or migrants")
+    if out["allowed"] and not out["no_pick"]:
+        out["plan"] = next_dig_plan(dig_site)
+        out["ready"] = True
+    return out

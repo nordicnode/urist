@@ -519,8 +519,11 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     be named — the chain never goes silent on stone 0
     (ghost-slab-stone-zero). With the gates failing
     (dig_ready False) it stays None: the §5 hold log
-    names that blocker that tick. Old callers passing
-    neither keep the old behaviour (None at stone 0).
+    names that blocker that tick. A caller passing
+    neither keeps the old behaviour (None at stone 0);
+    every in-repo caller passes both since
+    ghost-slab-chain-stone-zero (planner rules 1d2 and 4a,
+    the assembler slab-step suggestion).
 
     Each work step is preceded, when no citizen holds its labor,
     by a labor_toggle step for that labor (LP-26 stress fix):

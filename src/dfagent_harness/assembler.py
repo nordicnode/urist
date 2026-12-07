@@ -3625,7 +3625,9 @@ def _cook_blocker_suggestion(state: dict[str, Any],
 
 def _slab_step_suggestion(state: dict[str, Any],
                           sites: Optional[dict[str, Any]] = None,
-                          live: bool = False) -> Optional[str]:
+                          live: bool = False,
+                          dig_site: Optional[dict[str, Any]] = None
+                          ) -> Optional[str]:
     """The slab route as a suggestion, or None when it is not
     available. Used when a dwarf is dying insane with drink/food
     in stock: brewing/cooking will not save him, and the ghost
@@ -3634,9 +3636,19 @@ def _slab_step_suggestion(state: dict[str, Any],
     (live S2 decisions 1435-1441). The step comes from
     slab.next_slab_step (build mason -> make slab -> engrave ->
     place), which returns None when the route is blocked (no
-    ghost named, no stone, no site) — then the caller falls
-    through to the existing fallbacks. A failure here degrades
-    to None, never a dead suggestion.
+    ghost named, no site) — then the caller falls through to the
+    existing fallbacks. Stone 0 does NOT block the suggestion
+    (ghost-slab-chain-stone-zero): the step is the dig for stone
+    (stone_dig.dig_gate — the same gates and §5 plan rule 4a
+    uses, never re-derived here), or the held diagnosis when
+    the gates pass but no site can be named, so the model is
+    told to dig instead of falling through to a brew/farm for a
+    dwarf the slab route could save. With the gates failing it
+    still returns None and the fall-through applies (the §5 hold
+    log names that blocker that tick). ``dig_site`` is the
+    daemon's derived dig site (assemble() passes it); None
+    means no plan can be named, so the step is the diagnosis.
+    A failure here degrades to None, never a dead suggestion.
     """
     try:
         ghosts = ((state.get("units") or {}).get("ghosts") or [])
@@ -3651,6 +3663,7 @@ def _slab_step_suggestion(state: dict[str, Any],
             return None
         from .planner import state_summary as _state_summary_fn
         from .slab import next_slab_step as _slab_step_fn
+        from .stone_dig import dig_gate as _dig_gate_fn
         summary = _state_summary_fn(state)
         workshop_sites = []
         if isinstance(sites, dict):
@@ -3658,9 +3671,11 @@ def _slab_step_suggestion(state: dict[str, Any],
                 if isinstance(pos, (list, tuple)) and len(pos) == 3:
                     workshop_sites.append(
                         (int(pos[0]), int(pos[1]), int(pos[2])))
+        _gate = _dig_gate_fn(summary, dig_site)
         step = _slab_step_fn(
             summary, ghost_name, summary.get("jobs"),
-            summary.get("items_by_type"), workshop_sites)
+            summary.get("items_by_type"), workshop_sites,
+            dig_plan=_gate["plan"], dig_ready=_gate["ready"])
         if not isinstance(step, dict):
             return None
         decision = step.get("decision")
@@ -4051,7 +4066,9 @@ def _opportunities_compact(state: dict[str, Any],
 def suggest(state: dict[str, Any],
             attention_items: list[dict[str, Any]],
             sites: Optional[dict[str, Any]] = None,
-            live: bool = False) -> Optional[str]:
+            live: bool = False,
+            dig_site: Optional[dict[str, Any]] = None
+            ) -> Optional[str]:
     """The ONE suggested action for the single most urgent problem.
 
     Names the exact tool + parameters + the reason in game terms.
@@ -4081,6 +4098,12 @@ def suggest(state: dict[str, Any],
     live validator then rejected. The M1 driver keeps the
     task/POST text (live=False): its stall fallback parses
     "run the X task" and its query route exists.
+
+    ``dig_site`` is the daemon's derived dig site, passed
+    through to the slab-step suggestion so a stone-0 fort
+    suggests the dig for stone instead of falling through to
+    a brew/farm (ghost-slab-chain-stone-zero). None means no
+    plan can be named (the suggestion is the held diagnosis).
     """
     for item in attention_items or []:
         kind = item.get("kind")
@@ -4139,10 +4162,13 @@ def suggest(state: dict[str, Any],
                 # save him — route to the slab step for the
                 # haunting ghost instead of falling through to
                 # the proactive brew. When the slab route is
-                # blocked (no stone, no ghost named, no site)
-                # this returns None and the fall-through below
-                # applies as before.
-                slab = _slab_step_suggestion(state, sites, live=live)
+                # blocked (no ghost named, no site, or the dig
+                # gates failing) this returns None and the
+                # fall-through below applies as before — stone 0
+                # alone no longer blocks it: the step is the dig
+                # for stone (ghost-slab-chain-stone-zero).
+                slab = _slab_step_suggestion(
+                    state, sites, live=live, dig_site=dig_site)
                 if slab is not None:
                     return slab
                 continue
@@ -4903,7 +4929,8 @@ def assemble(state: dict[str, Any],
     # degrades to no suggestion (the Attention section above
     # still shows the urgent items), never a dead tick.
     try:
-        suggestion = suggest(state, att_items, sites=sites, live=live)
+        suggestion = suggest(state, att_items, sites=sites,
+                             live=live, dig_site=dig_site)
     except Exception as exc:  # noqa: BLE001 - no suggestion, never a dead tick
         _note("suggestion", exc)
         suggestion = None

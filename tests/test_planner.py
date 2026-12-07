@@ -6968,7 +6968,9 @@ class PlannerEatSuspensionTests(unittest.TestCase):
                  "suspend": True, "unit": 15196,
                  "unit_name": "Edëm Ulzesttulon"})
             self.assertTrue(effective)
-            self.assertEqual(planner._eat_suspended, {15196: 5754})
+            # Chain-gap shape: the eat map is unit -> SET of job
+            # ids, so a landed suspend records a one-element set.
+            self.assertEqual(planner._eat_suspended, {15196: {5754}})
             planner.journal.close()
 
     def test_name_resume_clears_resolved_unit_in_eat_map(self):

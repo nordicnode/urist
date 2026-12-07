@@ -8023,8 +8023,8 @@ class Planner:
                     tick=s["tick"])
                 continue
             citizen = citizens.get(unit_id)
-            # Normalize once: the Planner stores ints (eat map)
-            # and sets (construction map); a list/tuple value is
+            # Normalize once: both maps store sets (the eat map
+            # since the chain-gap fix); a list/tuple value is
             # normalized to a set so the per-job drop below is one
             # code path, not three.
             if isinstance(value, (list, tuple, frozenset)):

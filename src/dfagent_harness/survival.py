@@ -534,16 +534,26 @@ def _as_context(context: Any) -> dict[str, Any]:
 
     kitchen: a Kitchen workshop exists; stills: number of Still
     workshops; brewable: brewable plant units in stock;
-    gather: a shrub-probed gather box is available this tick;
-    workshop_sites: number of verified free workshop sites.
+    brewable_stacks: brewable plant stacks in stock, or None
+    when the collect did not carry the count (an old collect —
+    unknown, never zero); brews_affordable: brews that can land
+    right now (plants AND barrels, less copies already held),
+    or None when unknown; gather: a shrub-probed gather box is
+    available this tick; workshop_sites: number of verified free
+    workshop sites.
     """
     if not isinstance(context, dict):
         return {"kitchen": False, "stills": 0, "brewable": 0,
-                "barrels": 0, "gather": False, "workshop_sites": 0}
+                "barrels": 0, "gather": False, "workshop_sites": 0,
+                "brewable_stacks": None, "brews_affordable": None}
     def _num(key: str) -> int:
         v = context.get(key)
         return v if isinstance(v, int) and not isinstance(v, bool) \
             else 0
+    def _opt_int(key: str) -> Optional[int]:
+        v = context.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) \
+            else None
     return {
         "kitchen": bool(context.get("kitchen")),
         "stills": _num("stills"),
@@ -551,6 +561,8 @@ def _as_context(context: Any) -> dict[str, Any]:
         "barrels": _num("barrels"),
         "gather": bool(context.get("gather")),
         "workshop_sites": _num("workshop_sites"),
+        "brewable_stacks": _opt_int("brewable_stacks"),
+        "brews_affordable": _opt_int("brews_affordable"),
     }
 
 
@@ -635,13 +647,32 @@ def trend_survival_actions(summary: Any, trends: Any,
     if drink_tier == "critical":
         if ctx["stills"] > 0 and ctx["brewable"] > 0 \
                 and ctx["barrels"] > 0:
+            # Stacks-led, like the planner's brew reasons: one
+            # brew consumes one whole plant stack, so "5 brewable
+            # plants" reads as 5 brews when 1 stack supports 1
+            # (live scratch fort, 2026-12-07: 5u in 1 stack). The
+            # affordable count names what will actually land —
+            # the planner caps this x5 ask at it. An old context
+            # without the stacks key keeps the units wording.
+            _stacks = ctx["brewable_stacks"]
+            if _stacks is not None:
+                _stock = (f"{_stacks} brewable plant stack"
+                          f"{'s' if _stacks != 1 else ''} "
+                          f"({ctx['brewable']} units)")
+            else:
+                _stock = f"{ctx['brewable']} brewable plants"
+            _afford = ctx["brews_affordable"]
+            if _afford is not None:
+                _stock += (f", {_afford} brew"
+                           f"{'s' if _afford != 1 else ''} "
+                           f"affordable")
             out.append({
                 "priority": 1, "domain": "needs",
                 "decision": "brew drink now (trend critical)",
                 "reason": (f"drink {s['drink']}u, "
                            f"{drink_days:.1f} days left (critical <= "
                            f"{DRINK_DAYS_CRITICAL:g}) with "
-                           f"{ctx['brewable']} brewable plants and "
+                           f"{_stock} and "
                            f"{ctx['barrels']} empty barrels"),
                 "action": "queue_job",
                 "kwargs": {"job": "brew", "count": 5},

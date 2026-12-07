@@ -2348,9 +2348,16 @@ def _kitchen(state: dict[str, Any]) -> tuple[str, str]:
     planner re-fire exclusions it cannot see. The brewable lists
     are capped at 8 names each (a fort could forbid many species);
     the seed-cooking ban is one number (the vanilla default is
-    ~110 Cook-on-SEEDS rows). A malformed section degrades to the
-    unavailable line, never a raise — the section is advisory,
-    the tick must not die on it.
+    ~110 Cook-on-SEEDS rows). Each listed name carries its
+    in-stock units from the stocks section — exclusion rows
+    outlive the stock that justified them (live 2026-12-07:
+    MUSHROOM_HELMET_PLUMP stayed listed after all 12u were
+    forbidden), so a name with no stock reads "(0u — none in
+    stock)" instead of looking live. When the stocks section is
+    missing or malformed the names render bare, as before — an
+    unknown stock must never invent a zero. A malformed section
+    degrades to the unavailable line, never a raise — the section
+    is advisory, the tick must not die on it.
     """
     if "kitchen" not in state:
         return ("Kitchen: unavailable (section failed to collect).",
@@ -2382,11 +2389,33 @@ def _kitchen(state: dict[str, Any]) -> tuple[str, str]:
             if isinstance(e, dict)
             and str(e.get("type") or "").lower() == exc_type
             and isinstance(e.get("plant"), str)]
+    # In-stock units per brewable species, from the stocks
+    # section (materials.brewable_plant_units — the same
+    # population the planner counts, so the annotation can never
+    # contradict the brew reasons). A missing or malformed
+    # stocks section reads as unknown: the names render bare,
+    # as before, never with an invented zero.
+    from . import materials as _materials
+    stocks = state.get("stocks")
+    if isinstance(stocks, dict) and isinstance(
+            stocks.get("by_material"), list):
+        units_by_plant = _materials.brewable_plant_units(stocks)
+    else:
+        units_by_plant = None
+
+    def _annotated(name: str, verbose: bool) -> str:
+        if units_by_plant is None:
+            return name
+        units = units_by_plant.get(name, 0)
+        if units == 0 and verbose:
+            return f"{name} (0u — none in stock)"
+        return f"{name} ({units}u)"
+
     for exc_type, label in (("cook", "Cook-forbidden brewables"),
                             ("brew", "Brew-forbidden brewables")):
         names = names_by_type[exc_type]
         if names:
-            shown = ", ".join(names[:8])
+            shown = ", ".join(_annotated(n, True) for n in names[:8])
             more = (f" (+{len(names) - 8} more)"
                     if len(names) > 8 else "")
             lines.append(f"  {label}: {shown}{more}.")
@@ -2394,7 +2423,8 @@ def _kitchen(state: dict[str, Any]) -> tuple[str, str]:
             lines.append(f"  {label}: none.")
     cook_names = names_by_type["cook"]
     short = (f"{count_txt} exclusions"
-             + (f", cook-forbidden: {', '.join(cook_names[:4])}"
+             + (f", cook-forbidden: "
+                f"{', '.join(_annotated(n, False) for n in cook_names[:4])}"
                 if cook_names else ", no brewable forbidden"))
     return "\n".join(lines), short
 

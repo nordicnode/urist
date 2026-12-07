@@ -769,6 +769,45 @@ def _brew_short_on_plants(summary: dict[str, Any]) -> bool:
     return plant_short and barrels_left > 0
 
 
+def _brew_stock_txt(summary: dict[str, Any]) -> str:
+    """Brew stock in the form the brew reasons cite — stacks-led.
+
+    One brew job consumes one whole plant STACK (DF wiki Still
+    page, 2026-12-03), so the decision-relevant quantity is
+    stacks, not units: "12 brewable plant units" told the model
+    the fort had 12 plants when only 3 brews could land (live
+    scratch fort, 2026-12-07: 12u in 3 stacks). An old collect without
+    the stacks key degrades to the units-only form — the
+    numbers it cites are still true, just less precise.
+    """
+    units = _brewable_plants(summary)
+    stacks = summary.get("brewable_stacks")
+    if isinstance(stacks, int) and not isinstance(stacks, bool):
+        return (f"{stacks} brewable plant stack"
+                f"{'s' if stacks != 1 else ''} ({units} units)")
+    return f"{units} brewable plant units"
+
+
+def _brew_short_why(summary: dict[str, Any]) -> str:
+    """Why no further brew can land, for the brew-short reasons.
+
+    "0 brews affordable (5u in stock)" is true but explains
+    nothing — the stock is there, the brews cannot land (live
+    2026-12-07: 5u in 1 stack, the stack held by a queued brew,
+    so 0 affordable). The parenthetical names the binding
+    constraint: stacks and how many are held, falling back to
+    units alone on an old collect without the stacks key.
+    """
+    held = _held_brews(summary)
+    units = _brewable_plants(summary)
+    stacks = summary.get("brewable_stacks")
+    if isinstance(stacks, int) and not isinstance(stacks, bool):
+        return (f"({stacks} stack{'s' if stacks != 1 else ''}, "
+                f"{held} held by queued/in-progress brews; "
+                f"{units}u in stock)")
+    return f"({units}u in stock)"
+
+
 def _pending_manager_order_amount(summary: dict[str, Any],
                                   job_type_name: str) -> int:
     """Total amount_left on pending manager orders of one job
@@ -903,28 +942,13 @@ def _farm_plan_entry(farm_plan: Any,
 
 
 def _brewable_plant_units(summary: dict[str, Any]) -> dict[str, int]:
-    """Brewable plant units in stock, per plant raw id.
-
-    From the stocks by_material list: PLANT entries flagged
-    brewable (stocks.lua) carry ``PLANT:<RAW>:...`` as the material
-    token. The raw id is what set_kitchen_exclusion takes, so the
-    kitchen rules name species from here, never from a guessed
-    token. A malformed entry is skipped, never a raise.
-    """
+    """Brewable plant units in stock, per plant raw id — see
+    materials.brewable_plant_units. The rule lives there so it
+    cannot drift across the copies again (2026-11-27, external
+    review C3). The summary carries the same by_material list
+    the stocks section does, so it is passed straight through."""
     from . import materials as _materials
-    out: dict[str, int] = {}
-    for e in summary.get("by_material") or []:
-        if not isinstance(e, dict):
-            continue
-        if not _materials.is_brewable_entry(e):
-            continue
-        parts = str(e.get("material") or "").split(":")
-        if len(parts) != 3 or parts[0] != "PLANT":
-            continue
-        units = e.get("units")
-        if isinstance(units, int) and not isinstance(units, bool):
-            out[parts[1]] = out.get(parts[1], 0) + units
-    return out
+    return _materials.brewable_plant_units(summary)
 
 
 def _kitchen_excluded(summary: dict[str, Any]) -> set[tuple[str, str]]:
@@ -2463,8 +2487,8 @@ def decide(state: dict[str, Any],
                         decisions.append(Decision(
                             1, "needs", "brew drink now",
                             f"drink {drink}u (critical <= "
-                            f"{DRINK_CRITICAL}) with {brewable} brewable "
-                            f"plant units and {s['barrels']} empty "
+                            f"{DRINK_CRITICAL}) with {_brew_stock_txt(s)} "
+                            f"and {s['barrels']} empty "
                             f"barrels; still #{b['id']} idle",
                             "queue_job",
                             {"building_id": b["id"], "job": "brew",
@@ -2497,7 +2521,7 @@ def decide(state: dict[str, Any],
                     "gather plants for brewing (brew short on plants)",
                     f"drink {drink}u (critical <= "
                     f"{DRINK_CRITICAL}) — brewable plants short: "
-                    f"0 brews affordable ({brewable}u in stock); "
+                    f"0 brews affordable {_brew_short_why(s)}; "
                     f"gather surface shrubs for more",
                     "designate_gather", {"box": list(gather)},
                     goal_key="drink:gather"))
@@ -2623,7 +2647,7 @@ def decide(state: dict[str, Any],
                     "gather plants for brewing (brew short on plants)",
                     f"drink {drink}u (warn <= {drink_warn}) — "
                     f"brewable plants short: 0 brews affordable "
-                    f"({_brewable_plants(s)}u in stock); gather "
+                    f"{_brew_short_why(s)}; gather "
                     f"surface shrubs for more",
                     "designate_gather", {"box": list(gather)},
                     goal_key="drink:gather"))
@@ -2903,6 +2927,8 @@ def decide(state: dict[str, Any],
             {"kitchen": kitchen is not None,
              "stills": len(stills),
              "brewable": _brewable_plants(s),
+             "brewable_stacks": s.get("brewable_stacks"),
+             "brews_affordable": _brew_affordable(s),
              "barrels": s["barrels"],
              "gather": gather is not None,
              "workshop_sites": len(workshop_sites)})
@@ -3072,7 +3098,7 @@ def decide(state: dict[str, Any],
                         "of thirst)",
                         f"drink {_drink_txt} — {_thirst_clause} "
                         f"and no brew can land for lack of brewable "
-                        f"plants ({_brewable_plants(s)}u in stock); "
+                        f"plants {_brew_short_why(s)}; "
                         f"gather surface shrubs for more",
                         "designate_gather", {"box": list(gather)},
                         goal_key="drink:gather:death"))

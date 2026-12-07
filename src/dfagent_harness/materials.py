@@ -493,6 +493,41 @@ def brewable_plants(stocks: dict[str, Any]) -> int:
     return total
 
 
+def brewable_plant_units(stocks: dict[str, Any]) -> dict[str, int]:
+    """Brewable plant units in stock, per plant raw id.
+
+    The per-species split of :func:`brewable_plants` — the
+    Kitchen section annotates each exclusion name with its
+    in-stock units from here, so a name whose stock is gone
+    reads "(0u — none in stock)" instead of looking live
+    (live scratch fort, 2026-12-07: the Kitchen list kept
+    naming MUSHROOM_HELMET_PLUMP after all 12u were forbidden,
+    and exclusion rows outlive the stock that justified them).
+    Same population as :func:`brewable_plants` (same
+    is_brewable_entry rule, same rotten/forbidden exclusion),
+    so the per-species figures sum to the total on well-formed
+    input. A malformed entry is skipped, never a raise; a
+    non-int units value (or a bool) counts as 0 for that entry. The raw id is
+    the middle token of ``PLANT:<RAW>:...`` — the same id
+    set_kitchen_exclusion takes.
+    """
+    out: dict[str, int] = {}
+    if not isinstance(stocks, dict):
+        return out
+    for e in stocks.get("by_material") or []:
+        if not isinstance(e, dict):
+            continue
+        if not is_brewable_entry(e):
+            continue
+        parts = str(e.get("material") or "").split(":")
+        if len(parts) != 3 or parts[0] != "PLANT":
+            continue
+        units = e.get("units")
+        if isinstance(units, int) and not isinstance(units, bool):
+            out[parts[1]] = out.get(parts[1], 0) + units
+    return out
+
+
 def brewable_plant_stacks(stocks: dict[str, Any]) -> Optional[int]:
     """Brewable plant STACKS in stock — the brews the plants
     support (one brew job consumes one whole stack, DF wiki Still

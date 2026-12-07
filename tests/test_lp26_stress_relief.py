@@ -31,6 +31,9 @@ from dfagent_harness.stress_relief import (  # noqa: E402
     CRAFT_WORKSHOP_SUBTYPE,
     MEAL_NEED,
     NEED_FOCUS_DEEP,
+    _INSANE_MOOD_IDS,
+    _INSANE_MOOD_NAMES,
+    _has_labor,
     cook_step,
     craft_step,
     worst_need_focus,
@@ -845,6 +848,167 @@ class TestCookStep(unittest.TestCase):
         self.assertEqual(step["kwargs"],
                          {"unit": 2, "labor": "COOK", "on": True})
         self.assertEqual(step["goal_key"], "labor:COOK:2")
+
+
+class TestHasLaborInsane(unittest.TestCase):
+    """_has_labor skips insane holders (LP-21): an insane COOK /
+    construction holder must not count as hands for relief.
+
+    Fixture grounding: Logem Uzolònul, id 5073, mood 6
+    mood_name "Raving", stress 100000/category 0, labors
+    BREWER/HERBALIST/MINE/PLANT — live on the 129 fort
+    (holder-counts PROOF). The COOK / MASON / CARPENTER token
+    added to his record is the only staged field (a plain enum
+    value; mood/id/name/stress are the live ones). The sane
+    citizen is the clean-base live record 5407 äs Oslanlumash
+    (holder-counts PROOF); his need focuses are fixture-shaped,
+    as in the other tests in this file.
+    """
+
+    def _raving_logem(self, labor):
+        return _citizen(mood=6, mood_name="Raving",
+                        labors=["BREWER", "HERBALIST", "MINE",
+                                "PLANT", labor])
+
+    def _sane(self, cid=5407, name="äs Oslanlumash", labors=None,
+              need="CraftObject", focus=-25000):
+        return _citizen(id=cid, name=name,
+                        labors=(labors if labors is not None
+                                else ["BREWER"]),
+                        needs=[{"need": need, "level": 5,
+                                "focus": focus}])
+
+    def test_insane_holder_does_not_count(self):
+        for labor in ("COOK", "MASON", "CARPENTER"):
+            with self.subTest(labor=labor):
+                self.assertFalse(_has_labor(
+                    [self._raving_logem(labor)], labor))
+
+    def test_sane_holder_counts(self):
+        self.assertTrue(_has_labor(
+            [self._sane(labors=["BREWER", "COOK"])], "COOK"))
+        self.assertTrue(_has_labor(
+            [self._sane(labors=["BREWER", "MASON"])], "MASON"))
+
+    def test_insane_plus_sane_counts(self):
+        citizens = [self._raving_logem("COOK"),
+                    self._sane(labors=["BREWER", "COOK"])]
+        self.assertTrue(_has_labor(citizens, "COOK"))
+
+    def test_mood_name_only_insane_does_not_count(self):
+        # No mood id, only the name — still insane.
+        logem = _citizen(mood_name="Raving",
+                         labors=["BREWER", "COOK"])
+        self.assertFalse(_has_labor([logem], "COOK"))
+
+    def test_malformed_mood_reads_sane(self):
+        # Fail-open, like _is_insane / planner._is_mood_insane:
+        # an unreadable mood must never silently drop a dwarf
+        # from relief.
+        for mood in (True, 6.0, "6"):
+            with self.subTest(mood=mood):
+                citizen = _citizen(mood=mood,
+                                   labors=["BREWER", "COOK"])
+                self.assertTrue(_has_labor([citizen], "COOK"))
+
+    def test_malformed_input_is_false(self):
+        self.assertFalse(_has_labor(None, "COOK"))
+        self.assertFalse(_has_labor("nope", "COOK"))
+        self.assertFalse(_has_labor(["nope"], "COOK"))
+        self.assertFalse(_has_labor(
+            [_citizen(labors="COOK")], "COOK"))
+
+    def test_insane_moods_agree_with_planner(self):
+        """VG-49 pattern: the local insane-mood copy tracks
+        planner's — a drift here hands the relief toggle gate
+        to a dwarf who takes no orders."""
+        from dfagent_harness.planner import (
+            _INSANE_MOOD_IDS as _PLANNER_IDS,
+            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
+        )
+
+        self.assertEqual(_INSANE_MOOD_IDS, _PLANNER_IDS)
+        self.assertEqual(_INSANE_MOOD_NAMES, _PLANNER_NAMES)
+
+    def test_craft_construction_toggle_fires_when_only_insane_holds_mason(self):
+        # The hole, stone build: Logem (Raving) is the only
+        # MASON holder, so the old gate read "labor held" and
+        # the workshop never got its build toggle. Fixed: the
+        # toggle fires on the sane dwarf lacking MASON.
+        citizens = [self._raving_logem("MASON"), self._sane()]
+        step = craft_step(
+            _summary(citizens, stone=3, wood=0, buildings=[]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5407, "labor": "MASON",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:MASON:5407")
+
+    def test_craft_construction_toggle_fires_when_only_insane_holds_carpenter(self):
+        # Same hole, wood build.
+        citizens = [self._raving_logem("CARPENTER"), self._sane()]
+        step = craft_step(
+            _summary(citizens, stone=0, wood=85, buildings=[]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5407, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:CARPENTER:5407")
+
+    def test_cook_toggle_fires_when_only_insane_holds_cook(self):
+        # The hole, meal side: Logem (Raving) is the only COOK
+        # holder, so the old gate read "labor held" and the
+        # toggle never fired — the needy dwarf starves while
+        # the rule thinks a cook exists. Fixed: the toggle
+        # fires on the sane dwarf lacking COOK.
+        citizens = [self._raving_logem("COOK"),
+                    self._sane(need="EatGoodMeal")]
+        step = cook_step(_summary(
+            citizens, buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5407, "labor": "COOK",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:COOK:5407")
+
+    def test_cook_kitchen_build_toggle_fires_when_only_insane_holds_carpenter(self):
+        # Same hole on the kitchen-build path: the CARPENTER
+        # toggle before a wood kitchen build must fire on the
+        # sane dwarf, not read as held by the raving one.
+        citizens = [self._raving_logem("CARPENTER"),
+                    self._sane(need="EatGoodMeal")]
+        step = cook_step(_summary(citizens, stone=0, wood=85),
+                         [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5407, "labor": "CARPENTER",
+                          "on": True})
+        self.assertEqual(step["goal_key"], "labor:CARPENTER:5407")
+
+    def test_insane_only_holding_cook_is_silent_not_toggled(self):
+        # No sane candidate exists: the meal step stays silent
+        # instead of toggling the insane holder (the toggle
+        # would fail "no such citizen" at execution) — the
+        # existing no-candidate behaviour, not a new path.
+        step = cook_step(_summary(
+            [self._raving_logem("COOK")],
+            buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNone(step)
+
+    def test_insane_only_holding_mason_is_silent_not_toggled(self):
+        # Same, craft-build path: no sane candidate, no build
+        # toggle, no build step — the rule stays silent.
+        step = craft_step(
+            _summary([self._raving_logem("MASON")], stone=3,
+                     wood=0, buildings=[]),
+            [(97, 96, 175)])
+        self.assertIsNone(step)
 
 
 if __name__ == "__main__":

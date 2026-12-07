@@ -28,15 +28,27 @@ its run, success or failure:
 
 ``teardown`` stops, in order, the scratch daemon, the scratch DF,
 and its Xvfb, then verifies every PID is gone and the ports /
-display socket are free. ``check`` is the coordinator gate: it
-kills nothing and exits 0 only when the whole stack is down.
+display socket are free. It kills by PID — and, when a recorded
+PID is already gone but a process still listens on one of the
+stack's recorded ports, by that port's listener too, after the
+same cwd / cmdline verification (a daemon restart leaves the
+recorded pid stale; the snapshot-endpoint-live-proof track hit
+exactly that on 2026-12-06 and had to SIGTERM the survivor by
+hand). ``check`` is the coordinator gate: it kills nothing and
+exits 0 only when the whole stack is down.
 
 Safety rules (non-negotiable, all enforced before any signal):
 
 * Kill by PID only, after verifying the PID's cwd / command line
   still belongs to the named stack. The identity is re-verified
   immediately before each signal — a recycled PID is never killed
-  on a guess.
+  on a guess. The one exception to "by PID" is the port-listener
+  step: when a recorded PID is already gone but a process still
+  listens on a recorded port, that listener is resolved to a PID
+  and put through the same verification (``verify_pid``, same
+  role) before it is signalled. A listener that does not belong to the stack is
+  refused — named with its PID and cmdline — and the whole run
+  refuses, killing nothing.
 * The live stack is refused, resolved live every run (never
   hardcoded PIDs): the live DF (cwd ``third_party/df_47_05``),
   the live daemon (HTTP 8766 / RPC 5000 / state dir
@@ -542,6 +554,66 @@ def verify_all(stack: dict, live: LiveStack,
     return results, refusals
 
 
+def port_listeners(stack: dict, ports_map: dict | None = None
+                   ) -> dict[str, list[int]]:
+    """{role: [pid, ...]} for processes listening on the
+    stack's recorded ports. The recorded PIDs themselves are
+    excluded — the pid path stops those — so what is left is
+    exactly the stale-pid survivor: a process holding a
+    recorded port that the stack file does not name (a daemon
+    restarted since the stack was recorded, 2026-12-06). A
+    pid listening on both recorded ports is listed under
+    both roles; the verifier below resolves it once."""
+    recorded = {pid for pid in stack["pids"].values()
+                if pid is not None}
+    listeners: dict[str, list[int]] = {}
+    for port, role in ((stack["http_port"], "daemon"),
+                       (stack["df_port"], "df")):
+        for pid, ports in (ports_map or {}).items():
+            if port in ports and pid not in recorded:
+                listeners.setdefault(role, []).append(pid)
+    return listeners
+
+
+def verify_port_listeners(stack: dict, live: LiveStack,
+                          proc_root: str = "/proc",
+                          ports_map: dict | None = None
+                          ) -> tuple[dict, list[str]]:
+    """Verify every extra listener on the stack's recorded
+    ports, with the same discipline as the recorded PIDs: the
+    http-port listener must verify as this stack's daemon,
+    the df-port listener as this stack's DF (cwd / cmdline /
+    ports / display, live markers refused). Returns ({role:
+    [pid, ...]} verified listeners to stop, [refusal
+    reasons]). A listener that does not belong to the stack —
+    foreign, or resolving to the live stack — is refused and
+    named with its PID and cmdline, exactly like a refused
+    recorded pid. A listener already gone by re-check time
+    (vanished between the scan and this call) is skipped,
+    not an error."""
+    to_stop: dict[str, list[int]] = {}
+    refusals: list[str] = []
+    seen: set[int] = set()
+    for role, pids in port_listeners(stack, ports_map).items():
+        for pid in pids:
+            if pid in seen:
+                continue
+            seen.add(pid)
+            status, reason = verify_pid(pid, role, stack, live,
+                                        proc_root, ports_map)
+            if status == "down":
+                continue
+            if status == "refuse":
+                proc = read_proc(pid, proc_root)
+                cmdline = (" ".join(proc.cmdline)
+                           if proc and proc.cmdline
+                           else "(unreadable)")
+                refusals.append(f"{reason} (cmdline: {cmdline})")
+                continue
+            to_stop.setdefault(role, []).append(pid)
+    return to_stop, refusals
+
+
 # ------------------------------------------------------------------
 # Killing
 # ------------------------------------------------------------------
@@ -749,20 +821,50 @@ def _cmd_teardown(args: argparse.Namespace) -> int:
         if role in results:
             _, status, reason = results[role]
             print(f"teardown_scratch: {role}: {reason}")
+    # Kill-by-port: a recorded pid may be stale (the daemon
+    # was restarted since the stack was recorded) while a
+    # same-stack process still holds a recorded port. Resolve
+    # those listeners and verify them BEFORE anything is
+    # killed — a foreign or live listener refuses the whole
+    # run, exactly like a refused recorded pid.
+    listeners, listener_refusals = verify_port_listeners(
+        stack, live, "/proc", ports_map)
+    if listener_refusals:
+        print("teardown_scratch: REFUSED — nothing killed:",
+              file=sys.stderr)
+        for reason in listener_refusals:
+            print(f"teardown_scratch:   port listener: {reason}",
+                  file=sys.stderr)
+        return 3
+    for role, pids in listeners.items():
+        for pid in pids:
+            print(f"teardown_scratch: {role}: pid {pid} listens "
+                  f"on the recorded port — verified as this "
+                  f"stack's {role}, will stop it too")
     gone: dict[str, bool] = {}
     reports: list[str] = []
+    listener_survivors: list[str] = []
     for role in ROLES:
         pid = stack["pids"].get(role)
-        if pid is None:
-            continue
-        ok, report = stop_one(pid, role, stack, live,
-                              args.daemon_grace_seconds, "/proc",
-                              ports_map)
-        gone[role] = ok
-        reports.append(report)
-        print(f"teardown_scratch: {report}")
+        if pid is not None:
+            ok, report = stop_one(pid, role, stack, live,
+                                  args.daemon_grace_seconds, "/proc",
+                                  ports_map)
+            gone[role] = ok
+            reports.append(report)
+            print(f"teardown_scratch: {report}")
+        for extra in listeners.get(role, []):
+            ok, report = stop_one(extra, role, stack, live,
+                                  args.daemon_grace_seconds,
+                                  "/proc", ports_map)
+            if not ok:
+                listener_survivors.append(
+                    f"{role} port listener pid {extra}")
+            reports.append(report)
+            print(f"teardown_scratch: {report}")
     survivors = [r for r in ROLES
                  if r in gone and not gone[r]]
+    survivors += listener_survivors
     # Post-verify: ports and the X11 socket must be free too.
     for name, port in (("http", stack["http_port"]),
                        ("df RPC", stack["df_port"])):

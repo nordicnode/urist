@@ -127,14 +127,18 @@ Log everything there. GOAL.md in the same goal dir is the design record.
      DF tree, the live state dir).
   2. At the end of the run — success or failure — tear it down:
      `.venv/bin/python scripts/teardown_scratch.py teardown
-     --stack <scratch dir>/stack.json`. It kills by PID only,
-     after re-verifying each PID's cwd/cmdline still belongs to
-     the named stack; it refuses any PID that resolves to the
-     live stack (resolved live every run, never hardcoded PIDs)
-     and verifies every PID gone and the ports/display socket
-     free. Never bare `pkill -x Dwarf_Fortress` / `pkill -x
-     Xvfb`. Teardown stops processes only — it never deletes
-     files, saves, state dirs, or worktrees.
+     --stack <scratch dir>/stack.json`. It kills by PID, after
+     re-verifying each PID's cwd/cmdline still belongs to the
+     named stack — and, when a recorded PID is already gone but
+     a process still listens on a recorded port (a daemon
+     restarted since the stack was recorded), it also stops
+     that verified port listener; it refuses any PID that
+     resolves to the live stack (resolved live every run,
+     never hardcoded PIDs) and verifies every PID gone and
+     the ports/display socket free. Never bare
+     `pkill -x Dwarf_Fortress` / `pkill -x Xvfb`. Teardown stops
+     processes only — it never deletes files, saves, state
+     dirs, or worktrees.
   3. PROOF.md states the teardown verification (PIDs,
      gone-confirmed, ports free), the same way it states the
      live proof. A track that never started a scratch stack says

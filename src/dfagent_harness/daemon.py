@@ -10056,7 +10056,7 @@ class Daemon:
             from .survival import (
                 suspended_workshop_constructions,
                 _workshop_at_center)
-            from .planner import _is_mood_insane
+            from .moods import is_insane as _is_mood_insane
             summary = state_summary(state)
             suspended = suspended_workshop_constructions(
                 summary["citizen_list"], summary["jobs"],

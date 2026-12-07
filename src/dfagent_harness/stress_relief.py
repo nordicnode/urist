@@ -75,6 +75,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from .moods import is_insane as _is_insane
+
 __all__ = [
     "CRAFT_NEED",
     "MEAL_NEED",
@@ -179,34 +181,6 @@ def _is_int(value: Any) -> bool:
 
 def _count(value: Any) -> int:
     return value if _is_int(value) else 0
-
-
-#: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
-#: 7 Berserk — the same pair planner._INSANE_MOOD_IDS /
-#: _INSANE_MOOD_NAMES, idle._is_insane and stress._is_insane
-#: carry, restated so this pure module keeps zero harness
-#: imports. The collect (units.lua, units_lite.lua) labels the
-#: citizen record with both the int and the name, so the planner
-#: can tell an insane citizen from a sane one.
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
-
-
-def _is_insane(citizen: Any) -> bool:
-    """True when a citizen record carries an insane mood, by id
-    or name. A missing or malformed mood reads as sane — the
-    same fail-open as planner._is_mood_insane: an unreadable
-    record must never silently drop a dwarf from relief, and
-    the toggle's own execution (act_labor.lua, sane-only
-    isCitizen) is the backstop for a record the collect
-    mislabels."""
-    if not isinstance(citizen, dict):
-        return False
-    mood = citizen.get("mood")
-    if _is_int(mood) and mood in _INSANE_MOOD_IDS:
-        return True
-    name = citizen.get("mood_name")
-    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
 
 
 def _workshop(summary: dict[str, Any], subtype: str

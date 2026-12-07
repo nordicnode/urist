@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from .moods import is_insane as _is_insane
 from .stress import has_meeting_area, rank_candidates
 from .stress_relief import NEED_FOCUS_DEEP, worst_need_focus
 
@@ -129,10 +130,6 @@ _LABOR_WANTS: dict[str, int] = {
 #: _NONWORKING_PROFESSIONS, same pair).
 _NONWORKING_PROFESSIONS = ("Dwarven Child", "Dwarven Baby")
 
-#: Insane moods (planner _INSANE_MOOD_IDS / _INSANE_MOOD_NAMES).
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
-
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -140,16 +137,6 @@ def _is_int(value: Any) -> bool:
 
 def _count(value: Any) -> int:
     return value if _is_int(value) else 0
-
-
-def _is_insane(citizen: dict[str, Any]) -> bool:
-    """True when the record carries an insane mood, by id or
-    name (planner._is_mood_insane, same rule)."""
-    mood = citizen.get("mood")
-    if _is_int(mood) and mood in _INSANE_MOOD_IDS:
-        return True
-    name = citizen.get("mood_name")
-    return isinstance(name, str) and name in _INSANE_MOOD_NAMES
 
 
 def _stress_category(citizen: dict[str, Any]) -> int:

@@ -14,6 +14,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.moods import (
+    INSANE_MOOD_ID_TO_NAME,
+    INSANE_MOOD_IDS,
+    INSANE_MOOD_NAMES,
     MOOD_JOB_TYPES,
     MOOD_JOB_TO_WORKSHOP,
     MOODABLE_SKILL_TO_WORKSHOP,
@@ -24,6 +27,8 @@ from dfagent_harness.moods import (
     detect_moods,
     detect_new_artifacts,
     first_demand_hint,
+    insane_mood_name,
+    is_insane,
     is_mood_job,
     mood_event,
     mood_readiness,
@@ -1270,6 +1275,123 @@ class TestWorkshopSubtypeToKind(unittest.TestCase):
         self.assertEqual(len(build), 1)
         self.assertEqual(build[0]["kind"], "mason")
         self.assertEqual(build[0]["subtype"], "Masons")
+
+
+class TestIsInsane(unittest.TestCase):
+    """LP-21 shared helper (lp21-shared-helper): moods.is_insane
+    is the ONE canonical insane check — the seven per-module
+    copies are deleted, and every module's local name IS this
+    function (see TestCanonicalIdentity). The semantics are the
+    ones all seven copies shared: mood int 5/6/7 OR mood_name
+    in the exact title-case insane names, fail-open on an
+    unreadable mood."""
+
+    def test_mood_ids(self):
+        for mood in (5, 6, 7):
+            self.assertTrue(is_insane({"mood": mood}), f"{mood}")
+        for mood in (-1, 0, 1, 2, 3, 4, 8, 100):
+            self.assertFalse(is_insane({"mood": mood}), f"{mood}")
+
+    def test_mood_names(self):
+        for name in ("Melancholy", "Raving", "Berserk"):
+            self.assertTrue(is_insane({"mood_name": name}), name)
+        for name in ("Fey", "Secretive", "none", "", "Raving "):
+            self.assertFalse(is_insane({"mood_name": name}), name)
+
+    def test_name_match_is_exact_title_case(self):
+        # Deliberately NOT case-insensitive: detect_moods matches
+        # mood_name case-insensitively (the collect's spelling
+        # varies there), but the LP-21 rule the seven copies
+        # shared matched the exact title-case names — and the
+        # collect emits title-case. A lowercase "raving" reads
+        # sane here, exactly as it did in every copy.
+        self.assertFalse(is_insane({"mood_name": "raving"}))
+        self.assertFalse(is_insane({"mood_name": "BERSERK"}))
+        self.assertFalse(is_insane({"mood_name": " Raving"}))
+
+    def test_malformed_mood_reads_sane(self):
+        for bad in ({"mood": "Berserk"}, {"mood": True},
+                    {"mood": 6.0}, {"mood_name": 6},
+                    {"mood_name": None}, {}):
+            self.assertFalse(is_insane(bad), f"{bad!r}")
+
+    def test_non_dict_reads_sane_never_raises(self):
+        for bad in (None, "Logem", 6, ["Raving"], True):
+            self.assertFalse(is_insane(bad), f"{bad!r}")
+
+    def test_id_and_name_disagree_still_insane(self):
+        # Either labelling counts, even when they disagree (the
+        # collect never produces this — both come from one
+        # df.mood_type — but a half-labelled record must not
+        # slip through).
+        self.assertTrue(is_insane({"mood": 5, "mood_name": "Fey"}))
+        self.assertTrue(is_insane({"mood": 0, "mood_name": "Raving"}))
+
+
+class TestInsaneMoodName(unittest.TestCase):
+    """moods.insane_mood_name: the label form of is_insane."""
+
+    def test_id_names_the_mood(self):
+        self.assertEqual(insane_mood_name({"mood": 5}), "Melancholy")
+        self.assertEqual(insane_mood_name({"mood": 6}), "Raving")
+        self.assertEqual(insane_mood_name({"mood": 7}), "Berserk")
+
+    def test_name_only(self):
+        self.assertEqual(insane_mood_name({"mood_name": "Raving"}),
+                         "Raving")
+
+    def test_id_wins_over_name(self):
+        # Id-first, matching actions._insane_mood_name (the
+        # reader this canonicalises). planner._insane_mood_label
+        # and ui._insane_label stay name-first on purpose — the
+        # two orders differ only on inconsistent records, which
+        # the collect never produces.
+        self.assertEqual(
+            insane_mood_name({"mood": 5, "mood_name": "Raving"}),
+            "Melancholy")
+
+    def test_sane_and_unreadable_are_none(self):
+        for rec in ({"mood": 0}, {"mood_name": "Fey"}, {},
+                    {"mood": True}, None, "Logem"):
+            self.assertIsNone(insane_mood_name(rec), f"{rec!r}")
+
+
+class TestCanonicalIdentity(unittest.TestCase):
+    """lp21-shared-helper: the local insane names ARE the
+    canonical helper — there is no copy left to drift, so the
+    VG-49 drift tests are replaced by identity tests."""
+
+    def test_constants(self):
+        self.assertEqual(INSANE_MOOD_IDS, frozenset({5, 6, 7}))
+        self.assertEqual(INSANE_MOOD_NAMES,
+                         frozenset({"Melancholy", "Raving", "Berserk"}))
+        self.assertEqual(INSANE_MOOD_ID_TO_NAME,
+                         {5: "Melancholy", 6: "Raving", 7: "Berserk"})
+        from dfagent_harness.moods import _INSANE_MOOD_IDS
+        self.assertIs(_INSANE_MOOD_IDS, INSANE_MOOD_IDS)
+
+    def test_all_seven_aliases_are_the_canonical_helper(self):
+        from dfagent_harness import idle, planner, slab, stress
+        from dfagent_harness import (stress_relief, suspended_job,
+                                     ui)
+        self.assertIs(idle._is_insane, is_insane)
+        self.assertIs(planner._is_mood_insane, is_insane)
+        self.assertIs(slab._is_insane, is_insane)
+        self.assertIs(stress._is_insane, is_insane)
+        self.assertIs(stress_relief._is_insane, is_insane)
+        self.assertIs(suspended_job._is_mood_insane, is_insane)
+        self.assertIs(ui._is_insane, is_insane)
+
+    def test_survival_uses_the_canonical_helper(self):
+        from dfagent_harness import survival
+        self.assertIs(survival._is_mood_insane, is_insane)
+
+    def test_actions_label_reader_is_canonical(self):
+        from dfagent_harness import actions
+        self.assertIs(actions._insane_mood_name, insane_mood_name)
+        self.assertIs(actions._INSANE_MOOD_ID_TO_NAME,
+                      INSANE_MOOD_ID_TO_NAME)
+        self.assertIs(actions._INSANE_MOOD_NAMES, INSANE_MOOD_NAMES)
 
 
 if __name__ == "__main__":

@@ -53,7 +53,9 @@ from .events import same_fort_save
 from .loop_detector import LoopDetector
 from .military import (assess_threat, doors_in_state, locked_doors,
                        select_response, unlocked_doors)
-from .moods import detect_moods, plan_mood_response
+from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
+                    detect_moods, is_insane as _is_mood_insane,
+                    plan_mood_response)
 from .justice import (crime_is_open, jail_inventory, mandate_watch,
                       occupied_from_punishments, parse_justice_probe,
                       punishment_readiness, staffing)
@@ -139,14 +141,6 @@ _NONWORKING_PROFESSIONS = ("Dwarven Child", "Dwarven Baby")
 #: unstick the job.
 _FORGE_LABORS = WORKSHOP_CONSTRUCTION_LABORS["forge"]
 _FORGE_ENABLE_LABOR = "FORGE_WEAPON"
-
-#: The insane moods (LP-21): df.mood_type 5 Melancholy, 6 Raving,
-#: 7 Berserk. The collect (units.lua, units_lite.lua) labels the
-#: citizen record with both the int and the name, so the planner
-#: can tell an insane citizen from a sane one — the mood field is
-#: the label, not a guess.
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
 
 #: Goal keys that already put a survival action on the table this
 #: tick (LP-21): the level rules (2, 2b), the trend rules (2b2),
@@ -1196,37 +1190,24 @@ def recent_death_needs(deaths: Any, refuted: Any,
     return out
 
 
-def _is_mood_insane(citizen: Any) -> bool:
-    """True when a citizen record carries an insane mood (LP-21).
-
-    The collect labels the mood both ways (``mood`` int and
-    ``mood_name`` str); either one naming Melancholy / Raving /
-    Berserk counts. A missing or malformed mood reads as sane —
-    the stress category is the other half of the able check, and
-    an unreadable record must never raise here (decide() is pure
-    over untrusted snapshot data).
-    """
-    if not isinstance(citizen, dict):
-        return False
-    mood = citizen.get("mood")
-    if (isinstance(mood, int) and not isinstance(mood, bool)
-            and mood in _INSANE_MOOD_IDS):
-        return True
-    return citizen.get("mood_name") in _INSANE_MOOD_NAMES
-
-
 def _insane_mood_label(citizen: Any) -> str:
     """'Melancholy' / 'Raving' / 'Berserk' for an insane citizen,
-    'insane' when the mood cannot be named."""
+    'insane' when the mood cannot be named. The name-first
+    order is deliberate (kept from the pre-unification copy):
+    on a record whose id and name disagree, the name wins —
+    moods.insane_mood_name reads id-first, so the two differ
+    only on such inconsistent records, which the collect never
+    produces (both labels come from one df.mood_type). The
+    sets/map are the canonical moods ones (lp21-shared-helper).
+    """
     if not isinstance(citizen, dict):
         return "insane"
     name = citizen.get("mood_name")
-    if isinstance(name, str) and name in _INSANE_MOOD_NAMES:
+    if isinstance(name, str) and name in INSANE_MOOD_NAMES:
         return name
     mood = citizen.get("mood")
     if isinstance(mood, int) and not isinstance(mood, bool):
-        return {5: "Melancholy", 6: "Raving",
-                7: "Berserk"}.get(mood, "insane")
+        return INSANE_MOOD_ID_TO_NAME.get(mood, "insane")
     return "insane"
 
 

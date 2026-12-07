@@ -132,7 +132,12 @@ what yields it.
 ## Teardown
 
 - Fixed daemon stopped (`dfh stop`, pid 4125609) before the suite
-  re-run; scratch DF/Xvfb killed by `teardown_scratch.py teardown`;
-  `teardown_scratch.py check` exit 0: **PENDING — fill in before report**.
-- Baseline worktree `/home/mikey/urist-worktrees/ghost-slab-stone-zero-baseline`
-  removed at teardown.
+  re-run; scratch DF (pid 4113040) SIGKILLed and Xvfb (pid 4113027)
+  stopped by `teardown_scratch.py teardown` — "stack
+  'ghost-slab-stone-zero' is DOWN (all pids gone, ports free)".
+  `teardown_scratch.py check` **exit 0** (daemon, DF, Xvfb all
+  down). Baseline worktree
+  `/home/mikey/urist-worktrees/ghost-slab-stone-zero-baseline`
+  removed (`git worktree remove`). Scratch dirs (`df/`,
+  `state-baseline/`, `state-fixed/`) left on disk as the record;
+  the live daemon/fort were never touched.

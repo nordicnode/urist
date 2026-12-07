@@ -666,5 +666,108 @@ class TestStoreJobAccountingReset(unittest.TestCase):
                                            consume=False), {})
 
 
+class TestStoreBuildingHistory(unittest.TestCase):
+    # R3-P1-1: one identity per building id — subtype, centre,
+    # first-seen and last-seen tick. Fixture values use the
+    # live buildings.lua shape: {id, type, subtype,
+    # center: [x, y, z]}.
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _carpenters(self, bid=7, center=(93, 105, 175)):
+        return {"id": bid, "type": "Workshop",
+                "subtype": "Carpenters", "center": list(center)}
+
+    def test_first_seen_kept_last_seen_moves(self):
+        self.store.record_buildings(1200, [self._carpenters()])
+        self.store.record_buildings(2400, [self._carpenters()])
+        rows = self.store.buildings_in_range(0, 10000)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["id"], 7)
+        self.assertEqual(rows[0]["subtype"], "Carpenters")
+        self.assertEqual(rows[0]["center"], [93, 105, 175])
+        self.assertEqual(rows[0]["first_seen_tick"], 1200)
+        self.assertEqual(rows[0]["last_seen_tick"], 2400)
+
+    def test_building_first_seen_one_day_in_history_the_next(self):
+        # A Carpenters first seen on day 1, still live on day 2,
+        # is in day 2's history with its day-1 first-seen tick.
+        self.store.record_buildings(1200, [self._carpenters()])
+        self.store.record_buildings(2400, [self._carpenters()])
+        rows = self.store.buildings_in_range(2400, 3599)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["first_seen_tick"], 1200)
+
+    def test_demolished_building_stays_in_history(self):
+        self.store.record_buildings(1200, [self._carpenters()])
+        # Day 2's sample has no Carpenters: it was demolished.
+        # The row stays, with its first-seen date — a range
+        # covering day 1 still names it; a range after its last
+        # sighting does not.
+        rows = self.store.buildings_in_range(0, 2399)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["first_seen_tick"], 1200)
+        self.assertEqual(rows[0]["last_seen_tick"], 1200)
+        self.assertEqual(self.store.buildings_in_range(2400, 3599),
+                         [])
+
+    def test_malformed_buildings_fail_open(self):
+        self.assertEqual(self.store.record_buildings(1200, None), 0)
+        self.assertEqual(self.store.record_buildings(1200, "nope"),
+                         0)
+        self.assertEqual(self.store.record_buildings("1200", [
+            self._carpenters()]), 0)
+        self.assertEqual(self.store.record_buildings(
+            1200, [
+                "not a dict",
+                {"type": "Workshop", "subtype": "Still"},  # no id
+                {"id": True, "type": "Workshop",
+                 "subtype": "Still"},  # bool id
+                {"id": "7", "type": "Workshop",
+                 "subtype": "Still"},  # str id
+            ]), 0)
+        # A bad centre does not drop the building — it records
+        # with an empty centre; the map reader skips it.
+        self.assertEqual(self.store.record_buildings(
+            1200, [
+                {"id": 8, "type": "Workshop", "subtype": "Still",
+                 "center": [1, 2]},  # short centre
+                {"id": 9, "type": "Workshop", "subtype": "Still",
+                 "center": [1, 2, "z"]},  # non-int centre
+                {"id": 10, "type": "Workshop", "subtype": "Still",
+                 "center": [1, 2, True]},  # bool centre
+                {"id": 11, "type": "Workshop",
+                 "subtype": "Still", "center": "nowhere"},
+            ]), 4)
+        rows = self.store.buildings_in_range(0, 10000)
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r["center"] == [] for r in rows))
+        self.assertEqual(self.store.buildings_in_range("a", 10000),
+                         [])
+        self.assertEqual(self.store.buildings_in_range(0, None), [])
+
+    def test_same_id_new_subtype_restarts_first_seen(self):
+        self.store.record_buildings(1200, [self._carpenters()])
+        # The id is reused for a different building: a new
+        # incarnation, not a merge of two buildings.
+        self.store.record_buildings(2400, [
+            {"id": 7, "type": "Workshop", "subtype": "Still",
+             "center": [95, 108, 175]}])
+        rows = self.store.buildings_in_range(0, 10000)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["subtype"], "Still")
+        self.assertEqual(rows[0]["first_seen_tick"], 2400)
+
+    def test_clear_timeline_wipes_building_history(self):
+        self.store.record_buildings(1200, [self._carpenters()])
+        self.store.clear_timeline()
+        self.assertEqual(self.store.buildings_in_range(0, 10000), [])
+
+
 if __name__ == "__main__":
     unittest.main()

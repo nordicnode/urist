@@ -1808,5 +1808,26 @@ class TestMalformedDiaryReads(unittest.TestCase):
                                      "stocks_end": "x"}})
 
 
+class TestWorkshopDisplay(unittest.TestCase):
+    # R3-P1-1: the workshop map's kind is the run-log catalog key
+    # ("carpenter"/"still") or the Store history's subtype
+    # ("Carpenters"/"Still") — both render the same way.
+    def test_subtype_forms_match_catalog_keys(self):
+        self.assertEqual(diary._workshop_display("Carpenters"),
+                         "the carpenter's workshop")
+        self.assertEqual(diary._workshop_display("carpenter"),
+                         "the carpenter's workshop")
+        self.assertEqual(diary._workshop_display("Still"),
+                         "the still")
+        self.assertEqual(diary._workshop_display("still"),
+                         "the still")
+
+    def test_other_subtypes_read_as_workshops(self):
+        self.assertEqual(diary._workshop_display("Kitchen"),
+                         "the Kitchen workshop")
+        self.assertEqual(diary._workshop_display("Masons"),
+                         "the Masons workshop")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -672,6 +672,60 @@ def read_workshop_map(run_logs_dir):
     return out
 
 
+def workshop_map_from_store(store, tick_start, tick_end):
+    """pos -> {id, kind} for every workshop alive in the tick
+    range, from the Store's building history (R3-P1-1).
+
+    The diary's workshop map used to read the M1 run logs only,
+    so a workshop the live loop built never appeared in it and
+    its completions fell back to \"a workshop job\". The live
+    snapshot can name today's workshops, but a past day's feed
+    needs the workshops that existed then — that is what the
+    history is for: first_seen <= range end, last_seen >= range
+    start, so a demolished workshop still names its own day's
+    completions and a workshop built after the day is excluded.
+    kind is the subtype (\"Carpenters\"/\"Still\"/...) — the diary's
+    _workshop_display handles the subtype forms. Only type
+    \"Workshop\" rows map, matching the run-log map's coverage
+    (furnaces, furniture and traps were never in it). A missing
+    store, a store without the history, or a malformed row is an
+    empty map (or that row skipped), never an error — the
+    phrases fall back to the vague-but-true forms."""
+    out = {}
+    if store is None:
+        return out
+    try:
+        rows = store.buildings_in_range(tick_start, tick_end)
+    except (AttributeError, TypeError, ValueError):
+        return out
+    if not isinstance(rows, list):
+        return out
+    for r in rows:
+        try:
+            if not isinstance(r, dict):
+                continue
+            if r.get("type") != "Workshop":
+                continue
+            bid = r.get("id")
+            if isinstance(bid, bool) or not isinstance(bid, int):
+                continue
+            center = r.get("center")
+            if (not isinstance(center, (list, tuple))
+                    or len(center) != 3
+                    or not all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in center)):
+                continue
+            kind = r.get("subtype") or r.get("type") or "building"
+            if not isinstance(kind, str) or not kind:
+                kind = "building"
+            out[(center[0], center[1], center[2])] = {
+                "id": bid, "kind": kind}
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 # Birth re-dating (334-01-07/08, S2): a birth is first OBSERVED
 # days after it happened — the sampler back-dates the observation
 # to the missed day's end (the baby's first sample is stamped at

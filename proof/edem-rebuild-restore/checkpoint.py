@@ -39,10 +39,37 @@ def call(method: str, path: str, token: str, body=None):
         return json.loads(r.read())
 
 
+def _save_root() -> Path:
+    return SCRATCH / "df" / "data" / "save"
+
+
+def _world_sav_mtime() -> float:
+    p = SAVE / "world.sav"
+    return p.stat().st_mtime if p.exists() else 0.0
+
+
+def _backup_dirs() -> set[str]:
+    root = _save_root()
+    return {p.name for p in root.iterdir()
+            if p.is_dir() and p.name != SAVE.name
+            and p.name != "current"} if root.is_dir() else set()
+
+
 def main(argv) -> int:
     state_dir = Path(argv[1]) if len(argv) > 1 else SCRATCH / "state"
     dest = Path(argv[2]) if len(argv) > 2 else SCRATCH / "presuspend-save"
     token = _token(state_dir)
+    # A quicksave that reports "done" may have done nothing:
+    # the worker returns done even when _quicksave_if_due bails
+    # early (live: save-dir-unknown, daemon_error event 142 —
+    # a worktree daemon's df_dir defaults to the worktree's
+    # nonexistent third_party/df_47_05, so the resolver cannot
+    # validate the region dir). Verify the save LANDED — the
+    # region world.sav must advance and a new dated backup dir
+    # must appear — or fail loudly instead of checkpointing a
+    # stale save.
+    before_mtime = _world_sav_mtime()
+    before_backups = _backup_dirs()
     print("requesting quicksave ...", flush=True)
     print(call("POST", "/v1/control/quicksave", token, {}), flush=True)
     for _ in range(60):
@@ -59,13 +86,31 @@ def main(argv) -> int:
     else:
         print("quicksave did not finish in 300 s", file=sys.stderr)
         return 1
-    if not SAVE.is_dir():
-        print(f"save dir missing: {SAVE}", file=sys.stderr)
+    after_mtime = _world_sav_mtime()
+    new_backups = _backup_dirs() - before_backups
+    if after_mtime <= before_mtime and not new_backups:
+        print("quicksave reported done but NO save landed: "
+              f"world.sav mtime {before_mtime} -> {after_mtime}, "
+              f"no new backup dir — check the journal for "
+              "daemon_error/quicksave_skipped (likely df_dir: "
+              "the daemon config must point df_dir at the "
+              "scratch DF tree)", file=sys.stderr)
+        return 1
+    print(f"save landed: world.sav mtime {before_mtime} -> "
+          f"{after_mtime}, new backup dirs: {sorted(new_backups)}",
+          flush=True)
+    # The checkpoint is the NEW dated backup (a snapshot), not
+    # the region dir (whose world.sav advances on every save).
+    src = None
+    if new_backups:
+        src = _save_root() / sorted(new_backups)[-1]
+    if src is None or not src.is_dir():
+        print("no new dated backup dir to copy", file=sys.stderr)
         return 1
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(SAVE, dest)
-    print(f"checkpoint copied: {SAVE} -> {dest}", flush=True)
+    shutil.copytree(src, dest)
+    print(f"checkpoint copied: {src} -> {dest}", flush=True)
     return 0
 
 

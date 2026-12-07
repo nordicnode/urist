@@ -1,0 +1,29 @@
+# urist-daemon — the harness daemon (HTTP 127.0.0.1:8766).
+# User-unit source for the local stack; install with
+# `scripts/install-supervisor.sh --user`. `%h` is the invoking
+# user's home directory, so the source carries no machine path.
+#
+# Requires= stops the daemon when the DF unit stops, but does not
+# restart it when the DF unit is restarted; the watcher restarts it
+# explicitly on the crash path. TimeoutStopSec=180 lets the
+# stop-time quicksave finish.
+[Unit]
+Description=Urist S2 harness daemon (port 8766)
+Requires=urist-df-main.service
+After=urist-df-main.service
+PartOf=urist-stack.target
+StartLimitBurst=20
+StartLimitIntervalSec=1800
+
+[Service]
+Type=simple
+Environment=HOME=%h
+EnvironmentFile=/etc/environment
+WorkingDirectory=%h/urist
+ExecStart=%h/urist/.venv/bin/python %h/urist/scripts/dfh.py daemon --port 8766 --df-port 5000 --display :99 --state-dir %h/.config/df-agent-harness-scratch-s2
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=180
+
+[Install]
+WantedBy=default.target

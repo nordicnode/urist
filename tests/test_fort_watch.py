@@ -1881,6 +1881,145 @@ class TestUserFlag(unittest.TestCase):
         self.assertIsNone(parsed.dead_saves)
 
 
+class TestUserRecoveryArgv(unittest.TestCase):
+    """H4 recovery integration: every systemctl branch the user
+    unit can reach runs with --user and the real unit names, with
+    argv captured by a fake systemctl on PATH (no systemd).
+    """
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.bindir = self.tmp / "bin"
+        self.bindir.mkdir()
+        self.log = self.tmp / "systemctl.log"
+        fake = self.bindir / "systemctl"
+        fake.write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$*" >> "$FAKE_SYSTEMCTL_LOG"\n'
+            'case " $* " in\n'
+            '  *" show "*) echo failed ;;\n'
+            'esac\n'
+            'exit 0\n')
+        fake.chmod(0o755)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _run_with_fake_path(self, fn):
+        env = {
+            "PATH": str(self.bindir) + os.pathsep
+                    + os.environ.get("PATH", ""),
+            "FAKE_SYSTEMCTL_LOG": str(self.log),
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            return fn()
+
+    def _ctx(self, **kw):
+        now = [NOW]
+        return fw.WatchContext(
+            state_dir=self.tmp, save=SAVE, now=lambda: now[0],
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            systemctl_user=True, **kw)
+
+    def test_crash_recovery_uses_user_scope_and_units(self):
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        get, post = _healthy_http()
+        ctx = self._ctx(journal_db=db, df_dir=df_dir,
+                        save_dir=save_dir, df_alive=lambda: False,
+                        http_get=get, http_post=post)
+        state = self._run_with_fake_path(
+            lambda: fw.poll_once(ctx))
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(
+            [c for c in calls if not c.startswith("--user ")], [])
+        self.assertEqual(
+            calls.count(
+                "--user show urist-df-main.service "
+                "--property=ActiveState --value"), 2)
+        self.assertEqual(
+            calls.count("--user reset-failed urist-df-main.service"),
+            1)
+        self.assertEqual(
+            calls.count("--user restart urist-df-main.service"), 1)
+        self.assertEqual(
+            calls.count("--user restart urist-daemon.service"), 1)
+        self.assertNotIn("urist-xvfb-main.service", "\n".join(calls))
+
+    def test_game_over_restart_uses_user_scope_for_df(self):
+        db = _make_journal(self.tmp, [
+            (NOW, 2000, "game_over", "old fall")])
+        get, post = _healthy_http()
+        ctx = self._ctx(journal_db=db, http_get=get,
+                        http_post=post)
+        self._run_with_fake_path(lambda: fw.poll_once(ctx))
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "INSERT INTO daemon_events (at, tick, kind, detail) "
+            "VALUES (?, ?, ?, ?)", (NOW + 1, 2100, "game_over",
+                                    "new fall"))
+        conn.commit()
+        conn.close()
+        state = self._run_with_fake_path(
+            lambda: fw.poll_once(ctx))
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            ["--user restart urist-df-main.service"])
+
+    def test_status_uses_user_scope_for_both_units(self):
+        import io
+        from contextlib import redirect_stdout
+        db = _live_journal(self.tmp)
+        df_dir, save_dir = _make_save_tree(self.tmp)
+        _seed_state(self.tmp)
+        ctx = self._ctx(journal_db=db, df_dir=df_dir,
+                        save_dir=save_dir)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = self._run_with_fake_path(
+                lambda: fw.cmd_status(ctx))
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.log.read_text().splitlines(),
+            ["--user show urist-df-main.service "
+             "--property=ActiveState --value",
+             "--user show urist-daemon.service "
+             "--property=ActiveState --value"])
+
+    def test_user_unit_execstart_parses_and_targets_s2(self):
+        unit = (Path(__file__).resolve().parent.parent
+                / "systemd" / "user" / "urist-fort-watch.service")
+        line = next(ln for ln in unit.read_text().splitlines()
+                    if ln.startswith("ExecStart="))
+        home = Path.home()
+        args = [a.replace("%h", str(home))
+                for a in line[len("ExecStart="):].split()[2:]]
+        parsed = fw.build_parser().parse_args(args)
+        self.assertEqual(parsed.command, "run")
+        self.assertTrue(parsed.user)
+        self.assertEqual(parsed.df_unit, fr.DEFAULT_DF_UNIT)
+        self.assertEqual(parsed.daemon_unit, fw.DEFAULT_DAEMON_UNIT)
+        self.assertEqual(parsed.state_dir,
+                         str(home / ".config"
+                             / "df-agent-harness-scratch-s2"))
+        self.assertEqual(parsed.base_url, "http://127.0.0.1:8766")
+        self.assertEqual(parsed.df_dir,
+                         str(home / "urist" / "third_party"
+                             / "df_47_05"))
+        self.assertEqual(parsed.save_dir,
+                         str(home / "urist" / "third_party"
+                             / "df_47_05" / "data" / "save"))
+        self.assertEqual(parsed.reload_request,
+                         str(home / ".config"
+                             / "df-agent-harness-scratch-s2"
+                             / "reload-request"))
+        self.assertEqual(parsed.save, "gen2-region7-00332-01-15")
+
+
 class TestDeadSaves(unittest.TestCase):
     """H5: the dead-end denylist (read_dead_saves +
     newest_intact_backup's skip)."""

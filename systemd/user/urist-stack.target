@@ -1,0 +1,13 @@
+# urist-stack — the Urist live stack on the local machine as user
+# units: Xvfb :99, main DF, daemon, and the fort-fall watcher.
+# Install with `scripts/install-supervisor.sh --user`; enable the
+# target so the stack comes up on login (linger) in dependency
+# order. Stopping the target stops the units in reverse order
+# (daemon first, so its stop-time quicksave lands while DF is up).
+[Unit]
+Description=Urist DF harness stack (S2)
+Wants=urist-xvfb-main.service urist-df-main.service urist-daemon.service urist-fort-watch.service
+After=urist-xvfb-main.service urist-df-main.service urist-daemon.service urist-fort-watch.service
+
+[Install]
+WantedBy=default.target

@@ -25,13 +25,23 @@
 # + start just the non-active units), and only a fully inactive
 # target takes the handover path (steps 3-5).
 #
-# Usage: bash scripts/install-supervisor.sh [--install-only]
-# Must run as root (the runtime user; the whole manual stack runs
-# as root too). Safe to re-run: install is idempotent, and if the
-# units already own the processes the handover is a no-op.
+# Usage:
+#   bash scripts/install-supervisor.sh [--install-only]
+#     Install the VM's system units under /etc. Must run as root.
+#   bash scripts/install-supervisor.sh --user [--dry-run]
+#     Install the local machine's user units under
+#     ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user, reload the
+#     user manager, and enable urist-stack.target. This path never
+#     stops a running stack and needs no root. It refuses a checkout
+#     other than $HOME/urist: the units reference that path, and a
+#     worktree is not a complete runtime (.venv / third_party are
+#     absent). --dry-run prints every source/destination pair and
+#     runs no systemctl command.
+# Safe to re-run: install is idempotent, and if the system units
+# already own the processes the handover is a no-op.
 set -euo pipefail
 
-HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # The four supervised services (same list as urist-stack.target's
 # Wants= and step 5's final check). Keep in sync. The scratch
 # units are NOT supervised: they are still copied to /etc by
@@ -51,8 +61,89 @@ STACK_UNITS=(
 UNIT_DIR="${URIST_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 SYSTEMD_RUN_DIR="${URIST_SYSTEMD_RUN_DIR:-/run/systemd/system}"
 INSTALL_ONLY=0
-if [[ "${1:-}" == "--install-only" ]]; then
-  INSTALL_ONLY=1
+MODE=system
+DRY_RUN=0
+for arg in "$@"; do
+  case "$arg" in
+    --install-only) INSTALL_ONLY=1 ;;
+    --user) MODE=user ;;
+    --dry-run) DRY_RUN=1 ;;
+    *)
+      echo "install-supervisor: unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+if [[ "$DRY_RUN" == "1" && "$MODE" != "user" ]]; then
+  echo "install-supervisor: --dry-run is only supported with --user" >&2
+  exit 2
+fi
+
+# Local-machine path: the stack runs as user units, so install the
+# user-unit source set instead of the VM's /etc/systemd/system units.
+# It never performs the system-mode handover (that would kill the
+# live stack); it only installs and enables the target.
+if [[ "$MODE" == "user" ]]; then
+  # The units reference %h/urist, so the checkout being installed
+  # must be the same tree that path resolves to. Compare physical
+  # paths: a symlinked checkout is fine, a worktree or renamed
+  # checkout is refused (its units would point at another tree).
+  home_repo="$(cd "$HOME/urist" 2>/dev/null && pwd -P || true)"
+  if [[ -z "$home_repo" || "$HARNESS" != "$home_repo" ]]; then
+    echo "install-supervisor: --user must run from the checkout at $HOME/urist" >&2
+    echo "install-supervisor: resolved: ${home_repo:-<missing>}; this checkout is $HARNESS" >&2
+    exit 2
+  fi
+  UNIT_DIR="${URIST_USER_UNIT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}"
+  TARGET_UNIT="$HARNESS/systemd/user/urist-stack.target"
+  if [[ ! -f "$TARGET_UNIT" ]]; then
+    echo "install-supervisor: missing user unit source: $TARGET_UNIT" >&2
+    exit 2
+  fi
+  # The target's Wants= is the one owner of the user service list.
+  if ! read -r -a USER_UNITS <<< "$(sed -n 's/^Wants=//p' "$TARGET_UNIT")"; then
+    echo "install-supervisor: user target has no Wants= list: $TARGET_UNIT" >&2
+    exit 2
+  fi
+  if [[ "${#USER_UNITS[@]}" -eq 0 ]]; then
+    echo "install-supervisor: user target has an empty Wants= list: $TARGET_UNIT" >&2
+    exit 2
+  fi
+  USER_UNITS+=(urist-stack.target)
+  # Validate every source before creating or writing anything: a
+  # missing unit must fail before a partial install, not halfway
+  # through a copy loop.
+  for unit in "${USER_UNITS[@]}"; do
+    if [[ ! -f "$HARNESS/systemd/user/$unit" ]]; then
+      echo "install-supervisor: missing user unit source: $HARNESS/systemd/user/$unit" >&2
+      exit 2
+    fi
+  done
+  if [[ "$DRY_RUN" == "1" ]]; then
+    echo "install-supervisor: user dry run — nothing will be written"
+    echo "install-supervisor: unit dir: $UNIT_DIR"
+    for unit in "${USER_UNITS[@]}"; do
+      echo "  $UNIT_DIR/$unit <- $HARNESS/systemd/user/$unit"
+    done
+    echo "install-supervisor: would run: systemctl --user daemon-reload"
+    echo "install-supervisor: would run: systemctl --user enable urist-stack.target"
+    exit 0
+  fi
+  if ! mkdir -p "$UNIT_DIR"; then
+    echo "install-supervisor: cannot create user unit dir: $UNIT_DIR" >&2
+    exit 2
+  fi
+  if [[ ! -w "$UNIT_DIR" ]]; then
+    echo "install-supervisor: user unit dir is not writable: $UNIT_DIR" >&2
+    exit 2
+  fi
+  for unit in "${USER_UNITS[@]}"; do
+    cp "$HARNESS/systemd/user/$unit" "$UNIT_DIR/$unit"
+  done
+  systemctl --user daemon-reload
+  systemctl --user enable urist-stack.target >/dev/null
+  echo "install-supervisor: user units installed in $UNIT_DIR; urist-stack.target enabled"
+  exit 0
 fi
 
 if [[ "$(id -u)" != "0" ]]; then

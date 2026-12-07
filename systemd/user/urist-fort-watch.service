@@ -1,0 +1,27 @@
+# urist-fort-watch — S2 fort-fall / DF-death watcher.
+# User-unit source for the local stack; install with
+# `scripts/install-supervisor.sh --user`. `%h` is the invoking
+# user's home directory, so the source carries no machine path.
+#
+# The unit runs the watcher as a user unit and therefore passes
+# `--user`, which threads `systemctl --user` through the three
+# systemctl helpers. It watches the S2 save, state dir, and units
+# and never touches the game itself. Stop it during eval runs: an
+# anchor fall must not be resurrected or counted against the pinned
+# save. Prerequisites (token, dead-saves.txt, AUTOBACKUP:YES) are
+# the same as the VM watcher unit's header.
+[Unit]
+Description=Urist S2 fort watcher (auto-reload + crash restore)
+After=urist-daemon.service
+PartOf=urist-stack.target
+
+[Service]
+Type=simple
+Environment=HOME=%h
+WorkingDirectory=%h/urist
+ExecStart=%h/urist/.venv/bin/python %h/urist/scripts/fort_watch.py --state-dir %h/.config/df-agent-harness-scratch-s2 --save gen2-region7-00332-01-15 --df-unit urist-df-main.service --daemon-unit urist-daemon.service --base-url http://127.0.0.1:8766 --df-dir %h/urist/third_party/df_47_05 --save-dir %h/urist/third_party/df_47_05/data/save --reload-request %h/.config/df-agent-harness-scratch-s2/reload-request --user run
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

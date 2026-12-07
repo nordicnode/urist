@@ -1,0 +1,35 @@
+# urist-df-main — main DF (S2 Mörulethad) under supervisor control.
+# User-unit source for the local stack; install with
+# `scripts/install-supervisor.sh --user`. `%h` is the invoking
+# user's home directory, so the source carries no machine path.
+#
+# The wrapper runs reload_fort.py --exact to load
+# gen2-region7-00332-01-15 with GUARD 1 (pause) verified. The
+# reload carries --force: the supervised path must let the loop
+# judge a low-drink fort instead of restarting forever. GUARD 2
+# still applies to manual reloads and crash-restore paths.
+# Type=notify means the daemon starts only after the fort is
+# loaded and paused.
+[Unit]
+Description=Urist main DF (S2 Mörulethad, gen2-region7-00332-01-15)
+Requires=urist-xvfb-main.service
+After=urist-xvfb-main.service
+PartOf=urist-stack.target
+StartLimitBurst=20
+StartLimitIntervalSec=1800
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=HOME=%h
+WorkingDirectory=%h/urist
+ExecStart=%h/urist/.venv/bin/python %h/urist/scripts/supervisor/run_df.py --df-dir %h/urist/third_party/df_47_05 --display :99 --reload-cmd "%h/urist/.venv/bin/python %h/urist/scripts/reload_fort.py gen2-region7-00332-01-15 --exact --force" --name main
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=15
+TimeoutStartSec=600
+TimeoutStopSec=30
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

@@ -140,6 +140,46 @@ class TestStockCounts(unittest.TestCase):
              "units": 3}]}
         self.assertEqual(materials.brewable_plants(stocks), 13)
 
+    def test_brewable_plant_units_per_species(self):
+        # Same population as brewable_plants, split per raw id:
+        # the Kitchen section annotates each exclusion name with
+        # its in-stock units from here, so the figures must sum
+        # to the total (12 + 3 = 15 here, with the 99u brewed
+        # drink and the 7u non-brewable dimple cup excluded).
+        stocks = {"by_material": [
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 10},
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+             "brewable": True, "units": 2},
+            {"type": "DRINK",
+             "material": "PLANT:MUSHROOM_HELMET_PLUMP:DRINK",
+             "units": 99},
+            {"type": "PLANT",
+             "material": "PLANT:MUSHROOM_CUP_DIMPLE:STRUCTURAL",
+             "brewable": False, "units": 7},
+            {"type": "PLANT",
+             "material": "PLANT:GRASS_TAIL_PIG:STRUCTURAL",
+             "units": 3}]}
+        self.assertEqual(materials.brewable_plant_units(stocks),
+                         {"MUSHROOM_HELMET_PLUMP": 12,
+                          "GRASS_TAIL_PIG": 3})
+
+    def test_brewable_plant_units_malformed_never_raises(self):
+        self.assertEqual(materials.brewable_plant_units({}), {})
+        self.assertEqual(materials.brewable_plant_units("junk"), {})
+        self.assertEqual(materials.brewable_plant_units(
+            {"by_material": "junk"}), {})
+        self.assertEqual(materials.brewable_plant_units(
+            {"by_material": [
+                {"type": "PLANT", "material": "PLANT:X",
+                 "units": 5},
+                {"type": "PLANT",
+                 "material": "PLANT:MUSHROOM_HELMET_PLUMP:STRUCTURAL",
+                 "units": "5"},
+                None]}), {})
+
     def test_empty_barrels_falls_back_to_total(self):
         old = _stocks()
         del old["empty_barrels"]

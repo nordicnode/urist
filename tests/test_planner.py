@@ -174,6 +174,39 @@ class DecideDrinkTests(unittest.TestCase):
         self.assertEqual(brews[0].kwargs["job"], "brew")
         self.assertEqual(brews[0].kwargs["building_id"], 10)
 
+    def test_critical_brew_reason_is_stacks_led(self):
+        # One brew consumes one whole STACK, so the reason cites
+        # stacks first: live 2026-12-07 the units-led wording
+        # ("12 brewable plant units") read as 12 brews when 3
+        # stacks supported 3. Fixture: 15u plump helmet, 3
+        # stacks, 15 barrels (empty_barrels falls back to the
+        # total when the key is None).
+        state = load_state()
+        _set_stock(state, drink_units=2, brewable_stacks=3)
+        _add_building(state, "Workshop", "Still", bid=10)
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(
+            brews[0].reason,
+            "drink 2u (critical <= 5) with 3 brewable plant stacks "
+            "(15 units) and 15 empty barrels; still #10 idle")
+
+    def test_critical_brew_reason_units_only_without_stacks(self):
+        # An old collect without the stacks key keeps the units
+        # wording — the numbers it cites are still true, just
+        # less precise. Fixture brewable_stacks is None.
+        state = load_state()
+        _set_stock(state, drink_units=2)
+        _add_building(state, "Workshop", "Still", bid=10)
+        decisions = decide(state)
+        brews = [d for d in decisions if d.goal_key == "drink:brew"]
+        self.assertEqual(len(brews), 1)
+        self.assertEqual(
+            brews[0].reason,
+            "drink 2u (critical <= 5) with 15 brewable plant units "
+            "and 15 empty barrels; still #10 idle")
+
     def test_drink_critical_no_brewable_gathers(self):
         state = load_state()
         _set_stock(state, drink_units=0)
@@ -307,6 +340,53 @@ class DecideBrewShortGatherTests(unittest.TestCase):
         self.assertFalse([d for d in decisions
                           if d.action == "queue_job"
                           and d.kwargs.get("job") == "brew"])
+
+    def test_critical_brew_short_reason_names_stacks_and_held(self):
+        # "0 brews affordable (18u in stock)" is true but
+        # explains nothing — the stock is there, the brews cannot
+        # land. The reason names the binding constraint: 6
+        # stacks, all 6 held by queued brews.
+        decisions = decide(self._short_state(), sites=_sites(),
+                           gather_box=self.BOX)
+        gathers = [d for d in decisions
+                   if d.goal_key == "drink:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(
+            gathers[0].reason,
+            "drink 2u (critical <= 5) — brewable plants short: "
+            "0 brews affordable (6 stacks, 6 held by "
+            "queued/in-progress brews; 18u in stock); gather "
+            "surface shrubs for more")
+
+    def test_warn_brew_short_reason_names_stacks_and_held(self):
+        decisions = decide(self._short_state(drink=20),
+                           sites=_sites(), gather_box=self.BOX)
+        gathers = [d for d in decisions
+                   if d.goal_key == "drink:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].priority, 3)
+        self.assertEqual(
+            gathers[0].reason,
+            "drink 20u (warn <= 20) — brewable plants short: "
+            "0 brews affordable (6 stacks, 6 held by "
+            "queued/in-progress brews; 18u in stock); gather "
+            "surface shrubs for more")
+
+    def test_brew_short_reason_units_only_without_stacks(self):
+        # An old collect without the stacks key keeps the units
+        # wording: 2u, both held, so 0 affordable.
+        state = self._short_state(drink=2, units=2, stacks=None,
+                                  queued=2)
+        decisions = decide(state, sites=_sites(),
+                           gather_box=self.BOX)
+        gathers = [d for d in decisions
+                   if d.goal_key == "drink:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(
+            gathers[0].reason,
+            "drink 2u (critical <= 5) — brewable plants short: "
+            "0 brews affordable (2u in stock); gather surface "
+            "shrubs for more")
 
     # HELD brews (2026-12-05): the planner's brew arithmetic
     # counted only queued brews, so with brews already in flight
@@ -8348,6 +8428,25 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
         self.assertIn("died of thirst", gathers[0].reason)
         self.assertFalse([d for d in got
                           if d.goal_key == "drink:death:held"])
+
+    def test_thirst_death_brew_short_reason_names_stacks(self):
+        # Same shape as above: the death-branch brew-short
+        # reason names the stacks, not just the units — 0 stacks
+        # is why no brew can land, and the 18u in stock is the
+        # figure that would otherwise mislead.
+        state = load_state()
+        self._add_still(state)
+        self._set_plants(state, 18)
+        _set_stock(state, brewable_stacks=0, empty_barrels=9)
+        got = decide(state, gather_box=self.BOX,
+                     deaths=[self._thirst()])
+        gathers = [d for d in got
+                   if d.goal_key == "drink:gather:death"]
+        self.assertEqual(len(gathers), 1)
+        self.assertIn(
+            "no brew can land for lack of brewable plants "
+            "(0 stacks, 0 held by queued/in-progress brews; "
+            "18u in stock)", gathers[0].reason)
 
     def test_thirst_death_no_still_builds_still(self):
         state = load_state()

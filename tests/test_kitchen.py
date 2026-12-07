@@ -470,11 +470,44 @@ class TestKitchenSection(unittest.TestCase):
             state, [("MUSHROOM_HELMET_PLUMP", "cook"),
                     ("GRASS_WHEAT_CAVE", "brew")])
         text, short = assembler._kitchen(state)
+        # Each name carries its in-stock units from the fixture
+        # by_material: 15u plump helmet in stock, no cave wheat
+        # plants at all (only brewed drink + seeds).
         self.assertIn("Cook-forbidden brewables: "
-                      "MUSHROOM_HELMET_PLUMP.", text)
+                      "MUSHROOM_HELMET_PLUMP (15u).", text)
         self.assertIn("Brew-forbidden brewables: "
-                      "GRASS_WHEAT_CAVE.", text)
-        self.assertIn("MUSHROOM_HELMET_PLUMP", short)
+                      "GRASS_WHEAT_CAVE (0u — none in stock).", text)
+        self.assertIn("MUSHROOM_HELMET_PLUMP (15u)", short)
+
+    def test_stale_name_annotated_zero(self):
+        # The live bug (2026-12-07): an exclusion row outlives
+        # the stock that justified it, so the name must read
+        # stale at a glance instead of looking live.
+        state = load_state()
+        state["stocks"]["by_material"] = []
+        _kitchen_section(state, [("MUSHROOM_HELMET_PLUMP", "cook")])
+        text, short = assembler._kitchen(state)
+        self.assertIn("MUSHROOM_HELMET_PLUMP (0u — none in stock).",
+                      text)
+        self.assertIn("MUSHROOM_HELMET_PLUMP (0u)", short)
+
+    def test_annotation_absent_without_stocks(self):
+        # Unknown stock must never invent a zero: a state with
+        # no stocks section (or a malformed by_material) renders
+        # the bare names, as before.
+        for stocks in (None, {"by_material": "junk"}):
+            state = load_state()
+            if stocks is None:
+                del state["stocks"]
+            else:
+                state["stocks"] = stocks
+            _kitchen_section(state,
+                             [("MUSHROOM_HELMET_PLUMP", "cook")])
+            text, short = assembler._kitchen(state)
+            self.assertIn("Cook-forbidden brewables: "
+                          "MUSHROOM_HELMET_PLUMP.", text)
+            self.assertIn("MUSHROOM_HELMET_PLUMP", short)
+            self.assertNotIn("(0u", text)
 
     def test_long_list_capped(self):
         state = load_state()

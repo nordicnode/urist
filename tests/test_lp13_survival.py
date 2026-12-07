@@ -223,6 +223,42 @@ class TestTrendSurvivalActions(unittest.TestCase):
         self.assertEqual(len(acts), 1)
         self.assertEqual(acts[0]["kwargs"]["job"], "brew")
 
+    def test_critical_drink_brew_reason_is_stacks_led(self):
+        # One brew consumes one whole STACK, so the reason cites
+        # stacks first — and the affordable count, what will
+        # actually land (the planner caps this x5 ask at it).
+        # Live shape 2026-12-07: 5u in 1 stack, 1 barrel, 1
+        # affordable. Here: 10u in 2 stacks, 3 barrels, 2
+        # affordable (the planner's cap on this context).
+        trends = {"drink": {"level": 8, "burn_rate": 2.0,
+                            "days_left": 4.0}}
+        acts = trend_survival_actions(
+            LIVE_SUMMARY, trends,
+            {"stills": 1, "brewable": 10, "brewable_stacks": 2,
+             "brews_affordable": 2, "barrels": 3,
+             "gather": True})
+        self.assertEqual(len(acts), 1)
+        self.assertEqual(
+            acts[0]["reason"],
+            "drink 30u, 4.0 days left (critical <= 7) with "
+            "2 brewable plant stacks (10 units), 2 brews "
+            "affordable and 3 empty barrels")
+
+    def test_critical_drink_brew_reason_units_only_without_stacks(self):
+        # An old context without the stacks key keeps the units
+        # wording — the numbers it cites are still true.
+        trends = {"drink": {"level": 8, "burn_rate": 2.0,
+                            "days_left": 4.0}}
+        acts = trend_survival_actions(
+            LIVE_SUMMARY, trends,
+            {"stills": 1, "brewable": 10, "barrels": 3,
+             "gather": True})
+        self.assertEqual(len(acts), 1)
+        self.assertEqual(
+            acts[0]["reason"],
+            "drink 30u, 4.0 days left (critical <= 7) with "
+            "10 brewable plants and 3 empty barrels")
+
     def test_missing_trend_abstains(self):
         # Unknown is never read as safe OR critical: no trend
         # data, no trend decision (the level rules still run).

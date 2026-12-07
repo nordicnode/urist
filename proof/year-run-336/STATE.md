@@ -197,3 +197,16 @@ Brief: `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_
   running. Daemon 8790 healthy (ok, df_reachable true, busy
   false). Next probe ~18:57 PT; stop after ~4 probes (~20:56 PT)
   if the mismatch persists, then report back.
+
+- 2026-12-06 ~18:57 PT: LEG-2 PROBE #3 (~60 min after probe #2,
+  same minimal completion). Result: MISMATCH PERSISTS — Free Pi
+  still serving `deepseek-v4-flash-0731` for requested
+  `deepseek-v4.1-flash-1017` (response
+  `chatcmpl-b1c537bc-12f4-9f45-ac5a-1a44e8a5ca1e`, 3.31 s latency,
+  16 completion tokens). No resume. Run still parked (tick
+  120338, 15.85/336 days, log unchanged at 218 rows). No driver
+  running. Daemon 8790 healthy (ok, df_reachable true, busy
+  false). One probe left in the ~4-probe budget: probe #4
+  ~19:57 PT; if it also mismatches, STOP probing and report back
+  to the coordinator (needs Mikey's input: switch model vs
+  accept served model vs keep waiting).

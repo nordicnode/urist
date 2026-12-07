@@ -1,0 +1,110 @@
+{
+  "save": "gen2-region7-00332-0-00334-06-21",
+  "before_year_tick": 203018,
+  "before_paused": true,
+  "marked_dead_before": 281,
+  "gather_jobs_before": 1316,
+  "sample_dead": [
+    [
+      33,
+      22,
+      65
+    ],
+    [
+      41,
+      24,
+      65
+    ],
+    [
+      41,
+      44,
+      65
+    ],
+    [
+      50,
+      11,
+      65
+    ],
+    [
+      57,
+      42,
+      65
+    ]
+  ],
+  "sample_jobs": [
+    [
+      6334,
+      [
+        0,
+        1,
+        65
+      ]
+    ],
+    [
+      6335,
+      [
+        0,
+        2,
+        65
+      ]
+    ],
+    [
+      6336,
+      [
+        0,
+        7,
+        65
+      ]
+    ],
+    [
+      6337,
+      [
+        0,
+        9,
+        65
+      ]
+    ],
+    [
+      6338,
+      [
+        1,
+        2,
+        65
+      ]
+    ]
+  ],
+  "after_year_tick": 203018,
+  "after_paused": true,
+  "gather_jobs_after": 1316,
+  "sample_dead_marks_after": {
+    "(33, 22, 65)": true,
+    "(41, 24, 65)": true,
+    "(41, 44, 65)": true,
+    "(50, 11, 65)": true,
+    "(57, 42, 65)": true
+  },
+  "sample_job_survival": {
+    "6334": {
+      "id_still_listed": true,
+      "same_pos_id_now": 6334
+    },
+    "6335": {
+      "id_still_listed": true,
+      "same_pos_id_now": 6335
+    },
+    "6336": {
+      "id_still_listed": true,
+      "same_pos_id_now": 6336
+    },
+    "6337": {
+      "id_still_listed": true,
+      "same_pos_id_now": 6337
+    },
+    "6338": {
+      "id_still_listed": true,
+      "same_pos_id_now": 6338
+    }
+  },
+  "marks_survived": true,
+  "job_ids_stable": true
+}

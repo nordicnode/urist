@@ -1,0 +1,21 @@
+{
+  "target": [
+    33,
+    22,
+    65
+  ],
+  "species": "BERRIES_STRAW",
+  "p3a_remark_changed": 1453,
+  "p3a_remark_already": 281,
+  "p3a_marked_dead_before": 281,
+  "p3a_marked_dead_after": 284,
+  "p3b_chop_ok": true,
+  "p3b_chop_error": null,
+  "p3b_marked_dead_after": 284,
+  "p3c_unmark_changed": 1,
+  "p3c_mid_present": true,
+  "p3c_mid_marked": false,
+  "p3c_remark_changed": 1,
+  "p3c_end_present": true,
+  "p3c_end_marked": true
+}

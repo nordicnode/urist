@@ -33,6 +33,8 @@ from dfagent_harness.slab import (  # noqa: E402
     parse_ghost_announcement,
 )
 
+from dfagent_harness.stone_dig import next_dig_plan  # noqa: E402
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GHOST = "Lòr Mebzuthkin"
 
@@ -322,6 +324,120 @@ class TestSlabLaborToggles(unittest.TestCase):
             exclude_professions=("Dwarven Child", "Dwarven Baby"))
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "build_workshop")
+
+class TestNextSlabStepStoneZero(unittest.TestCase):
+    """The stone-0 step (ghost-slab-stone-zero): the chain digs
+    for stone instead of going silent, or logs the diagnosis
+    when no stone-bearing site can be named. The plan comes
+    from stone_dig.next_dig_plan on the §5 site shape — the
+    same derivation the planner rule uses, not a hand-written
+    box (the (97, 97, 175) stair / (94, 94, 174, 100, 100,
+    174) room are the values the §5 agreement test pins)."""
+
+    def _plan(self, **site_kw):
+        site = {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "surface_z": 175}
+        site.update(site_kw)
+        plan = next_dig_plan(site)
+        self.assertIsNotNone(plan)
+        return plan
+
+    def test_mason_missing_digs(self):
+        summary = _summary(stone=0, mason=False)
+        step = next_slab_step(
+            summary, GHOST, [], {}, [[90, 90, 174]],
+            dig_plan=self._plan(), dig_ready=True)
+        self.assertEqual(step["goal_key"], "slab:dig")
+        self.assertEqual(step["action"], "dig_to_completion")
+        self.assertEqual(step["kwargs"]["box"],
+                         [97, 97, 175, 97, 97, 175])
+        self.assertEqual(step["kwargs"]["mode"], "down-stair")
+        self.assertEqual(step["kwargs"]["surface_z"], 175)
+        self.assertEqual(step["kwargs"]["entrance"], [97, 97])
+        self.assertEqual(step["kwargs"]["buildings"],
+                         summary["buildings"])
+        self.assertIn(GHOST, step["decision"])
+        self.assertIn("stone is 0u", step["reason"])
+
+    def test_mason_present_digs(self):
+        summary = _summary(stone=0)
+        step = next_slab_step(
+            summary, GHOST, [], {}, [],
+            dig_plan=self._plan(), dig_ready=True)
+        self.assertEqual(step["goal_key"], "slab:dig")
+        self.assertEqual(step["action"], "dig_to_completion")
+        self.assertEqual(step["kwargs"]["buildings"],
+                         summary["buildings"])
+
+    def test_deep_plan_digs(self):
+        # The deep machine rides the same step: the plan, not
+        # the stage, decides the box/mode.
+        site = {"stairs": (97, 97, 175),
+                "room": (94, 94, 174, 100, 100, 174),
+                "surface_z": 175, "deep": True, "deep_xy": (96, 96),
+                "deep_stage": "deep_room",
+                "deep_room": (94, 94, 173, 100, 100, 173),
+                "deep_room_centre_class": "soil"}
+        plan = next_dig_plan(site)
+        self.assertIsNotNone(plan)
+        step = next_slab_step(
+            _summary(stone=0), GHOST, [], {}, [],
+            dig_plan=plan, dig_ready=True)
+        self.assertEqual(step["goal_key"], "slab:dig")
+        self.assertEqual(step["kwargs"]["mode"], "dig")
+        self.assertEqual(step["kwargs"]["box"],
+                         [94, 94, 173, 100, 100, 173])
+
+    def test_no_plan_logs_diagnosis(self):
+        step = next_slab_step(
+            _summary(stone=0), GHOST, [], {}, [],
+            dig_plan=None, dig_ready=True)
+        self.assertEqual(step["goal_key"], "slab:dig:held")
+        self.assertEqual(step["action"], "log")
+        self.assertIn(GHOST, step["reason"])
+        self.assertIn("stone is 0u", step["reason"])
+        self.assertIn("dig down for stone", step["reason"])
+        self.assertEqual(step["kwargs"]["message"], step["reason"])
+
+    def test_gates_failing_stays_silent(self):
+        # The §5 hold log names the blocker that tick; the chain
+        # stays quiet instead of queueing a dig nobody can claim.
+        self.assertIsNone(next_slab_step(
+            _summary(stone=0), GHOST, [], {}, [],
+            dig_plan=self._plan(), dig_ready=False))
+
+    def test_no_ghost_stays_silent_with_plan(self):
+        self.assertIsNone(next_slab_step(
+            _summary(stone=0), None, [], {}, [],
+            dig_plan=self._plan(), dig_ready=True))
+
+    def test_malformed_plan_is_diagnosis_not_crash(self):
+        for bad in ({"box": [97, 97, 175], "mode": "down-stair",
+                     "surface_z": 175, "entrance": [97, 97]},
+                    {"box": [97, 97, 175, 97, 97, 175], "mode": "",
+                     "surface_z": 175, "entrance": [97, 97]},
+                    {"box": [97, 97, 175, 97, 97, 175],
+                     "mode": "down-stair", "surface_z": 175,
+                     "entrance": [97]},
+                    {"box": [97, 97, 175, 97, 97, 175],
+                     "mode": "down-stair", "surface_z": True,
+                     "entrance": [97, 97]},
+                    "not-a-dict", None):
+            with self.subTest(bad=bad):
+                step = next_slab_step(
+                    _summary(stone=0), GHOST, [], {}, [],
+                    dig_plan=bad, dig_ready=True)
+                self.assertIsNotNone(step)
+                self.assertEqual(step["goal_key"], "slab:dig:held")
+                self.assertEqual(step["action"], "log")
+
+    def test_stone_present_ignores_dig_plan(self):
+        step = next_slab_step(
+            _summary(stone=1), GHOST, [], {}, [],
+            dig_plan=self._plan(), dig_ready=True)
+        self.assertEqual(step["goal_key"], "slab:make")
+
 
 
 if __name__ == "__main__":

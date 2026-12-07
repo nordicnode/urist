@@ -372,11 +372,89 @@ def _labor_step(citizens: Any, labor: str, ghost_name: str,
         "goal_key": goal_key}
 
 
+def _stone_step(ghost_name: str, stone: int, dig_plan: Any,
+                dig_ready: Any, buildings: Any
+                ) -> Optional[dict[str, Any]]:
+    """The stone-0 step: dig for stone, or the diagnosis when no
+    stone-bearing site can be named.
+
+    The slab chain's stone block (ghost-slab-stone-zero): with
+    stone 0 the mason build and the slab make both used to
+    return None, so rule 4a emitted nothing — no step, no
+    diagnosis — while the ghost kept haunting. The dig is the
+    §5 plan (stone_dig.next_dig_plan, shallow stages or the
+    deep machine), passed in by the planner already gated on
+    the §5 dig gates (an able miner, a pick in play) —
+    this module never re-derives
+    digging and never proposes a dig nobody can claim. When
+    the gates fail the planner passes dig_ready False and the
+    chain stays quiet: the §5 hold log names that blocker
+    that tick. When the gates pass but no plan can be named
+    (no derived site, or the site is exhausted), the step is
+    the diagnosis: a log decision naming stone 0 and the dig
+    down for stone, so the model sees why no slab step
+    exists. A malformed plan reads as no plan — digging blind
+    is worse than not digging.
+    """
+    if not dig_ready:
+        return None
+    if isinstance(dig_plan, dict):
+        box = dig_plan.get("box")
+        mode = dig_plan.get("mode")
+        surface_z = dig_plan.get("surface_z")
+        entrance = dig_plan.get("entrance")
+        reason = dig_plan.get("reason")
+        if (isinstance(box, (list, tuple)) and len(box) == 6
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in box)
+                and isinstance(mode, str) and mode
+                and (surface_z is None
+                     or (isinstance(surface_z, int)
+                         and not isinstance(surface_z, bool)))
+                and isinstance(entrance, (list, tuple))
+                and len(entrance) == 2
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool)
+                        for v in entrance)):
+            bldgs = buildings if isinstance(buildings, list) else []
+            _plan_reason = (reason if isinstance(reason, str)
+                            and reason
+                            else "dig below the surface for stone")
+            return {
+                "priority": 4, "domain": "production",
+                "decision": (f"dig down for stone (memorial for "
+                             f"{ghost_name})"),
+                "reason": (f"ghost {ghost_name} haunts the fort and "
+                           f"stone is {stone}u — no slab can be made "
+                           f"until the fort digs down for stone: "
+                           f"{_plan_reason}"),
+                "action": "dig_to_completion",
+                "kwargs": {"box": list(box), "mode": mode,
+                           "surface_z": surface_z,
+                           "buildings": bldgs,
+                           "entrance": list(entrance)},
+                "goal_key": "slab:dig"}
+    _message = (f"ghost {ghost_name} haunts the fort and stone is "
+                f"{stone}u — no slab can be made: the fort must dig "
+                f"down for stone, and no stone-bearing dig site "
+                f"could be named")
+    return {
+        "priority": 4, "domain": "production",
+        "decision": (f"slab blocked on stone (memorial for "
+                     f"{ghost_name})"),
+        "reason": _message,
+        "action": "log",
+        "kwargs": {"message": _message},
+        "goal_key": "slab:dig:held"}
+
+
 def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
                    items_by_type: Any, workshop_sites: Any,
                    engraved_slabs: Any = 0,
                    place_site: Any = None,
-                   exclude_professions: Any = None
+                   exclude_professions: Any = None,
+                   dig_plan: Any = None,
+                   dig_ready: Any = False
                    ) -> Optional[dict[str, Any]]:
     """The single next slab step, or None when the route is done
     or blocked. One step at a time (same one-corrective-per-domain
@@ -394,6 +472,20 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     ``exclude_professions`` is the set of professions that never
     take a labor (the planner's _NONWORKING_PROFESSIONS —
     children/babies); None means no exclusion.
+    ``dig_plan`` is the §5 dig plan for the stone-0 step
+    (stone_dig.next_dig_plan, passed in by the planner —
+    this module never derives a dig site); ``dig_ready``
+    says the §5 dig gates pass (an able miner, a pick in
+    play). With stone 0 and
+    the gates passing, the mason-build and make-slab
+    branches return the dig-for-stone step (goal_key
+    "slab:dig") when a plan is on hand, or the diagnosis
+    log ("slab:dig:held") when no stone-bearing site can
+    be named — the chain never goes silent on stone 0
+    (ghost-slab-stone-zero). With the gates failing
+    (dig_ready False) it stays None: the §5 hold log
+    names that blocker that tick. Old callers passing
+    neither keep the old behaviour (None at stone 0).
 
     Each work step is preceded, when no citizen holds its labor,
     by a labor_toggle step for that labor (LP-26 stress fix):
@@ -439,7 +531,10 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
     engraved = _count(engraved_slabs)
     citizens = summary.get("citizen_list")
     if mason is None:
-        if stone < 1 or not sites:
+        if stone < 1:
+            return _stone_step(ghost_name, stone, dig_plan,
+                               dig_ready, buildings)
+        if not sites:
             return None
         _toggle = _labor_step(citizens, MASON_LABOR, ghost_name,
                               "mason's workshop build",
@@ -459,7 +554,8 @@ def next_slab_step(summary: Any, ghost_name: Any, jobs: Any,
             "goal_key": "slab:mason"}
     if slabs == 0 and count_jobs(jobs, "ConstructSlab") == 0:
         if stone < 1:
-            return None
+            return _stone_step(ghost_name, stone, dig_plan,
+                               dig_ready, buildings)
         _toggle = _labor_step(citizens, MASON_LABOR, ghost_name,
                               "slab making", "slab:make:labor",
                               exclude_professions)

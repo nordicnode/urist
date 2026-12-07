@@ -160,6 +160,21 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def effective_model(run: dict[str, Any],
+                    override: Optional[str] = None) -> str:
+    """Model identity for a parsed run.
+
+    A resumed run's run_start names the first segment's model, which
+    can differ from the model actually serving later calls. Prefer
+    the latest resumed segment's call record; fall back to run_start
+    only when that segment logged no usable call.
+    """
+    for value in (override, run.get("segment_model"), run.get("model")):
+        if isinstance(value, str) and value:
+            return value
+    return "unknown"
+
+
 def run_local_tick(tick: int) -> int:
     """Absolute (or legacy bare) Store tick -> year-local tick
     within its year (tick modulo 403200). Bare year_ticks pass
@@ -336,11 +351,14 @@ def _run_window(run: dict[str, Any]
     year boundary when it lands below start_tick (a run that
     crosses New Year: the log's ticks are year-local, so the end
     tick wraps to a small number while end_tick stays unwrapped).
-    A multi-year run cannot be unwrapped from a year-local tick
-    alone — callers should use end_tick (unwrapped, from the
-    driver) as the ceiling. run_year comes from the log's date,
-    or None when it is missing/malformed. Non-int ticks in a
-    malformed log degrade to 0, never raise."""
+    A model-failure run_end historically omitted its tick;
+    parse_run_log fills it from the last clock_advance observation
+    rather than falling back to the planned end_tick. A multi-year
+    run cannot be unwrapped from a year-local tick alone — callers
+    should use end_tick (unwrapped, from the driver) as the
+    ceiling. run_year comes from the log's date, or None when it
+    is missing/malformed. Non-int ticks in a malformed log degrade
+    to 0, never raise."""
     start_tick = run.get("start_tick")
     if not _is_int(start_tick):
         start_tick = 0
@@ -814,6 +832,24 @@ def parse_run_log(path: str | Path) -> dict[str, Any]:
         "model_calls_by_tick": {}, "model_turn_by_tick": {},
     }
     last_snapshot_tick_no: Optional[int] = None
+    last_observed_tick: Optional[int] = None
+    observed_after_end = False
+    resumed_since_end = False
+    post_run_end = False
+    segment_model: Optional[str] = None
+    run_ends: list[dict[str, Any]] = []
+    # Observations local to the current segment. A run_end closes a
+    # segment; a resume (or a later clock observation) opens the next
+    # one. The final segment's values are saved on run_end so a
+    # finished run keeps its current verdict, while an active run
+    # never borrows an ended segment's values.
+    idle_ticks_total = 0
+    segment_idle_ticks = 0
+    segment_citizens_end: Optional[int] = None
+    segment_wealth_end: Optional[float] = None
+    segment_snapshot_pop: Optional[int] = None
+    ended_citizens_end: Optional[int] = None
+    ended_wealth_end: Optional[float] = None
     for r in records:
         kind = r.get("kind")
         if kind == "run_start":
@@ -827,6 +863,26 @@ def parse_run_log(path: str | Path) -> dict[str, Any]:
         elif kind == "snapshot":
             run["snapshots"].append(r)
             last_snapshot_tick_no = r.get("tick_no")
+            pop = parse_population(r.get("text", ""))
+            if pop is not None:
+                segment_snapshot_pop = pop
+        elif kind == "clock_advance":
+            # The structured observation of play. A model-failure
+            # run_end has no tick of its own; this is the last
+            # game tick the run actually reached.
+            tick_after = r.get("tick_after")
+            if _is_int(tick_after):
+                last_observed_tick = tick_after
+                observed_after_end = True
+                if post_run_end:
+                    # An observation after a run_end opens the next
+                    # segment; end records already seen belong to
+                    # the segment that just ended.
+                    post_run_end = False
+                    segment_idle_ticks = 0
+                    segment_citizens_end = None
+                    segment_wealth_end = None
+                    segment_snapshot_pop = None
         elif kind == "action":
             run["actions"].append(r)
         elif kind == "model_call":
@@ -835,6 +891,12 @@ def parse_run_log(path: str | Path) -> dict[str, Any]:
             if tick_no is not None:
                 run["model_calls_by_tick"].setdefault(
                     tick_no, []).append(r)
+            if resumed_since_end:
+                call_model = r.get("model")
+                if not (isinstance(call_model, str) and call_model):
+                    call_model = r.get("requested_model")
+                if isinstance(call_model, str) and call_model:
+                    segment_model = call_model
         elif kind == "model_turn":
             run["model_turns"].append(r)
             tick_no = _log_tick_no(r)
@@ -849,25 +911,116 @@ def parse_run_log(path: str | Path) -> dict[str, Any]:
                 }
         elif kind == "model_failure":
             run["model_failures"] += 1
+        elif kind in ("idle_tick", "noop_tick"):
+            # The driver's run_end idle_ticks is cumulative. For an
+            # active segment, count the current segment's records
+            # rather than reading the previous run_end's field.
+            idle_ticks_total += 1
+            segment_idle_ticks += 1
         elif kind == "run_end":
             run["run_end"] = r
+            ended_citizens_end = segment_citizens_end
+            ended_wealth_end = segment_wealth_end
+            post_run_end = True
+            # History keeps the row as written. The current run_end
+            # below may have its tick filled from the active segment's
+            # clock observation; that must not rewrite the old
+            # segment's outcome.
+            run_ends.append(dict(r))
             run["idle_ticks"] = r.get("idle_ticks", 0) or 0
-            # The snapshot immediately before run_end is the run's
-            # final snapshot: the driver ends the run on it before
-            # calling the model, so its suggestion was never acted
-            # on (see suggestion_matches).
-            run["final_snapshot_tick_no"] = last_snapshot_tick_no
+            # A later clock_advance means the next segment is active;
+            # this run_end is not the current segment's end.
+            observed_after_end = False
+            resumed_since_end = False
+            # A later observation/resume starts the next segment.
+            segment_idle_ticks = 0
+            segment_citizens_end = None
+            segment_wealth_end = None
+            segment_snapshot_pop = None
+        elif kind == "run_resume":
+            # A resume after the last run_end starts a new segment.
+            # Its calls — not run_start's model — identify the run
+            # while that segment is current.
+            resumed_since_end = True
+            post_run_end = False
+            segment_model = None
+            segment_idle_ticks = 0
+            segment_citizens_end = None
+            segment_wealth_end = None
+            segment_snapshot_pop = None
         elif kind == "diary_citizens":
             if r.get("when") == "start":
                 run["citizens_start"] = r.get("count")
             elif r.get("when") == "end":
                 run["citizens_end"] = r.get("count")
+                segment_citizens_end = r.get("count")
+                if post_run_end:
+                    ended_citizens_end = r.get("count")
         elif kind == "wealth":
             val = r.get("fortress_value")
             if r.get("when") == "start":
                 run["wealth_start"] = val
             elif r.get("when") == "end":
                 run["wealth_end"] = val
+                segment_wealth_end = val
+                if post_run_end:
+                    ended_wealth_end = val
+    # The final snapshot is the last snapshot in the log, not the
+    # snapshot that happened to precede the last run_end: a log cut
+    # while a segment is active still has a current snapshot.
+    run["final_snapshot_tick_no"] = last_snapshot_tick_no
+    run["last_observed_tick"] = last_observed_tick
+    run["observed_after_end"] = observed_after_end
+    run["in_progress"] = resumed_since_end or observed_after_end
+    run["segment_model"] = segment_model
+    run["idle_ticks_observed"] = idle_ticks_total
+    run["segment_idle_ticks"] = segment_idle_ticks
+    if run["in_progress"]:
+        run["idle_ticks"] = segment_idle_ticks
+        run["idle_ticks_basis"] = (
+            "current segment idle_tick/noop_tick records")
+        if segment_citizens_end is not None:
+            run["citizens_end"] = segment_citizens_end
+            run["citizens_end_source"] = (
+                "current segment diary_citizens end")
+        elif segment_snapshot_pop is not None:
+            run["citizens_end"] = segment_snapshot_pop
+            run["citizens_end_source"] = (
+                "latest snapshot population in current segment")
+        else:
+            run["citizens_end"] = None
+            run["citizens_end_source"] = (
+                "no citizen observation in current segment")
+        if segment_wealth_end is not None:
+            run["wealth_end"] = segment_wealth_end
+            run["wealth_end_source"] = "current segment wealth end"
+        else:
+            run["wealth_end"] = None
+            run["wealth_end_source"] = (
+                "no end-of-segment wealth observation in current segment")
+    elif run_ends:
+        # A finished run takes the final segment's values, not the
+        # last end-looking record anywhere in the log.
+        run["citizens_end"] = ended_citizens_end
+        run["wealth_end"] = ended_wealth_end
+    # The last run_end is the current verdict only when no resume or
+    # later observation follows it; every earlier one is history.
+    run["run_end_history"] = (
+        list(run_ends) if run["in_progress"] else run_ends[:-1])
+    # A five-failure run_end has no tick. Never let the score read
+    # that as the planned horizon (end_tick): use the last observed
+    # clock tick instead. A run_end that is earlier than a later
+    # observation belongs to a completed earlier segment; the later
+    # observation is the active segment's true progress.
+    if (isinstance(run.get("run_end"), dict)
+            and last_observed_tick is not None):
+        seen_tick = run["run_end"].get("tick")
+        planned_tick = run.get("end_tick")
+        if (observed_after_end or not _is_int(seen_tick)
+                or (_is_int(planned_tick)
+                    and seen_tick == planned_tick
+                    and seen_tick > last_observed_tick)):
+            run["run_end"]["tick"] = last_observed_tick
     return run
 
 
@@ -1013,13 +1166,18 @@ def compute_score(run_log: str | Path,
     """
     run = parse_run_log(run_log)
     start_tick, end_tick, last_tick, run_year = _run_window(run)
-    window_end = max(last_tick, end_tick)
+    # The event window ends where the run actually reached, not at
+    # the planned horizon. end_tick remains the tick budget ceiling.
+    window_end = last_tick
     wallclock = _run_wallclock(run)
     run_end = run.get("run_end") or {}
-    end_reason = run_end.get("reason", "unknown")
+    in_progress = bool(run.get("in_progress"))
+    end_reason = ("in progress" if in_progress
+                  else run_end.get("reason", "unknown"))
+    run_end_history = run.get("run_end_history") or []
     days_planned = float(run.get("days_planned") or 1.0)
     days_lasted = max(0.0, (last_tick - start_tick) / TICKS_PER_DAY)
-    model_name = model or run.get("model") or "unknown"
+    model_name = effective_model(run, model)
     tick_budget = int(days_planned * TICKS_PER_DAY)
 
     actions = run.get("actions") or []
@@ -1232,6 +1390,15 @@ def compute_score(run_log: str | Path,
         "food_start": stocks[0]["food"] if stocks else None,
         "food_end": stocks[-1]["food"] if stocks else None,
     }
+    if in_progress:
+        evidence["in_progress"] = True
+        evidence["idle_ticks_basis"] = run.get("idle_ticks_basis")
+        evidence["citizens_end_source"] = run.get("citizens_end_source")
+        evidence["wealth_end_source"] = (
+            "caller override" if wealth_end is not None
+            else run.get("wealth_end_source"))
+    if run_end_history:
+        evidence["previous_run_ends"] = run_end_history
     return Score(
         model=model_name,
         run_log=str(run_log),

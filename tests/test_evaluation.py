@@ -157,6 +157,26 @@ class TestValidity(unittest.TestCase):
         verdict, _ = validity_verdict(self._run("hard error"))
         self.assertEqual(verdict, "unclassified")
 
+    def test_in_progress_is_not_a_finished_verdict(self):
+        from dfagent_harness.scoring import parse_run_log
+        with tempfile.TemporaryDirectory() as d:
+            log = _synthetic_log(Path(d))
+            recs = [json.loads(line) for line in
+                    log.read_text().splitlines() if line]
+            recs.append({"kind": "run_resume",
+                         "resumed_from": str(log),
+                         "prev_last_tick": 102523,
+                         "resume_tick": 102523, "tick_gap": 0,
+                         "days_planned": 1.0, "start_tick": 101323,
+                         "end_tick": 102523,
+                         "model": "deepseek-v4.1-flash"})
+            p = Path(d) / "m1-active.jsonl"
+            p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+            verdict, reason = validity_verdict(parse_run_log(p))
+        self.assertEqual(verdict, "in_progress")
+        self.assertIn("in progress", reason)
+        self.assertNotIn("day complete", reason)
+
 
 class TestManifest(unittest.TestCase):
 

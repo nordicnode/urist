@@ -1560,8 +1560,35 @@ class M1Driver:
                 self._fi_cost_usd += call_cost
         content = res.get("content") if isinstance(res, dict) else None
         if not isinstance(content, str):
+            # Diagnosability (2026-12-07): a no-content reply is
+            # either the completion cap eating the whole budget
+            # (finish_reason "length") or a different stop. Put
+            # the finish reason and the usage's token counts in
+            # the raised message, so the model_failure row names
+            # the cause instead of only "no text".
+            finish_reason = None
+            reasoning_tokens = None
+            if isinstance(res, dict):
+                finish_reason = res.get("finish_reason")
+            if isinstance(usage, dict):
+                details = usage.get("completion_tokens_details")
+                if isinstance(details, dict):
+                    try:
+                        reasoning_tokens = int(
+                            details["reasoning_tokens"])
+                    except (KeyError, TypeError, ValueError):
+                        reasoning_tokens = None
+                if reasoning_tokens is None:
+                    try:
+                        reasoning_tokens = int(
+                            usage["reasoning_tokens"])
+                    except (KeyError, TypeError, ValueError):
+                        reasoning_tokens = None
             raise RuntimeError(
-                "model call returned no text content")
+                "model call returned no text content "
+                f"(finish_reason={finish_reason!r}, "
+                f"completion_tokens={completion_tokens!r}, "
+                f"reasoning_tokens={reasoning_tokens!r})")
         return content
 
     def _model_decide(self, snap: dict) -> tuple[str, list[dict]]:
@@ -2216,8 +2243,13 @@ class M1Driver:
                           error=str(exc)[:300],
                           consecutive=self.consecutive_model_failures)
                 if self.consecutive_model_failures >= 5:
+                    # Self-describing failure exit: the scorer can
+                    # no longer confuse the planned end_tick with
+                    # the tick the run actually reached. tick_no is
+                    # added by _log.
                     self._log("run_end",
-                              reason="model failed 5 ticks in a row")
+                              reason="model failed 5 ticks in a row",
+                              tick=tick)
                     return 2
                 # A failed model call ends the TICK, not the run:
                 # advance the clock a little and try again.

@@ -59,7 +59,12 @@ __all__ = ["classify_model_failure", "classify_action_failure",
 
 def validity_verdict(run: dict[str, Any]) -> tuple[str, str]:
     """(verdict, reason) for one parsed run log. Verdicts: valid |
-    discarded | unclassified."""
+    discarded | unclassified | in_progress. An in-progress run has
+    no final verdict; it must not inherit one from an earlier
+    segment's run_end."""
+    if run.get("in_progress"):
+        return ("in_progress",
+                "run is in progress: the latest segment has no run_end")
     run_end = run.get("run_end") or {}
     reason = str(run_end.get("reason", "") or "")
     if not reason:
@@ -139,14 +144,14 @@ def build_manifest(run_log: str | Path,
     NOT the run's commit: ``harness_commit`` stays None unless the
     caller passes it with evidence (e.g. the driver logged it).
     """
-    from dfagent_harness.scoring import parse_run_log
+    from dfagent_harness.scoring import effective_model, parse_run_log
     run = parse_run_log(run_log)
     records = run.get("records") or []
     gaps: list[str] = []
 
     run_start = next((r for r in records if r.get("kind") == "run_start"),
                      {})
-    model_id = model or run.get("model") or "unknown"
+    model_id = effective_model(run, model)
     provider = ("free-pi" if model_id in FREEPI_MODEL_IDS
                 else "freeinference"
                 if model_id in FREEINFERENCE_MODEL_IDS

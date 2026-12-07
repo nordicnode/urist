@@ -359,8 +359,8 @@ def estimate_wall_clock(days: float = YEAR_DAYS,
 
 def year_validity(run: dict[str, Any]) -> tuple[str, str]:
     """(verdict, reason) for one parsed run log as a year run.
-    Verdicts: valid | discarded | unclassified — the same three
-    as evaluation.validity_verdict."""
+    Verdicts: valid | discarded | unclassified | in_progress — the
+    same set as evaluation.validity_verdict."""
     run = _require_dict(run, "run")
     days_planned = run.get("days_planned")
     if days_planned is None:
@@ -584,6 +584,10 @@ def _winter_from_log(run: dict[str, Any]) -> tuple[bool, str]:
         return False, (f"run reached year {end_year} but ended "
                        "with 0 citizens: the fort did not "
                        "survive winter")
+    if run.get("in_progress"):
+        return False, ("run is in progress and has no current "
+                       "citizen count: the earlier segment's "
+                       "completion reason cannot prove this winter")
     end_reason = str(run_end.get("reason", "") or "").lower()
     if end_reason in _COMPLETION_REASONS:
         return True, (f"run reached year {end_year} and ended "

@@ -600,6 +600,69 @@ class TestScoreYearRun(unittest.TestCase):
             with self.assertRaises(ValueError):
                 yt.score_year_run(log)
 
+    def test_tickless_failure_scores_observed_days(self):
+        # A five-failure run_end has no tick. It must not be scored
+        # against the planned end_tick (336 days) when the last
+        # clock observation is only 100.04 days in.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            log = _year_log(tmp, reason="model failed 5 ticks in a row")
+            recs = [json.loads(line) for line in
+                    log.read_text().splitlines() if line]
+            for r in recs:
+                if r.get("kind") == "run_end":
+                    r.pop("tick", None)
+            recs.insert(-1, {"kind": "clock_advance",
+                             "tick_before": 220000,
+                             "tick_after": 221372})
+            p = tmp / "m1-year-tickless.jsonl"
+            p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+            scored = yt.score_year_run(p)
+            self.assertAlmostEqual(scored["days_lasted"], 100.04)
+            self.assertAlmostEqual(
+                scored["score_v1"]["dimensions"]["survival"], 29.8)
+            self.assertEqual(scored["validity"], "unclassified")
+
+    def test_active_multisegment_uses_latest_model_and_in_progress(self):
+        # A run_resume after the last run_end starts a current
+        # segment. The year report must name the model its calls
+        # actually used, not the run_start model, and must not call
+        # the old run_end the current verdict.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            log = _year_log(tmp)
+            recs = [json.loads(line) for line in
+                    log.read_text().splitlines() if line]
+            recs += [
+                {"kind": "run_resume",
+                 "resumed_from": str(log), "prev_last_tick": 504523,
+                 "resume_tick": 504523, "tick_gap": 0,
+                 "days_planned": 336.0, "start_tick": START_TICK,
+                 "end_tick": 504523, "model": "qwen3.6-35b"},
+                {"kind": "model_call", "tick_no": 9,
+                 "model": "deepseek-v4-flash-0731"},
+            ]
+            p = tmp / "m1-year-active.jsonl"
+            p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+            scored = yt.score_year_run(p)
+            self.assertEqual(scored["manifest"]["model"],
+                             "deepseek-v4-flash-0731")
+            self.assertEqual(scored["run_summary"]["model"],
+                             "deepseek-v4-flash-0731")
+            self.assertEqual(scored["run_summary"]["end_reason"],
+                             "in progress")
+            self.assertTrue(
+                scored["score_v1"]["evidence"]["in_progress"])
+            self.assertEqual(scored["validity"], "in_progress")
+            self.assertIn("in progress", scored["validity_reason"])
+            self.assertEqual(scored["manifest"]["validity"],
+                             "in_progress")
+            self.assertNotIn("first winter survived",
+                             scored["year_milestones"])
+            self.assertIn(
+                "in progress",
+                scored["year_milestone_reasons"]["first winter survived"])
+
     def test_year_scores(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)

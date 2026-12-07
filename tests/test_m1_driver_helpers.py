@@ -1038,6 +1038,12 @@ class TestTickLoopFailureAccounting(unittest.TestCase):
         self.assertEqual(self._run(drv), 2)
         out = Path(drv.args.out).read_text()
         self.assertIn("model failed 5 ticks in a row", out)
+        recs = [json.loads(line) for line in out.splitlines() if line]
+        end = next(r for r in recs if r.get("kind") == "run_end")
+        # The failure exit must describe its own progress: the
+        # scorer must not infer the planned horizon from it.
+        self.assertEqual(end["tick"], 100000)
+        self.assertEqual(end["tick_no"], 5)
 
     def test_stall_fallback_runs_suggestion(self):
         # Six idle ticks with no model actions: the fallback runs

@@ -364,6 +364,301 @@ class TestParseRunLog(unittest.TestCase):
             self.assertEqual(milestones_from_log(run), {"first brew"})
 
 
+class TestObservedTickScoring(unittest.TestCase):
+    """A model-failure run_end must score played time, not the
+    planned end_tick. Before this, a 100-day year run scored as
+    336 days / survival 100 / composite 83 because the failure
+    run_end carried no tick."""
+
+    def _write(self, tmp: Path, recs: list[dict]) -> Path:
+        p = tmp / "m1-observed.jsonl"
+        p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+        return p
+
+    def _base(self) -> list[dict]:
+        return [
+            {"kind": "run_start", "days": 336.0, "window": 150,
+             "model": "deepseek-v4-flash-0731", "mock": False},
+            {"kind": "start_tick", "start_tick": 101323,
+             "end_tick": 504523, "date": "125-04-01"},
+            {"kind": "snapshot", "tick_no": 122,
+             "text": "Stocks: drink 235, food 111.",
+             "suggestion": ""},
+            {"kind": "clock_advance", "tick_no": 122,
+             "tick_before": 220000, "tick_after": 221372,
+             "advanced": 1372},
+        ]
+
+    def test_tickless_failure_scores_last_observed_tick(self):
+        recs = self._base() + [
+            {"kind": "run_end", "reason": "model failed 5 ticks in a row"}]
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), recs)
+            run = parse_run_log(p)
+            self.assertEqual(run["last_observed_tick"], 221372)
+            self.assertEqual(run["run_end"]["tick"], 221372)
+            self.assertEqual(run["final_snapshot_tick_no"], 122)
+            score = scoring.compute_score(p)
+            self.assertAlmostEqual(score.evidence["days_lasted"], 100.04)
+            self.assertAlmostEqual(score.dimensions["survival"], 29.77,
+                                   places=2)
+
+    def test_active_segment_uses_observation_not_prior_run_end(self):
+        recs = self._base() + [
+            {"kind": "run_end", "reason": "model failed 5 ticks in a row",
+             "tick": 175910},
+            {"kind": "clock_advance", "tick_no": 122,
+             "tick_before": 176000, "tick_after": 221372,
+             "advanced": 45372},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), recs)
+            run = parse_run_log(p)
+            self.assertTrue(run["observed_after_end"])
+            self.assertEqual(run["run_end"]["tick"], 221372)
+            score = scoring.compute_score(p)
+            self.assertAlmostEqual(score.evidence["days_lasted"], 100.04)
+
+    def test_completed_run_still_uses_its_end_tick(self):
+        recs = [
+            {"kind": "run_start", "days": 1.0, "model": "m",
+             "mock": False},
+            {"kind": "start_tick", "start_tick": 101323,
+             "end_tick": 102523, "date": "125-04-01"},
+            {"kind": "snapshot", "tick_no": 1,
+             "text": "Stocks: drink 38, food 32.", "suggestion": ""},
+            {"kind": "clock_advance", "tick_no": 1,
+             "tick_before": 101323, "tick_after": 102523},
+            {"kind": "run_end", "reason": "day complete",
+             "tick": 102523, "end_tick": 102523},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), recs)
+            score = scoring.compute_score(p)
+            self.assertEqual(score.evidence["days_lasted"], 1.0)
+            self.assertEqual(score.dimensions["survival"], 100.0)
+
+
+class TestSegmentIdentity(unittest.TestCase):
+    """The scorer must not read an earlier segment's end or model as
+    the current verdict. A run_resume after the last run_end starts a
+    current segment; its calls identify the model, and the old
+    run_end is history."""
+
+    def _write(self, tmp: Path, recs: list[dict]) -> Path:
+        p = tmp / "m1-segments.jsonl"
+        p.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+        return p
+
+    def _recs(self, *, with_latest_call: bool = True,
+              finished: bool = False,
+              latest_population: int | None = 11) -> list[dict]:
+        latest_snapshot = "Stocks: drink 60, food 40."
+        if latest_population is not None:
+            latest_snapshot += (
+                f" Population: {latest_population} citizens.")
+        recs = [
+            {"kind": "run_start", "days": 336.0, "window": 150,
+             "model": "deepseek-v4.1-flash-1017", "mock": False},
+            {"kind": "start_tick", "start_tick": 101323,
+             "end_tick": 504523, "date": "125-04-01"},
+            {"kind": "diary_citizens", "when": "start", "count": 7},
+            {"kind": "snapshot", "tick_no": 1,
+             "text": "Stocks: drink 38, food 32. Population: 7 citizens.",
+             "suggestion": ""},
+            {"kind": "model_call", "tick_no": 1,
+             "model": "deepseek-v4.1-flash-1017"},
+            {"kind": "idle_tick", "tick_no": 1},
+            {"kind": "idle_tick", "tick_no": 1},
+            {"kind": "diary_citizens", "when": "end", "count": 9},
+            {"kind": "wealth", "when": "start", "fortress_value": 5418},
+            {"kind": "wealth", "when": "end", "fortress_value": 9999},
+            {"kind": "clock_advance", "tick_no": 1,
+             "tick_before": 101323, "tick_after": 200000},
+            {"kind": "run_end", "reason": "model failed 5 ticks in a row",
+             "tick": 200000, "tick_no": 1, "idle_ticks": 2},
+            {"kind": "run_resume", "resumed_from": "m1-segments.jsonl",
+             "prev_last_tick": 200000, "resume_tick": 200000,
+             "tick_gap": 0, "days_planned": 336.0,
+             "start_tick": 101323, "end_tick": 504523,
+             "model": "deepseek-v4.1-flash-1017"},
+            {"kind": "snapshot", "tick_no": 2,
+             "text": latest_snapshot,
+             "suggestion": ""},
+            {"kind": "idle_tick", "tick_no": 2},
+        ]
+        if with_latest_call:
+            recs.append({"kind": "model_call", "tick_no": 2,
+                         "model": "deepseek-v4-flash-0731"})
+        recs.append({"kind": "clock_advance", "tick_no": 2,
+                     "tick_before": 200000, "tick_after": 221372})
+        if finished:
+            recs += [
+                {"kind": "diary_citizens", "when": "end", "count": 11},
+                {"kind": "wealth", "when": "end",
+                 "fortress_value": 10000},
+                {"kind": "run_end", "reason": "max_ticks reached",
+                 "tick": 221372, "tick_no": 2, "idle_ticks": 3},
+            ]
+        return recs
+
+    def test_active_segment_uses_latest_call_model_and_in_progress(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), self._recs())
+            run = parse_run_log(p)
+            self.assertTrue(run["in_progress"])
+            self.assertEqual(run["segment_model"],
+                             "deepseek-v4-flash-0731")
+            self.assertEqual(len(run["run_end_history"]), 1)
+            # The old row is history as written; the current run_end's
+            # tick is filled from the active segment's observation.
+            self.assertEqual(run["run_end_history"][0]["tick"], 200000)
+            self.assertEqual(run["run_end"]["tick"], 221372)
+            # Current-segment observations, not the prior end records
+            # (2 idle ticks, 9 citizens, wealth 9999).
+            self.assertEqual(run["idle_ticks"], 1)
+            self.assertEqual(run["idle_ticks_observed"], 3)
+            self.assertNotIn("idle_ticks_total_observed", run)
+            self.assertEqual(
+                run["idle_ticks_basis"],
+                "current segment idle_tick/noop_tick records")
+            self.assertEqual(run["citizens_end"], 11)
+            self.assertEqual(
+                run["citizens_end_source"],
+                "latest snapshot population in current segment")
+            self.assertIsNone(run["wealth_end"])
+            self.assertIn("no end-of-segment",
+                          run["wealth_end_source"])
+            score = scoring.compute_score(p)
+            self.assertEqual(score.model, "deepseek-v4-flash-0731")
+            self.assertEqual(score.evidence["end_reason"], "in progress")
+            self.assertTrue(score.evidence["in_progress"])
+            self.assertEqual(
+                score.evidence["previous_run_ends"][0]["reason"],
+                "model failed 5 ticks in a row")
+            self.assertAlmostEqual(score.evidence["days_lasted"], 100.04)
+            self.assertEqual(score.evidence["idle_ticks"], 1)
+            self.assertNotIn("idle_ticks_total_observed",
+                             score.evidence)
+            self.assertEqual(score.dimensions["competence"], 90.0)
+            self.assertEqual(score.evidence["pop_start"], 7)
+            self.assertEqual(score.evidence["pop_end"], 11)
+            self.assertEqual(
+                score.evidence["citizens_end_source"],
+                "latest snapshot population in current segment")
+            self.assertIsNone(score.evidence["wealth_end"])
+            self.assertFalse(score.evidence["wealth_known"])
+            self.assertIn("no end-of-segment",
+                          score.evidence["wealth_end_source"])
+            summary = scoring.run_summary(p)
+            self.assertEqual(summary["model"], "deepseek-v4-flash-0731")
+            self.assertEqual(summary["end_reason"], "in progress")
+            self.assertEqual(summary["decisions"]["idle_ticks"], 1)
+            self.assertEqual(summary["dwarves"]["end"], 11)
+            self.assertIsNone(summary["wealth"]["end"])
+
+    def test_active_segment_without_call_falls_back_to_run_start(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), self._recs(with_latest_call=False))
+            score = scoring.compute_score(p)
+            self.assertEqual(score.model, "deepseek-v4.1-flash-1017")
+            self.assertEqual(score.evidence["end_reason"], "in progress")
+
+    def test_active_segment_without_current_citizens_does_not_inherit(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), self._recs(latest_population=None))
+            run = parse_run_log(p)
+            self.assertIsNone(run["citizens_end"])
+            self.assertEqual(
+                run["citizens_end_source"],
+                "no citizen observation in current segment")
+            score = scoring.compute_score(p)
+            self.assertEqual(score.evidence["pop_end"], 7)
+            self.assertEqual(
+                score.evidence["citizens_end_source"],
+                "no citizen observation in current segment")
+
+    def test_finished_multisegment_keeps_last_end_and_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), self._recs(finished=True))
+            run = parse_run_log(p)
+            self.assertFalse(run["in_progress"])
+            self.assertEqual(len(run["run_end_history"]), 1)
+            score = scoring.compute_score(p)
+            self.assertEqual(score.model, "deepseek-v4-flash-0731")
+            self.assertEqual(score.evidence["end_reason"],
+                             "max_ticks reached")
+            self.assertNotIn("in_progress", score.evidence)
+            # A finished multi-segment run uses the final segment's
+            # end values, not the previous segment's 9 citizens /
+            # wealth 9999.
+            self.assertEqual(run["citizens_end"], 11)
+            self.assertEqual(run["wealth_end"], 10000)
+            self.assertEqual(run["idle_ticks"], 3)
+            self.assertEqual(score.evidence["pop_end"], 11)
+            self.assertEqual(score.evidence["wealth_end"], 10000)
+            self.assertEqual(score.evidence["idle_ticks"], 3)
+            self.assertNotIn("idle_ticks_basis", score.evidence)
+            self.assertNotIn("citizens_end_source", score.evidence)
+
+    def test_finished_run_attaches_end_records_after_run_end(self):
+        """The driver logs run_end before the end wealth and diary
+        records. Those records belong to the segment that just ended,
+        not to a new one."""
+        recs = [
+            {"kind": "run_start", "days": 1.0, "window": 150,
+             "model": "deepseek-v4.1-flash", "mock": False},
+            {"kind": "diary_citizens", "when": "start", "count": 7},
+            {"kind": "start_tick", "start_tick": 101323,
+             "end_tick": 102523, "date": "125-04-01"},
+            {"kind": "snapshot", "tick_no": 1,
+             "text": "Stocks: drink 38, food 32. Population: 7 citizens.",
+             "suggestion": ""},
+            {"kind": "clock_advance", "tick_no": 1,
+             "tick_before": 101323, "tick_after": 102523},
+            {"kind": "run_end", "reason": "day complete",
+             "tick": 102523, "end_tick": 102523, "idle_ticks": 0},
+            {"kind": "wealth", "when": "end", "fortress_value": 6000},
+            {"kind": "diary_citizens", "when": "end", "count": 10},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            p = self._write(Path(d), recs)
+            run = parse_run_log(p)
+            self.assertFalse(run["in_progress"])
+            self.assertEqual(run["citizens_end"], 10)
+            self.assertEqual(run["wealth_end"], 6000)
+            score = scoring.compute_score(p)
+            self.assertEqual(score.evidence["pop_start"], 7)
+            self.assertEqual(score.evidence["pop_end"], 10)
+            self.assertEqual(score.evidence["wealth_end"], 6000)
+            self.assertIn("first migrant wave", score.milestones)
+            summary = scoring.run_summary(p)
+            self.assertEqual(summary["dwarves"]["end"], 10)
+            self.assertEqual(summary["wealth"]["end"], 6000)
+
+    def test_real_fixture_keeps_end_records_after_run_end(self):
+        p = (Path(__file__).resolve().parent / "fixtures" /
+             "m1-qwen-day1-20261128-172301.jsonl")
+        run = parse_run_log(p)
+        self.assertEqual(run["citizens_end"], 7)
+        self.assertEqual(run["wealth_end"], 5422)
+
+    def test_single_segment_run_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            score = scoring.compute_score(_synthetic_log(Path(d)))
+            self.assertEqual(score.model, "deepseek-v4.1-flash")
+            self.assertEqual(score.evidence["end_reason"], "day complete")
+            self.assertEqual(score.evidence["idle_ticks"], 0)
+            self.assertEqual(score.evidence["pop_start"], 7)
+            self.assertEqual(score.evidence["pop_end"], 7)
+            self.assertEqual(score.evidence["wealth_end"], 5410)
+            self.assertNotIn("in_progress", score.evidence)
+            self.assertNotIn("previous_run_ends", score.evidence)
+            self.assertNotIn("idle_ticks_basis", score.evidence)
+            self.assertNotIn("citizens_end_source", score.evidence)
+            self.assertNotIn("wealth_end_source", score.evidence)
+
+
 class TestYearMilestoneFold(unittest.TestCase):
     """R2-6 year-tier fold (wired 2026-11-29): the four detectable
     year milestones count in milestones_from_log at +2 each

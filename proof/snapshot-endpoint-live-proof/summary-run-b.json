@@ -1,0 +1,174 @@
+{
+  "phases": [
+    {
+      "phase": 4,
+      "cold_fetch": true,
+      "run": "B",
+      "daemon_pid": 54400,
+      "health_at_s": 27.23,
+      "busy_first_at_s": 27.23,
+      "cache_warm_at_s": 80.81,
+      "cold_fetches": [
+        {
+          "path": "/v1/snapshot",
+          "status": 503,
+          "latency_s": 0.0211,
+          "error": {
+            "code": "COLLECT_IN_PROGRESS",
+            "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+            "detail": {
+              "first_tick_in_flight": true
+            }
+          },
+          "message": "",
+          "offset_s": 57.85
+        },
+        {
+          "path": "/v1/snapshot",
+          "status": 503,
+          "latency_s": 0.0034,
+          "error": {
+            "code": "COLLECT_IN_PROGRESS",
+            "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+            "detail": {
+              "first_tick_in_flight": true
+            }
+          },
+          "message": "",
+          "offset_s": 69.91
+        }
+      ],
+      "warm_fetch_count": 10,
+      "warm_fetch_ok": 10,
+      "warm_latency_s": {
+        "min": 0.0009,
+        "median": 0.0013,
+        "max": 0.0038,
+        "all": [
+          0.0015,
+          0.0013,
+          0.0011,
+          0.0022,
+          0.0018,
+          0.0012,
+          0.0011,
+          0.001,
+          0.0038,
+          0.0009
+        ]
+      },
+      "snapshot_tick": 111054,
+      "loop_tick": 1
+    },
+    {
+      "phase": 5,
+      "cold_fetch": true,
+      "run": "B",
+      "daemon_pid": 54876,
+      "health_at_s": 36.13,
+      "busy_first_at_s": 36.14,
+      "cache_warm_at_s": 90.89,
+      "cold_fetches": [
+        {
+          "path": "/v1/snapshot",
+          "status": 503,
+          "latency_s": 0.0174,
+          "error": {
+            "code": "COLLECT_IN_PROGRESS",
+            "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+            "detail": {
+              "first_tick_in_flight": true
+            }
+          },
+          "message": "",
+          "offset_s": 66.69
+        },
+        {
+          "path": "/v1/snapshot",
+          "status": 503,
+          "latency_s": 0.001,
+          "error": {
+            "code": "COLLECT_IN_PROGRESS",
+            "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+            "detail": {
+              "first_tick_in_flight": true
+            }
+          },
+          "message": "",
+          "offset_s": 79.72
+        }
+      ],
+      "warm_fetch_count": 10,
+      "warm_fetch_ok": 10,
+      "warm_latency_s": {
+        "min": 0.0009,
+        "median": 0.001,
+        "max": 0.0012,
+        "all": [
+          0.0012,
+          0.001,
+          0.001,
+          0.0009,
+          0.0009,
+          0.0009,
+          0.001,
+          0.001,
+          0.0012,
+          0.0012
+        ]
+      },
+      "snapshot_tick": 112755,
+      "loop_tick": 1
+    }
+  ],
+  "verdict": {
+    "warm_latency_max_s": 0.0038,
+    "warm_times_s": [
+      80.81,
+      90.89
+    ],
+    "cold_fetch_codes": [
+      [
+        503,
+        {
+          "code": "COLLECT_IN_PROGRESS",
+          "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+          "detail": {
+            "first_tick_in_flight": true
+          }
+        }
+      ],
+      [
+        503,
+        {
+          "code": "COLLECT_IN_PROGRESS",
+          "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+          "detail": {
+            "first_tick_in_flight": true
+          }
+        }
+      ],
+      [
+        503,
+        {
+          "code": "COLLECT_IN_PROGRESS",
+          "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+          "detail": {
+            "first_tick_in_flight": true
+          }
+        }
+      ],
+      [
+        503,
+        {
+          "code": "COLLECT_IN_PROGRESS",
+          "message": "the planner's first tick is warming the snapshot cache; retry after the first tick lands",
+          "detail": {
+            "first_tick_in_flight": true
+          }
+        }
+      ]
+    ],
+    "cold_fetch_max_latency_s": 0.0211
+  }
+}

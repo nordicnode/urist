@@ -4307,11 +4307,16 @@ class TaskBrewGuardTests(unittest.TestCase):
         daemon.store.close()
 
     def _state(self, queued=(), in_flight=(), stock=1,
-               queued_ids=None, in_flight_ids=None):
+               queued_ids=None, in_flight_ids=None,
+               queued_workers=None):
         # Exactly enough stock for `stock` brews: 1 stack, 1
         # brewable plant unit, 1 empty barrel per brew. The
         # *_ids lists (when given) put real df.job ids on the
         # entries, so a test can stage one job on both sides.
+        # queued_workers (when given) puts jobs.lua's worker
+        # field — the claiming dwarf's unit id — on the queued
+        # entries, so a test can stage a claimed brew whose
+        # citizen read has not landed.
         stocks = {"brewable_stacks": stock, "empty_barrels": stock,
                   "by_material": [
                       {"type": "PLANT",
@@ -4331,7 +4336,9 @@ class TaskBrewGuardTests(unittest.TestCase):
                 "jobs": {"list": [
                     {"job_type": 211, "reaction": r, **(
                         {"id": queued_ids[i]}
-                        if queued_ids is not None else {})}
+                        if queued_ids is not None else {}), **(
+                        {"worker": queued_workers[i]}
+                        if queued_workers is not None else {})}
                     for i, r in enumerate(queued)]},
                 "status": {"year_tick": 102635}}
 
@@ -4452,6 +4459,81 @@ class TaskBrewGuardTests(unittest.TestCase):
                 in_flight=("BREW_DRINK_FROM_PLANT",),
                 stock=2, queued_ids=[42], in_flight_ids=[43])
             self.assertEqual(materials.brews_held(state), 2)
+            result, act_mock = self._run_brew(daemon, state)
+            self.assertFalse(result["ok"])
+            self.assertIn("cannot brew: material shortage",
+                          result["reason"])
+            act_mock.assert_not_called()
+            self._close(daemon)
+
+    def test_observed_shape_seven_queued_one_claimed_allows_eighth(self):
+        # The brief's observed shape through the real guard:
+        # 7 brews queued (ids 1-7), one of them claimed and
+        # walking to the still (in flight id 7), stock for
+        # exactly 8 brews. The id dedupe counts 7 held, so the
+        # guard lets the 8th brew through; before the dedupe it
+        # counted 8 held and refused. The boundary moved by
+        # exactly the double-counted 1.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                queued=("BREW_DRINK_FROM_PLANT",) * 7,
+                in_flight=("BREW_DRINK_FROM_PLANT",),
+                stock=8, queued_ids=list(range(1, 8)),
+                in_flight_ids=[7])
+            self.assertEqual(
+                materials.queued_count(
+                    state["jobs"], 211, "BREW_DRINK_FROM_PLANT"),
+                7)
+            self.assertEqual(
+                materials.in_flight_count(
+                    state["units"], 211, "BREW_DRINK_FROM_PLANT"),
+                1)
+            self.assertEqual(materials.brews_held(state), 7)
+            queued = actions.ActionResult(
+                ok=True, action="queue_job", before={}, after={},
+                reason="queued", detail={"job_ids": [43]})
+            result, act_mock = self._run_brew(daemon, state,
+                                              act_result=queued)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(
+                result["reason"], "brew x1 completed on building #8")
+            act_mock.assert_called_once()
+            self._close(daemon)
+
+    def test_observed_shape_seven_held_refuses_at_stock_seven(self):
+        # The same shape with stock for exactly 7 brews: 7
+        # held is the whole stock, so the guard still refuses
+        # — the boundary moved by exactly 1, not to zero.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                queued=("BREW_DRINK_FROM_PLANT",) * 7,
+                in_flight=("BREW_DRINK_FROM_PLANT",),
+                stock=7, queued_ids=list(range(1, 8)),
+                in_flight_ids=[7])
+            self.assertEqual(materials.brews_held(state), 7)
+            result, act_mock = self._run_brew(daemon, state)
+            self.assertFalse(result["ok"])
+            self.assertIn("cannot brew: material shortage",
+                          result["reason"])
+            act_mock.assert_not_called()
+            self._close(daemon)
+
+    def test_worker_set_queued_brew_still_blocks(self):
+        # Why the worker exclusion must NOT be applied: a
+        # queued brew with a worker set but no citizen carrying
+        # it yet (the citizen read has not landed) is a real
+        # brew and must count. Excluding worker != None from
+        # the queued side would read held=0 here and let the
+        # guard queue a duplicate against the last barrel —
+        # the safe direction flipped. Held=1, guard refuses.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            state = self._state(
+                queued=("BREW_DRINK_FROM_PLANT",),
+                stock=1, queued_ids=[42], queued_workers=[100])
+            self.assertEqual(materials.brews_held(state), 1)
             result, act_mock = self._run_brew(daemon, state)
             self.assertFalse(result["ok"])
             self.assertIn("cannot brew: material shortage",

@@ -1,0 +1,44 @@
+present search (real export) -> OK {'query': 'how to brew alcohol', 'fallback_or': False, 'ms': 47.3, 'results': [{'slug': 'alcohol', 'title': 'Alcohol', 'words': 2913, 'rank': -12.26, 'snippet': ' ... Each [brewing] job produces five units of [alcohol] per brewable item, and deposits the [alco
+present title (real export) -> OK {'query': 'alcohol', 'results': [{'slug': 'alcohol', 'title': 'Alcohol', 'words': 2913}, {'slug': 'alcohol-plant-stockpile', 'title': 'Alcohol plant stockpile', 'words': 678}]}
+present title no-match -> OK {'query': 'no-such-page-xyz', 'results': []}
+present page (real export) -> OK {'slug': 'alcohol', 'text': '# Alcohol  [alcohol]\n\n# Alcohol\n\n\n'}
+missing dfq search -> WikiUnavailableError wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)
+missing dfq page -> WikiUnavailableError wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)
+missing dfq prefetch -> WikiUnavailableError wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)
+missing venv hybrid -> WikiUnavailableError wiki venv python not found: /nonexistent-wiki/venv/bin/python (hybrid mode needs the export's venv for fastembed; mode=search works without it, or rebuild the export at /home/hatch/workspace/df-wiki-export)
+timeout search -> WikiUnavailableError dfq.py search timed out after 120s (wiki export at /home/hatch/workspace/df-wiki-export did not answer)
+timeout prefetch -> WikiUnavailableError dfq.py search timed out after 120s (wiki export at /home/hatch/workspace/df-wiki-export did not answer)
+malformed '[]' -> WikiUnavailableError dfq.py search returned malformed output (expected a JSON object with a results list, got '[]'); the wiki index at /home/hatch/workspace/df-wiki-export may be malformed — rebuild it
+malformed '{"query":"x"}' -> WikiUnavailableError dfq.py search returned malformed output (expected a JSON object with a results list, got "{'query': 'x'}"); the wiki index at /home/hatch/workspace/df-wiki-export may be malformed — rebuild it
+malformed '{"results":"nope"}' -> WikiUnavailableError dfq.py search returned malformed output (expected a JSON object with a results list, got "{'results': 'nope'}"); the wiki index at /home/hatch/workspace/df-wiki-export may be malformed — rebuild it
+malformed 'not json' -> WikiUnavailableError dfq.py search returned unparsable JSON: Expecting value: line 1 column 1 (char 0)
+empty page -> WikiUnavailableError dfq.py page 'alcohol' returned no text; the wiki index at /home/hatch/workspace/df-wiki-export may be malformed — rebuild it
+missing-index copy search -> WikiUnavailableError dfq.py search failed (exit 1): No index found at /tmp/wiki-scratch-q37mu0m6/missing-index/df-wiki-index.db
+Run build-df-index.py first.
+missing-index copy page -> WikiUnavailableError dfq.py page 'alcohol' failed (exit 1): No index found at /tmp/wiki-scratch-q37mu0m6/missing-index/df-wiki-index.db
+Run build-df-index.py first.
+corrupt-index copy search -> WikiUnavailableError dfq.py search failed (exit 1): Traceback (most recent call last):
+  File "/tmp/wiki-scratch-q37mu0m6/corrupt-index/dfq.py", line 641, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/tmp/wiki-scratch-q37mu0m6/corrupt-index/dfq.py",
+corrupt-index copy page -> WikiUnavailableError dfq.py page 'alcohol' failed (exit 1): Traceback (most recent call last):
+  File "/tmp/wiki-scratch-q37mu0m6/corrupt-index/dfq.py", line 641, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/tmp/wiki-scratch-q37mu0m6/corrupt-index/
+scratch copies removed: True
+route missing export search -> (503, '{"error": {"code": "WIKI_UNAVAILABLE", "message": "wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)", "detail": {}}, "request_id": "2030c1c20415"}')
+route missing export page -> (503, '{"error": {"code": "WIKI_UNAVAILABLE", "message": "wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)", "detail": {}}, "request_id": "5e76edb1790c"}')
+route missing venv hybrid(default) -> (503, '{"error": {"code": "WIKI_UNAVAILABLE", "message": "wiki venv python not found: /nonexistent-wiki/venv/bin/python (hybrid mode needs the export\'s venv for fastembed; mode=search works without it, or rebuild the export at /home/hatch/workspace/df-wiki-export)", ')
+route present search -> (200, '{"query": "brewing", "fallback_or": false, "ms": 3.5, "results": [{"slug": "still", "title": "Still", "words": 615, "rank": -6.585, "snippet": " ... The four tasks available at a still are:\\n\\n* Extract from Plants\\n* [Brew] drink from plant\\n* [Brew] drink fr')
+route present title -> (200, '{"query": "alcohol", "results": [{"slug": "alcohol", "title": "Alcohol", "words": 2913}, {"slug": "alcohol-plant-stockpile", "title": "Alcohol plant stockpile", "words": 678}]}')
+briefing missing export -> wiki: [] | wiki_unavailable: wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)
+briefing after export back + TTL expiry -> wiki: [{'slug': 'still', 'title': 'Still'}, {'slug': 'brewer', 'title': 'Brewer'}, {'slug': 'alcohol', 'title': 'Alcohol'}] | unavailable: None
+corrupt-index tail -> dfq.py search failed (exit 1): args.limit, args.json)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/wiki-scratch-j30z7xkw/dfq.py", line 145, in do_search
+    rows = con.execute(sql, (match, limit)).fetchall()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.DatabaseError: file is not a database
+scratch copy removed: True

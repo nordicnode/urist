@@ -595,6 +595,17 @@ def _briefing_lines(briefing: Any,
         out.append(
             f"    Wiki: {listed} — full page: /v1/wiki/{first} "
             f"(or search: /v1/wiki?q=<question>)")
+    elif not slugs:
+        # The export did not answer: say so, instead of the
+        # missing Wiki line reading as "no relevant page". The
+        # full verdict (which piece is missing) rides on the
+        # briefing dict; the snapshot line stays one short line.
+        unavailable = briefing.get("wiki_unavailable")
+        if isinstance(unavailable, str) and unavailable:
+            out.append(
+                "    Wiki: unavailable — the local wiki export "
+                "did not answer, so no wiki pages are attached; "
+                "do not guess DF mechanics from memory")
     return out
 
 

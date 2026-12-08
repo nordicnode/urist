@@ -1,0 +1,44 @@
+present search -> OK {'query': 'how to brew alcohol', 'fallback_or': False, 'ms': 314.4, 'results': [{'slug': 'alcohol', 'title': 'Alcohol', 'words': 2913, 'rank': -12.26, 'snippet': ' ... Each [brewing] job produces five units of [alcohol] per brewable item, and deposits the [alcohol] in the container, recovering any p
+present title -> RuntimeError dfq.py title failed (exit 2): usage: dfq.py [-h] {search,semantic,hybrid,title,page,stats} ...
+dfq.py: error: unrecognized arguments: --limit 2 --json
+missing dfq search -> RuntimeError wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)
+missing dfq page -> RuntimeError wiki query tool not found: /nonexistent-wiki/dfq.py
+missing dfq prefetch -> OK []
+missing venv hybrid -> FileNotFoundError [Errno 2] No such file or directory: '/nonexistent-wiki/venv/bin/python'
+timeout search -> TimeoutExpired Command 'dfq' timed out after 120 seconds
+timeout prefetch -> TimeoutExpired Command 'dfq' timed out after 120 seconds
+malformed '[]' -> OK []
+malformed prefetch '[]' -> AttributeError 'list' object has no attribute 'get'
+malformed '{"query":"x"}' -> OK {'query': 'x'}
+malformed prefetch '{"query":"x"}' -> OK []
+malformed '{"results":"nope"}' -> OK {'results': 'nope'}
+malformed prefetch '{"results":"nope"}' -> OK nope
+malformed 'not json' -> RuntimeError dfq.py search returned unparsable JSON: Expecting value: line 1 column 1 (char 0)
+malformed prefetch 'not json' -> OK []
+empty page -> OK {'slug': 'alcohol', 'text': ''}
+Traceback (most recent call last):
+  File "/home/hatch/workspace/df-agent-harness-worktrees/wiki-export-dependency/src/dfagent_harness/server/handler.py", line 152, in _dispatch_safe
+    return self._dispatch(method, path, query, body)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hatch/workspace/df-agent-harness-worktrees/wiki-export-dependency/src/dfagent_harness/server/handler.py", line 139, in _dispatch
+    fn(self.server.ctx, self, query, path, body)
+  File "/home/hatch/workspace/df-agent-harness-worktrees/wiki-export-dependency/src/dfagent_harness/server/routes_wiki.py", line 28, in wiki
+    result = wiki_mod.wiki_search(
+             ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hatch/workspace/df-agent-harness-worktrees/wiki-export-dependency/src/dfagent_harness/wiki.py", line 93, in wiki_search
+    proc = subprocess.run(
+           ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 548, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: '/nonexistent-wiki/venv/bin/python'
+route missing export search -> (503, '{"error": {"code": "WIKI_UNAVAILABLE", "message": "wiki query tool not found: /nonexistent-wiki/dfq.py (the DF wiki export is missing; rebuild it, or set DFH_WIKI_DIR to its location, before using wiki lookup)", "detail": {}}, "request_id": "df29b136bf15"}')
+route missing export page -> (503, '{"error": {"code": "WIKI_UNAVAILABLE", "message": "wiki query tool not found: /nonexistent-wiki/dfq.py", "detail": {}}, "request_id": "b9219563e4b3"}')
+route missing venv hybrid(default) -> (502, '{"error": {"code": "RPC_ERROR", "message": "handler failed at the transport", "detail": {}}, "request_id": "791897e7dc0e"}')
+route present search -> 200
+briefing missing export wiki field -> [] unavailable key: None
+briefing after export back (cache) wiki field -> []

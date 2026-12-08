@@ -213,11 +213,19 @@ def _snippet(body: str, terms: list[str]) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="mode", required=True)
-    for name in ("search", "semantic", "hybrid", "title"):
+    for name in ("search", "semantic", "hybrid"):
         sp = sub.add_parser(name)
         sp.add_argument("query", nargs="+")
         sp.add_argument("--limit", type=int, default=5)
         sp.add_argument("--json", action="store_true")
+    # The real dfq.py title subcommand takes neither --limit nor
+    # --json (argparse exits 2 on them) and prints plain lines
+    # `Title  [slug]  (N words)`, or `No page titled "<q>".` rc 0.
+    # The fixture matches that shape exactly; it used to accept
+    # the flags and return search JSON, which hid the harness
+    # passing flags the real tool rejects.
+    sp = sub.add_parser("title")
+    sp.add_argument("query", nargs="+")
     pg = sub.add_parser("page")
     pg.add_argument("slug")
     pg.add_argument("--lines", type=int, default=0)
@@ -227,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "page":
         for slug, title, text in PAGES:
             if slug == args.slug:
-                out = f"# {title} [{slug}]\n\n{text}\n"
+                out = f"# {title}  [{slug}]\n\n{text}\n"
                 if args.lines:
                     out = "\n".join(out.splitlines()[:args.lines]) + "\n"
                 sys.stdout.write(out)
@@ -237,6 +245,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "stats":
         print(json.dumps({"pages": len(PAGES), "words": sum(
             len(t.split()) for _, _, t in PAGES)}))
+        return 0
+    if args.mode == "title":
+        # Real dfq.py: exact/prefix title or exact slug match,
+        # plain lines, `No page titled "<q>".` (rc 0) on no match.
+        q = " ".join(args.query).strip().lower()
+        rows = [(slug, title, text) for slug, title, text in PAGES
+                if title.lower() == q or title.lower().startswith(q)
+                or slug == q.replace(" ", "-")]
+        if not rows:
+            print(f'No page titled "{" ".join(args.query)}".')
+            return 0
+        for slug, title, text in rows[:20]:
+            print(f"{title}  [{slug}]  "
+                  f"({len(text.split()):,} words)")
         return 0
     query = " ".join(args.query)
     t0 = time.monotonic()

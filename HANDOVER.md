@@ -26,7 +26,9 @@ numbers); this file is the internal record and may carry them.
 
 ## RESUMED ON VM — 2026-12-08 ~12:20 PT (Mikey's order; budget cap: stop at 100M tokens left)
 
-Development back on the VM; live S2 + HAL decider also back on his machine (systemd restarted DF/daemon after the Dec 7 21:38 PT kill; decision 4172, tick 262669, year 340 at 12:21 PT). Normal arrangement: tracks verify on VM scratch, verified merges deploy live under standing approval. store-building-history MERGED `1ccd55b` 2026-12-08 (gate: teardown check DOWN, merge tree identical to branch `d7332a6`, suite 7661 passed/2 skipped/13 deselected, ruff clean; live proof incl. demolished-building persistence + bus completion pos fix). Deploy status recorded in coordinator log. m1-stall-counter-reset and dig-ok1-stone tracks running. Scorer/supervisor-user-units/m1-pause-verify remain Mikey's merge/discard decisions.
+Development back on the VM; live S2 + HAL decider also back on his machine (systemd restarted DF/daemon after the Dec 7 21:38 PT kill; decision 4172, tick 262669, year 340 at 12:21 PT). Normal arrangement: tracks verify on VM scratch, verified merges deploy live under standing approval. store-building-history MERGED `1ccd55b` 2026-12-08 (gate: teardown check DOWN, merge tree identical to branch `d7332a6`, suite 7661 passed/2 skipped/13 deselected, ruff clean; live proof incl. demolished-building persistence + bus completion pos fix). Deploy status recorded in coordinator log. m1-stall-counter-reset MERGED (see below); dig-ok1-stone and snapshot-section-starvation tracks running. Scorer/supervisor-user-units/m1-pause-verify remain Mikey's merge/discard decisions.
+
+m1-stall-counter-reset MERGED 2026-12-08 from `track/m1-stall-counter-reset-liveproof` @ `8525087` (rebased name, force-push avoided; old `track/m1-stall-counter-reset` superseded). Live before/after on VM scratch: before stall [1,2,3,4,5,6,1,2] bug reproduced, after [1..8] escalation held. Suite 7665, ruff clean, teardown DOWN. Driver-only change; deployed by pull, no daemon restart needed.
 
 ## WIND-DOWN — 2026-12-07 ~07:35 PT (development local on Mikey's machine via Freebuff)
 

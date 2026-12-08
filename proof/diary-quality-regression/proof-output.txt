@@ -1,0 +1,13 @@
+feed date: 125-04-01
+recent_entries: ['125-03-28']
+threads: [('stressed', 'Olon Medtobalod'), ('unmet_need', 'Olon Medtobalod')]
+featured: ['Olon Medtobalod']
+OK  good (fixture entry): PASS
+OK  stock-level lead: REJECT: diary AI entry leads with a stock level -- lead with a dwarf doing something, something happening to a dwarf, or a decision, never a stock, a count, or the ledger
+OK  bare-count lead: REJECT: diary AI entry leads with a bare count and no named dwarf -- a count without a name and a deed behind it is not a sentence
+OK  verbatim recent sentence: REJECT: diary AI entry repeats a sentence verbatim from a recent entry ('Olon Medtobalod watched the empty barrels all afternoon and said nothing to anyone') -- the recent entries are there so you know what has already been said, not so you can say it again
+OK  verbatim self repeat: REJECT: diary AI entry repeats a sentence verbatim ('Olon Medtobalod spent the day at the still, his hands shaking a little more with each hour that passed without a drink') -- say each fact once
+OK  summary close: REJECT: diary AI entry closes on a summary of the day -- end on a fact, not a line
+OK  vow close: REJECT: diary AI entry closes on a vow about tomorrow -- end on a fact, not a line
+OK  stock-level close: REJECT: diary AI entry closes on a stock level -- the ledger line below the entry already carries the numbers; end on a fact about the dwarves
+RESULT: all as expected

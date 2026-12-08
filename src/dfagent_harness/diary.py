@@ -5386,6 +5386,171 @@ def _check_quiet_day_shape(body: str, feed: dict[str, Any]) -> None:
             f"then stop")
 
 
+# Diary quality shape (R3-P1-4, second pass): the prompt and
+# docs/DIARY.md state three mechanically exact bars the validator
+# could not see -- never lead with a stock level or a bare count,
+# never repeat a sentence from a recent entry (or within the
+# entry), and never close on a summary, a vow about tomorrow, or
+# the standing drink-zero / a stock level. Each check is narrow
+# on purpose: a stock CHANGE sentence is an event trace, not a
+# level (the re-check 9 PASS entry for 125-04-02 closes "Drink
+# went from thirty-five to thirty-three"), and a count sentence
+# naming the dwarves it counts is dwarf-focus, not a spreadsheet
+# (125-06-22 fixed opens with three named wounded dwarves).
+_NUM_WORD = (
+    r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|"
+    r"nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
+    r"forty|fifty|sixty|seventy|eighty|ninety)"
+    r"(?:-(?:one|two|three|four|five|six|seven|eight|nine))?")
+_STOCK_LEVEL_LEAD_RE = re.compile(
+    r"^(?:the\s+|our\s+)?"
+    r"(?:drink|food|wood|stone|stocks?|stores?|ledger|"
+    r"population)\b[^.!?]*"
+    r"\b(?:stands?|stood|sits?|sat|remains?|remained|"
+    r"holds?|held)\b"
+    r"|^(?:the\s+|our\s+)?"
+    r"(?:drink|food|wood|stone|stocks?|stores?|ledger|"
+    r"population)\b[^.!?]*"
+    r"\b(?:is|was|are|were)\s+"
+    r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|"
+    r"nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
+    r"forty|fifty|sixty|seventy|eighty|ninety|none|nothing|"
+    r"low|high|empty|gone|unchanged|steady)\b",
+    re.IGNORECASE)
+_STOCK_CHANGE_RE = re.compile(
+    r"\b(?:fell|rose|went|dropped|climbed|ran out|"
+    r"from\b[^.!?]*\bto)\b", re.IGNORECASE)
+_BANNED_CLOSE_RES = (
+    (re.compile(r"^that (?:is|was) (?:the whole of )?the day\b",
+                re.IGNORECASE),
+     "a summary of the day"),
+    (re.compile(r"^tomorrow i (?:will|mean|intend|shall)\b",
+                re.IGNORECASE),
+     "a vow about tomorrow"),
+    (re.compile(r"^(?:there is no drink|the fort has no drink|"
+                r"no drink (?:is )?(?:left|remains?))\b",
+                re.IGNORECASE),
+     "the drink-zero fact"),
+)
+
+
+def _normalized_sentence(sentence: str) -> str:
+    """Case/punctuation-insensitive sentence form for the verbatim
+    repeat check. Non-string input reads as empty."""
+    if not isinstance(sentence, str):
+        return ""
+    return " ".join(re.findall(r"[^\W_]+", sentence.lower(),
+                               flags=re.UNICODE))
+
+
+def _check_entry_shape(body: str, feed: dict[str, Any]) -> None:
+    """Raise ValueError on the exact shape bars above. Malformed
+    feed sections (recent_entries not a list of dicts, a body that
+    is not a string) are skipped, never a crash: the entry is
+    untrusted model output and the feed is the ground truth only
+    where it is well-formed."""
+    if not isinstance(body, str) or not isinstance(feed, dict):
+        return
+    # A feed with neither an events section nor recent entries
+    # is a hand-built partial feed (the number-check fixtures):
+    # it carries no shape signal, so it skips -- the same
+    # convention as _day_is_quiet. Every real feed from
+    # build_diary_feed carries both.
+    if not isinstance(feed.get("events"), dict) \
+            and not isinstance(feed.get("recent_entries"), list):
+        return
+    sentences = _split_sentences(body)
+    if not sentences:
+        return
+    first = sentences[0]
+    if _STOCK_LEVEL_LEAD_RE.match(first) \
+            and not _STOCK_CHANGE_RE.search(first):
+        raise ValueError(
+            "diary AI entry leads with a stock level -- lead "
+            "with a dwarf doing something, something happening "
+            "to a dwarf, or a decision, never a stock, a count, "
+            "or the ledger")
+    # A bare count lead: a number of citizens/dwarves with no
+    # named dwarf in the sentence ("seven of the ten had no
+    # work" is a spreadsheet, not a day). Naming the counted
+    # dwarves makes it dwarf-focus and passes.
+    dwarves = [r for r in _as_list(feed.get("dwarves"))
+               if isinstance(r, dict)]
+    token_counts: dict[str, int] = {}
+    for r in dwarves:
+        name = r.get("name")
+        for tok in _name_tokens(name if isinstance(name, str)
+                                else ""):
+            token_counts[tok] = token_counts.get(tok, 0) + 1
+    named_first = any(
+        isinstance(r.get("name"), str) and r["name"]
+        and _dwarf_named(first, r["name"],
+                                       token_counts)
+        for r in dwarves)
+    # Static forms only: a numbered event ("four dwarves were
+    # wounded today", "three new citizens arrived") is news,
+    # not a spreadsheet, and passes.
+    bare_count = re.match(
+        rf"^{_NUM_WORD}\s+"
+        rf"(?:of\s+(?:the\s+)?{_NUM_WORD}\s+)?"
+        r"(?:citizens?|dwarves|souls?)\s+"
+        r"(?:were|are|was|is|remain(?:ed|s)?)\s+"
+        r"(?:in\s+(?:the\s+)?fort|here|idle|with\s+no\s+work)\b"
+        rf"|^{_NUM_WORD}\s+of\s+the\s+{_NUM_WORD}\s+"
+        r"(?:had\s+no\s+work|were\s+idle)\b"
+        rf"|^the\s+fort\s+(?:has|had|holds?)\s+{_NUM_WORD}\s+"
+        r"(?:citizens?|dwarves|souls?)\b",
+        first, re.IGNORECASE)
+    if not named_first and bare_count:
+        raise ValueError(
+            "diary AI entry leads with a bare count and no "
+            "named dwarf -- a count without a name and a deed "
+            "behind it is not a sentence")
+    # Verbatim repeats: within the entry, and against the recent
+    # entries the feed carries for continuity. Six words minimum
+    # so a short honest line ("Nothing stirred but the wind")
+    # is not a refrain, and the ledger fragment a recent body
+    # ends with never counts.
+    seen: set[str] = set()
+    for sentence in sentences:
+        norm = _normalized_sentence(sentence)
+        if len(norm.split()) < 6:
+            continue
+        if norm in seen:
+            raise ValueError(
+                "diary AI entry repeats a sentence verbatim "
+                f"({sentence!r}) -- say each fact once")
+        seen.add(norm)
+    recent: set[str] = set()
+    for entry in _as_list(feed.get("recent_entries")):
+        for sentence in _split_sentences(
+                _as_dict(entry).get("body")):
+            norm = _normalized_sentence(sentence)
+            if len(norm.split()) >= 6:
+                recent.add(norm)
+    for sentence in sentences:
+        if _normalized_sentence(sentence) in recent:
+            raise ValueError(
+                "diary AI entry repeats a sentence verbatim "
+                f"from a recent entry ({sentence!r}) -- the "
+                "recent entries are there so you know what has "
+                "already been said, not so you can say it again")
+    last = sentences[-1]
+    for pattern, what in _BANNED_CLOSE_RES:
+        if pattern.match(last):
+            raise ValueError(
+                f"diary AI entry closes on {what} -- end on a "
+                "fact, not a line")
+    if _STOCK_LEVEL_LEAD_RE.match(last) \
+            and not _STOCK_CHANGE_RE.search(last):
+        raise ValueError(
+            "diary AI entry closes on a stock level -- the "
+            "ledger line below the entry already carries the "
+            "numbers; end on a fact about the dwarves")
+
+
 def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
     """Validate the model's diary prose. Returns the cleaned body.
     Raises ValueError when the output is unusable — the caller logs
@@ -5439,6 +5604,7 @@ def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
     _check_relationships(body, feed)
     _check_stock_intervals(body, feed)
     _check_quiet_day_shape(body, feed)
+    _check_entry_shape(body, feed)
     return body
 
 

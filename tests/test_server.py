@@ -2264,14 +2264,19 @@ class TestSnapshotCache(_HttpCase):
         self.assertNotIn("snapshot_age_s", snap)
 
     def test_cached_snapshot_age_label(self):
+        # Age label within the stale bound (600 s,
+        # snapshot-section-starvation): a 300 s-old cache is
+        # still served, labelled with its real age. Past the
+        # bound the route fresh-collects instead — pinned in
+        # test_snapshot_section_starvation.py.
         snap = self._cached_snap()
         self._start(client=_ExplodingClient(),
-                    daemon=self._daemon_with_cache(snap, age_s=600.0))
+                    daemon=self._daemon_with_cache(snap, age_s=300.0))
         status, raw = self._req("GET", "/v1/snapshot")
         self.assertEqual(status, 200, raw)
         data = json.loads(raw)
-        self.assertGreaterEqual(data["snapshot_age_s"], 590)
-        self.assertLess(data["snapshot_age_s"], 660)
+        self.assertGreaterEqual(data["snapshot_age_s"], 290)
+        self.assertLess(data["snapshot_age_s"], 360)
 
     def test_fresh_param_bypasses_cache(self):
         snap = self._cached_snap()

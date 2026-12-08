@@ -1,0 +1,44 @@
+{
+  "display": ":125",
+  "df_port": 5024,
+  "http_port": 8800,
+  "xvfb_pid": 66450,
+  "reloads": [
+    {
+      "label": "reload-1 (cold)",
+      "rc": 0,
+      "df_pid": 66474,
+      "stdout": "reload: --exact, loading region2-00125-04-01 as given\nreload: crash evidence preserved to logs/df-crashes/ (*-20261208-214113.log)\nkilling DF ...\nreload: killed DF pids [] in /home/hatch/workspace/df-agent-harness/scratch/reload-rpc-port/df\nlaunching ./dfhack ...\nRPC up; waiting for the title screen before skipping the intro ...\nloading save region2-00125-04-01 ...\nloaded: focus=dwarfmode/Default date=125-04-01 paused=True citizens=7 drink=38 food=32 wood=123\nreload: GUARD 1 OK \u2014 post-load pause state verified: paused=True\nreload: GUARD 2 OK \u2014 drink 38 >= 10 floor (date 125-04-01, 7 citizens)\n"
+    },
+    {
+      "label": "reload-2 (kill+relaunch scratch)",
+      "rc": 0,
+      "df_pid": 66830,
+      "stdout": "reload: --exact, loading region2-00125-04-01 as given\nreload: crash evidence preserved to logs/df-crashes/ (*-20261208-214214.log)\nkilling DF ...\nreload: killed DF pids [66474] in /home/hatch/workspace/df-agent-harness/scratch/reload-rpc-port/df\nlaunching ./dfhack ...\nRPC up; waiting for the title screen before skipping the intro ...\nloading save region2-00125-04-01 ...\nloaded: focus=dwarfmode/Default date=125-04-01 paused=True citizens=7 drink=38 food=32 wood=123\nreload: GUARD 1 OK \u2014 post-load pause state verified: paused=True\nreload: GUARD 2 OK \u2014 drink 38 >= 10 floor (date 125-04-01, 7 citizens)\n"
+    }
+  ],
+  "verify_after_1": {
+    "version": "v0.47.05 linux64 0.47.05-r8",
+    "focus": "dwarfmode/Default",
+    "date": "125-04-01",
+    "paused": true,
+    "citizens": 7,
+    "drink": 38,
+    "food": 32,
+    "tick1": "101323",
+    "tick2": "101323"
+  },
+  "verify_after_2": {
+    "version": "v0.47.05 linux64 0.47.05-r8",
+    "focus": "dwarfmode/Default",
+    "date": "125-04-01",
+    "paused": true,
+    "citizens": 7,
+    "drink": 38,
+    "food": 32,
+    "tick1": "101323",
+    "tick2": "101323"
+  },
+  "daemon_pid": 67953,
+  "df_pid": 66830
+}

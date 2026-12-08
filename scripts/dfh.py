@@ -26,7 +26,13 @@ healthy. Start also
 refuses before spawning when the HTTP port already answers
 ``/v1/health`` as a dfh daemon — without that, the spawn
 died at bind after start had already reported "healthy"
-from the other daemon's endpoint. The
+from the other daemon's endpoint. ``dfh status`` likewise
+only reports ``health.ok`` when the answering daemon is
+this state dir's daemon (real health shape plus the
+pid/state_dir identity the health route carries, cross-
+checked against the pid file); a foreign daemon or a
+non-daemon squatter on the port is reported as such, with
+``ok: false``, never as this daemon's health. The
 daemon binds 127.0.0.1 only and requires the bearer token from
 ``<state-dir>/token`` (or ``DFH_AGENT_TOKEN``) unless
 ``--no-auth`` was given at start.
@@ -328,6 +334,62 @@ def _is_daemon_health(resp) -> bool:
             and resp.get("daemon") == "dfh/phase4")
 
 
+def _classify_status_health(resp, pid: int | None,
+                            state_dir: Path):
+    """Classify a ``/v1/health`` answer for ``dfh status``.
+
+    Returns ``(health, is_own)``. ``health`` is None when
+    nothing answered. Only this state dir's own daemon
+    reports ``ok: true``: the real health shape
+    (``_is_daemon_health``) plus identity — the answering
+    daemon's ``state_dir`` must resolve to this state dir,
+    and when the pid file names a live daemon its pid must
+    match too (a stale config port can point at another
+    daemon while this state dir's daemon runs elsewhere).
+    A daemon-shaped answer failing identity is a foreign
+    daemon (another state dir's, or a pre-identity daemon
+    whose ownership cannot be proven): reported with
+    ``ok: false`` and ``foreign_daemon: true``, its fields
+    kept for diagnosis. Any other JSON is a non-daemon
+    squatter, reported the same honest way. Before this,
+    status relayed whatever answered the configured port:
+    a second state dir on the same port showed
+    ``running: false`` beside the first daemon's
+    ``health.ok: true``."""
+    if resp is None:
+        return None, False
+    if not _is_daemon_health(resp):
+        return {"ok": False, "foreign_daemon": False,
+                "error": "port answered /v1/health but not "
+                         "as a dfh daemon (no daemon health "
+                         "shape); not this state dir's daemon",
+                "response": resp}, False
+    resp_pid = resp.get("pid")
+    resp_state_dir = resp.get("state_dir")
+    try:
+        resp_resolved = Path(resp_state_dir).expanduser().resolve() \
+            if isinstance(resp_state_dir, str) \
+            and resp_state_dir.strip() else None
+    except (OSError, ValueError, RuntimeError):
+        # Untrusted JSON: an embedded null byte (ValueError)
+        # or a symlink loop (RuntimeError) in the claimed
+        # state dir is a failed identity, never a crash.
+        resp_resolved = None
+    identity_ok = (
+        isinstance(resp_pid, int)
+        and not isinstance(resp_pid, bool)
+        and resp_resolved is not None
+        and resp_resolved == state_dir.resolve()
+        and (pid is None or resp_pid == pid))
+    if identity_ok:
+        return resp, True
+    return {**resp, "ok": False, "foreign_daemon": True,
+            "error": "health answered by a daemon for a "
+                     f"different state dir (pid {resp_pid!r}, "
+                     f"state_dir {resp_state_dir!r}), not this "
+                     f"state dir ({state_dir})"}, False
+
+
 def _wait_healthy(config: DaemonConfig, token: str | None,
                   timeout: float = HEALTH_WAIT_TIMEOUT_S,
                   proc=None) -> bool:
@@ -541,10 +603,15 @@ def _cmd_status(args: argparse.Namespace) -> int:
             token = token_path.read_text().strip() or None
         except OSError:
             token = os.environ.get("DFH_AGENT_TOKEN")
-    health = _http_get(_health_url(config), token)
+    health, is_own = _classify_status_health(
+        _http_get(_health_url(config), token), pid, state_dir)
+    # Control counters belong to whichever daemon answered;
+    # only fetch them once that daemon is proven to be this
+    # state dir's own, else they would dress a foreign
+    # daemon's state up as this one's.
     control = _http_get(
         f"http://{config.http_host}:{config.http_port}/v1/control/daemon",
-        token)
+        token) if is_own else None
     print(json.dumps({
         "daemon_pid": pid,
         "running": pid is not None,
@@ -553,7 +620,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "auth": "off" if config.no_auth else "token",
         "token_file": str(state_dir / "token"),
     }, indent=2))
-    return 0 if pid is not None and health is not None else 1
+    return 0 if pid is not None and is_own else 1
 
 
 class _TimestampedWriter:

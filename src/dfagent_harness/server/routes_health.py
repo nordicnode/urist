@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 
@@ -64,9 +65,23 @@ def health(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
         guard_engaged = bool(watch.get("guard_engaged", False))
         guard_frozen_tick = watch.get("guard_frozen_tick")
         guard_engaged_seconds = watch.get("guard_engaged_seconds")
+    # Identity: which daemon is answering. `dfh status` only
+    # reports health ok when the answering daemon is THIS state
+    # dir's daemon — without pid/state_dir here, a second state
+    # dir configured for the same port reported the first
+    # daemon's health as its own (running:false, health.ok:true).
+    # Localhost-only bind; a local caller can read the same from
+    # /proc/<pid>/cmdline. A daemon fake without a real state
+    # dir reports None, never a stringified mock.
+    raw_state_dir = getattr(ctx.daemon, "state_dir", None) \
+        if ctx.daemon is not None else None
+    state_dir = str(raw_state_dir) if isinstance(
+        raw_state_dir, (str, os.PathLike)) else None
     _json(handler, 200, {
         "ok": True,
         "daemon": "dfh/phase4",
+        "pid": os.getpid(),
+        "state_dir": state_dir,
         "df_reachable": reachable,
         "version": version,
         "busy": busy,

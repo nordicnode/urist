@@ -173,6 +173,72 @@ class TestRenderText(unittest.TestCase):
         text = render_text(state)
         self.assertIn("SECTION FAILED [units]: boom", text)
 
+    def test_weather_not_duplicated_as_combat(self):
+        # RA-1, live-grounded (scratch clean base 2026-12-08):
+        # announcements and reports were the identical 4 entries
+        # (ids 1-4); render_text printed each twice, the second
+        # copy under "Combat reports". Each prints once now, as
+        # an announcement, and none is labelled combat.
+        entries = [
+            {"year": 125, "time": 21697, "id": 1,
+             "announcement_type": "NOTHING_TO_CATCH_IN_WATER",
+             "text": "There is nothing to catch in the eastern "
+                     "swamps."},
+            {"year": 125, "time": 25960, "id": 2,
+             "announcement_type": "WEATHER_BECOMES_CLEAR",
+             "text": "The weather has cleared."},
+            {"year": 125, "time": 68350, "id": 3,
+             "announcement_type": "WEATHER_BECOMES_RAIN",
+             "text": "It has started raining."},
+            {"year": 125, "time": 100800, "id": 4,
+             "announcement_type": "SEASON_SUMMER",
+             "text": "It is now summer."},
+        ]
+        state = load_fixture()
+        state["reports"] = {
+            "announcements": entries, "announcement_count": 4,
+            "reports": [dict(e) for e in entries],
+            "report_count": 4}
+        text = render_text(state)
+        for e in entries:
+            self.assertEqual(text.count(e["text"]), 1, e["text"])
+        self.assertIn("Combat reports (4 total, last 0):", text)
+
+    def test_real_combat_still_renders_once(self):
+        # A combat entry (in reports only, not announcements)
+        # still prints, once, even if the vector repeats it; a
+        # weather entry that scrolled out of the announcements
+        # tail is not relabelled combat (assembler rule); a
+        # combat-typed entry with weather-like text IS combat
+        # (the type wins); malformed entries never crash.
+        state = load_fixture()
+        combat = {"year": 125, "time": 101400,
+                  "announcement_type": "COMBAT_STRIKE_DETAILS",
+                  "text": "The crundle bites the dwarf."}
+        state["reports"] = {
+            "announcements": [], "announcement_count": 0,
+            "reports": [
+                combat, dict(combat),
+                {"year": 125, "time": 101401,
+                 "announcement_type": "WEATHER_BECOMES_RAIN",
+                 "text": "It has started raining."},
+                {"year": 125, "time": 101402,
+                 "text": "The weather has cleared."},
+                {"year": 125, "time": 101403,
+                 "announcement_type": "COMBAT_DODGE",
+                 "text": "It has started raining."},
+                "not-a-dict", None,
+                {"year": 125, "time": 101404,
+                 "text": ["unhashable", "text"]}],
+            "report_count": 8}
+        text = render_text(state)
+        self.assertEqual(
+            text.count("The crundle bites the dwarf."), 1)
+        # Only the combat-typed rain line prints.
+        self.assertEqual(text.count("It has started raining."), 1)
+        self.assertNotIn("The weather has cleared.", text)
+        self.assertIn("Combat reports (8 total, last 3):", text)
+
     def test_render_is_deterministic(self):
         self.assertEqual(render_text(self.state),
                          render_text(load_fixture()))

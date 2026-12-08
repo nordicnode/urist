@@ -182,7 +182,7 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 | Field | Meaning |
 |---|---|
 | `announcements`, `announcement_count` | Last 20 announcements (oldest→newest of the tail) + total count. Each entry is a generic scalar dump of its struct fields plus best-effort `text`, `year`, `time`, `pos` (the struct field is `time`, tick within the year — not `year_tick`) and `announcement_type`: the game's own kind, resolved from `df.report.type` through `df.announcement_type` (e.g. `STRANGE_MOOD`, `WEATHER_BECOMES_RAIN`; the numeric `type` rides along in the dump). No siege value exists in the game's enum (0–338, dumped live 2026-12-03), so sieges are still prose-detected downstream. Verified on non-empty lists in phase 2 (build-cancellation and weather announcements; the 0-based `take_tail` fix in `reports.lua` was required for non-empty lists to read at all). |
-| `reports`, `report_count` | Same, for combat reports in `world.status.reports`. Combat reports themselves are still unverified on non-empty data (no combat on this fort). |
+| `reports`, `report_count` | Same entry shape, for `world.status.reports`. That vector repeats every announcement (live scratch 2026-12-08: announcements and reports were the identical 6 entries, weather included), so consumers must dedupe against `announcements` and never label a weather/season entry combat — `assembler._reports` and `render_text` both do (RA-1). Genuine combat entries appear in this list only. |
 
 ### `map`
 
@@ -284,7 +284,7 @@ measured or when paused), stocks + material breakdown (top 12), items
 (top 15 types), citizens (one line each: name, profession, age, sex,
 job/pos, stress, hunger/thirst/sleepiness timers, mood, wounds, worst 3
 needs, top 4 skills; plus a labors line), hostiles if any, buildings,
-jobs (+ first 15) and manager orders, announcements/combat reports,
+jobs (+ first 15) and manager orders, announcements, then combat reports (only reports-vector entries that are not already shown as announcements and are not weather/season — RA-1),
 map, designations (if present), then any `SECTION FAILED` lines.
 Example dumps: `tests/fixtures/observe-athelunol.txt` (and `.json`).
 

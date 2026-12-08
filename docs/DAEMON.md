@@ -129,7 +129,7 @@ queueing → 30 s timeouts → stale replies).
 
 | Route | Method | Notes |
 |---|---|---|
-| `/v1/health` | GET | no auth; daemon + DF reachability; also the H10 tick-watch snapshot (`tick_stagnant`, `tick_stagnant_seconds`, `tick_stagnant_last_tick`) |
+| `/v1/health` | GET | no auth; daemon + DF reachability, the answering daemon's identity (`pid`, `state_dir` — `dfh status` only reports `health.ok` when that identity is its own state dir's daemon, else `ok: false` with `foreign_daemon: true`); also the H10 tick-watch snapshot (`tick_stagnant`, `tick_stagnant_seconds`, `tick_stagnant_last_tick`) |
 | `/v1/state` | GET | poller's **lite** last_state (fast sections only), not a full collect |
 | `/v1/status`, `/v1/units`, `/v1/unit/{id}` | GET | live reads |
 | `/v1/buildings`, `/v1/jobs`, `/v1/items`, `/v1/reports`, `/v1/map`, `/v1/cursor` | GET | live reads |

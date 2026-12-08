@@ -952,5 +952,125 @@ class TestStartupZombieResidual(unittest.TestCase):
             self.assertTrue((state_dir / "daemon.pid").exists())
 
 
+class TestStatusHealthIdentity(unittest.TestCase):
+    """dfh-status-health: status relayed whatever answered the
+    configured port — a second state dir on the same port
+    showed running:false beside the first daemon's
+    health.ok:true (reproduced live 2026-12-08, scratch
+    :124/RPC 5023/HTTP 8799). Health only reports ok for
+    this state dir's own daemon (shape + pid/state_dir
+    identity); foreign/squatter answers report ok:false."""
+
+    def _own_health(self, state_dir, pid=4242):
+        return {"ok": True, "daemon": "dfh/phase4", "pid": pid,
+                "state_dir": str(state_dir), "df_reachable": True}
+
+    def _status(self, tmp, pid, health_resp):
+        def fake_get(url, token, timeout=5.0):
+            if url.endswith("/v1/health"):
+                return health_resp
+            return {"poll_count": 7}
+        out = io.StringIO()
+        with mock.patch.object(dfh, "_read_pid", return_value=pid), \
+             mock.patch.object(dfh, "_http_get",
+                               side_effect=fake_get), \
+             contextlib.redirect_stdout(out):
+            rc = dfh._cmd_status(_args(state_dir=str(tmp)))
+        return rc, json.loads(out.getvalue())
+
+    def test_status_own_daemon_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, report = self._status(
+                tmp, 4242, self._own_health(Path(tmp).resolve()))
+            self.assertEqual(rc, 0)
+            self.assertTrue(report["running"])
+            self.assertTrue(report["health"]["ok"])
+            self.assertEqual(report["control"], {"poll_count": 7})
+
+    def test_status_foreign_daemon_not_ok(self):
+        # The reproduced bug: SD2, no daemon of its own, same
+        # port as SD1's healthy daemon.
+        with tempfile.TemporaryDirectory() as tmp:
+            foreign = self._own_health(Path(tmp) / "other-state")
+            rc, report = self._status(tmp, None, foreign)
+            self.assertEqual(rc, 1)
+            self.assertFalse(report["running"])
+            self.assertFalse(report["health"]["ok"])
+            self.assertTrue(report["health"]["foreign_daemon"])
+            self.assertIn("different state dir",
+                          report["health"]["error"])
+            self.assertIsNone(report["control"])
+
+    def test_status_pid_mismatch_not_ok(self):
+        # Own state dir's daemon running, but the configured
+        # port answers from a different pid (stale config).
+        with tempfile.TemporaryDirectory() as tmp:
+            resp = self._own_health(Path(tmp).resolve(), pid=9999)
+            rc, report = self._status(tmp, 4242, resp)
+            self.assertEqual(rc, 1)
+            self.assertTrue(report["running"])
+            self.assertFalse(report["health"]["ok"])
+            self.assertTrue(report["health"]["foreign_daemon"])
+            self.assertIsNone(report["control"])
+
+    def test_status_no_pid_file_own_state_dir_health_ok(self):
+        # Daemon answering for this state dir but no pid file
+        # (e.g. systemd-started): health is honestly ok,
+        # running/rc still say the pid file is missing.
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, report = self._status(
+                tmp, None, self._own_health(Path(tmp).resolve()))
+            self.assertEqual(rc, 1)
+            self.assertFalse(report["running"])
+            self.assertTrue(report["health"]["ok"])
+            self.assertEqual(report["control"], {"poll_count": 7})
+
+    def test_status_squatter_not_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, report = self._status(tmp, 4242, {"ok": True})
+            self.assertEqual(rc, 1)
+            self.assertFalse(report["health"]["ok"])
+            self.assertFalse(report["health"]["foreign_daemon"])
+            self.assertEqual(report["health"]["response"],
+                             {"ok": True})
+            self.assertIsNone(report["control"])
+
+    def test_status_nothing_answering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, report = self._status(tmp, 4242, None)
+            self.assertEqual(rc, 1)
+            self.assertIsNone(report["health"])
+            self.assertIsNone(report["control"])
+
+    def test_classify_malformed_identity_table(self):
+        # Untrusted HTTP JSON: every malformed identity is
+        # foreign, never ok, never a crash.
+        state_dir = Path("/tmp/some-state").resolve()
+        base = self._own_health(state_dir)
+        bads = [
+            {**base, "pid": "4242"},
+            {**base, "pid": True},
+            {**base, "pid": None},
+            {k: v for k, v in base.items() if k != "pid"},
+            {**base, "state_dir": None},
+            {**base, "state_dir": ""},
+            {**base, "state_dir": 123},
+            {**base, "state_dir": [str(state_dir)]},
+            {**base, "state_dir": "/tmp/x\x00y"},
+            {k: v for k, v in base.items() if k != "state_dir"},
+            # Pre-identity daemon shape (old code): ownership
+            # unprovable, so not ok.
+            {"ok": True, "daemon": "dfh/phase4",
+             "df_reachable": True},
+            [], "ok", 1,
+        ]
+        for bad in bads:
+            with self.subTest(bad=bad):
+                health, is_own = dfh._classify_status_health(
+                    bad, 4242, state_dir)
+                self.assertFalse(is_own)
+                self.assertFalse(health["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

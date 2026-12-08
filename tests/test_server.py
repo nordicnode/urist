@@ -57,6 +57,36 @@ class TestServer(unittest.TestCase):
         data = json.loads(body)
         self.assertTrue(data["ok"])
         self.assertFalse(data["df_reachable"])
+        # Identity (dfh-status-health): pid always, state_dir
+        # None when no daemon object supplies one — never a
+        # stringified fake.
+        import os
+        self.assertEqual(data["pid"], os.getpid())
+        self.assertIsNone(data["state_dir"])
+
+    def test_health_carries_daemon_state_dir_identity(self):
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = types.SimpleNamespace(state_dir=Path(tmp))
+            server = create_server(self.bus, host="127.0.0.1",
+                                   port=0, daemon=daemon)
+            port = server.server_address[1]
+            thread = threading.Thread(
+                target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                conn = http.client.HTTPConnection(
+                    "127.0.0.1", port, timeout=5)
+                conn.request("GET", "/v1/health")
+                resp = conn.getresponse()
+                data = json.loads(resp.read())
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(data["state_dir"], tmp)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
 
     def test_state_without_game_is_503(self):
         status, _headers, body = self._get("/v1/state")

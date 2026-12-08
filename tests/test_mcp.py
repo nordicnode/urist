@@ -371,6 +371,18 @@ class TestQueryCatalogWikiJournal:
         result = dispatch(client, "journal", {"source": "diary"})
         assert json.loads(_text(result))["count"] == 0
 
+    def test_journal_events_source(self, client, fake_daemon):
+        # R3-P2-11: kind is the daemon-event kind here, not a
+        # decision domain — the rejection audit trail.
+        dispatch(client, "journal",
+                 {"source": "events",
+                  "kind": "model_action_rejected"})
+        assert any("event_kind=model_action_rejected" in p
+                   for _, p, *_ in fake_daemon.hits)
+        with pytest.raises(ToolArgumentError):
+            dispatch(client, "journal",
+                     {"source": "events", "kind": "  "})
+
     def test_journal_bad_kind_and_source(self, client):
         with pytest.raises(ToolArgumentError):
             dispatch(client, "journal", {"kind": "feelings"})

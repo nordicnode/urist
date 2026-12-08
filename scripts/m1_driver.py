@@ -1641,7 +1641,14 @@ class M1Driver:
         attempts = 0
         while True:
             try:
-                reasoning, actions = parse_model_reply(text)
+                # Junk entries the parser skips land in the run
+                # log (R3-P2-11), like action_dropped below —
+                # never a silent drop.
+                reasoning, actions = parse_model_reply(
+                    text,
+                    on_drop=lambda why: self._log(
+                        "action_dropped", name="<malformed>",
+                        reason=why[:200], params={}))
             except ValueError as exc:
                 # A malformed reply must not burn the turn (Mikey,
                 # 2026-11-27): re-prompt in the SAME tick with the
@@ -2279,6 +2286,13 @@ class M1Driver:
             real, queries = [], []
             for a in actions:
                 (queries if a["action"] == "query" else real).append(a)
+            # Queries past the cap are dropped proposals too:
+            # log them like the action cap's tail (R3-P2-11).
+            for q in queries[3:]:
+                self._log("action_dropped", name="query",
+                          reason=("query cap reached (3 per tick); "
+                                  + str(q.get("reason", "")))[:200],
+                          params=q.get("kwargs") or {})
             for q in queries[:3]:
                 route = ""
                 try:

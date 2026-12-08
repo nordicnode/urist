@@ -28,7 +28,7 @@ decision time, so the schemas can never go stale.
 | `query` | Pull any state by route: units, buildings, stocks, jobs, slices, columns, overview, areas, survey, sites, attention. | `GET <route>` | When the snapshot only indexes the detail |
 | `catalog` | Search or list the action catalog and its legal values; full schemas only for named actions. | `GET /v1/catalog`, `GET /v1/catalog/<name>` | When the agent does not know how to do something |
 | `wiki_search` | Hybrid keyword plus semantic wiki lookup over the local DF wiki export; full page read by slug. | `GET /v1/wiki?q=&mode=&limit=`, `GET /v1/wiki/<slug>` | When the agent does not know how DF works |
-| `journal` | Decision journal, failure records, and the diary: the memory-retrieval path. | `GET /v1/journal?limit=&kind=`, `GET /v1/diary` | When the agent needs what happened before |
+| `journal` | Decision journal, failure records, daemon events (source `events`, kind = event kind e.g. `model_action_rejected`), and the diary: the memory-retrieval path. | `GET /v1/journal?limit=&kind=`, `GET /v1/journal?events=1&event_kind=`, `GET /v1/diary` | When the agent needs what happened before |
 
 `goals` is data returned by `observe` and `query`, not a tool.
 Events fold into `observe` where possible; there is no separate

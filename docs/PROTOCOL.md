@@ -463,7 +463,7 @@ Base: `http://127.0.0.1:8765/v1`. All bodies JSON. All responses JSON.
 | GET | `/v1/reports?limit=` | Announcements + combat reports (text, pos, announcement flag, repeat count) |
 | GET | `/v1/screen` | Current screen as text rows (only meaningful with the ASCII profile) |
 | GET | `/v1/cursor` | Current map cursor `[x, y, z]` |
-| GET | `/v1/journal?limit=&kind=` | Daemon journal (decisions, actions, events) — the audit trail |
+| GET | `/v1/journal?limit=&kind=` | Daemon journal decisions (kind = decision domain) with per-domain counts. `?event_kind=<kind>` (or `?events=1` for all kinds) returns daemon_events rows instead — the proposal rejection audit trail (`model_action_rejected`, `model_failure`, `hal_decision_*`), newest first, kind filtered in SQL; blank event_kind is a 400 |
 | GET | `/v1/decisions?tick_start=&tick_end=&domain=&ok=&limit=&before_id=` | Filtered decisions, newest first (cap 1000); `domain` is one of threat/needs/nobles/production/expansion, `ok` is true/false, `before_id` pages older than a row id. Malformed filters are 400s. The read API for the decisions window. |
 | GET | `/v1/decisions.html` | The generated decisions window (latest 500 decisions, file-opened like diary.html; regenerated after each planner tick) |
 | GET | `/v1/diary.html` | The generated diary reader (latest entries, file-opened; regenerated on each diary write) |

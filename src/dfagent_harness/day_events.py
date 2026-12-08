@@ -1089,10 +1089,26 @@ def read_day_events(events_path: str | Path | None,
             if not job:
                 continue
             uid = data.get("worker_id")
+            # The bus event carries the completion position
+            # (live 2026-12-08 scratch: ConstructBuilding at
+            # [96, 109, 175], the new carpenter's centre). Carry
+            # it through: the diary's workshop map joins on pos,
+            # and dropping it here made every bus-only completion
+            # read as the vague form ("constructing a building")
+            # even when the Store history named the workshop.
+            # Malformed pos is None, never a crash.
+            pos = data.get("pos")
+            if not (isinstance(pos, (list, tuple))
+                    and len(pos) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in pos)):
+                pos = None
             bus_completions.append({
                 "job_id": data.get("job_id"),
                 "job": job,
                 "worker_id": uid if isinstance(uid, int) else None,
+                "pos": list(pos) if pos is not None else None,
                 "tick": tick,
             })
         elif etype == "job_cancelled":
@@ -1261,7 +1277,8 @@ def read_day_events(events_path: str | Path | None,
         if _bus_row_duplicates_raw(b, raw_clusters):
             continue
         merged.append({"job_id": b["job_id"], "job": b["job"],
-                       "worker_id": b["worker_id"], "pos": None,
+                       "worker_id": b["worker_id"],
+                       "pos": b.get("pos"),
                        "tick": b["tick"]})
     # Raw reports: a report the bus already lists is not added
     # twice; a report the bus missed (the watcher saw it, the

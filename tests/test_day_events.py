@@ -484,6 +484,57 @@ class TestReadDayEventsWatchLog(unittest.TestCase):
         self.assertEqual(len(out["completions"]), 1)
         self.assertEqual(out["completions"][0]["pos"], [93, 105, 175])
 
+    def test_bus_completion_pos_is_carried_through(self):
+        # Live 2026-12-08 (store-building-history scratch): the
+        # bus job_completed for the new carpenter's workshop
+        # carried pos [96, 109, 175] (its centre), but the bus
+        # path hardcoded pos None in the merge, so the diary's
+        # workshop map could never join a bus-only completion
+        # to the workshop and it read "constructing a building"
+        # instead of "the carpenter's workshop".
+        bus = _write([
+            _event("job_completed", 102399,
+                   job_type="ConstructBuilding", worker_id=5410,
+                   job_id=87, pos=[96, 109, 175]),
+        ])
+        out = read_day_events(bus, 125, 102000,
+                              names={5410: "Lòr"})
+        self.assertEqual(len(out["completions"]), 1)
+        self.assertEqual(out["completions"][0]["pos"],
+                         [96, 109, 175])
+
+    def test_bus_completion_malformed_pos_is_dropped(self):
+        # Untrusted bus JSON: a malformed pos records no
+        # position, never crashes the feed.
+        for bad in ("96,109,175", [96, 109], [96, 109, "175"],
+                    [96, 109, True], 42):
+            bus = _write([
+                _event("job_completed", 102399,
+                       job_type="ConstructBuilding",
+                       worker_id=5410, job_id=87, pos=bad),
+            ])
+            out = read_day_events(bus, 125, 102000,
+                                  names={5410: "Lòr"})
+            self.assertEqual(len(out["completions"]), 1, bad)
+            self.assertNotIn("pos", out["completions"][0], bad)
+
+    def test_bus_completion_group_pos_dropped_when_spread(self):
+        # The group position is carried only when every
+        # completion in the group happened at one place.
+        bus = _write([
+            _event("job_completed", 102399,
+                   job_type="ConstructBuilding", worker_id=5410,
+                   job_id=87, pos=[96, 109, 175]),
+            _event("job_completed", 102500,
+                   job_type="ConstructBuilding", worker_id=5410,
+                   job_id=88, pos=[93, 105, 175]),
+        ])
+        out = read_day_events(bus, 125, 102000,
+                              names={5410: "Lòr"})
+        self.assertEqual(len(out["completions"]), 1)
+        self.assertEqual(out["completions"][0]["count"], 2)
+        self.assertNotIn("pos", out["completions"][0])
+
     def test_raw_report_missed_by_bus_is_added_once(self):
         # A report the watcher saw and the drainer did not (the
         # caravan re-observed at 104910, index 5) is dated by its

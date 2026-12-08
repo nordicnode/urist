@@ -192,9 +192,13 @@ the embark screen. "Continue Playing" only loads saved forts.
   date, paused (Lua).
 - `generate_world(df_dir, region_num, seed, preset)` — seeded
   `-gen` (deletes a stale partial region dir first).
-- `navigate_to_embark_screen(client, wid, display)` — Title ->
-  Start Playing -> adopt (loading) -> embark screen, verified at
-  each step. No extra Return after adopt.
+- `navigate_to_embark_screen(client, wid, display, df_dir=...)` —
+  Title -> Start Playing -> adopt (loading) -> embark screen,
+  verified at each step. No extra Return after adopt. A
+  fort-bearing copy (any save dir holding `world.sav`, or
+  "Continue Playing" first on the title screen) is refused with
+  a named reason, never navigated into: clear fort saves from
+  the disposable copy first (`_clear_other_regions`).
 - `embark_site(client, df_dir, wid, display, profile, civs)` —
   the full run: profile -> fileresult -> finder Load/Find ->
   scan -> cursor + rect to the first match -> embark -> verify.

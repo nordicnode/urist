@@ -8,8 +8,9 @@ VERIFIES its effect by re-reading game state through the RPC Lua
 helpers afterwards — a keystroke sequence is never trusted on its own.
 
 Proven path (verified live 2026-11-27, region3 and region4, scratch DF):
-  generate world (seeded ``-gen``) -> Title -> "Start Playing" (Down
-  once from Continue Playing) -> the world loads
+  generate world (seeded ``-gen``) -> Title -> "Start Playing"
+  (first entry on a clean, fort-free copy; a fort-bearing copy is
+  refused, see navigate_to_embark_screen) -> the world loads
   (viewscreen_adopt_regionst, a pure loading screen) ->
   ``viewscreen_choose_start_sitest`` directly (no mode selection,
   no extra Return — an extra Return once selected Adventurer) ->
@@ -291,15 +292,29 @@ def sweep_centres(dim: int, span: int) -> list[int]:
 
 def _screen_name(client: DFHackClient,
                  timeout: float = 30.0) -> str:
-    """Current top viewscreen, as a short name (no pointer suffix)."""
+    """Current top viewscreen, as a short name (no pointer suffix).
+
+    The load screen's top viewscreen is a generic ``viewscreen``
+    wrapper whose parent is the real ``viewscreen_loadgamest``
+    (verified live 2026-12-08: tostring(vs) was
+    "<viewscreen: 0x...>", vs.parent "<viewscreen_loadgamest:
+    0x...>" — so SCREEN_LOAD never matched the top screen alone).
+    Walk up through generic wrappers to the first specific
+    viewscreen_* type; a specific top screen is returned as-is,
+    never its parent.
+    """
     code = ("local vs = dfhack.gui.getCurViewscreen()\n"
-            "print(tostring(vs))\n")
+            "while vs do\n"
+            "  local name = tostring(vs._type):match('viewscreen_[%w_]+')\n"
+            "  if name then print(name) return end\n"
+            "  vs = vs.parent\n"
+            "end\n"
+            "print('viewscreen')\n")
     out = client.run_lua(code, timeout=timeout)
-    # tostring is "viewscreen_foo: 0x..." — take the part before ':'.
-    name = out.strip().split(":")[0].strip()
-    # Strip a leading "<viewscreen: ...>" wrapper if present.
-    name = name.strip("<>").split(":")[0].strip()
-    return name
+    match = re.search(r"viewscreen_\w+", out)
+    if match:
+        return match.group(0)
+    return out.strip().split(":")[0].strip().strip("<>")
 
 
 def _wait_screen(client: DFHackClient, want: str,
@@ -1270,9 +1285,44 @@ def _escape_to_title(client: DFHackClient, wid: str,
         return False
 
 
+def _fort_save_dirs(df_dir: Path | str) -> list[str]:
+    """Names of save dirs under ``df_dir`` holding a fort (world.sav).
+
+    A save renames world.dat to world.sav, so world.sav is the
+    ground truth for "this copy bears a fort" — the same signal
+    _clear_other_regions (scripts/generate_scenario.py) clears by.
+    A fresh copy with no data/save dir yet has no fort saves.
+    Raises EmbarkError when df_dir is not a path or does not exist:
+    a guard that cannot inspect its target must not wave it through.
+    """
+    if not isinstance(df_dir, (str, Path)) or not str(df_dir):
+        raise EmbarkError(
+            "navigate_to_embark_screen: df_dir must be a path, "
+            f"got {df_dir!r}")
+    root = Path(df_dir)
+    if not root.is_dir():
+        raise EmbarkError(
+            "navigate_to_embark_screen: df_dir does not exist, "
+            f"cannot verify it is fort-free: {root}")
+    save_dir = root / "data" / "save"
+    if not save_dir.is_dir():
+        return []
+    try:
+        return sorted(child.name for child in save_dir.iterdir()
+                      if child.is_dir()
+                      and (child / "world.sav").is_file())
+    except OSError as exc:
+        raise EmbarkError(
+            "navigate_to_embark_screen: cannot inspect "
+            f"{save_dir}, cannot verify it is fort-free: {exc}"
+        ) from exc
+
+
 def navigate_to_embark_screen(client: DFHackClient, wid: str,
                               display: str,
-                              timeout: float = 60.0) -> dict[str, Any]:
+                              timeout: float = 60.0,
+                              df_dir: Path | str | None = None,
+                              ) -> dict[str, Any]:
     """Title -> Start Playing -> Dwarf Fortress -> embark screen.
 
     Return on "Start Playing" loads the world (viewscreen_adopt_
@@ -1283,19 +1333,32 @@ def navigate_to_embark_screen(client: DFHackClient, wid: str,
     with retries. "Continue Playing" only loads saved forts; it is
     never the embark path.
 
-    The title menu has two layouts and the function must not assume
-    one. When fort saves exist, "Continue Playing" is first and
-    selected, so "Start Playing" needs Down once. When no fort save
-    exists, "Continue Playing" is absent and "Start Playing" is
-    already selected — Down overshoots to "Create New World"
-    (verified live 2026-11-28: the S1 gen DF, region6 with no fort,
-    showed exactly that menu, and three Down+Return tries all
-    landed on viewscreen_new_regionst). So each round presses Return
-    first and reads the resulting screen: adopt/embark means done;
-    the load screen means "Continue Playing" was selected, so Escape
-    back to the title and use Down+Return; still on the title means
-    the key was lost, so retry Return. The layout is re-derived from
-    the screen every round, so an overshoot cannot repeat.
+    Fort-bearing copies are refused, never navigated into. The
+    established contract is that script callers clear fort saves
+    from their disposable gen copy before launching DF
+    (_clear_other_regions in scripts/generate_scenario.py, also
+    used by scripts/screen_seeds.py); this function does not delete
+    saves itself — it does not know which region to keep, and DF is
+    already running on the copy. Two guards enforce the contract
+    here, at the function, so a hand-launched DF on a dirty copy
+    fails honestly instead of hitting "Continue Playing" first
+    (clear-other-regions finding 3): when ``df_dir`` is given, any
+    save dir holding world.sav refuses before a single key is
+    pressed, naming the dirs; and if a probe Return still lands on
+    the load screen (df_dir omitted, or saves appeared after the
+    check), it Escapes back to the title and refuses with the same
+    named reason instead of pressing Down past "Continue Playing"
+    — that layout is exactly the unsupported dirty-copy case that
+    broke nav twice on 2026-12-05.
+
+    On a clean copy "Continue Playing" is absent and "Start
+    Playing" is already selected — Down overshoots to "Create New
+    World" (verified live 2026-11-28: the S1 gen DF, region6 with
+    no fort, showed exactly that menu, and three Down+Return tries
+    all landed on viewscreen_new_regionst). So each round presses
+    Return first and reads the resulting screen: adopt/embark means
+    done; the load screen means fort-bearing (refuse, above); still
+    on the title means the key was lost, so retry Return.
 
     "Start Playing" appears on the title screen only when a world
     without a fort exists (verified live 2026-11-27: it was absent
@@ -1303,6 +1366,16 @@ def navigate_to_embark_screen(client: DFHackClient, wid: str,
     was generated). If no such world exists, generate one first
     (generate_world) — do not press keys expecting Start Playing.
     """
+    if df_dir is not None:
+        fort_saves = _fort_save_dirs(df_dir)
+        if fort_saves:
+            raise EmbarkError(
+                "navigate_to_embark_screen: refusing fort-bearing "
+                f"DF copy {df_dir}: fort save(s) {fort_saves} put "
+                "'Continue Playing' first on the title screen. "
+                "Clear fort saves from the disposable copy first "
+                "(_clear_other_regions) or use a clean copy; "
+                "navigation never loads a saved fort.")
     _wait_screen(client, SCREEN_TITLE, timeout=timeout)
     time.sleep(2.0)  # let the title screen finish rendering
     # The adopt screen is transient — the world may already be on
@@ -1324,22 +1397,20 @@ def navigate_to_embark_screen(client: DFHackClient, wid: str,
         except Exception:  # noqa: BLE001 - probe failed, retry
             last = "?"
         if SCREEN_LOAD in last:
-            # "Continue Playing" was selected. Back to the title,
-            # then Down once to "Start Playing" and Return.
-            _escape_to_title(client, wid, display)
-            _keys_one(wid, display, "Down", delay=0.5)
-            time.sleep(1.0)
-            _keys_one(wid, display, "Return", delay=0.5)
-            try:
-                _wait_either_screen(
-                    client, _ADOPT_OR_EMBARK, timeout=30.0)
-                break
-            except EmbarkError:
-                pass
-        # Otherwise still on the title (Return lost), on the
-        # new-world screen (an earlier Down overshot), or somewhere
-        # unexpected: Escape back to the title and retry. The next
-        # round re-derives the layout from the screen.
+            # "Continue Playing" was selected: this copy bears a
+            # fort. Escape back to the title (never select a saved
+            # fort) and refuse with the named reason.
+            back = _escape_to_title(client, wid, display)
+            raise EmbarkError(
+                "navigate_to_embark_screen: refusing fort-bearing "
+                "DF copy: 'Continue Playing' is first on the title "
+                "screen (probe Return landed on the load screen; "
+                f"escaped back to title: {back}). Clear fort saves "
+                "from the disposable copy first "
+                "(_clear_other_regions) or use a clean copy; "
+                "navigation never loads a saved fort.")
+        # Otherwise still on the title (Return lost) or somewhere
+        # unexpected: Escape back to the title and retry Return.
         _escape_to_title(client, wid, display)
     else:
         raise EmbarkError(

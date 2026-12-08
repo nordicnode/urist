@@ -331,7 +331,7 @@ def screen_one(df_dir: Path, region: int, seed: int,
                 f"screen_seeds: no DF window on {display}")
         with DFHackClient(HOST, port, timeout=30.0) as client:
             nav = embark.navigate_to_embark_screen(
-                client, wid, display)
+                client, wid, display, df_dir=df_dir)
             print(f"screen_seeds: {nav}", flush=True)
             embark.write_profile(df_dir, dict(embark.M2_PROFILE))
             count = embark.run_fileresult(client, df_dir, wid=wid,

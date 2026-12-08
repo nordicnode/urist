@@ -42,6 +42,8 @@ appoint-incidentals MERGED `329eb96` 2026-12-08 (gate: teardown DOWN rc=0, rebas
 
 reload-rpc-port MERGED 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7711 passed exact invocation, ruff clean, tree identical). reload_fort.py gains --df-port/--df-dir/--display (defaults exactly the live stack); missing ./dfhack refuses before killing (exit 5). Live-proven twice on VM scratch incl. kill+relaunch scratch-only. Script-only; ships on next pull, no daemon restart needed.
 
+dfh-status-health MERGED `4907961` 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7719 passed exact invocation, ruff clean, tree identical). `dfh status` relayed raw health/control from the configured port with no identity check: a second state dir on the same port showed running:false beside the first daemon's health.ok:true. Fix: /v1/health carries pid + state_dir identity; status only reports ok for this state dir's own daemon (shape + state_dir + pid cross-check), foreign daemon and non-daemon squatter reported ok:false with the reason named, control only fetched for proven-own daemon. Live-proven before/after on VM scratch (two state dirs, one port, squatter leg). routes_health.py daemon code — deploy owed. Backfill: suggestion-rejection-audit (R3-P2-11) running.
+
 ## WIND-DOWN — 2026-12-07 ~07:35 PT (development local on Mikey's machine via Freebuff)
 
 Mikey is taking development local on his own machine using Freebuff, same as the Dec 5 handover. The VM-side coordinator stops here; no successor was spawned. **Local AI takes over from this file.** Phase 2 (VM-side, parent order 2026-12-06 ~22:46 PT) is over.

@@ -45,8 +45,12 @@ unpaused with no driver):
      (GUARD 3) before the model is consulted: game paused (fresh
      RPC read), drink >= 10, citizens > 0, daemon loop paused.
      Any failure refuses the run (exit 2). On exit — normal, error, or crash — the driver
-     re-pauses the game and verifies the pause stuck. It never
-     exits with the game running, and never resumes the daemon loop.
+     re-pauses the game and verifies the pause stuck, waiting out
+     a collect in flight. The outcome is reported distinctly —
+     verified PAUSED, verified UNPAUSED, or unverifiable — and a
+     run that otherwise succeeded exits 1 when the pause is not
+     verified, so a caller never mistakes a possibly-running fort
+     for a clean finish. It never resumes the daemon loop.
 
 Usage:
     .venv/bin/python scripts/m1_driver.py [--days 1] [--window 150]
@@ -478,6 +482,33 @@ def resolve_world_db_path(args) -> Path:
 #: run (the tick loop's except branch + the stale-plan guard).
 ACTION_POST_TIMEOUT_S = 660
 
+#: One pause write or pause read. It must outlast a collect in
+#: flight: the read (and the write) wait on the daemon's rpc_lock,
+#: a poller collect holds it ~17 s and a full snapshot collect
+#: 26-63 s (measured live 2026-12-06, scratch fort, default 10 s
+#: paused interval; 31.9-79.7 s on the mature scratch fort in
+#: proof/run-end-pause-verify). The old 15 s run-end/resume read
+#: starved behind exactly that lock, so the exit path could
+#: falsely warn
+#: "pause could not be verified" on a healthy fort — or, worse,
+#: give up retrying while the game was in fact still running.
+#: 120 s matches the pre-flight pause read and its sibling fresh
+#: reads (stocks, citizens). Every pause verification in this
+#: driver uses this one constant, so the sites cannot drift apart
+#: again.
+PAUSE_TIMEOUT_S = 120
+
+#: Whole run-end pause verification, across every attempt. A
+#: working write can wait out a full collect (~80 s worst
+#: measured) and the read a following poller collect, still
+#: inside this budget with margin; a wedged daemon cannot hold
+#: the exit longer than this, because each call gets only the
+#: time left in
+#: the budget — a retry cannot extend it. When verification
+#: succeeds, the exit quicksave's own waits follow; when it does
+#: not, the quicksave is skipped exactly as before.
+PAUSE_VERIFY_BUDGET_S = 180.0
+
 
 class _QuicksaveUnverified(Exception):
     """Control flow inside _quicksave_and_verify: the quicksave
@@ -495,7 +526,7 @@ class DaemonClient:
         self.token = Path(token_path).read_text().strip()
 
     def _req(self, method: str, path: str, body=None,
-             timeout: int = 120) -> dict:
+             timeout: float = 120) -> dict:
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(
             self.base + path, data=data, method=method,
@@ -508,11 +539,11 @@ class DaemonClient:
             detail = e.read().decode()[:500]
             raise RuntimeError(f"{method} {path} -> HTTP {e.code}: {detail}")
 
-    def get(self, path: str, timeout: int = 120) -> dict:
+    def get(self, path: str, timeout: float = 120) -> dict:
         return self._req("GET", path, timeout=timeout)
 
     def post(self, path: str, body: dict | None = None,
-             timeout: int = 120) -> dict:
+             timeout: float = 120) -> dict:
         return self._req("POST", path, body=body or {},
                          timeout=timeout)
 
@@ -551,7 +582,7 @@ class DaemonClient:
         return self.get("/v1/status", timeout=15)
 
     def do_action(self, name: str, kwargs: dict,
-                  timeout: int = ACTION_POST_TIMEOUT_S) -> dict:
+                  timeout: float = ACTION_POST_TIMEOUT_S) -> dict:
         return self.post(f"/v1/actions/{name}", kwargs,
                          timeout=timeout)
 
@@ -578,12 +609,17 @@ class DaemonClient:
     def daemon_control(self) -> dict:
         return self.get("/v1/control/daemon", timeout=15)
 
-    def set_paused(self, paused: bool) -> dict:
-        # A control action, not a game action: the daemon answers
-        # it fast, so it keeps the 120 s default — the run's exit
-        # path must not hang 660 s on a wedged daemon.
+    def set_paused(self, paused: bool,
+                   timeout: float = PAUSE_TIMEOUT_S) -> dict:
+        # A control action, not a game action: the daemon normally
+        # answers it fast, but the write waits on rpc_lock behind
+        # any collect in flight, so it gets the one pause timeout
+        # (PAUSE_TIMEOUT_S) — never the 660 s action ceiling, so
+        # the run's exit path cannot hang that long on a wedged
+        # daemon. The exit verification passes the time left in
+        # its whole-sequence budget instead.
         return self.do_action("pause", {"paused": paused},
-                              timeout=120)
+                              timeout=timeout)
 
     def query(self, route: str) -> dict:
         if not route.startswith("/v1/"):
@@ -1423,8 +1459,8 @@ class M1Driver:
         # longer for the lock. A genuinely wedged daemon still
         # reports "pause flag unreadable", on the failure path.
         try:
-            paused = self.daemon.get("/v1/pause",
-                                     timeout=120).get("paused")
+            paused = self.daemon.get(
+                "/v1/pause", timeout=PAUSE_TIMEOUT_S).get("paused")
         except Exception as exc:
             failures.append(f"pause flag unreadable: {exc}")
             paused = None
@@ -1938,18 +1974,18 @@ class M1Driver:
                       f"{resume_state['days_planned']}",
                       flush=True)
                 return 2
-            paused_ok = False
-            try:
-                self.daemon.set_paused(True)
-                paused = self.daemon.get("/v1/pause",
-                                         timeout=15).get("paused")
-                paused_ok = paused is True
-            except Exception as exc:
-                print(f"m1: resume pause failed: {exc}", flush=True)
-            if not paused_ok:
-                print("m1: RESUME REFUSED — could not pause the "
-                      "game after the crash; refusing to resume on "
-                      "a running fort", flush=True)
+            # Same verification as run end (verify_exit_pause):
+            # the pause write + read wait out a collect in flight
+            # under one budget, with one re-pause retry. The old
+            # single 15 s read starved behind rpc_lock exactly
+            # like the run-end read did, refusing a healthy resume.
+            verdict = verify_exit_pause(self.daemon)
+            if verdict["verdict"] != "verified_paused":
+                print("m1: RESUME REFUSED — could not verify the "
+                      "game paused after the crash "
+                      f"({verdict['verdict']}: {verdict['detail']}); "
+                      "refusing to resume on a possibly running "
+                      "fort", flush=True)
                 return 2
             print("m1: resume — game paused after crash, "
                   f"continuing {resume_path}", flush=True)
@@ -2461,6 +2497,116 @@ class M1Driver:
         return 0
 
 
+def verify_exit_pause(daemon,
+                      budget_s: float = PAUSE_VERIFY_BUDGET_S,
+                      *, now=time.monotonic) -> dict:
+    """GUARD 3 at run end (and on resume): pause the game, read
+    the flag back fresh, retry the whole write+read once.
+
+    The driver owns the pause state for the run — the daemon loop
+    is paused and the driver advanced the clock — so a read that
+    comes back unpaused earns a re-pause attempt, never a shrug.
+    Every call waits out a collect in flight (PAUSE_TIMEOUT_S
+    outlasts the measured ~80 s rpc_lock hold), and the whole
+    sequence shares one deadline: each call gets only the time
+    left in ``budget_s``, so a retry cannot extend the time a
+    wedged daemon holds the exit.
+
+    Returns a verdict dict — the three outcomes are distinct and
+    never conflated:
+
+    - ``verified_paused``: a fresh read said ``paused is True``.
+      The only outcome that lets the exit quicksave run.
+    - ``verified_unpaused``: the last fresh read said
+      ``paused is False`` after the final re-pause attempt. The
+      game IS still running; say so.
+    - ``unverifiable``: no fresh read could be trusted (transport
+      error, timeout, a non-bool ``paused``, or the budget ran
+      out). The game MAY still be running; say that instead.
+
+    ``attempts`` counts write+read attempts started, ``paused``
+    is the last verified bool read (None when none was), and
+    ``detail`` names the deciding evidence. A pause write that
+    raises does not skip the read: the read is the evidence, and
+    a verified-paused read after a failed write is still verified
+    (the write error is kept in ``detail``).
+    """
+    if isinstance(budget_s, bool) \
+            or not isinstance(budget_s, (int, float)) \
+            or not math.isfinite(budget_s) or budget_s <= 0:
+        raise ValueError(f"pause verify budget must be a positive "
+                         f"number of seconds, got {budget_s!r}")
+    deadline = now() + budget_s
+    attempts = 0
+    last_paused: bool | None = None
+    verdict = "unverifiable"
+    detail = "no pause attempt ran"
+    for _ in range(2):
+        remaining = deadline - now()
+        if remaining <= 0:
+            detail = (f"pause verify budget ({budget_s:g} s) "
+                      "exhausted before a re-pause attempt")
+            verdict = "unverifiable"
+            break
+        attempts += 1
+        write_error = None
+        try:
+            daemon.set_paused(
+                True, timeout=min(PAUSE_TIMEOUT_S, remaining))
+        except Exception as exc:  # noqa: BLE001 - read still runs
+            write_error = str(exc)[:200]
+        remaining = deadline - now()
+        if remaining <= 0:
+            detail = (f"pause verify budget ({budget_s:g} s) "
+                      "exhausted during the pause write; the flag "
+                      "was never read back")
+            if write_error:
+                detail += f"; pause write failed: {write_error}"
+            verdict = "unverifiable"
+            break
+        try:
+            resp = daemon.get(
+                "/v1/pause",
+                timeout=min(PAUSE_TIMEOUT_S, remaining))
+        except Exception as exc:  # noqa: BLE001 - verdict, not raise
+            verdict = "unverifiable"
+            detail = f"pause read failed: {str(exc)[:200]}"
+            if write_error:
+                detail += f"; pause write failed: {write_error}"
+            if last_paused is False:
+                detail += ("; last verified read was unpaused, "
+                           "so the game may still be running")
+            continue
+        paused = resp.get("paused") if isinstance(resp, dict) \
+            else None
+        if paused is True:
+            last_paused = True
+            verdict = "verified_paused"
+            detail = "fresh pause read returned paused=True"
+            if write_error:
+                detail += (f" (pause write reported: "
+                           f"{write_error})")
+            break
+        if paused is False:
+            last_paused = False
+            verdict = "verified_unpaused"
+            detail = ("fresh pause read returned paused=False "
+                      "after a pause write")
+            if write_error:
+                detail += f"; pause write failed: {write_error}"
+            continue
+        verdict = "unverifiable"
+        detail = (f"pause read returned a non-bool paused "
+                  f"value: {paused!r}")
+        if write_error:
+            detail += f"; pause write failed: {write_error}"
+        if last_paused is False:
+            detail += ("; last verified read was unpaused, "
+                       "so the game may still be running")
+    return {"verdict": verdict, "attempts": attempts,
+            "paused": last_paused, "detail": detail}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=None)
@@ -2583,23 +2729,32 @@ def main() -> int:
         # in-game days to drink 0 before anyone noticed. Leave the
         # game paused and the loop paused; the parent decides when
         # to resume. GUARD 3 — verify the pause stuck (read it back
-        # via GET /v1/pause); retry once if it did not.
-        paused_ok = False
-        for attempt in range(2):
-            try:
-                driver.daemon.set_paused(True)
-                paused = driver.daemon.get("/v1/pause",
-                                           timeout=15).get("paused")
-                if paused is True:
-                    paused_ok = True
-                    break
-            except Exception:
-                pass
+        # via GET /v1/pause), waiting out a collect in flight
+        # under one budget, with one re-pause retry. The three
+        # outcomes are reported distinctly: verified PAUSED,
+        # verified UNPAUSED (the game IS still running), and
+        # unverifiable (it MAY be). A run that otherwise
+        # succeeded does not exit 0 on an unverified pause — a
+        # caller (eval_run, a supervisor) must not read a
+        # possibly-running fort as a clean finish. An already
+        # non-zero rc (refusal, dead fort) is kept, not masked.
+        verdict = verify_exit_pause(driver.daemon)
+        paused_ok = verdict["verdict"] == "verified_paused"
         if paused_ok:
-            print("m1: exit — game verified PAUSED", flush=True)
+            print("m1: exit — game verified PAUSED "
+                  f"(attempt {verdict['attempts']})", flush=True)
+        elif verdict["verdict"] == "verified_unpaused":
+            print("m1: exit — WARNING: game verified UNPAUSED "
+                  f"after {verdict['attempts']} pause attempts; "
+                  "it is still running "
+                  f"({verdict['detail']})", flush=True)
         else:
-            print("m1: exit — WARNING: pause could not be verified; "
-                  "the game may still be running", flush=True)
+            print("m1: exit — WARNING: pause could not be "
+                  f"verified after {verdict['attempts']} pause "
+                  "attempts; the game may still be running "
+                  f"({verdict['detail']})", flush=True)
+        if rc == 0 and not paused_ok:
+            rc = 1
         if driver.args.provider == "freeinference" \
                 and driver._fi_cost_usd:
             print(f"m1: exit — FreeInference cost "

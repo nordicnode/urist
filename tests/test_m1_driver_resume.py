@@ -467,6 +467,12 @@ class TestMainArgResolution(unittest.TestCase):
                                ["m1_driver.py"] + full), \
              mock.patch.object(m1_driver, "M1Driver") as ctor:
             ctor.return_value.run.return_value = 0
+            # main()'s exit pause verification reads the flag back
+            # fresh; a bare MagicMock body is unverifiable and now
+            # (correctly) turns rc 0 into 1, so answer like the
+            # real daemon: {"paused": True}.
+            ctor.return_value.daemon.get.return_value = {
+                "paused": True}
             rc = m1_driver.main()
         return rc, ctor
 

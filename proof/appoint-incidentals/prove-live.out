@@ -1,0 +1,94 @@
+[21:23:18] copying /home/hatch/workspace/df-agent-harness/third_party/df_47_05 -> /home/hatch/workspace/df-agent-harness/scratch/appoint-incidentals/df
+[21:27:03] pristine save restored: region2-00125-04-01
+[21:27:03] Xvfb :126 pid 54325
+[21:27:03] A: remote-server.json = {"port": 5025}
+[21:27:04] scratch DF wrapper pid 54328
+[21:27:07] A: DF exited rc=134; stderr tail:
+f763
+loading plugin workNow
+loaded plugin workNow; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin xlsxreader
+loaded plugin xlsxreader; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin zone
+loaded plugin zone; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin stonesense
+loaded plugin stonesense; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin ruby
+loaded plugin ruby; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin labormanager
+loaded plugin labormanager; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin autohauler
+loaded plugin autohauler; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin autolabor
+loaded plugin autolabor; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin channel-safely
+loaded plugin channel-safely; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin diggingInvaders
+loaded plugin diggingInvaders; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin embark-assistant
+loaded plugin embark-assistant; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin RemoteFortressReader
+loaded plugin RemoteFortressReader; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin rendermax
+loaded plugin rendermax; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin spectate
+loaded plugin spectate; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin stockpiles
+loaded plugin stockpiles; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin tweak
+loaded plugin tweak; DFHack build 0.47.05-r8-0-gfed9f763
+Starting the TCP listener.
+Starting IO thread.
+Starting DF input capture thread.
+
+PHASE-A-OK missing allow_remote aborts DF, RPC never up
+[21:27:07] B: remote-server.json absent, DFHACK_PORT=5025
+[21:27:07] scratch DF wrapper pid 54367
+[21:27:09] B: outcome=rpc-on-5025 listening=['Listening on port 5025']
+[21:27:09] B: stderr tail:
+ugin autohauler; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin autolabor
+loaded plugin autolabor; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin channel-safely
+loaded plugin channel-safely; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin diggingInvaders
+loaded plugin diggingInvaders; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin embark-assistant
+loaded plugin embark-assistant; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin RemoteFortressReader
+loaded plugin RemoteFortressReader; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin rendermax
+loaded plugin rendermax; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin spectate
+loaded plugin spectate; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin stockpiles
+loaded plugin stockpiles; DFHack build 0.47.05-r8-0-gfed9f763
+loading plugin tweak
+loaded plugin tweak; DFHack build 0.47.05-r8-0-gfed9f763
+Starting the TCP listener.
+Starting IO thread.
+Starting DF input capture thread.
+Listening on port 5025
+DFHack is running.
+
+[21:27:09] killing scratch DF pid 54378 (cwd-verified)
+PHASE-B-DONE outcome=rpc-on-5025 listening=['Listening on port 5025']
+[21:27:09] C: remote-server.json = {
+	"allow_remote": false,
+	"port": 5025
+}
+[21:27:09] scratch DF wrapper pid 54395
+[21:27:16] loading region2-00125-04-01
+[21:27:30] C: focus=dwarfmode/Default date=125-04-01 paused=True tick=101323 citizens=None drink=None
+[21:27:30] C: daemon pid 54464 on 8801
+[21:28:09] C: daemon healthy: {'ok': True, 'daemon': 'dfh/phase4', 'df_reachable': True, 'version': {'dwarf_fortress_version': '0.47.05', 'dfhack_version': '0.47.05-r8', 'remote_fortress_reader_version': '0.21.0'}, 'busy': True, 'tick_stagnant': False, 'tick_stagnant_seconds': None, 'tick_stagnant_last_tick': None, 'tick_guard_engaged': False, 'tick_guard_frozen_tick': None, 'tick_guard_engaged_seconds': None}
+[21:28:10] C: screenshot normal-path.png: ok=True size=11459 magic=b'\x89PNG\r\n\x1a\n'
+[21:28:10] C: screenshot import-only.png: ok=True size=10784 magic=b'\x89PNG\r\n\x1a\n'
+WARNING:dfagent_harness.ui:screenshot /home/hatch/workspace/df-agent-harness-worktrees/appoint-incidentals/proof/appoint-incidentals/shots/no-tools.png failed on display :126: xwd/convert not on PATH; import not on PATH; scrot not on PATH
+[21:28:10] C: screenshot no-tools.png: ok=False size=0 magic=b''
+[21:28:10] C: teardown record rc=0: teardown_scratch: stack recorded: /home/hatch/workspace/df-agent-harness/scratch/appoint-incidentals/stack.json
+teardown_scratch:   daemon: 54464
+teardown_scratch:   df: 54409
+teardown_scratch:   xvfb: 54325
+PHASE-C-OK df_pid=54409 daemon_pid=54464 xvfb_pid=54325 stack=/home/hatch/workspace/df-agent-harness/scratch/appoint-incidentals/stack.json
+PROVE-OK (stack left up for teardown_scratch.py teardown)

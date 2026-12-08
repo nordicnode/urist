@@ -102,13 +102,17 @@ TOKEN_PATH = (Path.home() / ".config"
 JWT_PATH = Path.home() / ".free-pi" / "agent" / "jwt.txt"
 FREEPI_BASE = "https://api.freepi.ai"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
-#: qwen3.6-35b: glm-5.3-flash was the first pick, but
-#: Mikey's FreeInference key does not have it (verified live
-#: 2026-11-28: GET /v1/models lists only qwen3.6-35b,
-#: deepseek-v4-flash, bge-m3; glm chat answers 404). qwen became
-#: the default on 2026-11-28 (Mikey's call): its comparison day
-#: scored v1 92.8 vs deepseek-v4-flash's day-tier mean 89.9,
-#: and it is ~5x cheaper per token.
+#: qwen3.6-35b: the driver/client default since 2026-11-28
+#: (Mikey's call: its comparison day scored v1 92.8 vs
+#: deepseek-v4-flash's day-tier mean 89.9, and it is ~5x
+#: cheaper per token). glm-5.3-flash was the first pick and
+#: was NOT on Mikey's FreeInference key on 2026-11-28 (GET
+#: /v1/models then listed only qwen3.6-35b,
+#: deepseek-v4-flash, bge-m3; glm chat answered 404) — that
+#: limitation is gone: glm has been on the key since
+#: 2026-12-03 (see freeinference.py, which carries the full
+#: record; the live decider passes deepseek-v4-flash
+#: explicitly and does not use this default).
 FREEINFERENCE_DEFAULT_MODEL = "qwen3.6-35b"
 
 TICKS_PER_DAY = 1200

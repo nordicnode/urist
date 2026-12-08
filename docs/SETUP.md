@@ -93,9 +93,14 @@ $TERM` warning from the launcher script.
 ## DFHack remote access
 
 No config change is needed. The remote server is built into DFHack core and
-auto-starts on **TCP 5000** (localhost only by default; see
-`dfhack-config/remote-server.json` — `allow_remote` defaults to `false`,
-`port` to `5000`, overridable with the `DFHACK_PORT` env var).
+auto-starts on **TCP 5000** (localhost only as shipped; see
+`dfhack-config/remote-server.json` — shipped as
+`{"allow_remote": false, "port": 5000}`, port overridable with the
+`DFHACK_PORT` env var). If you rewrite that file (e.g. to move a
+scratch copy to another port), keep **both** keys: a file missing
+`allow_remote` aborts DF at startup (`Json::throwLogicError` from
+`asBool()`); there is no per-key default. (Deleting the file
+entirely is safe — DF falls back to the defaults above.)
 Docs: `hack/docs/docs/dev/Remote.txt`.
 
 Verify while the game is running (at the main menu is fine):

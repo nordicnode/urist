@@ -113,13 +113,23 @@ re-confirmed against our own build in phase 1:
 - DFHack starts a TCP server on game launch. Failure to bind is logged to
   `stderr.log`.
 - Config file `dfhack-config/remote-server.json`:
-  `{"allow_remote": false, "port": 5000}` (defaults; the server rewrites/
-  normalizes the file on start).
+  `{"allow_remote": false, "port": 5000}` (the server rewrites/
+  normalizes the file on start). **Both keys are required if the
+  file exists:** a file that omits `allow_remote` (e.g. only
+  `{"port": N}`) aborts DF at startup — `Json::throwLogicError`
+  from `asBool()` on the missing key (appoint track finding;
+  re-verified live on scratch 2026-12-08: DF aborted, exit 134,
+  RPC never listened — `proof/appoint-incidentals/`). There is
+  no per-key fallback: anything that writes this file must
+  write both keys. A *missing* file is different: DF then uses
+  the defaults (`allow_remote: false`, port 5000 or
+  `DFHACK_PORT` — verified live in the same proof, absent file
+  + `DFHACK_PORT=5025` listened on 5025).
 - `DFHACK_PORT` environment variable takes precedence over the config file
   (per the published docs; dfkit relies on this with port **5001**, because
   5000 is taken on Mikey's machine). *Verify the env override live in phase 1*
   — see §8.
-- `allow_remote: false` (default) binds **`127.0.0.1` only**
+- `allow_remote: false` (the shipped value) binds **`127.0.0.1` only**
   (`RemoteServer.cpp:447`: `const char* addr = allow_remote ? NULL : "127.0.0.1"`).
   `allow_remote: true` binds all interfaces and is insecure (arbitrary code
   execution). Additionally, individual RPC functions are gated for non-local

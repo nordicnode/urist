@@ -21,6 +21,8 @@ fortress view) on entry, and they leave it there on exit.
 from __future__ import annotations
 
 import json
+import logging
+import os
 import shutil
 import subprocess
 import time
@@ -37,6 +39,8 @@ from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
 __all__ = ["appoint_noble", "create_stockpile", "set_cursor", "get_cursor",
            "ensure_map_view", "get_focus", "df_window_id", "dismiss_dialog",
            "DIALOG_KEYS", "NO_FORT_FOCI", "fort_loaded", "fort_loaded_world"]
+
+log = logging.getLogger(__name__)
 
 #: xdotool key names for the nobles/stockpile menus.
 _KEY_DELAY = 0.35
@@ -418,19 +422,85 @@ def _keys(wid: str, display: str, *keys: str,
             time.sleep(delay)
 
 
-def _screenshot(display: str, path: Path) -> None:
-    """Save a screenshot of the display (best-effort, never raises)."""
+def _screenshot(display: str, path: Path) -> bool:
+    """Save a screenshot of the display; True iff a PNG was written.
+
+    Diagnostics only, so this never raises into the appoint /
+    stockpile sequence — but it must not silently no-op either
+    (appoint incidentals): the old version shelled out to ``xwd``
+    + ``convert`` and swallowed every failure, so on a machine
+    without ``xwd`` (Mikey's) it produced nothing and said
+    nothing, and a nonzero exit from either tool was ignored
+    even where both exist. Now it tries, in order, ``xwd`` +
+    ``convert``, ImageMagick ``import`` (present on Mikey's
+    machine, where the appoint track used it by hand), and
+    ``scrot``; each attempt must exit 0 and leave a non-empty
+    file. If no route works it logs a warning naming what was
+    tried and returns False.
+    """
+    env = dict(os.environ)
+    env["DISPLAY"] = display
+    search_path = env.get("PATH")
+
+    def _run(argv: list[str]) -> str | None:
+        """Run one tool; None on success, else why it failed."""
+        try:
+            proc = subprocess.run(argv, capture_output=True,
+                                  timeout=15, env=env)
+        except Exception as exc:  # noqa: BLE001 - reported, not raised
+            return f"{argv[0]}: {exc}"
+        if proc.returncode != 0:
+            detail = proc.stderr.decode(errors="replace").strip()
+            return (f"{argv[0]} exited {proc.returncode}"
+                    + (f": {detail[:200]}" if detail else ""))
+        return None
+
+    def _written() -> bool:
+        try:
+            return path.is_file() and path.stat().st_size > 0
+        except OSError:
+            return False
+
+    failures: list[str] = []
     try:
-        import os
-        env = dict(os.environ)
-        env["DISPLAY"] = display
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # A stale file from an earlier call must not count as
+        # this call's success.
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("screenshot %s failed: cannot prepare %s: %s",
+                    path, path.parent, exc)
+        return False
+    # xwd + convert (the original route; both must exist).
+    if shutil.which("xwd", path=search_path) and \
+            shutil.which("convert", path=search_path):
         xwd = path.with_suffix(".xwd")
-        subprocess.run(["xwd", "-root", "-silent", "-out", str(xwd)],
-                       capture_output=True, timeout=15, env=env)
-        subprocess.run(["convert", str(xwd), str(path)],
-                       capture_output=True, timeout=15, env=env)
-    except Exception:  # noqa: BLE001 - screenshots are diagnostics only
-        pass
+        err = _run(["xwd", "-root", "-silent", "-out", str(xwd)])
+        if err is None:
+            err = _run(["convert", str(xwd), str(path)])
+        if err is None and _written():
+            return True
+        failures.append(err or "xwd+convert wrote no file")
+    else:
+        failures.append("xwd/convert not on PATH")
+    # ImageMagick import writes PNG directly, no xwd needed.
+    if shutil.which("import", path=search_path):
+        err = _run(["import", "-window", "root", str(path)])
+        if err is None and _written():
+            return True
+        failures.append(err or "import wrote no file")
+    else:
+        failures.append("import not on PATH")
+    if shutil.which("scrot", path=search_path):
+        err = _run(["scrot", "-o", str(path)])
+        if err is None and _written():
+            return True
+        failures.append(err or "scrot wrote no file")
+    else:
+        failures.append("scrot not on PATH")
+    log.warning("screenshot %s failed on display %s: %s",
+                path, display, "; ".join(failures))
+    return False
 
 
 def set_cursor(client: DFHackClient, x: int, y: int, z: int,

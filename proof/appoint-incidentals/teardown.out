@@ -1,0 +1,7 @@
+teardown_scratch: daemon: pid 54464 python daemon (port 8801, df-port 5025, state /home/hatch/workspace/df-agent-harness/scratch/appoint-incidentals/state)
+teardown_scratch: df: pid 54409 Dwarf_Fortress DF (cwd /home/hatch/workspace/df-agent-harness/scratch/appoint-incidentals/df, display :126)
+teardown_scratch: xvfb: pid 54325 Xvfb Xvfb on :126
+teardown_scratch: daemon pid 54464: SIGTERM, exited gracefully
+teardown_scratch: df pid 54409: SIGKILLed
+teardown_scratch: xvfb pid 54325: SIGTERM, exited
+teardown_scratch: stack 'appoint-incidentals' is DOWN (all pids gone, ports free)

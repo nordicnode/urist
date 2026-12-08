@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.ui import (DIALOG_KEYS, _parse_geometry_shell,
-                                _parse_noble_screen,
+                                _parse_noble_screen, _screenshot,
                                 appoint_noble, create_stockpile,
                                 df_window_id, dismiss_dialog,
                                 ensure_map_view, fort_loaded,
@@ -1264,6 +1264,107 @@ class TestDisplayRequired(unittest.TestCase):
         self.assertEqual(seen["display"], ":97")
         self.assertFalse(out["ok"])
         self.assertIn("display :97", out["reason"])
+
+
+class TestScreenshot(unittest.TestCase):
+    """_screenshot must not silently no-op (appoint incidentals).
+
+    The old version ran xwd+convert and swallowed everything:
+    on a machine without xwd (Mikey's) it wrote nothing and
+    said nothing, and nonzero exits were ignored everywhere.
+    Now: xwd+convert, then ImageMagick import, then scrot;
+    each must exit 0 and leave a non-empty file, else a
+    warning is logged and False returned.
+    """
+
+    def _run_with(self, present, results):
+        """Call _screenshot with a fake PATH/toolset.
+
+        ``present`` = tool names shutil.which finds; ``results``
+        maps tool name -> returncode (the fake runner writes a
+        non-empty output file on exit 0, like the real tools).
+        Returns (ok, calls).
+        """
+        import subprocess
+        import tempfile
+        import unittest.mock as mock
+
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv[0])
+            rc = results.get(argv[0], 0)
+            if rc == 0:
+                Path(argv[-1]).write_bytes(b"\x89PNG-fake")
+            return subprocess.CompletedProcess(
+                argv, rc, stdout=b"", stderr=b"boom" if rc else b"")
+
+        def fake_which(name, path=None):
+            return f"/usr/bin/{name}" if name in present else None
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "shot.png"
+            with mock.patch("dfagent_harness.ui.shutil.which",
+                            side_effect=fake_which), \
+                    mock.patch("dfagent_harness.ui.subprocess.run",
+                               side_effect=fake_run):
+                ok = _screenshot(":126", out)
+            return ok, calls
+
+    def test_xwd_convert_route(self):
+        ok, calls = self._run_with({"xwd", "convert", "import"}, {})
+        self.assertTrue(ok)
+        self.assertEqual(calls, ["xwd", "convert"])
+
+    def test_missing_xwd_falls_back_to_import(self):
+        # Mikey's machine: no xwd, ImageMagick import present.
+        ok, calls = self._run_with({"import", "scrot"}, {})
+        self.assertTrue(ok)
+        self.assertEqual(calls, ["import"])
+
+    def test_nonzero_xwd_falls_back(self):
+        ok, calls = self._run_with(
+            {"xwd", "convert", "import"}, {"xwd": 1})
+        self.assertTrue(ok)
+        self.assertEqual(calls, ["xwd", "import"])
+
+    def test_no_tools_warns_and_returns_false(self):
+        with self.assertLogs("dfagent_harness.ui",
+                             level="WARNING") as logs:
+            ok, calls = self._run_with(set(), {})
+        self.assertFalse(ok)
+        self.assertEqual(calls, [])
+        self.assertIn("xwd/convert not on PATH", logs.output[0])
+
+    def test_all_tools_failing_warns_and_returns_false(self):
+        with self.assertLogs("dfagent_harness.ui",
+                             level="WARNING") as logs:
+            ok, calls = self._run_with(
+                {"xwd", "convert", "import", "scrot"},
+                {"xwd": 1, "import": 1, "scrot": 1})
+        self.assertFalse(ok)
+        self.assertEqual(calls, ["xwd", "import", "scrot"])
+        self.assertIn("exited 1", logs.output[0])
+
+    def test_exit_zero_but_no_file_is_failure(self):
+        import subprocess
+        import tempfile
+        import unittest.mock as mock
+
+        def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=b"", stderr=b"")
+
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch(
+                    "dfagent_harness.ui.shutil.which",
+                    side_effect=lambda n, path=None: f"/usr/bin/{n}"), \
+                    mock.patch("dfagent_harness.ui.subprocess.run",
+                               side_effect=fake_run), \
+                    self.assertLogs("dfagent_harness.ui",
+                                    level="WARNING"):
+                self.assertFalse(
+                    _screenshot(":126", Path(d) / "shot.png"))
 
 
 if __name__ == "__main__":

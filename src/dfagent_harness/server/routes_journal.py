@@ -81,9 +81,34 @@ def journal(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
         limit = int(query.get("limit", ["100"])[0])
     except ValueError:
         limit = 100
+    limit = max(1, min(limit, 1000))
+    # Daemon events (R3-P2-11): the rejection audit trail lives
+    # in daemon_events (model_action_rejected, model_failure,
+    # hal_decision_*), which this route never returned — the
+    # reasons were durable in journal.db but queryable only by
+    # opening the SQLite file by hand. ?event_kind=<kind>
+    # returns that kind's rows (newest first, filtered in SQL
+    # so an old rejection is not windowed out); ?events=1
+    # returns all kinds. The decisions shape below is
+    # unchanged when neither parameter is given.
+    event_kind = query.get("event_kind", [None])[0]
+    if event_kind is not None or "events" in query:
+        if event_kind is not None and not event_kind.strip():
+            _error(handler, 400, "BAD_REQUEST",
+                   "bad event_kind: want a non-empty event kind "
+                   "(e.g. model_action_rejected)")
+            return
+        try:
+            events = ctx.daemon.journal.recent_events(
+                limit=limit, kind=event_kind)
+        except ValueError as exc:
+            _error(handler, 400, "BAD_REQUEST", str(exc))
+            return
+        _json(handler, 200, {"events": events,
+                              "count": len(events)})
+        return
     kind = query.get("kind", [None])[0]
-    decisions = ctx.daemon.journal.recent_decisions(
-        limit=max(1, min(limit, 1000)))
+    decisions = ctx.daemon.journal.recent_decisions(limit=limit)
     if kind:
         decisions = [d for d in decisions
                      if d.get("domain") == kind]

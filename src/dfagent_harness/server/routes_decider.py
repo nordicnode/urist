@@ -52,13 +52,36 @@ def decider_decision(ctx: ServerContext, handler: BaseHTTPRequestHandler, query:
     except ValueError as exc:
         _error(handler, 400, "BAD_REQUEST", str(exc))
         return
-    replaced = EXTERNAL_DECIDER_INBOX.submit(entry)
+    replaced_entry = EXTERNAL_DECIDER_INBOX.submit_replacing(entry)
+    if replaced_entry is not None:
+        # The overwritten decision never runs; journal what was
+        # dropped (R3-P2-11) instead of leaving only the
+        # replaced flag in this response. Best-effort, like
+        # routes_actions' memory events: a journal failure
+        # never breaks the submit.
+        try:
+            journal = getattr(ctx.daemon, "journal", None) \
+                if ctx.daemon is not None else None
+            if journal is not None:
+                names = ", ".join(
+                    str(a.get("action"))
+                    for a in replaced_entry.get("actions") or []
+                    if isinstance(a, dict))
+                journal.log_event(
+                    "hal_decision_replaced",
+                    (f"unconsumed decision from snapshot tick "
+                     f"{replaced_entry.get('base_snapshot_tick')} "
+                     f"overwritten before it ran; dropped "
+                     f"action(s): {names or '(none)'}")[:300],
+                    tick=entry["base_snapshot_tick"])
+        except Exception:  # noqa: BLE001 - journaling never breaks
+            pass
     _json(handler, 200, {
         "ok": True,
         "base_snapshot_tick": entry["base_snapshot_tick"],
         "base_loop_tick": entry["base_loop_tick"],
         "actions": len(entry["actions"]),
-        "replaced": replaced,
+        "replaced": replaced_entry is not None,
     })
 
 

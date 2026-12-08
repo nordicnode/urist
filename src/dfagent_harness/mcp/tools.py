@@ -24,7 +24,7 @@ from .client import DaemonClient, DaemonError
 # as enums: the schemas never carry an enum, per GOAL.md step 8.
 WIKI_MODES = ("search", "semantic", "hybrid", "title")
 JOURNAL_DOMAINS = ("threat", "needs", "nobles", "production", "expansion")
-JOURNAL_SOURCES = ("decisions", "diary")
+JOURNAL_SOURCES = ("decisions", "diary", "events")
 
 # Actions the MCP layer refuses outright, even though the HTTP
 # route would run them: the daemon owns the clock (no pause), and
@@ -221,8 +221,11 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": (
                         "Filter by decision domain: threat, needs, "
-                        "nobles, production, expansion. Omit for "
-                        "all domains."),
+                        "nobles, production, expansion. With source "
+                        "events, the daemon-event kind instead "
+                        "(e.g. model_action_rejected for the "
+                        "proposal rejection audit trail, "
+                        "model_failure). Omit for all."),
                 },
                 "source": {
                     "type": "string",
@@ -230,7 +233,9 @@ TOOLS: list[dict[str, Any]] = [
                         "decisions (the default) returns the "
                         "decision journal with per-domain counts; "
                         "diary returns the diary entries from "
-                        "diary.md. Omit for decisions."),
+                        "diary.md; events returns daemon journal "
+                        "events (rejections, failures, guardrails), "
+                        "newest first. Omit for decisions."),
                 },
             },
             "additionalProperties": False,
@@ -468,22 +473,34 @@ def _journal(client: DaemonClient, arguments: Any) -> dict[str, Any]:
     args = _check_args("journal", arguments, {"limit", "kind", "source"})
     limit = _optional_int("journal", args, "limit", 100, 1, 1000)
     kind = _optional_str("journal", args, "kind")
-    if kind is not None and kind not in JOURNAL_DOMAINS:
-        raise ToolArgumentError(
-            "journal: kind must be one of "
-            f"{', '.join(JOURNAL_DOMAINS)}, got {kind!r}")
     source = _optional_str("journal", args, "source") or "decisions"
     if source not in JOURNAL_SOURCES:
         raise ToolArgumentError(
             "journal: source must be one of "
             f"{', '.join(JOURNAL_SOURCES)}, got {source!r}")
+    if source == "decisions" and kind is not None \
+            and kind not in JOURNAL_DOMAINS:
+        raise ToolArgumentError(
+            "journal: kind must be one of "
+            f"{', '.join(JOURNAL_DOMAINS)}, got {kind!r}")
+    if source == "events" and kind is not None \
+            and not kind.strip():
+        raise ToolArgumentError(
+            "journal: kind must be a non-empty event kind "
+            "(e.g. model_action_rejected)")
     if source == "diary" and kind is not None:
         raise ToolArgumentError(
-            "journal: kind only applies to source decisions, "
-            "not to source diary")
+            "journal: kind only applies to source decisions "
+            "or events, not to source diary")
     try:
         if source == "diary":
             return _ok(client.get("/v1/diary"))
+        if source == "events":
+            route = f"/v1/journal?limit={limit}&events=1"
+            if kind is not None:
+                route += "&event_kind=" + urllib.parse.quote(
+                    kind, safe="")
+            return _ok(client.get(route))
         route = f"/v1/journal?limit={limit}"
         if kind is not None:
             route += "&kind=" + urllib.parse.quote(kind, safe="")

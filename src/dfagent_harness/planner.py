@@ -5154,11 +5154,43 @@ class Journal:
         return self._decisions_from_rows(rows)
 
     @_locked
-    def recent_events(self, limit: int = 100) -> list[dict[str, Any]]:
-        rows = self._db.execute(
-            "SELECT at, tick, year, kind, detail FROM daemon_events "
-            "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        keys = ("at", "tick", "year", "kind", "detail")
+    def recent_events(self, limit: int = 100,
+                      kind: Optional[str] = None
+                      ) -> list[dict[str, Any]]:
+        """Newest-first daemon_events rows, optionally one kind.
+
+        The kind filter runs in SQL, not over a fetched window:
+        rejection reasons (``model_action_rejected``) are rare
+        next to the tick-rate event kinds, so filtering the
+        newest 100 rows in Python would miss every rejection
+        older than a few ticks — the audit trail must reach
+        back to the rejection itself (R3-P2-11). A non-string
+        or empty kind raises ValueError (the route maps it to
+        a 400). No limit clamp here: internal readers ask for
+        wider windows (the diary feed reads 10000); the HTTP
+        route clamps its own limit."""
+        if kind is not None and (not isinstance(kind, str)
+                                 or not kind.strip()):
+            raise ValueError(
+                f"bad event kind: {kind!r} (want a non-empty "
+                "string)")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError(
+                f"bad limit: {limit!r} is not an integer")
+        if limit < 1:
+            raise ValueError(f"bad limit: {limit} is below 1")
+        if kind is None:
+            rows = self._db.execute(
+                "SELECT id, at, tick, year, kind, detail "
+                "FROM daemon_events ORDER BY id DESC LIMIT ?",
+                (limit,)).fetchall()
+        else:
+            rows = self._db.execute(
+                "SELECT id, at, tick, year, kind, detail "
+                "FROM daemon_events WHERE kind = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (kind, limit)).fetchall()
+        keys = ("id", "at", "tick", "year", "kind", "detail")
         return [dict(zip(keys, r)) for r in rows]
 
     @_locked

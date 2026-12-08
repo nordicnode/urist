@@ -239,8 +239,16 @@ def live_system_prompt() -> str:
 # parse_model_reply (moved from scripts/m1_driver.py, verbatim).
 # ----------------------------------------------------------------------
 
-def parse_model_reply(text: str) -> tuple[str, list[dict]]:
-    """Parse the model's JSON reply. Returns (reasoning, actions)."""
+def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
+    """Parse the model's JSON reply. Returns (reasoning, actions).
+
+    A junk entry (non-dict, or no "action" key) is skipped, not
+    a parse failure — one confused entry must not lose the
+    tick's valid actions. The skip is not silent, though
+    (R3-P2-11): ``on_drop(why)`` fires per dropped entry so the
+    caller can journal/log it; without a callback the drop
+    leaves no trace, which is how a proposed action used to
+    vanish with no rejection reason anywhere."""
     text = text.strip()
     # Tolerate a fenced code block.
     if text.startswith("```"):
@@ -264,6 +272,12 @@ def parse_model_reply(text: str) -> tuple[str, list[dict]]:
     clean = []
     for a in actions:
         if not isinstance(a, dict) or "action" not in a:
+            if on_drop is not None:
+                on_drop(
+                    "malformed action entry dropped: "
+                    + ("not an object" if not isinstance(a, dict)
+                       else "no 'action' key")
+                    + f" ({str(a)[:120]})")
             continue
         # Validate the whole action: a non-string name or a
         # non-dict kwargs must fail the parse, never reach the run
@@ -1241,7 +1255,15 @@ class ModelDecider:
                 outcome = f"error:{type(exc).__name__}"
                 raise
             try:
-                parsed = parse_model_reply(text)
+                # Junk entries the parser skips are journaled as
+                # rejections (R3-P2-11), same event + feedback
+                # line as a validator rejection — never a silent
+                # drop. "<malformed>" is the action name the
+                # assembler's "{action}: {why}" parse renders.
+                parsed = parse_model_reply(
+                    text,
+                    on_drop=lambda why: self._reject(
+                        "<malformed>", why, tick))
             except ValueError as exc:
                 outcome = "parse_failure"
                 raise _ParseFailure(exc, text) from exc
@@ -1667,6 +1689,15 @@ class ModelDecider:
             key = (d.action, json.dumps(d.kwargs, sort_keys=True,
                                         default=str))
             if key in seen:
+                # A dropped proposal, journaled like every other
+                # rejection (R3-P2-11) — the first copy runs, so
+                # the why says exactly that instead of reading
+                # as a refusal of the action itself.
+                self._reject(
+                    d.action,
+                    "duplicate proposal this tick — identical "
+                    "action+kwargs already accepted, this copy "
+                    "dropped", tick)
                 continue
             seen.add(key)
             deduped.append(d)
@@ -1906,9 +1937,17 @@ class ExternalDecisionInbox:
         """Store ``entry`` (already normalised by
         validate_decision_body). Returns True when it replaced
         an older unconsumed decision."""
+        return self.submit_replacing(entry) is not None
+
+    def submit_replacing(
+            self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        """Store ``entry``; return the unconsumed decision it
+        replaced, or None. The replaced decision never runs and
+        its proposals would otherwise vanish with only a
+        ``replaced: true`` flag to the submitter (R3-P2-11) —
+        the POST route journals what was dropped from this."""
         with self._lock:
-            replaced = self._slot is not None
-            self._slot = entry
+            replaced, self._slot = self._slot, entry
             return replaced
 
     def pop(self) -> dict[str, Any] | None:

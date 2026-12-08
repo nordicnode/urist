@@ -1,0 +1,20 @@
+=== mode=after ===
+snapshot tick=392182 loop_tick=1
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 392182, 'base_loop_tick': 1, 'actions': 2, 'replaced': False}
+sqlite model_action_rejected: (101, 390621, 'model_action_rejected', 'frobnicate_widget: unknown action')
+sqlite model_action_rejected: (102, 390621, 'model_action_rejected', "queue_job: no building bldg_999999 exists — use an id from the snapshot's Buildings section")
+GET /v1/journal -> 200 keys=['counts', 'decisions']
+GET /v1/journal?event_kind=model_action_rejected -> 200 keys=['count', 'events']
+  api event: {'id': 108, 'at': 1796768608.3140302, 'tick': 392151, 'year': None, 'kind': 'model_action_rejected', 'detail': 'frobnicate_survivor: unknown action'}
+  api event: {'id': 102, 'at': 1796768462.8285608, 'tick': 390621, 'year': None, 'kind': 'model_action_rejected', 'detail': "queue_job: no building bldg_999999 exists — use an id from the snapshot's Buildings section"}
+  api event: {'id': 101, 'at': 1796768462.7520993, 'tick': 390621, 'year': None, 'kind': 'model_action_rejected', 'detail': 'frobnicate_widget: unknown action'}
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 392182, 'base_loop_tick': 1, 'actions': 2, 'replaced': True}
+sqlite duplicate-rejection event: (131, 392182, 'model_action_rejected', 'set_civilian_alert: duplicate proposal this tick — identical action+kwargs already accepted, this copy dropped')
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 392182, 'base_loop_tick': 1, 'actions': 1, 'replaced': False}
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 392182, 'base_loop_tick': 1, 'actions': 1, 'replaced': True}
+overwrite replaced flag: True
+sqlite hal_decision_replaced event: (129, 392182, 'hal_decision_replaced', 'unconsumed decision from snapshot tick 392182 overwritten before it ran; dropped action(s): frobnicate_widget, queue_job')
+sqlite survivor rejection: (108, 392151, 'model_action_rejected', 'frobnicate_survivor: unknown action')
+sqlite rows mentioning overwritten action: [(132, 392182, 'hal_decision_replaced', 'unconsumed decision from snapshot tick 392182 overwritten before it ran; dropped action(s): frobnicate_overwritten')]
+snapshot REJECTED lines: ['  REJECTED: frobnicate_survivor — unknown action. Use only the catalog actions listed in the prompt.']
+=== mode=after done ===

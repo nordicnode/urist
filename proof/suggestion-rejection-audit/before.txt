@@ -1,0 +1,17 @@
+=== mode=before ===
+snapshot tick=390621 loop_tick=1
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 390621, 'base_loop_tick': 1, 'actions': 2, 'replaced': False}
+sqlite model_action_rejected: (101, 390621, 'model_action_rejected', 'frobnicate_widget: unknown action')
+sqlite model_action_rejected: (102, 390621, 'model_action_rejected', "queue_job: no building bldg_999999 exists — use an id from the snapshot's Buildings section")
+GET /v1/journal -> 200 keys=['counts', 'decisions']
+GET /v1/journal?event_kind=model_action_rejected -> 200 keys=['counts', 'decisions']
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 390621, 'base_loop_tick': 1, 'actions': 2, 'replaced': False}
+sqlite duplicate-rejection event: None
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 390621, 'base_loop_tick': 1, 'actions': 1, 'replaced': True}
+POST decision -> 200 {'ok': True, 'base_snapshot_tick': 390621, 'base_loop_tick': 1, 'actions': 1, 'replaced': True}
+overwrite replaced flag: True
+sqlite hal_decision_replaced event: None
+sqlite survivor rejection: (108, 392151, 'model_action_rejected', 'frobnicate_survivor: unknown action')
+sqlite rows mentioning overwritten action: []
+snapshot REJECTED lines: ['  REJECTED: frobnicate_widget — unknown action. Use only the catalog actions listed in the prompt.', "  REJECTED: queue_job — no building bldg_999999 exists — use an id from the snapshot's Buildings section"]
+=== mode=before done ===

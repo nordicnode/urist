@@ -36,6 +36,10 @@ snapshot-section-starvation MERGED `8158c84` 2026-12-08 (gate: teardown check DO
 
 direct-route-tree-dig-verify MERGED 2026-12-08 (gate: teardown DOWN rc=0, suite 7687 passed exact invocation, ruff clean, merge tree identical). Owed check CLOSED: both direct routes (`dig`, `designate_dig`) refuse tree trunks live with the named reason, zero designations, no FellTree queued; legal underground dig still passes. Test-only + proof; nothing to deploy.
 
+daemon-startup-zombie MERGED `ba5e13c` 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7697 passed exact invocation, ruff clean, tree identical). Residual holes after Dec-5 stale-pid fix: squatter HTTP server false-healthy, wrong-state-dir pid file made stop kill another daemon, cleanup edges. All fixed + live-proven before/after on VM scratch. dfh.py — deploy owed with appoint-incidentals.
+
+appoint-incidentals MERGED `329eb96` 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7703 passed exact invocation, ruff clean, tree identical; first gate suite run interrupted by runtime restart, re-run green). All three items real: remote-server.json docs corrected (both keys required if file exists), ui._screenshot no longer silently no-ops (xwd/import/scrot fallbacks, honest False + warning), stale FREEINFERENCE comment corrected. Live-proven on VM scratch. ui.py daemon code — deploy owed.
+
 ## WIND-DOWN — 2026-12-07 ~07:35 PT (development local on Mikey's machine via Freebuff)
 
 Mikey is taking development local on his own machine using Freebuff, same as the Dec 5 handover. The VM-side coordinator stops here; no successor was spawned. **Local AI takes over from this file.** Phase 2 (VM-side, parent order 2026-12-06 ~22:46 PT) is over.

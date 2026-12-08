@@ -26,6 +26,10 @@ Usage:
     .venv/bin/python scripts/reload_fort.py [region] [--exact] [--list]
     .venv/bin/python scripts/reload_fort.py region2
     .venv/bin/python scripts/reload_fort.py region2-00125-04-01 --exact
+    # Scratch stack (its DF copy's remote-server.json must already
+    # carry the same port; defaults are the live install / :99 / 5000):
+    .venv/bin/python scripts/reload_fort.py region2-00125-04-01 --exact \
+        --df-dir scratch/<track>/df --display :125 --df-port 5024
 """
 import argparse
 import os
@@ -49,10 +53,26 @@ from dfhack_rpc.proto import CoreProtocol_pb2 as core  # noqa: E402
 DF_DIR = HARNESS / "third_party" / "df_47_05"
 SAVE_DIR = DF_DIR / "data" / "save"
 
+#: Live-stack defaults. A scratch reload overrides all three
+#: (--df-dir / --display / --df-port): pointing only the RPC port
+#: at a scratch stack while still killing/launching DF_DIR on
+#: :99 would reload the LIVE install and then wait on a port it
+#: never opens (the scratch trap, audit #11 finding 2).
+DEFAULT_DF_PORT = 5000
+DEFAULT_DISPLAY = ":99"
+
 # H3: exit code for a missing save. Reserved — no other reload path
 # uses 2 (GUARD 2 is 3, GUARD 1 is 4) — so systemd's
 # RestartPreventExitStatus=2 on the DF units means exactly this.
 EXIT_MISSING_SAVE = 2
+
+#: Exit code when the DF dir has no ./dfhack to launch. Checked
+#: before killing anything, like the missing-save pre-flight:
+#: killing the running fort and only then discovering there is
+#: nothing to relaunch is the failure this prevents. Distinct
+#: from 2 so systemd's RestartPreventExitStatus=2 keeps meaning
+#: exactly "missing save".
+EXIT_MISSING_DF = 5
 
 # Deblibs: the SDL/GTK/GL .debs extracted under scratch/deblibs
 # (apt is locked by the system replay; see scripts/recover.sh).
@@ -75,11 +95,11 @@ def deblibs_ld_library_path() -> str | None:
     return _deblibs.deblibs_ld_library_path(HARNESS)
 
 
-def launch_env() -> dict:
+def launch_env(display: str = DEFAULT_DISPLAY) -> dict:
     """Environment for the relaunched DF: display, terminal, and the
     deblibs LD_LIBRARY_PATH when the extracted libs are present."""
     env = dict(os.environ)
-    env["DISPLAY"] = ":99"
+    env["DISPLAY"] = display
     env["TERM"] = "xterm"
     # Wayland (2026-12-06): DF runs on sdl12-compat (SDL 1.2 over
     # SDL2), and SDL2 picks the Wayland video driver whenever
@@ -252,14 +272,15 @@ def _usable_backup_stems(save: str, folders: list[str]
     return frozenset(usable)
 
 
-def list_saves() -> list[dict]:
+def list_saves(save_dir: Path | None = None) -> list[dict]:
     """All save folders with their in-game date (from the suffix, if
     any) and world.sav mtime/size. Sorted newest-first by in-game
     date, then mtime."""
+    save_dir = SAVE_DIR if save_dir is None else save_dir
     out = []
-    if not SAVE_DIR.is_dir():
+    if not save_dir.is_dir():
         return out
-    for d in sorted(SAVE_DIR.iterdir()):
+    for d in sorted(save_dir.iterdir()):
         if not d.is_dir():
             continue
         ws = d / "world.sav"
@@ -282,7 +303,8 @@ def list_saves() -> list[dict]:
     return out
 
 
-def exact_save_ok(region: str) -> bool:
+def exact_save_ok(region: str,
+                  save_dir: Path | None = None) -> bool:
     """True when the named save folder has a non-empty world.sav.
 
     The H3 pre-flight check for --exact loads. Reuses list_saves()'s
@@ -292,13 +314,14 @@ def exact_save_ok(region: str) -> bool:
     world.sav is a destroyed save (2026-11-30: DF died twice and
     destroyed world.sav both times), not a loadable one.
     """
-    for s in list_saves():
+    for s in list_saves(save_dir):
         if s["folder"] == region:
             return s["size"] > 0
     return False
 
 
-def resolve_save(region: str, exact: bool = False) -> str:
+def resolve_save(region: str, exact: bool = False,
+                 save_dir: Path | None = None) -> str:
     """Resolve a region argument to the save folder to load.
 
     Exact mode (--exact) or an exact dated folder name: use it as-is.
@@ -309,7 +332,8 @@ def resolve_save(region: str, exact: bool = False) -> str:
     is ignored, never guessed. If none exist, return the base folder.
     Prints the resolution so the operator always sees what loaded.
     """
-    saves = list_saves()
+    save_dir = SAVE_DIR if save_dir is None else save_dir
+    saves = list_saves(save_dir)
     if exact:
         print(f"reload: --exact, loading {region} as given", flush=True)
         return region
@@ -320,7 +344,7 @@ def resolve_save(region: str, exact: bool = False) -> str:
               flush=True)
         return region
     try:
-        folders = [d.name for d in SAVE_DIR.iterdir() if d.is_dir()]
+        folders = [d.name for d in save_dir.iterdir() if d.is_dir()]
     except OSError:
         folders = []
     stems = _usable_backup_stems(region, folders)
@@ -345,7 +369,7 @@ def resolve_save(region: str, exact: bool = False) -> str:
     return region
 
 
-def preserve_crash_evidence() -> None:
+def preserve_crash_evidence(df_dir: Path | None = None) -> None:
     """Copy DF's log streams aside BEFORE killing/relaunching DF.
 
     The DF-dir stderr.log is DFHack's console stream (it carries a
@@ -358,12 +382,13 @@ def preserve_crash_evidence() -> None:
     logs/df-crashes/ with a UTC timestamp so the next crash can be
     diagnosed after the fact. Never fatal to the reload.
     """
+    df_dir = DF_DIR if df_dir is None else df_dir
     try:
         crash_dir = HARNESS / "logs" / "df-crashes"
         crash_dir.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         for name in ("stderr.log", "stdout.log"):
-            src = DF_DIR / name
+            src = df_dir / name
             if src.is_file() and src.stat().st_size > 0:
                 shutil.copy2(src, crash_dir / f"{name[:-4]}-{ts}.log")
         dfhack_log = HARNESS / "logs" / "dfhack.log"
@@ -433,16 +458,17 @@ def send_space(client: DFHackClient) -> None:
         time.sleep(0.05)
 
 
-def wait_rpc(timeout: int = 120) -> DFHackClient:
+def wait_rpc(timeout: int = 120,
+             df_port: int = DEFAULT_DF_PORT) -> DFHackClient:
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            c = DFHackClient("127.0.0.1", 5000, timeout=10.0)
+            c = DFHackClient("127.0.0.1", df_port, timeout=10.0)
             c.connect()
             return c
         except Exception:
             time.sleep(2)
-    raise RuntimeError("RPC 5000 did not come up")
+    raise RuntimeError(f"RPC {df_port} did not come up")
 
 
 def wait_fort(client: DFHackClient, timeout: int = 300) -> dict:
@@ -463,6 +489,25 @@ def wait_fort(client: DFHackClient, timeout: int = 300) -> dict:
     raise RuntimeError(f"fort did not load in {timeout}s: {last_err}")
 
 
+def _port_type(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"port must be an integer, got {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"port must be 1-65535, got {port}")
+    return port
+
+
+def _display_type(value: str) -> str:
+    if not re.fullmatch(r":\d+(\.\d+)?", value):
+        raise argparse.ArgumentTypeError(
+            f"display must look like :125, got {value!r}")
+    return value
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("region", nargs="?", default="region2")
@@ -476,10 +521,32 @@ def main() -> int:
                     help="load even if the save is below the drink "
                          "floor (drink < 10); otherwise a low-drink "
                          "save is refused")
+    ap.add_argument("--df-port", type=_port_type,
+                    default=DEFAULT_DF_PORT,
+                    help="DFHack RPC port to wait on (default "
+                         f"{DEFAULT_DF_PORT}, the live stack; a "
+                         "scratch DF copy's remote-server.json "
+                         "must carry the same port)")
+    ap.add_argument("--df-dir", type=Path, default=None,
+                    help="DF install dir to kill/relaunch and "
+                         "read saves from (default: "
+                         "third_party/df_47_05, the live install)")
+    ap.add_argument("--display", type=_display_type,
+                    default=DEFAULT_DISPLAY,
+                    help="X display for the relaunched DF "
+                         f"(default {DEFAULT_DISPLAY})")
     args = ap.parse_args()
 
+    # One stack, named once: every step below (save resolution,
+    # pre-flight, kill, launch, RPC wait) targets the same DF.
+    # With no overrides these are exactly the live defaults.
+    df_dir = (args.df_dir.expanduser().resolve()
+              if args.df_dir is not None else DF_DIR)
+    save_dir = (df_dir / "data" / "save"
+                if args.df_dir is not None else SAVE_DIR)
+
     if args.list:
-        for s in list_saves():
+        for s in list_saves(save_dir):
             date = (f"{s['date'][0]:05d}-{s['date'][1]:02d}-"
                     f"{s['date'][2]:02d}" if s["date"] else "  (base)")
             print(f"{s['folder']:28s} {date}  "
@@ -487,7 +554,8 @@ def main() -> int:
                   f"{s['size']:,} bytes")
         return 0
 
-    region = resolve_save(args.region, exact=args.exact)
+    region = resolve_save(args.region, exact=args.exact,
+                          save_dir=save_dir)
 
     # H3 pre-flight (--exact only): refuse to launch DF against a
     # save folder with no usable world.sav. This runs BEFORE killing
@@ -497,30 +565,43 @@ def main() -> int:
     # not exist, until the unit hit start-limit-hit; exit 2 plus
     # RestartPreventExitStatus=2 on the DF units makes the unit fail
     # fast instead.
-    if args.exact and not exact_save_ok(region):
+    if args.exact and not exact_save_ok(region, save_dir):
         print(f"reload: PRE-FLIGHT FAILED — save {region} has no "
-              f"world.sav: {SAVE_DIR / region / 'world.sav'} is "
+              f"world.sav: {save_dir / region / 'world.sav'} is "
               f"missing or empty. Refusing to launch DF; the save "
               f"does not exist. Check the save dir, do not restart "
               f"blindly.", flush=True)
         return EXIT_MISSING_SAVE
 
+    # Same pre-flight shape for the install itself: refuse before
+    # killing anything when there is no ./dfhack to relaunch
+    # (e.g. --df-dir pointed at a worktree with no DF copy).
+    if not (df_dir / "dfhack").is_file():
+        print(f"reload: PRE-FLIGHT FAILED — no ./dfhack in "
+              f"{df_dir}; refusing to kill the running DF with "
+              f"nothing to relaunch. Check --df-dir.",
+              flush=True)
+        return EXIT_MISSING_DF
+
     # Preserve the current launch's crash evidence BEFORE the
     # pkill — the DF-dir stderr.log is truncated on relaunch.
-    preserve_crash_evidence()
+    preserve_crash_evidence(df_dir)
 
     print("killing DF ...", flush=True)
     # PID-based kill only (kill_df): a bare `pkill -x Dwarf_Fortress`
     # matches every DF on the machine and killed the main fort while
     # targeting the scratch DF on 2026-11-27.
-    killed = kill_df(DF_DIR)
-    print(f"reload: killed DF pids {killed} in {DF_DIR}", flush=True)
+    killed = kill_df(df_dir)
+    print(f"reload: killed DF pids {killed} in {df_dir}", flush=True)
     time.sleep(2)
 
     print("launching ./dfhack ...", flush=True)
     # launch_env sets the deblibs LD_LIBRARY_PATH itself (apt is
     # locked; without it DF dies on missing libSDL).
-    env = launch_env()
+    env = launch_env(args.display)
+    # A worktree checkout has no logs/ yet (gitignored); opening
+    # the log must not be the thing that fails a scratch reload.
+    (HARNESS / "logs").mkdir(parents=True, exist_ok=True)
     log = open(HARNESS / "logs" / "dfhack.log", "ab")
     # Detach fully: new session (setsid) + stdin from /dev/null +
     # SIGHUP ignored. Without this DF dies ~20 s after this script
@@ -529,11 +610,11 @@ def main() -> int:
     def _detach() -> None:
         import signal
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    subprocess.Popen(["./dfhack"], cwd=DF_DIR, env=env,
+    subprocess.Popen(["./dfhack"], cwd=df_dir, env=env,
                      stdin=subprocess.DEVNULL,
                      stdout=log, stderr=subprocess.STDOUT,
                      start_new_session=True, preexec_fn=_detach)
-    client = wait_rpc()
+    client = wait_rpc(df_port=args.df_port)
     print("RPC up; waiting for the title screen before skipping "
           "the intro ...", flush=True)
     time.sleep(5)

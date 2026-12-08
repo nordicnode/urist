@@ -249,13 +249,17 @@ class TestPreflightMain(unittest.TestCase):
                 (d / "world.sav").write_bytes(b"x" * size)
         harness = Path(tmp) / "harness"
         (harness / "logs").mkdir(parents=True)
-        return save_dir, harness
+        df_dir = Path(tmp) / "df"
+        df_dir.mkdir()
+        (df_dir / "dfhack").write_text("#!/bin/sh\n")
+        return save_dir, harness, df_dir
 
     def test_missing_exact_save_exits_two(self):
         with tempfile.TemporaryDirectory() as tmp:
-            save_dir, harness = self._patches(tmp, {})
+            save_dir, harness, df_dir = self._patches(tmp, {})
             argv = ["reload_fort.py", "region2-00125-04-12", "--exact"]
             with mock.patch.object(reload_fort, "SAVE_DIR", save_dir), \
+                    mock.patch.object(reload_fort, "DF_DIR", df_dir), \
                     mock.patch.object(reload_fort, "HARNESS", harness), \
                     mock.patch.object(sys, "argv", argv), \
                     mock.patch.object(reload_fort, "kill_df") as kill, \
@@ -271,10 +275,11 @@ class TestPreflightMain(unittest.TestCase):
 
     def test_present_exact_save_proceeds_past_preflight(self):
         with tempfile.TemporaryDirectory() as tmp:
-            save_dir, harness = self._patches(
+            save_dir, harness, df_dir = self._patches(
                 tmp, {"region2-00125-04-12": 1024})
             argv = ["reload_fort.py", "region2-00125-04-12", "--exact"]
             with mock.patch.object(reload_fort, "SAVE_DIR", save_dir), \
+                    mock.patch.object(reload_fort, "DF_DIR", df_dir), \
                     mock.patch.object(reload_fort, "HARNESS", harness), \
                     mock.patch.object(sys, "argv", argv), \
                     mock.patch.object(
@@ -296,9 +301,10 @@ class TestPreflightMain(unittest.TestCase):
         # A bare region with no save at all must NOT exit 2: the
         # non-exact path keeps its existing behavior.
         with tempfile.TemporaryDirectory() as tmp:
-            save_dir, harness = self._patches(tmp, {})
+            save_dir, harness, df_dir = self._patches(tmp, {})
             argv = ["reload_fort.py", "region2"]
             with mock.patch.object(reload_fort, "SAVE_DIR", save_dir), \
+                    mock.patch.object(reload_fort, "DF_DIR", df_dir), \
                     mock.patch.object(reload_fort, "HARNESS", harness), \
                     mock.patch.object(sys, "argv", argv), \
                     mock.patch.object(
@@ -313,6 +319,150 @@ class TestPreflightMain(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "PROBE-STOP"):
                     reload_fort.main()
             kill.assert_called_once()
+
+
+class TestDfPortAndScratchStack(unittest.TestCase):
+    """--df-port (audit #11 finding 2): wait_rpc hardcoded RPC
+    5000, so a scratch reload could not use reload_fort.py at
+    all. The port, DF dir, and display now thread through as
+    one named stack; with no overrides every default is the
+    live stack exactly as before (5000 / DF_DIR / :99)."""
+
+    def test_wait_rpc_default_targets_5000(self):
+        client = mock.Mock()
+        with mock.patch.object(reload_fort, "DFHackClient",
+                               return_value=client) as ctor:
+            self.assertIs(reload_fort.wait_rpc(), client)
+        ctor.assert_called_once_with("127.0.0.1", 5000, timeout=10.0)
+        client.connect.assert_called_once_with()
+
+    def test_wait_rpc_scratch_port(self):
+        client = mock.Mock()
+        with mock.patch.object(reload_fort, "DFHackClient",
+                               return_value=client) as ctor:
+            self.assertIs(
+                reload_fort.wait_rpc(df_port=5024), client)
+        ctor.assert_called_once_with("127.0.0.1", 5024, timeout=10.0)
+
+    def test_wait_rpc_timeout_names_the_port(self):
+        with self.assertRaisesRegex(
+                RuntimeError, "RPC 5024 did not come up"):
+            reload_fort.wait_rpc(timeout=0, df_port=5024)
+
+    def test_launch_env_scratch_display(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(reload_fort, "HARNESS", Path(tmp)):
+                env = reload_fort.launch_env(":125")
+        self.assertEqual(env["DISPLAY"], ":125")
+
+    def _stack(self, tmp):
+        """A fake DF install: dfhack stub + one exact save."""
+        df_dir = Path(tmp) / "df"
+        save = df_dir / "data" / "save" / "region2-00125-04-01"
+        save.mkdir(parents=True)
+        (save / "world.sav").write_bytes(b"x" * 1024)
+        (df_dir / "dfhack").write_text("#!/bin/sh\n")
+        harness = Path(tmp) / "harness"
+        harness.mkdir()
+        return df_dir, harness
+
+    def _run_main(self, argv, harness, df_dir=None):
+        patches = [
+            mock.patch.object(reload_fort, "HARNESS", harness),
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(
+                reload_fort, "preserve_crash_evidence"),
+            mock.patch.object(reload_fort, "kill_df",
+                              return_value=[]),
+            mock.patch.object(reload_fort.subprocess, "Popen"),
+            mock.patch.object(
+                reload_fort, "wait_rpc",
+                side_effect=RuntimeError("PROBE-STOP")),
+        ]
+        if df_dir is not None:
+            patches.append(mock.patch.object(
+                reload_fort, "DF_DIR", df_dir))
+            patches.append(mock.patch.object(
+                reload_fort, "SAVE_DIR",
+                df_dir / "data" / "save"))
+        mocks = {}
+        with contextlib.ExitStack() as stack:
+            for patcher in patches:
+                entered = stack.enter_context(patcher)
+                mocks[patcher.attribute] = entered
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(
+                        RuntimeError, "PROBE-STOP"):
+                    reload_fort.main()
+        return mocks
+
+    def test_main_defaults_are_the_live_stack(self):
+        # No overrides: kill/launch DF_DIR on :99, wait on 5000.
+        with tempfile.TemporaryDirectory() as tmp:
+            df_dir, harness = self._stack(tmp)
+            argv = ["reload_fort.py", "region2-00125-04-01",
+                    "--exact"]
+            mocks = self._run_main(argv, harness, df_dir=df_dir)
+        mocks["kill_df"].assert_called_once_with(df_dir)
+        mocks["wait_rpc"].assert_called_once_with(df_port=5000)
+        popen = mocks["Popen"]
+        self.assertEqual(popen.call_args.kwargs["cwd"], df_dir)
+        self.assertEqual(
+            popen.call_args.kwargs["env"]["DISPLAY"], ":99")
+
+    def test_main_scratch_stack_threads_through(self):
+        # --df-dir/--display/--df-port name one scratch stack:
+        # saves resolve under it, only it is killed/launched,
+        # and the RPC wait targets its port — never the live
+        # install, :99, or 5000.
+        with tempfile.TemporaryDirectory() as tmp:
+            df_dir, harness = self._stack(tmp)
+            argv = ["reload_fort.py", "region2-00125-04-01",
+                    "--exact", "--df-dir", str(df_dir),
+                    "--display", ":125", "--df-port", "5024"]
+            mocks = self._run_main(argv, harness)
+        resolved = df_dir.resolve()
+        mocks["kill_df"].assert_called_once_with(resolved)
+        mocks["preserve_crash_evidence"].assert_called_once_with(
+            resolved)
+        mocks["wait_rpc"].assert_called_once_with(df_port=5024)
+        popen = mocks["Popen"]
+        self.assertEqual(popen.call_args.kwargs["cwd"], resolved)
+        self.assertEqual(
+            popen.call_args.kwargs["env"]["DISPLAY"], ":125")
+
+    def test_main_missing_dfhack_refuses_before_kill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            df_dir, harness = self._stack(tmp)
+            (df_dir / "dfhack").unlink()
+            argv = ["reload_fort.py", "region2-00125-04-01",
+                    "--exact", "--df-dir", str(df_dir),
+                    "--display", ":125", "--df-port", "5024"]
+            with mock.patch.object(
+                    reload_fort, "HARNESS", harness), \
+                    mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(
+                        reload_fort, "kill_df") as kill, \
+                    contextlib.redirect_stdout(
+                        io.StringIO()) as out:
+                self.assertEqual(reload_fort.main(),
+                                 reload_fort.EXIT_MISSING_DF)
+            kill.assert_not_called()
+            self.assertIn("no ./dfhack", out.getvalue())
+
+    def test_malformed_port_and_display_rejected(self):
+        for argv in (
+                ["reload_fort.py", "--df-port", "0"],
+                ["reload_fort.py", "--df-port", "65536"],
+                ["reload_fort.py", "--df-port", "abc"],
+                ["reload_fort.py", "--display", "125"],
+                ["reload_fort.py", "--display", ":x"]):
+            with self.subTest(argv=argv):
+                with mock.patch.object(sys, "argv", argv), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as ctx:
+                        reload_fort.main()
+                self.assertEqual(ctx.exception.code, 2)
 
 
 class TestWaitTitle(unittest.TestCase):

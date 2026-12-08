@@ -365,7 +365,8 @@ class TestWaitHealthyTimeout(unittest.TestCase):
 
         def _flaky(url, token, timeout=5.0):
             calls["n"] += 1
-            return {"ok": True} if calls["n"] >= 3 else None
+            return ({"ok": True, "daemon": "dfh/phase4"}
+                        if calls["n"] >= 3 else None)
 
         with mock.patch.object(dfh, "_http_get", side_effect=_flaky):
             self.assertTrue(
@@ -509,15 +510,17 @@ class TestStalePid(unittest.TestCase):
         proc.wait()
         self.fail("child did not become a zombie")
 
-    def _fake_daemon_proc(self, tmp):
+    def _fake_daemon_proc(self, tmp, state_dir=None, extra=()):
         # A live process whose cmdline looks exactly like a
-        # dfh daemon child: [python, <tmp>/dfh.py, daemon].
-        # The caller must terminate + wait it when done.
+        # dfh daemon child: [python, <tmp>/dfh.py, daemon,
+        # --state-dir <state_dir>]. The caller must terminate
+        # + wait it when done.
         fake = Path(tmp) / "dfh.py"
         fake.write_text("import time\n"
                         "time.sleep(30)\n")
         proc = subprocess.Popen(
-            [sys.executable, str(fake), "daemon"])
+            [sys.executable, str(fake), "daemon",
+             "--state-dir", str(state_dir or tmp), *extra])
         return proc
 
     def test_read_pid_dead_pid_removes_file(self):
@@ -649,7 +652,9 @@ class TestStalePid(unittest.TestCase):
     def test_start_proceeds_when_port_answers_non_daemon(self):
         # The shape check: a non-daemon HTTP server answering
         # on the port must not block a start (the child then
-        # fails fast at bind if the port is really owned).
+        # fails at bind and the health wait — which only
+        # accepts the real daemon shape — reports the exit;
+        # see TestStartupZombieResidual).
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)
 
@@ -735,6 +740,216 @@ class TestStalePid(unittest.TestCase):
                 self.assertIn("stopped", out.getvalue())
         finally:
             proc.wait()
+
+
+class TestStartupZombieResidual(unittest.TestCase):
+    """daemon-startup-zombie residual holes, pinned live
+    2026-12-08 on scratch :124/RPC 5023/HTTP 8799 (the Dec-5
+    stale-pid fix was already in main):
+
+    A. A non-daemon HTTP squatter on the HTTP port answering
+       {"ok": true} made `dfh start` report "healthy" in
+       0.7 s while its own child died at bind (Errno 98),
+       leaving daemon.pid naming the dead child. The health
+       wait accepted any JSON and checked health before the
+       child. Fix: only the real health shape counts, and
+       the child is polled first.
+    B. A pid file naming ANOTHER state dir's healthy daemon
+       was trusted: `dfh stop` on the wrong state dir
+       SIGTERMed that healthy daemon (70 s graceful stop)
+       and left its own state dir's pid file stale. Fix:
+       the cmdline --state-dir must resolve to this state
+       dir, else the pid file is stale.
+    C. A foreground daemon failing at startup left its pid
+       file behind when the dfh start parent was no longer
+       waiting. Fix: the daemon removes its own pid file
+       (only its own) on startup failure and on exit.
+    """
+
+    def _fake_daemon_proc(self, tmp, state_dir):
+        fake = Path(tmp) / "dfh.py"
+        fake.write_text("import time\ntime.sleep(30)\n")
+        return subprocess.Popen(
+            [sys.executable, str(fake), "daemon",
+             "--state-dir", str(state_dir)])
+
+    def test_read_pid_other_state_dir_daemon_is_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mine = Path(tmp) / "mine"
+            other = Path(tmp) / "other"
+            mine.mkdir()
+            other.mkdir()
+            proc = self._fake_daemon_proc(tmp, other)
+            try:
+                (mine / "daemon.pid").write_text(str(proc.pid))
+                self.assertIsNone(dfh._read_pid(mine))
+                self.assertFalse((mine / "daemon.pid").exists())
+                # The other daemon is untouched and still
+                # counts for ITS state dir.
+                self.assertTrue(dfh._pid_alive(proc.pid))
+                (other / "daemon.pid").write_text(str(proc.pid))
+                self.assertEqual(dfh._read_pid(other), proc.pid)
+            finally:
+                proc.terminate()
+                proc.wait()
+
+    def test_stop_other_state_dir_never_kills_healthy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mine = Path(tmp) / "mine"
+            other = Path(tmp) / "other"
+            mine.mkdir()
+            other.mkdir()
+            proc = self._fake_daemon_proc(tmp, other)
+            try:
+                (mine / "daemon.pid").write_text(str(proc.pid))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = dfh._cmd_stop(_args(state_dir=str(mine)))
+                self.assertEqual(rc, 1)
+                self.assertIn("no daemon running", out.getvalue())
+                self.assertTrue(dfh._pid_alive(proc.pid))
+            finally:
+                proc.terminate()
+                proc.wait()
+
+    def test_cmdline_state_dir_forms(self):
+        pid = os.getpid()
+        self.assertEqual(
+            dfh._cmdline_state_dir(
+                pid, ["dfh.py", "daemon", "--state-dir=/a/b"]),
+            Path("/a/b").resolve())
+        self.assertEqual(
+            dfh._cmdline_state_dir(
+                pid, ["dfh.py", "daemon", "--state-dir", "/a",
+                      "--state-dir", "/b"]),
+            Path("/b").resolve())
+        self.assertEqual(
+            dfh._cmdline_state_dir(pid, ["dfh.py", "daemon"]),
+            dfh.default_state_dir().resolve())
+
+    def test_is_daemon_health_table(self):
+        for bad in (None, [], "ok", 1, {}, {"ok": True},
+                    {"daemon": "dfh/phase4"},
+                    {"ok": 1, "daemon": "dfh/phase4"},
+                    {"ok": True, "daemon": "other"}):
+            with self.subTest(bad=bad):
+                self.assertFalse(dfh._is_daemon_health(bad))
+        self.assertTrue(dfh._is_daemon_health(
+            {"ok": True, "daemon": "dfh/phase4",
+             "df_reachable": True}))
+
+    def test_wait_healthy_squatter_json_never_healthy(self):
+        config = dfh.DaemonConfig()
+
+        class _Proc:
+            def poll(self):
+                return 1
+
+        with mock.patch.object(dfh, "_http_get",
+                               return_value={"ok": True}):
+            t0 = time.monotonic()
+            self.assertFalse(dfh._wait_healthy(
+                config, None, timeout=600, proc=_Proc()))
+            self.assertLess(time.monotonic() - t0, 10)
+            # Even with no child to poll, squatter JSON is
+            # not health: the wait times out.
+            self.assertFalse(dfh._wait_healthy(
+                config, None, timeout=0.2))
+
+    def test_wait_healthy_dead_child_beats_daemon_health(self):
+        # Health answering from SOME daemon while our child
+        # already exited is failure, not success.
+        config = dfh.DaemonConfig()
+
+        class _Proc:
+            def poll(self):
+                return 1
+
+        with mock.patch.object(
+                dfh, "_http_get",
+                return_value={"ok": True,
+                              "daemon": "dfh/phase4"}):
+            self.assertFalse(dfh._wait_healthy(
+                config, None, timeout=600, proc=_Proc()))
+
+    def test_remove_own_pid_file_only_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            pf = state_dir / "daemon.pid"
+            pf.write_text(str(os.getpid()))
+            dfh._remove_own_pid_file(state_dir)
+            self.assertFalse(pf.exists())
+            pf.write_text("424242")
+            dfh._remove_own_pid_file(state_dir)
+            self.assertTrue(pf.exists())
+            pf.write_text("garbage")
+            dfh._remove_own_pid_file(state_dir)
+            self.assertTrue(pf.exists())
+
+    def test_cmd_daemon_start_failure_removes_own_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "daemon.pid").write_text(
+                str(os.getpid()))
+
+            class _Daemon:
+                def __init__(self, config, state_dir):
+                    self.token = None
+                    self.server = None
+                    self._stop = mock.Mock()
+
+                def start(self):
+                    raise OSError(98, "Address already in use")
+
+            old_out, old_err = sys.stdout, sys.stderr
+            try:
+                with mock.patch.object(dfh, "Daemon", _Daemon), \
+                     mock.patch.object(dfh.signal, "signal"):
+                    rc = dfh._cmd_daemon(
+                        _args(state_dir=str(state_dir)))
+            finally:
+                sys.stdout, sys.stderr = old_out, old_err
+            self.assertEqual(rc, 1)
+            self.assertFalse((state_dir / "daemon.pid").exists())
+
+    def test_start_ctrl_c_leaves_daemon_and_pid_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+
+            class _Proc:
+                pid = 1234
+
+            err = io.StringIO()
+            with mock.patch.object(dfh.subprocess, "Popen",
+                                   return_value=_Proc()), \
+                 mock.patch.object(
+                     dfh, "_wait_healthy",
+                     side_effect=KeyboardInterrupt), \
+                 mock.patch.object(dfh, "_http_get",
+                                   return_value=None), \
+                 mock.patch.object(dfh, "load_or_create_token",
+                                   return_value="tok"), \
+                 contextlib.redirect_stderr(err):
+                rc = dfh._cmd_start(_args(state_dir=str(state_dir)))
+            self.assertEqual(rc, 1)
+            self.assertIn("still starting", err.getvalue())
+            self.assertEqual(
+                (state_dir / "daemon.pid").read_text(), "1234")
+
+    def test_stop_permission_denied_reports_not_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "daemon.pid").write_text("424242")
+            err = io.StringIO()
+            with mock.patch.object(dfh, "_read_pid",
+                                   return_value=424242), \
+                 mock.patch.object(dfh.os, "kill",
+                                   side_effect=PermissionError), \
+                 contextlib.redirect_stderr(err):
+                rc = dfh._cmd_stop(_args(state_dir=str(state_dir)))
+            self.assertEqual(rc, 1)
+            self.assertIn("permission denied", err.getvalue())
+            self.assertTrue((state_dir / "daemon.pid").exists())
 
 
 if __name__ == "__main__":

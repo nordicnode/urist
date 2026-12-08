@@ -13,11 +13,17 @@
 daemon shuts down gracefully (drain + flush journal first)
 and pauses the game before exiting, so a stopped daemon
 never leaves the fort running unsupervised. A pid file naming
-a dead, zombie, or unrelated process is stale: start/status/
-stop ignore it (start removes it and proceeds), and a start
-whose daemon exits during the health wait removes its own
-pid file instead of leaving it behind. Start also refuses
-before spawning when the HTTP port already answers
+a dead, zombie, unrelated, or other-state-dir process is
+stale: start/status/stop ignore it (start removes it and
+proceeds; stop never SIGTERMs a daemon whose cmdline
+--state-dir is not this state dir), and a start whose daemon
+exits during the health wait removes its own pid file
+instead of leaving it behind. The health wait only accepts
+the real daemon health shape (``daemon: dfh/phase4``) and
+checks the spawned child first, so a non-daemon HTTP server
+squatting the port can never make a dying child look
+healthy. Start also
+refuses before spawning when the HTTP port already answers
 ``/v1/health`` as a dfh daemon — without that, the spawn
 died at bind after start had already reported "healthy"
 from the other daemon's endpoint. The
@@ -182,16 +188,47 @@ def _pid_alive(pid: int) -> bool:
     return _proc_stat_state(pid) != "Z"
 
 
-def _pid_is_dfh_daemon(pid: int) -> bool:
-    """True only if ``pid`` is a live ``dfh daemon`` process.
+def _cmdline_state_dir(pid: int, args: list[str]) -> Path:
+    """The state dir a ``dfh daemon`` cmdline runs with: its
+    ``--state-dir`` value (``--state-dir V`` or
+    ``--state-dir=V``, last wins as in argparse; a relative
+    value resolves against the process's cwd), or the default
+    state dir when the flag is absent."""
+    value = None
+    for i, arg in enumerate(args):
+        if arg == "--state-dir" and i + 1 < len(args):
+            value = args[i + 1]
+        elif arg.startswith("--state-dir="):
+            value = arg.split("=", 1)[1]
+    if value is None:
+        return default_state_dir().resolve()
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        try:
+            cwd = Path(os.readlink(f"/proc/{pid}/cwd"))
+        except OSError:
+            cwd = Path.cwd()
+        path = cwd / path
+    return path.resolve()
+
+
+def _pid_is_dfh_daemon(pid: int,
+                       state_dir: Path | None = None) -> bool:
+    """True only if ``pid`` is a live ``dfh daemon`` process
+    for ``state_dir`` (any state dir when None).
 
     Guards against pid reuse: a dead pid recycled by an
     unrelated process must not block ``dfh start``. The pid
     file is only ever written by ``_cmd_start`` for a
     ``dfh.py daemon`` child (systemd runs the same
     ``dfh.py daemon`` command), so the cmdline must name
-    dfh.py and the daemon subcommand. A zombie's cmdline is
-    empty, so this also rejects zombies. An unreadable cmdline
+    dfh.py immediately followed by the daemon subcommand,
+    and — when ``state_dir`` is given — its ``--state-dir``
+    must resolve to that dir: a pid file copied from (or
+    recycled into) another daemon's pid is stale for this
+    state dir, and ``dfh stop`` must never SIGTERM that
+    other, healthy daemon. A zombie's cmdline is empty, so
+    this also rejects zombies. An unreadable cmdline
     (another user's process, or no /proc) falls back to
     ``_pid_alive`` — conservative, never refuse a possibly-live
     daemon that cannot be inspected."""
@@ -204,9 +241,15 @@ def _pid_is_dfh_daemon(pid: int) -> bool:
     args = [part.decode("utf-8", "replace") for part in parts if part]
     if not args:
         return False
-    names_daemon = any(a.endswith("dfh.py") or a == "dfh"
-                       for a in args)
-    return names_daemon and "daemon" in args
+    is_daemon = any(
+        (Path(a).name == "dfh.py" or a == "dfh")
+        and i + 1 < len(args) and args[i + 1] == "daemon"
+        for i, a in enumerate(args))
+    if not is_daemon:
+        return False
+    if state_dir is None:
+        return True
+    return _cmdline_state_dir(pid, args) == state_dir.resolve()
 
 
 def _remove_pid_file(pid_file: Path) -> None:
@@ -217,13 +260,32 @@ def _remove_pid_file(pid_file: Path) -> None:
         pass
 
 
+def _remove_own_pid_file(state_dir: Path) -> None:
+    """Remove ``daemon.pid`` only when it names THIS process.
+
+    The foreground daemon calls this on startup failure and
+    on exit: a daemon that dies at bind (or after the
+    ``dfh start`` parent gave up waiting / was Ctrl-C'd) must
+    not leave its pid file behind, and must never remove a
+    successor daemon's pid file."""
+    pid_file = _pid_file(state_dir)
+    try:
+        pid = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        return
+    if pid == os.getpid():
+        _remove_pid_file(pid_file)
+
+
 def _read_pid(state_dir: Path) -> int | None:
     """The live daemon's pid from the pid file, or None.
 
-    A pid file naming a dead process, a zombie, or an
-    unrelated (pid-reused) process is stale: it is removed so
-    it can never block a later start, and None is returned.
-    Only a live dfh daemon process counts."""
+    A pid file naming a dead process, a zombie, an unrelated
+    (pid-reused) process, or a daemon for a different state
+    dir is stale: it is removed so it can never block a later
+    start (or make stop kill the wrong daemon), and None is
+    returned. Only a live dfh daemon for this state dir
+    counts."""
     pid_file = _pid_file(state_dir)
     try:
         text = pid_file.read_text().strip()
@@ -234,7 +296,7 @@ def _read_pid(state_dir: Path) -> int | None:
     except ValueError:
         _remove_pid_file(pid_file)
         return None
-    if _pid_is_dfh_daemon(pid):
+    if _pid_is_dfh_daemon(pid, state_dir):
         return pid
     _remove_pid_file(pid_file)
     return None
@@ -257,6 +319,15 @@ def _http_get(url: str, token: str | None,
         return None
 
 
+def _is_daemon_health(resp) -> bool:
+    """True only for the real daemon's /v1/health shape
+    (``{"ok": true, "daemon": "dfh/phase4", ...}``). Any
+    other JSON answering on the port is a squatter, not
+    health."""
+    return (isinstance(resp, dict) and resp.get("ok") is True
+            and resp.get("daemon") == "dfh/phase4")
+
+
 def _wait_healthy(config: DaemonConfig, token: str | None,
                   timeout: float = HEALTH_WAIT_TIMEOUT_S,
                   proc=None) -> bool:
@@ -265,14 +336,19 @@ def _wait_healthy(config: DaemonConfig, token: str | None,
     When ``proc`` (the spawned daemon's Popen) is given, a
     child that exits during the wait ends it at once instead
     of burning the whole timeout: ``poll()`` also reaps the
-    child, so a crashed daemon leaves no zombie behind."""
+    child, so a crashed daemon leaves no zombie behind. The
+    child is polled BEFORE the health check (and again after
+    a healthy answer): a non-daemon HTTP server squatting the
+    port answering ``{"ok": true}`` used to make ``dfh start``
+    report "healthy" in under a second while its own child
+    died at bind, leaving a stale daemon.pid behind."""
+    poll = getattr(proc, "poll", None)
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if _http_get(_health_url(config), token) is not None:
-            return True
-        poll = getattr(proc, "poll", None)
         if poll is not None and poll() is not None:
             return False
+        if _is_daemon_health(_http_get(_health_url(config), token)):
+            return poll is None or poll() is None
         time.sleep(2)
     return False
 
@@ -360,12 +436,32 @@ def _cmd_start(args: argparse.Namespace) -> int:
         cmd, stdout=log_fh, stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL, start_new_session=True,
         cwd=str(Path(__file__).resolve().parent.parent))
-    _pid_file(state_dir).write_text(str(proc.pid))
+    log_fh.close()
+    try:
+        _pid_file(state_dir).write_text(str(proc.pid))
+    except OSError as exc:
+        # No pid file means no dfh command can ever find this
+        # child: do not leave an untracked daemon behind.
+        proc.terminate()
+        print(f"dfh: could not write {_pid_file(state_dir)}: "
+              f"{exc} — daemon (pid {proc.pid}) terminated",
+              file=sys.stderr)
+        return 1
     print(f"dfh: daemon starting (pid {proc.pid}, "
           f"http://{config.http_host}:{config.http_port}, "
           f"auth={'off' if token is None else 'token'}, "
           f"log {log_path})")
-    if _wait_healthy(config, token, proc=proc):
+    try:
+        healthy = _wait_healthy(config, token, proc=proc)
+    except KeyboardInterrupt:
+        # Ctrl-C ends the WAIT, not the daemon (it is in its
+        # own session): say so instead of a traceback, and
+        # leave the valid pid file for status/stop.
+        print(f"dfh: interrupted while waiting — daemon "
+              f"(pid {proc.pid}) still starting; "
+              f"see {log_path}", file=sys.stderr)
+        return 1
+    if healthy:
         print("dfh: healthy")
         return 0
     poll = getattr(proc, "poll", None)
@@ -379,9 +475,13 @@ def _cmd_start(args: argparse.Namespace) -> int:
         print(f"dfh: daemon exited during startup (exit code "
               f"{exit_code}) — see {log_path}", file=sys.stderr)
         return 1
+    # Still alive, just not healthy yet (a cold start can
+    # exceed the wait): it is NOT killed and its pid file
+    # stays valid, so status/stop keep working on it.
     print(f"dfh: daemon did not become healthy in "
-          f"{HEALTH_WAIT_TIMEOUT_S:.0f}s — see "
-          f"{log_path}", file=sys.stderr)
+          f"{HEALTH_WAIT_TIMEOUT_S:.0f}s — daemon (pid "
+          f"{proc.pid}) still running, see {log_path}",
+          file=sys.stderr)
     return 1
 
 
@@ -400,7 +500,19 @@ def _cmd_stop(args: argparse.Namespace,
         else:
             print("dfh: no daemon running")
         return 1
-    os.kill(pid, signal.SIGTERM)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        print(f"dfh: daemon (pid {pid}) already gone")
+        _remove_pid_file(pid_file)
+        return 0
+    except PermissionError:
+        # Verified as this state dir's daemon by cmdline, but
+        # owned by another user: report, never traceback, and
+        # keep the pid file (the daemon is still running).
+        print(f"dfh: daemon (pid {pid}) is not ours to stop "
+              f"(permission denied)", file=sys.stderr)
+        return 1
     deadline = time.time() + timeout
     while time.time() < deadline:
         if not _pid_alive(pid):
@@ -489,7 +601,12 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
     config = _apply_runtime_flags(args, config)
     sys.stdout = _TimestampedWriter(sys.stdout)
     sys.stderr = _TimestampedWriter(sys.stderr)
-    daemon = Daemon(config=config, state_dir=state_dir)
+    try:
+        daemon = Daemon(config=config, state_dir=state_dir)
+    except Exception as exc:  # noqa: BLE001 - startup failure
+        _remove_own_pid_file(state_dir)
+        print(f"dfh daemon: failed to start: {exc}", file=sys.stderr)
+        return 1
 
     def _handle(signum, frame):
         # Do NOT call daemon.stop() here: stop() calls
@@ -514,11 +631,17 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
     try:
         daemon.start()
     except Exception as exc:  # noqa: BLE001 - startup failure
+        # Clean up after ourselves: if dfh start already gave
+        # up waiting, nobody else removes our pid file.
+        _remove_own_pid_file(state_dir)
         print(f"dfh daemon: failed to start: {exc}", file=sys.stderr)
         return 1
     print("dfh daemon: running (Ctrl-C / SIGTERM to stop)", flush=True)
-    daemon.serve_forever()
-    daemon.stop()
+    try:
+        daemon.serve_forever()
+        daemon.stop()
+    finally:
+        _remove_own_pid_file(state_dir)
     print("dfh daemon: stopped", flush=True)
     return 0
 

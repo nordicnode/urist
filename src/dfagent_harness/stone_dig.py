@@ -151,15 +151,32 @@ def deep_column_tile(room: Any, stairs: Any, class_at: Any
     ``stairs`` is (sx, sy, sz); ``class_at`` is a callable
     (x, y, z) -> column.lua tile class (or None). Candidates are
     the room's tiles in order of increasing Manhattan distance
-    from the stair; the first whose class at the room level is
-    "floor" wins. The stair tile itself is never a candidate: it
-    reads "passage" (the up-stair landing) and a down-stair
+    from the stair. The stair tile itself is never a candidate:
+    it reads "passage" (the up-stair landing) and a down-stair
     designation refuses it (found live 2026-11-29, decision
     1034: "not all tiles are a valid shape for DownStair").
-    Returns None when no room tile is a floor, or on malformed
-    input — the deep dig then does not start rather than digging
-    blind. A class_at failure for one tile skips that tile, never
-    the whole scan. Never raises.
+
+    Resume before starting over (dig-ok1-stone, proven live
+    2026-12-08 on the scratch fort): ``deep_xy`` is memory-only
+    in the daemon, so a restart re-derives it. The old rule —
+    nearest "floor" — skipped every column whose down-stair was
+    already dug (it reads "passage"), reset the stage to
+    deep_stairs, and carved one more soil-floor down-stair
+    (ok=1, stone 0) per restart; the S2 room floor held ten
+    such stairs with no deep room. So an unfinished column
+    wins over a fresh floor, nearest first within each tier:
+    (1) "passage" at the room level with solid tile below —
+    down-stair dug, up-stair not (stage deep_upstairs);
+    (2) "passage" with open tile below and solid neighbours
+    below — both stairs dug, room not started (deep_room);
+    (3) "floor" — a fresh column (deep_stairs). A column whose
+    room is already dug (open neighbours below) is complete
+    and never re-picked: tier 3 starts the next column, so a
+    later stone shortage still digs. Returns None when no
+    candidate qualifies, or on malformed input — the deep dig
+    then does not start rather than digging blind. A class_at
+    failure for one tile skips that tile, never the whole
+    scan. Never raises.
     """
     room_box = _ints(room, 6)
     stair = _ints(stairs, 3)
@@ -175,13 +192,37 @@ def deep_column_tile(room: Any, stairs: Any, class_at: Any
                   if (x, y) != (sx, sy)]
     candidates.sort(key=lambda p: (abs(p[0] - sx) + abs(p[1] - sy),
                                    p[0], p[1]))
-    for x, y in candidates:
+    def _cls(x: int, y: int, zz: int) -> Any:
         try:
-            cls = class_at(x, y, z)
-        except Exception:  # noqa: BLE001 - unreadable is not a floor
-            continue
+            return class_at(x, y, zz)
+        except Exception:  # noqa: BLE001 - unreadable skips the tile
+            return None
+
+    def _solid(cls: Any) -> bool:
+        return isinstance(cls, str) and not is_open(cls)
+
+    tiers: list[Optional[tuple[int, int]]] = [None, None, None]
+    for x, y in candidates:
+        cls = _cls(x, y, z)
         if cls == "floor":
-            return (x, y)
+            if tiers[2] is None:
+                tiers[2] = (x, y)
+            continue
+        if cls != "passage":
+            continue
+        below = _cls(x, y, z - 1)
+        if _solid(below):
+            if tiers[0] is None:
+                tiers[0] = (x, y)
+        elif is_open(below) and tiers[1] is None and all(
+                _solid(_cls(x + dx, y + dy, z - 1))
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+            tiers[1] = (x, y)
+        if tiers[0] is not None:
+            break  # nearest tier-1 column; nothing beats it
+    for tile in tiers:
+        if tile is not None:
+            return tile
     return None
 
 

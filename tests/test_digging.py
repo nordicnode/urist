@@ -8,6 +8,7 @@ solid earth below is soil (z174) then stone. A down-stair / channel
 is designated on the FLOOR; a regular dig / up-stair on a WALL.
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -751,6 +752,25 @@ class TestVerifyDig(unittest.TestCase):
         ])
         out = self._verify(0, col)
         self.assertTrue(out["complete"], out["reason"])
+
+    def test_stair_shapes_are_json_serializable(self):
+        # Regression (dig-ok1-stone, live 2026-12-07/08): the
+        # stair-mode "shapes" dict was keyed by (x, y, z) tuples;
+        # dig_to_completion embeds this verify dict in its result
+        # detail and the HTTP route json.dumps it verbatim, so
+        # every stair dig over HTTP returned RPC_ERROR
+        # (TypeError: keys must be str... not tuple) instead of
+        # the result. Keys are "x,y,z" strings now; the whole
+        # verify dict must round-trip through json.
+        col = _col(97, 97, [
+            {"z0": 175, "z1": 175, "class": "passage"},
+            {"z0": 0, "z1": 174, "class": "stone"},
+        ])
+        out = self._verify(0, col, before={(97, 97, 175): "FLOOR"},
+                           after_shape="STAIR_DOWN")
+        self.assertTrue(out["complete"], out["reason"])
+        self.assertEqual(out["shapes"], {"97,97,175": "STAIR_DOWN"})
+        self.assertEqual(json.loads(json.dumps(out)), out)
 
     def test_incomplete_when_designation_remains(self):
         col = _col(97, 97, [

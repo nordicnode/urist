@@ -1751,12 +1751,12 @@ class TestDig(unittest.TestCase):
                         "down-stair: designation gone but terrain "
                         "unchanged — (x95, y96, z41) still STAIR_UP, "
                         "want STAIR_DOWN or STAIR_UPDOWN",
-                        "shapes": {(95, 96, 41): "STAIR_UP"}}
+                        "shapes": {"95,96,41": "STAIR_UP"}}
             return {"complete": True,
                     "designations_left": 0,
                     "terrain_ok": True,
                     "reason": "dug",
-                    "shapes": {(95, 96, 41): "STAIR_UPDOWN"}}
+                    "shapes": {"95,96,41": "STAIR_UPDOWN"}}
 
         with mock.patch.object(
                 digging, "check_dig_box",
@@ -1792,7 +1792,7 @@ class TestDig(unittest.TestCase):
                     "down-stair: designation gone but terrain "
                     "unchanged — (x95, y96, z41) still STAIR_UP, "
                     "want STAIR_DOWN or STAIR_UPDOWN",
-                    "shapes": {(95, 96, 41): "STAIR_UP"}}
+                    "shapes": {"95,96,41": "STAIR_UP"}}
 
         with mock.patch.object(
                 digging, "check_dig_box",

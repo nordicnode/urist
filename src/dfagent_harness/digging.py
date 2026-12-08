@@ -1148,8 +1148,15 @@ def verify_dig(client: DFHackClient, box: tuple[int, ...],
         "complete": complete, "designations_left": left,
         "terrain_ok": terrain_ok, "reason": reason}
     if before is not None and mode in _STAIR_MODES:
+        # String keys ("x,y,z"), never tuple keys: this dict is
+        # embedded verbatim in dig_to_completion's result detail,
+        # which the HTTP route serializes with plain json.dumps —
+        # tuple keys raised TypeError there and the client got
+        # RPC_ERROR instead of the dig result (live 2026-12-07 and
+        # re-proven 2026-12-08 on the scratch fort, down-stair at
+        # (92,96,64)). The only consumer reads .values().
         result["shapes"] = {
-            (x, y, z0): after_shapes.get((x, y, z0))
+            f"{x},{y},{z0}": after_shapes.get((x, y, z0))
             for x in range(x0, x1 + 1)
             for y in range(y0, y1 + 1)}
     return result

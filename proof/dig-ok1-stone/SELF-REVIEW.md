@@ -1,76 +1,77 @@
-# SELF-REVIEW — dig-ok1-stone (pre-push gate)
+# SELF-REVIEW — dig-ok1-stone (pre-push gate, 2026-12-08)
 
-Branch `track/dig-ok1-stone`, base `origin/main` `53b7ec7`.
-Reviewer = author, re-reading the diff as a critic.
-**No `src/`, `scripts/`, or `tests/` code was changed in this
-track — the diff is proof scripts + docs only** (4 new files
-under `proof/dig-ok1-stone/`, no modifications to existing
-files). The gate below therefore covers the new files and
-confirms there is no code change to gate.
+Branch `track/dig-ok1-stone`, rebased onto `origin/main`
+`eb8a50f`. Reviewer = author, re-reading the full diff as a
+critic. This supersedes the 2026-12-07 partial-session review
+(proof-only then; code changes now).
 
 ## Diff contents
 
-- `proof/dig-ok1-stone/start_scratch.py` (new) — scratch DF
-  launcher, adapted from the ghost track's proven script.
-  Own tree/display/RPC; kills by PID only via
-  `reload_fort.kill_df` (cwd-checked); save copied FROM the
-  ghost track's scratch copy, never written to; never touches
-  `third_party/df_47_05` as a live tree, never the live fort.
-- `proof/dig-ok1-stone/probe.py` (new) — HTTP client for the
-  scratch daemon (snapshot/dig/journal). Token read from the
-  scratch state dir only. No secrets printed.
-- `proof/dig-ok1-stone/ground_truth.py` (new) — direct-RPC
-  miners/picks/column probes. Retries on RPC-busy; no writes
-  except reads. `units.lua` shape handled (dict vs list).
-- `proof/dig-ok1-stone/direct_dig.py` (new) — direct `act()`
-  dig probe; sanitizes tuple keys before `json.dumps`
-  (the exact bug this track found in the HTTP path — the
-  probe works around it, does not fix it in `src/`).
-- `proof/dig-ok1-stone/PROOF.md` (new) — partial-result
-  record; every claim is tied to a live read in the session
-  (snapshot text, tile shapes, job dumps, daemon log lines).
-  Open items are named as open, not closed.
+- `src/dfagent_harness/digging.py` — `verify_dig` stair
+  `shapes` keys `"x,y,z"` strings instead of `(x, y, z)`
+  tuples (HTTP json.dumps crash, proven live before/after).
+- `src/dfagent_harness/stone_dig.py` — `deep_column_tile`
+  resume tiers: unfinished passage column (below solid, then
+  below open + solid neighbours) beats a fresh floor;
+  completed column never re-picked (deep_xy restart churn,
+  proven live before/after).
+- `tests/test_digging.py` — +1 regression test (shapes string
+  keys + json round-trip).
+- `tests/test_lp13_stone_dig.py` — +3 resume-tier tests,
+  fixtures grounded in the live 2026-12-08 room map.
+- `tests/test_actions.py` — 2 flip-grace fixtures updated to
+  string keys (the live shape now).
+- `proof/dig-ok1-stone/` — PROOF.md rewritten complete,
+  `stone_accounting.py` + `resolve_meeting.py` new,
+  `start_scratch.py` display :120 → :122.
 
 ## Gate checks
 
-- Untrusted input: no new function takes model replies, HTTP
-  bodies, or Lua JSON for decisions. The probe scripts parse
-  only their own scratch daemon/game responses; malformed
-  shapes degrade to prints, never to writes or game actions.
-- Error paths: `start_scratch.py` returns nonzero on RPC
-  failure / GUARD 1 failure; `direct_dig.py` returns 1 on
-  a missing deep-room box. No silent success.
-- No duplicated blocks beyond the deliberate ghost-track
-  script adaptation (noted in the docstring).
-- No stale comments/docs: PROOF.md states PARTIAL up front
-  and names the three open items (up-stair stone 0,
-  JSON tuple-keys fix, deep_xy-restart hypothesis).
-- No new public endpoint: nothing to test offline. No code
-  change, so no offline-suite run is owed by this diff;
-  PROOF.md says so explicitly rather than claiming a run.
-- Root `SELF-REVIEW.md` untouched — this file lives under
-  `proof/dig-ok1-stone/` per the brief.
-- Process notes: the daemon SIGKILL was by explicit PID
-  65959 after `dfh.py stop` hung 180 s and after verifying
-  `/proc/65959/cwd` = this worktree; no bare pkill was ever
-  issued; the other tracks' stacks (PIDs 48547, 62780,
-  64300/64459-adjacent) were never touched. DF 64459's cwd
-  verified as this track's scratch dir before any action.
-- Live-target turns: none — all live work was on the VM
-  scratch fort (:120 / RPC 5020 / HTTP 8805); Mikey's
-  machine was asleep throughout and untouched.
+- Untrusted input: `deep_column_tile`'s `class_at` results are
+  type-checked (`_solid` requires str; `is_open` requires str;
+  equality against literals) and exceptions fail closed to
+  None → tier skipped, never a blind pick. Existing malformed
+  table still passes. `verify_dig` change is output-shape
+  only; no new parsing.
+- Error paths: no new endpoints, no error-path changes. The
+  HTTP route now returns the real dig result instead of
+  RPC_ERROR on every stair-mode terminal path.
+- Consumers: `shapes` has exactly one consumer
+  (`actions._dig_flip_pending`, `.values()` only) — verified
+  by grep; journal detail now serializes instead of degrading
+  to NULL. `deep_column_tile` has one caller
+  (`daemon._derive_dig_site`); stage derivation in
+  `_deep_advance` already handles passage columns
+  (deep_upstairs / deep_room), so resumed columns stage
+  correctly with no daemon change.
+- Cost: cold deep derivation reads below/neighbour classes for
+  passage candidates (~tens of column reads, once per
+  derivation, result cached in `_dig_site`). Acceptable;
+  derivation already reads every candidate.
+- No duplicated blocks; comments/docstrings updated at both
+  change sites with the live evidence. README untouched
+  (user-facing, no behaviour a user configures changed).
+- Offline suite: exact AGENTS.md invocation, 7669 passed,
+  2 skipped, 13 deselected, 1708 subtests, after rebase.
+  Ruff clean (`src/ tests/ proof/dig-ok1-stone/`).
+- Live proof: all four legs in PROOF.md (up-stair accounting,
+  deep room stone 0→3, HTTP crash before/after, deep_xy
+  restart before/after with exact predicted column (93,95)).
+- Teardown: recorded stack torn down rc=0, PIDs gone, ports
+  free (PROOF.md). No bare pkill; other tracks' DFs untouched
+  (cwd-verified). One self-inflicted scratch DF loss
+  (dismissed dwarfmode) recorded in PROOF.md; probe fixed.
+- Root SELF-REVIEW.md untouched.
 
 ## Findings
 
-- None blocking. One correction made during the session:
-  `ground_truth.py` initially called a nonexistent
-  `DFHackClient.run_helper`; fixed to use
-  `actions._run_helper` (the harness's own helper runner).
-- The `verify_dig` tuple-key JSON crash is recorded in
-  PROOF.md as an open side finding with its fix shape; it
-  was deliberately NOT fixed in this track (wind-down: no
-  new legs; a `src/` change would need the full offline
-  suite + ruff + live re-proof, which the wind-down does
-  not allow).
+- None blocking. Known residual: tier-2 resume (both stairs
+  dug, room unstarted) is unit-tested but was not the column
+  picked in the live re-proof (tier-1 (93,95) won, as
+  designed); tier-2 live shape exists on the fort ((93,93)
+  after this session's HTTP digs) but a second restart cycle
+  to observe it was not run — stated here, not claimed.
+- `dfh.py stop` slow-hang (>60 s) reproduced twice; not this
+  track's scope, noted in PROOF.md.
 
 Pre-push review done, no blocking issues.

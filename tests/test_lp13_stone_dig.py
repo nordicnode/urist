@@ -90,6 +90,60 @@ class TestDeepColumnTile(unittest.TestCase):
             DIG_SITE["room"], DIG_SITE["stairs"], _class_at)
         self.assertEqual(tile, (96, 96))
 
+    def test_unfinished_column_resumed_over_fresh_floor(self):
+        # dig-ok1-stone, live 2026-12-08 scratch room map (z64
+        # over z63): (92,96) passage/passage with the deep room
+        # dug beside it, (93,95) passage/stone (down-stair dug,
+        # up-stair not), (92,97) floor/stone. A daemon restart
+        # re-derives deep_xy from scratch; the old nearest-floor
+        # rule picked a fresh floor and carved another soil
+        # down-stair (ok=1, stone 0) instead of finishing
+        # (93,95). The unfinished column must win.
+        classes = {(92, 96, 174): "passage",
+                   (92, 96, 173): "passage",
+                   (91, 96, 173): "floor",
+                   (93, 95, 174): "passage",
+                   (93, 95, 173): "stone",
+                   (92, 97, 174): "floor",
+                   (92, 97, 173): "stone"}
+        room = (92, 92, 174, 98, 98, 174)
+        tile = deep_column_tile(
+            room, DIG_SITE["stairs"],
+            lambda x, y, z: classes.get((x, y, z), "soil"))
+        self.assertEqual(tile, (93, 95))
+
+    def test_both_stairs_dug_room_unstarted_resumed(self):
+        # Tier 2: passage/passage with solid neighbours below —
+        # both stairs dug, deep room not started. Resumed over
+        # a fresh floor; a column with open neighbours below
+        # (room already dug) is complete and skipped.
+        classes = {(94, 94, 174): "passage",
+                   (94, 94, 173): "passage",
+                   (92, 96, 174): "passage",
+                   (92, 96, 173): "passage",
+                   (91, 96, 173): "floor",
+                   (95, 96, 174): "floor"}
+        room = (92, 92, 174, 98, 98, 174)
+        tile = deep_column_tile(
+            room, DIG_SITE["stairs"],
+            lambda x, y, z: classes.get((x, y, z), "stone"))
+        self.assertEqual(tile, (94, 94))
+
+    def test_completed_column_not_repicked(self):
+        # Only a completed column (room dug beside it) and a
+        # fresh floor: the floor wins, so a later stone
+        # shortage digs a new column instead of deriving an
+        # exhausted site forever.
+        classes = {(92, 96, 174): "passage",
+                   (92, 96, 173): "passage",
+                   (91, 96, 173): "floor",
+                   (95, 96, 174): "floor"}
+        room = (92, 92, 174, 98, 98, 174)
+        tile = deep_column_tile(
+            room, DIG_SITE["stairs"],
+            lambda x, y, z: classes.get((x, y, z), "stone"))
+        self.assertEqual(tile, (95, 96))
+
     def test_malformed_inputs(self):
         for room, stairs, fn in [
                 (None, DIG_SITE["stairs"], lambda x, y, z: "floor"),

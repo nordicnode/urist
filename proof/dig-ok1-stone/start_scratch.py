@@ -3,7 +3,7 @@
 
 Restores the S2 334-07-15 save (gen2-region7-00332-0-00334-07-15 —
 the newest S2 save on the VM, via the ghost track's scratch copy)
-into this track's OWN scratch DF tree, starts Xvfb :120, launches
+into this track's OWN scratch DF tree, starts Xvfb :122, launches
 ./dfhack there (RPC 5020), loads the save with DFHack
 `load-save`, and verifies GUARD 1 (paused after load).
 
@@ -51,7 +51,7 @@ SAVE = sys.argv[1] if len(sys.argv) > 1 else \
 SAVE_SOURCE = (MAIN_REPO / "scratch"
                / "ghost-slab-chain-stone-zero" / "df" / "data"
                / "save" / SAVE)
-DISPLAY = ":120"
+DISPLAY = ":122"
 RPC_PORT = 5020
 XVFB_LOG = SCRATCH / "xvfb.log"
 DF_LOG = SCRATCH / "dfhack.log"

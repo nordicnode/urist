@@ -31,9 +31,10 @@ class StubDetector:
         return dict(self._mood_started)
 
 
-def _state(tick=200000, citizens=((97, 97, 175),), hostiles=()):
+def _state(tick=200000, citizens=((97, 97, 175),), hostiles=(),
+           year=125):
     return {
-        "status": {"year_tick": tick, "year": 125},
+        "status": {"year_tick": tick, "year": year},
         "units": {
             "citizens": [{"id": i + 1, "pos": list(p)}
                          for i, p in enumerate(citizens)],
@@ -55,14 +56,14 @@ _TWO_CITIZENS = ((97, 97, 175), (96, 96, 175))
 
 
 def _arrival(uid, kind, race, pos, tick=200000, at_baseline=False,
-             dist=None):
+             dist=None, year=125):
     data = {"unit_id": uid, "name": race.title(), "race": race,
             "kind": kind, "role": "visitor" if kind == "visitor"
             else ("pet" if kind == "livestock" else "wild"),
             "pos": list(pos), "at_baseline": at_baseline}
     if dist is not None:
         data["dist_nearest_citizen"] = dist
-    return {"tick": tick, "year": 125, "data": data,
+    return {"tick": tick, "year": year, "data": data,
             "at_baseline": at_baseline}
 
 
@@ -369,6 +370,87 @@ class TestBuildAttention(WikiFixtureMixin, unittest.TestCase):
             _state(tick=200000, citizens=_TWO_CITIZENS), det,
             surface_z=175)
         self.assertEqual(len(items), 1)
+
+    def test_arrival_age_is_absolute_across_year_boundary(self):
+        # RA-2: arrival ticks are year_ticks. The bare subtraction
+        # wrapped at the year boundary, so a late-December arrival
+        # (age 3,200 ticks, past the 1,200 window) still read "It
+        # just arrived." in January — live scratch record: IMP_FIRE
+        # unit 5488 at (22, 5, z12), re-dated across the boundary.
+        det = StubDetector([
+            _arrival(5488, "wildlife", "IMP_FIRE", (22, 5, 12),
+                     tick=402000, year=125)])
+        items = at.build_attention(
+            _state(tick=2000, year=126, citizens=_TWO_CITIZENS),
+            det, surface_z=175)
+        self.assertEqual(items, [])
+        # Fresh across the boundary (age 300) still just arrived.
+        det = StubDetector([
+            _arrival(5488, "wildlife", "IMP_FIRE", (22, 5, 12),
+                     tick=403000, year=125)])
+        items = at.build_attention(
+            _state(tick=100, year=126, citizens=_TWO_CITIZENS),
+            det, surface_z=175)
+        self.assertEqual(len(items), 1)
+        self.assertIn("It just arrived.", items[0]["text"])
+        # Older but inside the window (age 1,000) names the
+        # arrival's OWN date (125-12-28), not the current year.
+        det = StubDetector([
+            _arrival(5488, "wildlife", "IMP_FIRE", (22, 5, 12),
+                     tick=402600, year=125)])
+        items = at.build_attention(
+            _state(tick=400, year=126, citizens=_TWO_CITIZENS),
+            det, surface_z=175)
+        self.assertEqual(len(items), 1)
+        self.assertIn("It arrived on 125-12-28.", items[0]["text"])
+        self.assertNotIn("just arrived", items[0]["text"])
+
+    def test_baseline_arrival_never_just_arrived_and_ages_out(self):
+        # RA-2 original bar, live values: baseline IMP_FIRE at
+        # tick 101323 (125-04-01 scratch fort), read at 102189
+        # (age 866 > 300) — "already here", never "just arrived";
+        # past the 7-day baseline window it drops out, including
+        # across the year boundary.
+        det = StubDetector([
+            _arrival(5488, "wildlife", "IMP_FIRE", (22, 5, 12),
+                     tick=101323, at_baseline=True)])
+        items = at.build_attention(
+            _state(tick=102189, citizens=_TWO_CITIZENS), det,
+            surface_z=175)
+        self.assertEqual(len(items), 1)
+        self.assertIn("already here when monitoring started",
+                      items[0]["text"])
+        self.assertNotIn("just arrived", items[0]["text"])
+        det = StubDetector([
+            _arrival(5488, "wildlife", "IMP_FIRE", (22, 5, 12),
+                     tick=400000, at_baseline=True, year=125)])
+        items = at.build_attention(
+            _state(tick=6000, year=126, citizens=_TWO_CITIZENS),
+            det, surface_z=175)
+        self.assertEqual(items, [])
+
+    def test_future_arrival_from_rewind_is_dropped(self):
+        # A record dated after "now" (rewind left it in the
+        # detector) has not happened in this timeline: dropped,
+        # never "just arrived". Malformed tick/year values degrade
+        # to undatable (kept, as before), never raise.
+        det = StubDetector([
+            _arrival(5488, "wildlife", "IMP_FIRE", (22, 5, 12),
+                     tick=200000, year=125)])
+        items = at.build_attention(
+            _state(tick=100000, citizens=_TWO_CITIZENS), det,
+            surface_z=175)
+        self.assertEqual(items, [])
+        for bad in ({"tick": True, "year": 125},
+                    {"tick": "200000", "year": 125},
+                    {"tick": 200000, "year": "125"},
+                    {"tick": None, "year": None}):
+            rec = _arrival(5488, "wildlife", "IMP_FIRE", (22, 5, 12))
+            rec.update(bad)
+            items = at.build_attention(
+                _state(tick=200000, citizens=_TWO_CITIZENS),
+                StubDetector([rec]), surface_z=175)
+            self.assertEqual(len(items), 1, bad)
 
     def test_far_below_wildlife_demoted(self):
         # Fix 6 (2026-11-27): dist_nearest_citizen is a 2D

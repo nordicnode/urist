@@ -18,6 +18,7 @@ an item whose kind has a briefing carries a ``briefing`` field.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 # The briefing for each event kind. Keep each field to one or two
@@ -484,22 +485,53 @@ BRIEFINGS: dict[str, dict[str, str]] = {
 # Cache of wiki references per event kind (the wiki is static).
 _wiki_cache: dict[str, list[dict[str, str]]] = {}
 
+# Wiki-unavailable verdicts per event kind: kind -> (monotonic
+# expiry, message). A failure is NOT cached as an empty reference
+# list (that read as "no relevant page" and stuck for the daemon's
+# whole life even after the export appeared); it is surfaced on
+# the briefing as wiki_unavailable and retried after the TTL, so
+# installing the export heals briefings without a restart. The TTL
+# also bounds respawning dfq.py on every attention build while the
+# export is broken.
+_wiki_unavailable: dict[str, tuple[float, str]] = {}
+_WIKI_UNAVAILABLE_TTL = 300.0
+
 
 def brief_for(kind: str) -> dict[str, Any] | None:
     """The briefing for an event kind, plus the top wiki pages for
     it (cached). Returns None when the kind has no briefing (the
-    caller then attaches nothing — no guess)."""
+    caller then attaches nothing — no guess). When the wiki export
+    did not answer, the briefing carries ``wiki: []`` plus a
+    ``wiki_unavailable`` verdict naming the missing piece — never
+    a silent empty list."""
     base = BRIEFINGS.get(kind)
     if base is None:
         return None
     briefing = dict(base)
     briefing["kind"] = kind
-    if kind not in _wiki_cache:
-        from . import wiki as wiki_mod
+    if kind in _wiki_cache:
+        briefing["wiki"] = _wiki_cache[kind]
+        return briefing
+    cached_failure = _wiki_unavailable.get(kind)
+    if cached_failure is not None \
+            and time.monotonic() < cached_failure[0]:
+        briefing["wiki"] = []
+        briefing["wiki_unavailable"] = cached_failure[1]
+        return briefing
+    from . import wiki as wiki_mod
+    try:
         results = wiki_mod.prefetch_for_event(kind)
-        _wiki_cache[kind] = [
-            {"slug": r.get("slug"), "title": r.get("title")}
-            for r in results[:3]]
+    except wiki_mod.WikiUnavailableError as exc:
+        message = str(exc)
+        _wiki_unavailable[kind] = (
+            time.monotonic() + _WIKI_UNAVAILABLE_TTL, message)
+        briefing["wiki"] = []
+        briefing["wiki_unavailable"] = message
+        return briefing
+    _wiki_unavailable.pop(kind, None)
+    _wiki_cache[kind] = [
+        {"slug": r.get("slug"), "title": r.get("title")}
+        for r in results[:3]]
     briefing["wiki"] = _wiki_cache[kind]
     return briefing
 
@@ -507,3 +539,4 @@ def brief_for(kind: str) -> dict[str, Any] | None:
 def clear_wiki_cache() -> None:
     """Drop the cached wiki references (tests)."""
     _wiki_cache.clear()
+    _wiki_unavailable.clear()

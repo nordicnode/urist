@@ -217,6 +217,26 @@ accepted only after a full-history gen 1 + gen 2 agree.
    -out /tmp/x.xwd && convert /tmp/x.xwd out.png`; keystrokes via
    `xdotool key --window <wid> <key>` (no WM, so `windowactivate` fails).
 
+## Wiki export (optional external dependency)
+
+Wiki lookup (`GET /v1/wiki`, the MCP `wiki_search` tool, and the
+wiki references on event briefings) shells out to a DF wiki export
+that is **not in this repo**: a `dfq.py` query tool plus its SQLite
+FTS index (`df-wiki-index.db`), vector index (`df-wiki-vec.db`),
+and a `venv/` python with fastembed for the semantic/hybrid modes.
+The daemon looks for it at `~/workspace/df-wiki-export` by default;
+set `DFH_WIKI_DIR` in the daemon's environment (before it starts —
+the path is read at import) when it lives elsewhere.
+
+Without the export the harness still runs: wiki routes answer
+`503 WIKI_UNAVAILABLE` naming the missing piece (tool, venv, or
+index), briefings carry a `wiki_unavailable` verdict instead of
+wiki references, and `mode=search` (FTS only) keeps working when
+only the venv/vector index is absent. Nothing silently returns
+empty results for a missing export. The offline test suite does
+not need the export — it runs against the repo-local fixture in
+`tests/fixtures/wiki/`.
+
 ## Layout
 
 ```

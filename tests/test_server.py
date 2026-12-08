@@ -294,13 +294,13 @@ class TestDigGateRoute(unittest.TestCase):
             rpc_lock=threading.RLock(), started=0.0,
             allow_raw_actions=False)
 
-    def _dispatch(self, ctx, name, body, gate_ok=True):
+    def _dispatch(self, ctx, name, body, gate_ok=True,
+                  gate_reason="this would open a new entrance "
+                              "to the surface"):
         from dfagent_harness.server import routes_actions
         calls = []
         verdict = ({"ok": True} if gate_ok else
-                   {"ok": False,
-                    "reason": "this would open a new entrance "
-                              "to the surface"})
+                   {"ok": False, "reason": gate_reason})
         with mock.patch.object(
                 routes_actions, "act",
                 side_effect=lambda c, n, **kw: calls.append(
@@ -345,6 +345,33 @@ class TestDigGateRoute(unittest.TestCase):
         self.assertEqual(out["error_kind"], "precondition")
         self.assertIn("dig site refused", out["reason"])
         self.assertIn("new entrance", out["reason"])
+
+    def test_both_direct_routes_refuse_tree_trunk(self):
+        # Direct-route tree-dig gap (owed check, 2026-12-08):
+        # check_dig_site refuses tree trunks (3b08468) and the
+        # route gate (3c11731) must carry that refusal on BOTH
+        # direct routes — the `dig` alias and the registry
+        # `designate_dig` name — with the tree reason named and
+        # act() never reached (zero designations).
+        ctx = self._ctx({"stairs": [95, 96, 175], "surface_z": 55})
+        tree_reason = ("tile (x90, y90, z55) is a tree trunk, "
+                       "not stone — a dig designation on it "
+                       "never becomes a Dig job (the game drops "
+                       "it and queues a FellTree chop job "
+                       "instead); chop it for wood with "
+                       "designate_chop, or dig stone underground")
+        for name in ("dig", "designate_dig"):
+            calls, chk, out = self._dispatch(
+                ctx, name,
+                {"box": [90, 90, 55, 90, 90, 55], "mode": "dig"},
+                gate_ok=False, gate_reason=tree_reason)
+            chk.assert_called_once()
+            self.assertEqual(calls, [], name)
+            self.assertFalse(out["ok"], name)
+            self.assertEqual(out["error_kind"], "precondition",
+                             name)
+            self.assertIn("tree trunk", out["reason"], name)
+            self.assertIn("FellTree", out["reason"], name)
 
     def test_registry_designate_dig_no_box_uses_derived_site(self):
         # The snapshot's documented no-box form: the route maps

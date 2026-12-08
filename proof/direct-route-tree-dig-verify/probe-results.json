@@ -1,0 +1,113 @@
+{
+  "trunk": [
+    5,
+    24,
+    125
+  ],
+  "before": {
+    "dig": "No",
+    "fell": 0,
+    "jobs": 5,
+    "desig": 0,
+    "paused": "true",
+    "tick": 101323
+  },
+  "dig": {
+    "status": 200,
+    "resp": {
+      "ok": false,
+      "action": "designate_dig",
+      "before": null,
+      "after": null,
+      "reason": "dig site refused: tile (x5, y24, z125) is a tree trunk, not stone \u2014 a dig designation on it never becomes a Dig job (the game drops it and queues a FellTree chop job instead); chop it for wood with designate_chop, or dig stone underground",
+      "error_kind": "precondition",
+      "detail": {},
+      "took_ms": 0,
+      "mechanism": "lua",
+      "fix": null
+    }
+  },
+  "designate_dig": {
+    "status": 200,
+    "resp": {
+      "ok": false,
+      "action": "designate_dig",
+      "before": null,
+      "after": null,
+      "reason": "dig site refused: tile (x5, y24, z125) is a tree trunk, not stone \u2014 a dig designation on it never becomes a Dig job (the game drops it and queues a FellTree chop job instead); chop it for wood with designate_chop, or dig stone underground",
+      "error_kind": "precondition",
+      "detail": {},
+      "took_ms": 0,
+      "mechanism": "lua",
+      "fix": null
+    }
+  },
+  "after_tree": {
+    "dig": "No",
+    "fell": 0,
+    "jobs": 5,
+    "desig": 0,
+    "paused": "true",
+    "tick": 101323
+  },
+  "control": [
+    8,
+    0,
+    19
+  ],
+  "control_resp": {
+    "status": 200,
+    "resp": {
+      "ok": true,
+      "action": "designate_dig",
+      "before": {
+        "dig_total": 0
+      },
+      "after": {
+        "dig_total": 1,
+        "dig_by_type": [
+          {
+            "type": "Default",
+            "count": 1
+          }
+        ]
+      },
+      "reason": "1 tiles designated Default in rect [8, 0, 19, 8, 0, 19]",
+      "error_kind": null,
+      "detail": {
+        "box": [
+          8,
+          0,
+          19,
+          8,
+          0,
+          19
+        ],
+        "mode": "dig",
+        "set": 1,
+        "cleared": 0,
+        "unallocated": 0,
+        "skipped_unallocated": 0
+      },
+      "took_ms": 84,
+      "mechanism": "lua",
+      "fix": null
+    }
+  },
+  "control_before": {
+    "dig": "No",
+    "fell": 0,
+    "jobs": 5,
+    "desig": 0,
+    "paused": "true",
+    "tick": 101323
+  },
+  "control_after": {
+    "dig": "Default",
+    "fell": 0,
+    "jobs": 5,
+    "desig": 1,
+    "paused": "true",
+    "tick": 101323
+  }
+}

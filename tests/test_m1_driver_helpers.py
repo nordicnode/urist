@@ -528,6 +528,233 @@ class TestPreflight(unittest.TestCase):
         self.assertEqual(pause_timeouts, [120])
 
 
+class _PauseScriptDaemon:
+    """Scripted daemon for verify_exit_pause: each attempt pops
+    one (write, read) outcome pair. An outcome that is an
+    Exception raises; a read outcome is returned as the
+    /v1/pause body verbatim (so malformed bodies are testable).
+    Records every (call, timeout) so the budget math is pinned.
+    ``advance`` moves a fake clock the test injects as ``now``."""
+
+    def __init__(self, script, clock=None, write_cost=0.0,
+                 read_cost=0.0):
+        self.script = list(script)
+        self.clock = clock if clock is not None else [0.0]
+        self.write_cost = write_cost
+        self.read_cost = read_cost
+        self.calls = []
+        self._pending_read = None
+
+    def set_paused(self, paused, timeout=120):
+        self.calls.append(("set_paused", paused, timeout))
+        cost = self.write_cost
+        if isinstance(cost, list):
+            cost = cost.pop(0)
+        self.clock[0] += cost
+        write, self._pending_read = self.script.pop(0)
+        if isinstance(write, Exception):
+            raise write
+        return {"ok": True}
+
+    def get(self, path, timeout=120):
+        self.calls.append(("get", path, timeout))
+        cost = self.read_cost
+        if isinstance(cost, list):
+            cost = cost.pop(0)
+        self.clock[0] += cost
+        read = self._pending_read
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+
+class TestVerifyExitPause(unittest.TestCase):
+    """Run-end pause verification (GUARD 3 at exit): the write and
+    the read wait out a collect in flight (120 s, not the old
+    15 s that starved behind rpc_lock), the whole sequence shares
+    one 180 s budget, a verified-unpaused read earns a re-pause
+    retry, and the three outcomes — verified_paused,
+    verified_unpaused, unverifiable — are never conflated."""
+
+    def test_verified_paused_first_attempt(self):
+        daemon = _PauseScriptDaemon([(None, {"paused": True})])
+        verdict = m1_driver.verify_exit_pause(daemon)
+        self.assertEqual(verdict["verdict"], "verified_paused")
+        self.assertEqual(verdict["attempts"], 1)
+        self.assertIs(verdict["paused"], True)
+        # Both calls get the full per-call pause timeout: it must
+        # outlast a ~80 s collect holding rpc_lock.
+        self.assertEqual(
+            daemon.calls,
+            [("set_paused", True, m1_driver.PAUSE_TIMEOUT_S),
+             ("get", "/v1/pause", m1_driver.PAUSE_TIMEOUT_S)])
+        self.assertEqual(m1_driver.PAUSE_TIMEOUT_S, 120)
+
+    def test_unpaused_read_earns_repause_retry(self):
+        daemon = _PauseScriptDaemon(
+            [(None, {"paused": False}),
+             (None, {"paused": True})])
+        verdict = m1_driver.verify_exit_pause(daemon)
+        self.assertEqual(verdict["verdict"], "verified_paused")
+        self.assertEqual(verdict["attempts"], 2)
+        self.assertEqual(
+            [c[0] for c in daemon.calls],
+            ["set_paused", "get", "set_paused", "get"])
+
+    def test_verified_unpaused_after_retry(self):
+        daemon = _PauseScriptDaemon(
+            [(None, {"paused": False}),
+             (None, {"paused": False})])
+        verdict = m1_driver.verify_exit_pause(daemon)
+        self.assertEqual(verdict["verdict"], "verified_unpaused")
+        self.assertEqual(verdict["attempts"], 2)
+        self.assertIs(verdict["paused"], False)
+
+    def test_read_failure_is_unverifiable_not_unpaused(self):
+        daemon = _PauseScriptDaemon(
+            [(None, TimeoutError("timed out")),
+             (None, TimeoutError("timed out"))])
+        verdict = m1_driver.verify_exit_pause(daemon)
+        self.assertEqual(verdict["verdict"], "unverifiable")
+        self.assertIsNone(verdict["paused"])
+        self.assertIn("timed out", verdict["detail"])
+
+    def test_malformed_pause_bodies_are_unverifiable(self):
+        # Untrusted-input table: only a real JSON bool is evidence.
+        for body in ({"paused": None}, {"paused": "true"},
+                     {"paused": 1}, {}, None, ["paused"]):
+            with self.subTest(body=body):
+                daemon = _PauseScriptDaemon(
+                    [(None, body), (None, body)])
+                verdict = m1_driver.verify_exit_pause(daemon)
+                self.assertEqual(verdict["verdict"],
+                                 "unverifiable")
+                self.assertIsNone(verdict["paused"])
+
+    def test_write_failure_still_reads_and_can_verify(self):
+        daemon = _PauseScriptDaemon(
+            [(RuntimeError("pause flag did not stick"),
+              {"paused": True})])
+        verdict = m1_driver.verify_exit_pause(daemon)
+        self.assertEqual(verdict["verdict"], "verified_paused")
+        self.assertIn("did not stick", verdict["detail"])
+
+    def test_write_failure_plus_unpaused_read_is_unpaused(self):
+        daemon = _PauseScriptDaemon(
+            [(RuntimeError("boom"), {"paused": False}),
+             (RuntimeError("boom"), {"paused": False})])
+        verdict = m1_driver.verify_exit_pause(daemon)
+        self.assertEqual(verdict["verdict"], "verified_unpaused")
+        self.assertIn("boom", verdict["detail"])
+
+    def test_unpaused_then_unreadable_is_unverifiable(self):
+        # The re-pause was attempted but its outcome is unknown:
+        # not "verified unpaused" (stale) and not paused.
+        daemon = _PauseScriptDaemon(
+            [(None, {"paused": False}),
+             (None, TimeoutError("timed out"))])
+        verdict = m1_driver.verify_exit_pause(daemon)
+        self.assertEqual(verdict["verdict"], "unverifiable")
+        self.assertIs(verdict["paused"], False)
+        self.assertIn("last verified read was unpaused",
+                      verdict["detail"])
+
+    def test_whole_sequence_shares_one_budget(self):
+        # A write that waits out a 119 s collect leaves 61 s of
+        # the 180 s budget for the read; the retry then gets only
+        # what is left, never a fresh 120 s.
+        clock = [0.0]
+        daemon = _PauseScriptDaemon(
+            [(None, {"paused": False}),
+             (None, {"paused": True})],
+            clock=clock, write_cost=[119.0, 1.0],
+            read_cost=[30.0, 1.0])
+        verdict = m1_driver.verify_exit_pause(
+            daemon, now=lambda: clock[0])
+        self.assertEqual(verdict["verdict"], "verified_paused")
+        timeouts = [c[2] for c in daemon.calls]
+        self.assertEqual(timeouts, [120, 61.0, 31.0, 30.0])
+
+    def test_budget_exhausted_during_write_never_reads(self):
+        clock = [0.0]
+        daemon = _PauseScriptDaemon(
+            [(None, {"paused": True})],
+            clock=clock, write_cost=200.0)
+        verdict = m1_driver.verify_exit_pause(
+            daemon, now=lambda: clock[0])
+        self.assertEqual(verdict["verdict"], "unverifiable")
+        self.assertEqual(verdict["attempts"], 1)
+        self.assertEqual([c[0] for c in daemon.calls],
+                         ["set_paused"])
+        self.assertIn("budget", verdict["detail"])
+
+    def test_invalid_budget_refused(self):
+        daemon = _PauseScriptDaemon([(None, {"paused": True})])
+        for bad in (0, -5, float("inf"), float("nan"), True,
+                    "180", None):
+            with self.subTest(budget=bad):
+                with self.assertRaises(ValueError):
+                    m1_driver.verify_exit_pause(daemon,
+                                                budget_s=bad)
+
+
+class TestMainExitPauseContract(unittest.TestCase):
+    """main()'s finally block: an unverified pause turns a
+    successful run's exit into 1 and skips the exit quicksave; a
+    verified pause keeps rc and quicksaves; an already non-zero
+    rc is preserved, never masked."""
+
+    def _main(self, run_rc, verdict):
+        with tempfile.TemporaryDirectory() as tmp:
+            token = Path(tmp) / "token"
+            token.write_text("tok")
+            argv = ["m1_driver.py", "--mock", "--out",
+                    str(Path(tmp) / "m1.jsonl"),
+                    "--token-path", str(token)]
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(m1_driver,
+                                      "M1Driver") as ctor, \
+                    mock.patch.object(
+                        m1_driver, "verify_exit_pause",
+                        return_value=verdict) as verify:
+                driver = ctor.return_value
+                driver.run.return_value = run_rc
+                driver.args.provider = "freepi"
+                driver._fi_cost_usd = 0.0
+                rc = m1_driver.main()
+            return rc, driver, verify
+
+    def _verdict(self, name):
+        return {"verdict": name, "attempts": 2,
+                "paused": name == "verified_paused",
+                "detail": "test detail"}
+
+    def test_verified_paused_keeps_rc_and_quicksaves(self):
+        rc, driver, _ = self._main(
+            0, self._verdict("verified_paused"))
+        self.assertEqual(rc, 0)
+        driver._quicksave_and_verify.assert_called_once_with(
+            "exit")
+
+    def test_unverifiable_turns_success_into_failure(self):
+        rc, driver, _ = self._main(
+            0, self._verdict("unverifiable"))
+        self.assertEqual(rc, 1)
+        driver._quicksave_and_verify.assert_not_called()
+
+    def test_verified_unpaused_turns_success_into_failure(self):
+        rc, driver, _ = self._main(
+            0, self._verdict("verified_unpaused"))
+        self.assertEqual(rc, 1)
+        driver._quicksave_and_verify.assert_not_called()
+
+    def test_nonzero_rc_preserved_on_unverified_pause(self):
+        rc, driver, _ = self._main(
+            2, self._verdict("unverifiable"))
+        self.assertEqual(rc, 2)
+        driver._quicksave_and_verify.assert_not_called()
+
+
 class TestParseSnapshotStocksAny(unittest.TestCase):
     """parse_snapshot_stocks_any: the text first, the sections as
     fallback — the one stocks reader both diary paths use."""

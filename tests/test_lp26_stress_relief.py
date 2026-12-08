@@ -31,8 +31,6 @@ from dfagent_harness.stress_relief import (  # noqa: E402
     CRAFT_WORKSHOP_SUBTYPE,
     MEAL_NEED,
     NEED_FOCUS_DEEP,
-    _INSANE_MOOD_IDS,
-    _INSANE_MOOD_NAMES,
     _has_labor,
     cook_step,
     craft_step,
@@ -918,17 +916,16 @@ class TestHasLaborInsane(unittest.TestCase):
         self.assertFalse(_has_labor(
             [_citizen(labors="COOK")], "COOK"))
 
-    def test_insane_moods_agree_with_planner(self):
-        """VG-49 pattern: the local insane-mood copy tracks
-        planner's — a drift here hands the relief toggle gate
+    def test_insane_check_is_the_canonical_helper(self):
+        """lp21-shared-helper: stress_relief._is_insane IS
+        moods.is_insane — the local copy is deleted, so there
+        is nothing left to drift (replaces the VG-49 drift
+        test). A drift here would hand the relief toggle gate
         to a dwarf who takes no orders."""
-        from dfagent_harness.planner import (
-            _INSANE_MOOD_IDS as _PLANNER_IDS,
-            _INSANE_MOOD_NAMES as _PLANNER_NAMES,
-        )
+        from dfagent_harness import moods
+        from dfagent_harness import stress_relief
 
-        self.assertEqual(_INSANE_MOOD_IDS, _PLANNER_IDS)
-        self.assertEqual(_INSANE_MOOD_NAMES, _PLANNER_NAMES)
+        self.assertIs(stress_relief._is_insane, moods.is_insane)
 
     def test_craft_construction_toggle_fires_when_only_insane_holds_mason(self):
         # The hole, stone build: Logem (Raving) is the only

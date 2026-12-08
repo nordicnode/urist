@@ -223,6 +223,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from .moods import is_insane as _is_mood_insane
+
 #: Game ticks after which an unassigned job is stuck. 1200 ticks =
 #: 1 in-game day, so 2400 is 2 days. Only applies to jobs with no
 #: worker assigned; a job with a worker is in progress, and a job
@@ -571,31 +573,6 @@ def _labor_holders(labor: str, state: dict[str, Any]
         if isinstance(labors, list) and labor in labors:
             holders.append(citizen)
     return holders
-
-
-#: Insane mood ids / names — a DELIBERATE copy of
-#: planner._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES (planner.py:90-91),
-#: the same pattern as stress.py's copy of dwarves.STRESS_WORDS:
-#: this module keeps zero harness imports, so the copy is the
-#: price of reading mood without one. If planner.py changes the
-#: sets, change these too — the drift test in
-#: tests/test_suspended_job.py pins the two together.
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset({"Melancholy", "Raving", "Berserk"})
-
-
-def _is_mood_insane(citizen: dict[str, Any]) -> bool:
-    """True when a citizen record carries an insane mood — the
-    local copy of planner._is_mood_insane (LP-21), same rule:
-    the mood int or the mood name names Melancholy / Raving /
-    Berserk. A missing or malformed mood reads as sane."""
-    if not isinstance(citizen, dict):
-        return False
-    mood = citizen.get("mood")
-    if (isinstance(mood, int) and not isinstance(mood, bool)
-            and mood in _INSANE_MOOD_IDS):
-        return True
-    return citizen.get("mood_name") in _INSANE_MOOD_NAMES
 
 
 def _stress_category(citizen: dict[str, Any]) -> Optional[int]:

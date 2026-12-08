@@ -206,10 +206,15 @@ def _accounting_key(job_type: Any) -> str:
     return text or "?"
 
 
-#: The failed-mood ids/names (planner._INSANE_MOOD_IDS, same
-#: values; moods._INSANE_MOOD_IDS / _INSANE_MOOD_NAMES): a dwarf
-#: in one of these is insane, not moody — he will not eat or
-#: drink, however much is in stock. diagnose_death reads the last
+#: The failed-mood ids/names (moods.INSANE_MOOD_IDS, same
+#: values): a dwarf in one of these is insane, not moody — he
+#: will not eat or drink, however much is in stock. The names
+#: stay lowercase here on purpose (lp21-shared-helper): this
+#: module's _insane_mood_name lowercases its output for the
+#: diagnosis strings, and matches mood_name case-insensitively
+#: because the collect's spelling varies in case — a different
+#: convention from the exact title-case moods.is_insane, so
+#: this copy is NOT migrated. diagnose_death reads the last
 #: sample's mood so an insanity death is never diagnosed as a
 #: supply failure (Stukos Unollorbam, live S2: died melancholy
 #: with thirst 73909 and drink 29 in stock; on scratch Stukos
@@ -226,7 +231,7 @@ def _insane_mood_name(last: dict[str, Any]) -> Optional[str]:
     Either labelling counts (the collect carries both ``mood``
     int and ``mood_name`` str); a missing or malformed mood reads
     as sane — the same fail-open direction as
-    planner._is_mood_insane, so an unreadable record never invents
+    moods.is_insane, so an unreadable record never invents
     insanity. The name is lowercased: the collect's spelling
     varies in case.
     """

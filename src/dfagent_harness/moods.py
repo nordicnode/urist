@@ -92,7 +92,7 @@ mood job's ``job_items`` (MOOD_DEMAND_SPEC) and
 :func:`parse_mood_probe` validates its output.
 """
 
-from typing import Any
+from typing import Any, Optional
 
 # A mood needs at least this many dwarves in the fortress (wiki).
 MOOD_MIN_POPULATION = 20
@@ -139,12 +139,66 @@ STRANGE_MOOD_JOBS = frozenset(t for t in MOOD_JOB_TYPES
 # never guessed.
 KNOWN_MOOD_TYPES = ("Fey", "Secretive", "Possessed", "Fell", "Macabre")
 
-#: The failed-mood ids/names (planner._INSANE_MOOD_IDS, same
-#: values): a dwarf in one of these is insane, not moody.
-#: detect_moods excludes them — see its comment there.
-_INSANE_MOOD_IDS = frozenset({5, 6, 7})
-_INSANE_MOOD_NAMES = frozenset(
-    {"melancholy", "raving", "berserk"})
+#: The failed-mood ids/names (LP-21): df.mood_type 5 Melancholy,
+#: 6 Raving, 7 Berserk — a dwarf in one of these is insane, not
+#: moody, and takes no orders. This is the ONE canonical copy of
+#: the rule (lp21-shared-helper): the per-module copies in idle,
+#: planner, slab, stress, stress_relief, suspended_job and ui
+#: are deleted, and those modules import is_insane /
+#: insane_mood_name from here instead. The collect labels the
+#: citizen record both ways (``mood`` int and ``mood_name`` str);
+#: either one naming an insane mood counts — see is_insane.
+INSANE_MOOD_ID_TO_NAME = {5: "Melancholy", 6: "Raving", 7: "Berserk"}
+INSANE_MOOD_IDS = frozenset(INSANE_MOOD_ID_TO_NAME)
+INSANE_MOOD_NAMES = frozenset(INSANE_MOOD_ID_TO_NAME.values())
+_INSANE_MOOD_IDS = INSANE_MOOD_IDS
+#: Lowercase spellings, for detect_moods only: the collect's
+#: mood_name spelling varies in case there, so detect_moods
+#: matches case-insensitively (and strip-tolerantly). NOT the
+#: canonical set — the LP-21 rule (is_insane) matches the exact
+#: title-case names above.
+_INSANE_MOOD_NAMES_LOWER = frozenset({"melancholy", "raving",
+                                       "berserk"})
+
+
+def is_insane(citizen: Any) -> bool:
+    """True when a citizen record carries an insane mood (LP-21).
+
+    The collect labels the mood both ways (``mood`` int and
+    ``mood_name`` str); either one naming Melancholy / Raving /
+    Berserk counts. A missing or malformed mood reads as sane —
+    fail open: an unreadable record must never raise here and
+    never silently exclude a dwarf who might work. A bool mood
+    id is malformed, never insane (bool is an int subclass).
+    """
+    if not isinstance(citizen, dict):
+        return False
+    mood = citizen.get("mood")
+    if (isinstance(mood, int) and not isinstance(mood, bool)
+            and mood in INSANE_MOOD_IDS):
+        return True
+    name = citizen.get("mood_name")
+    return isinstance(name, str) and name in INSANE_MOOD_NAMES
+
+
+def insane_mood_name(citizen: Any) -> Optional[str]:
+    """'Melancholy' / 'Raving' / 'Berserk' for an insane citizen,
+    else None. The label form of is_insane: the mood id names
+    the mood when the record carries one, else the mood_name
+    when it names one. Same fail-open as is_insane — a missing
+    or malformed mood reads as sane (None), never raises.
+    """
+    if not isinstance(citizen, dict):
+        return None
+    mood = citizen.get("mood")
+    if isinstance(mood, int) and not isinstance(mood, bool):
+        name = INSANE_MOOD_ID_TO_NAME.get(mood)
+        if name is not None:
+            return name
+    name = citizen.get("mood_name")
+    if isinstance(name, str) and name in INSANE_MOOD_NAMES:
+        return name
+    return None
 
 # Workshop a mood job claims, by job type. Subtype spellings are the
 # fixture's workshop_types / furnace_types. StrangeMoodFell claims
@@ -488,7 +542,7 @@ def detect_moods(citizens: Any) -> list[dict[str, Any]]:
         if not has_mood and not is_mood_job(job["type"]):
             continue
         # An insane dwarf (Melancholy/Raving/Berserk, mood ids
-        # 5/6/7 — planner._INSANE_MOOD_IDS) is NOT in a strange
+        # 5/6/7 — INSANE_MOOD_IDS) is NOT in a strange
         # mood: the mood already failed, he will never claim a
         # workshop, and the snapshot must not brief him as
         # "unknown mood (announced), no workshop claimed yet"
@@ -499,7 +553,7 @@ def detect_moods(citizens: Any) -> list[dict[str, Any]]:
         if (isinstance(mood, int) and mood in _INSANE_MOOD_IDS) or (
                 isinstance(mood_name, str)
                 and mood_name.strip().lower()
-                in _INSANE_MOOD_NAMES):
+                in _INSANE_MOOD_NAMES_LOWER):
             continue
         mood_type = normalize_mood_type(mood_name)
         if has_mood and mood_type == "none":

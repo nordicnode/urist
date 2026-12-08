@@ -249,6 +249,34 @@ def _where(pos: tuple[int, int, int],
     return f"{base}, {gap}" if gap else base
 
 
+#: Ticks per in-game year (336 days x 1,200). Arrival ticks are
+#: year_ticks, so ages must be computed on the absolute timeline
+#: (``year * TICKS_PER_YEAR + year_tick``): a bare year_tick
+#: subtraction wraps at the year boundary, and an arrival from
+#: late December read as "just arrived" (negative age, never past
+#: the attention window) for most of the following year (RA-2).
+TICKS_PER_YEAR = 403_200
+
+
+def _arrival_age(arrival_tick: Any, arrival_year: Any,
+                 now_tick: Any, now_year: Any) -> Optional[int]:
+    """Age in ticks of an arrival record, or None when undatable.
+
+    Strict ints only (bool is not a tick). With both years known
+    the age is absolute, so it stays correct across the year
+    boundary; without them it falls back to the bare year_tick
+    difference (legacy records). A negative age means the record
+    is dated after "now" — a rewind left it in the detector from
+    a timeline that no longer happened.
+    """
+    if type(arrival_tick) is not int or type(now_tick) is not int:
+        return None
+    if type(arrival_year) is int and type(now_year) is int:
+        return ((now_year - arrival_year) * TICKS_PER_YEAR
+                + now_tick - arrival_tick)
+    return now_tick - arrival_tick
+
+
 def _date_for_tick(tick: int, year: int) -> str:
     """Calendar date (YYYY-MM-DD) for a year_tick: 1,200 ticks per
     in-game day, 28 days per month. The snapshot tick IS the
@@ -264,7 +292,8 @@ def describe_arrival(data: dict[str, Any],
                      arrival_tick: Optional[int] = None,
                      now_tick: Optional[int] = None,
                      year: Optional[int] = None,
-                     count: int = 1) -> str:
+                     count: int = 1,
+                     now_year: Optional[int] = None) -> str:
     """One plain-words sentence for a new-arrival event's data.
 
     Carries the class, the position, and (for wildlife) the distance
@@ -276,7 +305,10 @@ def describe_arrival(data: dict[str, Any],
     three ticks ago does not still read as just arrived on every
     later tick (run #12: the same 8 troglodytes said "It just
     arrived." on ticks 2, 3 and 4). ``count`` > 1 renders a cohort
-    ("8 troglodytes ... are ...") instead of one unit.
+    ("8 troglodytes ... are ...") instead of one unit. ``year`` is
+    the ARRIVAL year (the date named is the arrival's own, not the
+    current year's) and ``now_year`` the current year; together
+    they make the age absolute across the year boundary (RA-2).
     """
     kind = data.get("kind") or "wildlife"
     role = data.get("role") or ""
@@ -320,10 +352,14 @@ def describe_arrival(data: dict[str, Any],
         timing = "They were already here when monitoring started." \
             if count > 1 else \
             "It was already here when monitoring started."
-    elif (isinstance(arrival_tick, int)
-            and isinstance(now_tick, int)
-            and now_tick - arrival_tick > 300):
-        if isinstance(year, int):
+    elif ((_age := _arrival_age(arrival_tick, year,
+                                 now_tick, now_year)) is not None
+            and (_age > 300 or _age < 0)):
+        # Older than the just-arrived age names its date; a
+        # future-dated record (rewind) is never "just arrived"
+        # either — build_attention drops those, this is the
+        # direct-caller guard.
+        if type(year) is int and type(arrival_tick) is int:
             timing = (f"{'They' if count > 1 else 'It'} arrived on "
                       f"{_date_for_tick(arrival_tick, year)}.")
         else:
@@ -1274,8 +1310,14 @@ def build_attention(state: dict[str, Any],
         tick = rec.get("tick")
         window = (BASELINE_WINDOW_TICKS if rec.get("at_baseline")
                   else window_ticks)
-        if (isinstance(now_tick, int) and isinstance(tick, int)
-                and now_tick - tick > window):
+        # Absolute age (RA-2): the bare year_tick difference wraps
+        # at the year boundary, so a late-December arrival never
+        # aged out and read "just arrived" into the next year.
+        # A future-dated record (age < 0, left by a rewind) is
+        # dropped too: it has not happened in this timeline.
+        age = _arrival_age(tick, rec.get("year"),
+                           now_tick, status.get("year"))
+        if age is not None and (age > window or age < 0):
             continue
         raw = rec.get("data")
         data = dict(raw) if isinstance(raw, dict) else {}
@@ -1296,6 +1338,7 @@ def build_attention(state: dict[str, Any],
             if (gdata.get("kind") != data.get("kind")
                     or gdata.get("race") != data.get("race")
                     or grec.get("tick") != rec.get("tick")
+                    or grec.get("year") != rec.get("year")
                     or bool(grec.get("at_baseline"))
                     != bool(rec.get("at_baseline"))):
                 continue
@@ -1312,7 +1355,10 @@ def build_attention(state: dict[str, Any],
     for group in groups:
         rec, data = group[0]
         tick = rec.get("tick")
-        year = status.get("year")
+        # The arrival's own year, not the current one: the date
+        # named and the age both belong to the arrival (RA-2).
+        year = rec.get("year")
+        now_year = status.get("year")
         severity = "warning" if data.get("kind") == "visitor" else \
             ("warning" if isinstance(
                 data.get("dist_nearest_citizen"), int)
@@ -1338,11 +1384,13 @@ def build_attention(state: dict[str, Any],
             "priority": priority, "kind": "new_arrival",
             "text": describe_arrival(
                 data, surface_z,
-                arrival_tick=tick if isinstance(tick, int) else None,
-                now_tick=now_tick if isinstance(now_tick, int)
+                arrival_tick=tick if type(tick) is int else None,
+                now_tick=now_tick if type(now_tick) is int
                 else None,
-                year=year if isinstance(year, int) else None,
-                count=len(group)),
+                year=year if type(year) is int else None,
+                count=len(group),
+                now_year=now_year if type(now_year) is int
+                else None),
             "unit_id": data.get("unit_id"), "pos": data.get("pos"),
             "unit_ids": [d.get("unit_id") for _, d in group],
             "at_baseline": bool(rec.get("at_baseline")),

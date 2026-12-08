@@ -484,6 +484,57 @@ class TestReadDayEventsWatchLog(unittest.TestCase):
         self.assertEqual(len(out["completions"]), 1)
         self.assertEqual(out["completions"][0]["pos"], [93, 105, 175])
 
+    def test_bus_completion_pos_is_carried_through(self):
+        # Live 2026-12-08 (store-building-history scratch): the
+        # bus job_completed for the new carpenter's workshop
+        # carried pos [96, 109, 175] (its centre), but the bus
+        # path hardcoded pos None in the merge, so the diary's
+        # workshop map could never join a bus-only completion
+        # to the workshop and it read "constructing a building"
+        # instead of "the carpenter's workshop".
+        bus = _write([
+            _event("job_completed", 102399,
+                   job_type="ConstructBuilding", worker_id=5410,
+                   job_id=87, pos=[96, 109, 175]),
+        ])
+        out = read_day_events(bus, 125, 102000,
+                              names={5410: "Lòr"})
+        self.assertEqual(len(out["completions"]), 1)
+        self.assertEqual(out["completions"][0]["pos"],
+                         [96, 109, 175])
+
+    def test_bus_completion_malformed_pos_is_dropped(self):
+        # Untrusted bus JSON: a malformed pos records no
+        # position, never crashes the feed.
+        for bad in ("96,109,175", [96, 109], [96, 109, "175"],
+                    [96, 109, True], 42):
+            bus = _write([
+                _event("job_completed", 102399,
+                       job_type="ConstructBuilding",
+                       worker_id=5410, job_id=87, pos=bad),
+            ])
+            out = read_day_events(bus, 125, 102000,
+                                  names={5410: "Lòr"})
+            self.assertEqual(len(out["completions"]), 1, bad)
+            self.assertNotIn("pos", out["completions"][0], bad)
+
+    def test_bus_completion_group_pos_dropped_when_spread(self):
+        # The group position is carried only when every
+        # completion in the group happened at one place.
+        bus = _write([
+            _event("job_completed", 102399,
+                   job_type="ConstructBuilding", worker_id=5410,
+                   job_id=87, pos=[96, 109, 175]),
+            _event("job_completed", 102500,
+                   job_type="ConstructBuilding", worker_id=5410,
+                   job_id=88, pos=[93, 105, 175]),
+        ])
+        out = read_day_events(bus, 125, 102000,
+                              names={5410: "Lòr"})
+        self.assertEqual(len(out["completions"]), 1)
+        self.assertEqual(out["completions"][0]["count"], 2)
+        self.assertNotIn("pos", out["completions"][0])
+
     def test_raw_report_missed_by_bus_is_added_once(self):
         # A report the watcher saw and the drainer did not (the
         # caravan re-observed at 104910, index 5) is dated by its
@@ -689,6 +740,110 @@ class TestReadWorkshopMap(unittest.TestCase):
             read_workshop_map(Path("/tmp/does-not-exist-urist")),
             {})
         self.assertEqual(read_workshop_map(None), {})
+
+
+class TestWorkshopMapFromStore(unittest.TestCase):
+    # R3-P1-1: the workshop map from the Store's building
+    # history — the diary's first source, day-bounded.
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        from dfagent_harness.store import Store
+        self.store = Store(Path(self.tmp.name) / "world.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def _buildings(self):
+        return [
+            {"id": 7, "type": "Workshop", "subtype": "Carpenters",
+             "center": [93, 105, 175]},
+            {"id": 8, "type": "Workshop", "subtype": "Still",
+             "center": [95, 108, 175]},
+            {"id": 9, "type": "Furnace", "subtype": "WoodFurnace",
+             "center": [90, 100, 175]},
+            {"id": 10, "type": "Workshop", "subtype": "Kitchen",
+             "center": [97, 110, 175]},
+        ]
+
+    def test_store_workshops_map_by_center_with_subtype_kind(self):
+        from dfagent_harness.day_events import (
+            workshop_map_from_store)
+        self.store.record_buildings(1200, self._buildings())
+        self.store.record_buildings(2400, self._buildings())
+        out = workshop_map_from_store(self.store, 1200, 3599)
+        # Workshops only, keyed by centre, kind is the subtype.
+        self.assertEqual(out, {
+            (93, 105, 175): {"id": 7, "kind": "Carpenters"},
+            (95, 108, 175): {"id": 8, "kind": "Still"},
+            (97, 110, 175): {"id": 10, "kind": "Kitchen"},
+        })
+
+    def test_day_bounded(self):
+        from dfagent_harness.day_events import (
+            workshop_map_from_store)
+        # Carpenters alive days 1-2; Still first seen day 3.
+        # Day 1 is ticks 0-1199, day 2 2400-3599, day 3 3600-4799.
+        self.store.record_buildings(100, [self._buildings()[0]])
+        self.store.record_buildings(2400, [self._buildings()[0]])
+        self.store.record_buildings(3600, [self._buildings()[1]])
+        # Day 2 sees the Carpenters, not the Still.
+        out = workshop_map_from_store(self.store, 2400, 3599)
+        self.assertEqual(out, {
+            (93, 105, 175): {"id": 7, "kind": "Carpenters"}})
+        # Day 3 sees the Still, not the demolished Carpenters.
+        out = workshop_map_from_store(self.store, 3600, 4799)
+        self.assertEqual(out, {
+            (95, 108, 175): {"id": 8, "kind": "Still"}})
+        # Day 1 sees the Carpenters only (the Still is not built).
+        out = workshop_map_from_store(self.store, 0, 1199)
+        self.assertEqual(out, {
+            (93, 105, 175): {"id": 7, "kind": "Carpenters"}})
+
+    def test_missing_store_and_missing_method_are_empty(self):
+        from dfagent_harness.day_events import (
+            workshop_map_from_store)
+        self.assertEqual(workshop_map_from_store(None, 0, 1199), {})
+        self.assertEqual(
+            workshop_map_from_store(object(), 0, 1199), {})
+
+    def test_malformed_rows_skipped(self):
+        from dfagent_harness.day_events import (
+            workshop_map_from_store)
+
+        class StubStore:
+            def buildings_in_range(self, start, end):
+                return [
+                    "not a dict",
+                    {"id": 7, "type": "Workshop",
+                     "subtype": "Carpenters"},  # no centre
+                    {"id": 8, "type": "Workshop",
+                     "subtype": "Still",
+                     "center": [95, 108]},  # short centre
+                    {"id": 9, "type": "Workshop",
+                     "subtype": "Kitchen",
+                     "center": [97, 110, 175]},
+                    {"id": "10", "type": "Workshop",
+                     "subtype": "Masons",
+                     "center": [98, 111, 175]},  # str id
+                    {"type": "Workshop", "subtype": "Craftsdwarfs",
+                     "center": [99, 112, 175]},  # no id
+                ]
+
+        out = workshop_map_from_store(StubStore(), 0, 10000)
+        self.assertEqual(out, {
+            (97, 110, 175): {"id": 9, "kind": "Kitchen"}})
+
+    def test_non_list_history_is_empty(self):
+        from dfagent_harness.day_events import (
+            workshop_map_from_store)
+
+        class StubStore:
+            def buildings_in_range(self, start, end):
+                return "not a list"
+
+        self.assertEqual(workshop_map_from_store(StubStore(), 0, 9),
+                         {})
 
 
 if __name__ == "__main__":

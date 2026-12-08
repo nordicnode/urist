@@ -52,7 +52,8 @@ def _tick_in_year(tick: int, year: int) -> bool:
     if tick < TICKS_PER_YEAR:
         return True
     return tick // TICKS_PER_YEAR == year
-from .day_events import read_day_events, read_workshop_map
+from .day_events import (read_day_events, read_workshop_map,
+                         workshop_map_from_store)
 from .death_backfill import (RefutedDeath, journal_refuted_death,
                              journal_refuted_deaths)
 from .events import same_fort_save
@@ -281,10 +282,13 @@ def _queue_job_phrase(job: str) -> str:
 
 def _workshop_display(kind: str) -> str:
     """A workshop kind as the prompt names it ("the still",
-    "the carpenter's workshop")."""
-    if kind == "still":
+    "the carpenter's workshop"). ``kind`` is the run-log catalog
+    key ("carpenter"/"still") or the Store history's subtype
+    ("Carpenters"/"Still") — both render the same way."""
+    k = kind.lower() if isinstance(kind, str) else ""
+    if k == "still":
         return "the still"
-    if kind == "carpenter":
+    if k in ("carpenter", "carpenters"):
         return "the carpenter's workshop"
     return f"the {kind} workshop"
 
@@ -2505,8 +2509,22 @@ def build_diary_feed(store: Any, journal: Any,
     # mixes forts and lacks the main fort's 04-01 still build):
     # pos -> {id, kind}, so a completion's position becomes a
     # name in the prompt. A missing dir is an empty map; the
-    # phrases fall back to the vague-but-true forms.
-    workshops = read_workshop_map(run_logs_dir)
+    # phrases fall back to the vague-but-true forms. The Store's
+    # building history (R3-P1-1) is the first source now: the run
+    # logs only ever saw M1-driver builds, so a workshop the live
+    # loop built never appeared in the map and its completions
+    # read \"a workshop job\". The history is day-bounded (the
+    # feed's day, in absolute ticks), so a demolished workshop
+    # still names its own day and a later build is excluded. The
+    # run-log map stays as the fallback for pre-history builds
+    # (the 04-01 still predates the Store recording buildings);
+    # the Store wins a position both claim.
+    day_start_abs = year * TICKS_PER_YEAR + first
+    day_end_abs = year * TICKS_PER_YEAR + last
+    store_workshops = workshop_map_from_store(
+        store, day_start_abs, day_end_abs)
+    workshops = {**read_workshop_map(run_logs_dir),
+                 **store_workshops}
     feed_workshops = [
         {"pos": list(pos), "id": w["id"], "kind": w["kind"]}
         for pos, w in sorted(workshops.items())]

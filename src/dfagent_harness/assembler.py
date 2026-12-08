@@ -5229,6 +5229,17 @@ def _sample_state_at(state: dict[str, Any], store: Store,
     # taken while the loop is paused).
     from .dwarves import record_citizens
     record_citizens(store, tick, citizens)
+    # Building history (R3-P1-1): the same daily sample records
+    # the live buildings list — one identity per building id, so
+    # the diary's workshop map can name a past day's workshops
+    # from the Store instead of the M1 run logs (which never see
+    # a live-loop build). A missing buildings section (a failed
+    # collect) records nothing — a failed read must never mark
+    # live buildings demolished. Malformed entries fail open
+    # inside record_buildings, never crash the sample.
+    buildings = state.get("buildings")
+    if isinstance(buildings, dict):
+        store.record_buildings(tick, buildings.get("list") or [])
 
 
 def sample_daily_days(state: dict[str, Any], store: Store

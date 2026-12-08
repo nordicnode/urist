@@ -19,6 +19,12 @@ Tables (design §9):
   investigation loop reads.
 - ``deaths``: death records with the harness's diagnosis (from the
   unit's history + the reports), not the game's text.
+- ``building_history``: one row per building id — subtype, centre,
+  first-seen and last-seen tick (R3-P1-1). The diary's workshop
+  map reads it: the live snapshot can name today's workshops,
+  but a past day's feed needs the workshops that existed then,
+  including ones the live loop built (which never reach the M1
+  run logs the map used to read).
 
 Everything is timestamped in game time (absolute tick:
 ``year * 403200 + year_tick``; see clock.py). A day is 1,200
@@ -132,6 +138,24 @@ CREATE TABLE IF NOT EXISTS deaths (
     -- those, never drops them.
     fort TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (unit_id, tick)
+);
+-- Building history (R3-P1-1): one row per building id — the
+-- subtype, centre, and the first/last tick it was seen at.
+-- Ingest is the daily sampler (_sample_state_at in assembler.py),
+-- so a building first seen on one day is in history the next.
+-- A demolished building keeps its row (last_seen stops moving),
+-- so a past day's diary feed can still name it. Rows are keyed
+-- by the game's building id; a row whose type/subtype/centre
+-- changes under the same id is a new incarnation (id reuse),
+-- so record_buildings restarts its first_seen instead of
+-- merging two different buildings.
+CREATE TABLE IF NOT EXISTS building_history (
+    id INTEGER PRIMARY KEY,
+    type TEXT NOT NULL DEFAULT '',
+    subtype TEXT NOT NULL DEFAULT '',
+    center_json TEXT NOT NULL DEFAULT '[]',
+    first_seen_tick INTEGER NOT NULL,
+    last_seen_tick INTEGER NOT NULL
 );
 -- Throughput step E (P9, job age): the first absolute tick each
 -- live job id was seen at, so the snapshot can render how long a
@@ -550,17 +574,20 @@ class Store:
 
     @_locked
     def clear_timeline(self) -> None:
-        """Drop every time-series record: trends, unit_history and
-        deaths. A clock-going-backwards reload kills the whole
-        timeline, not just the trends (2026-11-27, external review
-        Table 4 row 8): unit_history and deaths from the dead
-        timeline would otherwise survive, so post-reload death
-        diagnosis reads future samples from a timeline the fort no
-        longer has. The snapshot baselines are NOT cleared — they
+        """Drop every time-series record: trends, unit_history,
+        deaths, and building_history. A clock-going-backwards
+        reload kills the whole timeline, not just the trends
+        (2026-11-27, external review Table 4 row 8): unit_history
+        and deaths from the dead timeline would otherwise survive,
+        so post-reload death diagnosis reads future samples from a
+        timeline the fort no longer has — and building_history
+        from the dead timeline would misdate every building on
+        the new one. The snapshot baselines are NOT cleared — they
         are diff state, not history."""
         self.conn.execute("DELETE FROM trends")
         self.conn.execute("DELETE FROM unit_history")
         self.conn.execute("DELETE FROM deaths")
+        self.conn.execute("DELETE FROM building_history")
         self.conn.commit()
 
     @_locked
@@ -800,6 +827,109 @@ class Store:
         rows = self.conn.execute(
             "SELECT * FROM deaths ORDER BY tick").fetchall()
         return [dict(r) for r in rows]
+
+    # -- building history (R3-P1-1) ----------------------------------
+    @_locked
+    def record_buildings(self, tick: int,
+                         buildings: Any) -> int:
+        """Record the live buildings list at ``tick``: one row per
+        building id — type, subtype, centre, first-seen and
+        last-seen tick. A building seen again keeps its first_seen
+        and moves last_seen; a row whose type/subtype/centre
+        changed under the same id is a new incarnation (id reuse),
+        so it restarts first_seen instead of merging two different
+        buildings. Fail open, never crash ingest: a non-int tick
+        records nothing; a non-list input records nothing; a
+        malformed entry (not a dict, no int id) is skipped; a
+        building with an unreadable centre still records, with
+        an empty centre (its identity is real — only the
+        position join is impossible, and the map reader skips
+        it). Returns the number of rows recorded."""
+        if isinstance(tick, bool) or not isinstance(tick, int):
+            return 0
+        if not isinstance(buildings, list):
+            return 0
+        n = 0
+        for b in buildings:
+            if not isinstance(b, dict):
+                continue
+            bid = b.get("id")
+            if isinstance(bid, bool) or not isinstance(bid, int):
+                continue
+            btype = b.get("type")
+            btype = btype if isinstance(btype, str) else ""
+            subtype = b.get("subtype")
+            subtype = subtype if isinstance(subtype, str) else ""
+            center = b.get("center")
+            if (isinstance(center, (list, tuple))
+                    and len(center) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in center)):
+                center_json = json.dumps(list(center))
+            else:
+                center_json = "[]"
+            row = self.conn.execute(
+                "SELECT type, subtype, center_json, first_seen_tick "
+                "FROM building_history WHERE id=?",
+                (bid,)).fetchone()
+            if row is None:
+                self.conn.execute(
+                    "INSERT INTO building_history (id, type, subtype,"
+                    " center_json, first_seen_tick, last_seen_tick)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (bid, btype, subtype, center_json, tick, tick))
+            elif (row["type"] != btype
+                    or row["subtype"] != subtype
+                    or row["center_json"] != center_json):
+                self.conn.execute(
+                    "UPDATE building_history SET type=?, subtype=?,"
+                    " center_json=?, first_seen_tick=?,"
+                    " last_seen_tick=? WHERE id=?",
+                    (btype, subtype, center_json, tick, tick, bid))
+            else:
+                self.conn.execute(
+                    "UPDATE building_history SET last_seen_tick=?"
+                    " WHERE id=?", (tick, bid))
+            n += 1
+        self.conn.commit()
+        return n
+
+    @_locked
+    def buildings_in_range(self, tick_start: int,
+                           tick_end: int) -> list[dict[str, Any]]:
+        """Buildings alive at any point in [``tick_start``,
+        ``tick_end``]: first_seen <= tick_end and last_seen >=
+        tick_start. A demolished building stays in history, so a
+        past day's feed can still name it; a building first seen
+        after the range is excluded. Each row carries id, type,
+        subtype, center (a [x, y, z] list, [] when unreadable),
+        first_seen_tick and last_seen_tick, oldest first. A
+        non-int bound reads as an empty range, never an error."""
+        if (isinstance(tick_start, bool)
+                or not isinstance(tick_start, int)
+                or isinstance(tick_end, bool)
+                or not isinstance(tick_end, int)):
+            return []
+        rows = self.conn.execute(
+            "SELECT id, type, subtype, center_json, first_seen_tick,"
+            " last_seen_tick FROM building_history"
+            " WHERE first_seen_tick <= ? AND last_seen_tick >= ?"
+            " ORDER BY first_seen_tick, id",
+            (tick_end, tick_start)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                center = json.loads(r["center_json"] or "[]")
+            except (ValueError, TypeError):
+                center = []
+            if not isinstance(center, list):
+                center = []
+            out.append({"id": r["id"], "type": r["type"],
+                        "subtype": r["subtype"], "center": center,
+                        "first_seen_tick": r["first_seen_tick"],
+                        "last_seen_tick": r["last_seen_tick"]})
+        return out
 
     # -- job first-seen (throughput step E, P9 job age) ----------------
     @_locked

@@ -38,6 +38,21 @@ class FakeStore:
         self._trends = {}
         self._deaths = []
         self._units = {}
+        self._buildings = []
+
+    def add_building(self, bid, btype, subtype, center,
+                     first_seen, last_seen):
+        # The real Store's buildings_in_range contract, in
+        # miniature: alive at any point in the queried range.
+        self._buildings.append(
+            {"id": bid, "type": btype, "subtype": subtype,
+             "center": list(center), "first_seen_tick": first_seen,
+             "last_seen_tick": last_seen})
+
+    def buildings_in_range(self, tick_start, tick_end):
+        return [dict(r) for r in self._buildings
+                if r["first_seen_tick"] <= tick_end
+                and r["last_seen_tick"] >= tick_start]
 
     def add_trend(self, metric, tick, value):
         self._trends.setdefault(metric, []).append((tick, value))
@@ -193,6 +208,60 @@ class TestFeed(unittest.TestCase):
             sorted(d["unit_id"]
                    for d in feed["summary"]["deaths"]),
             [42, 43])
+
+    def test_feed_workshops_read_store_history(self):
+        # R3-P1-1: the feed's workshops come from the Store's
+        # building history first — a live-loop build never
+        # reaches the M1 run logs, so the run-log map alone would
+        # miss it. A workshop first seen the next day is
+        # excluded by the day bound.
+        day_start = 100800  # 125-04-01
+        abs_start = absolute_tick(125, day_start)
+        store = FakeStore()
+        store.add_building(7, "Workshop", "Carpenters",
+                           [93, 105, 175], abs_start,
+                           abs_start + 1199)
+        store.add_building(8, "Workshop", "Still",
+                           [95, 108, 175], abs_start + 1200,
+                           abs_start + 2399)
+        feed = diary.build_diary_feed(
+            store, FakeJournal(), day_start, "SomeFort", 125,
+            run_logs_dir=None)
+        self.assertEqual(feed["workshops"], [
+            {"pos": [93, 105, 175], "id": 7,
+             "kind": "Carpenters"}])
+
+    def test_feed_workshops_union_run_logs_and_store(self):
+        # The run-log map stays as the fallback for pre-history
+        # builds (the main fort's 04-01 still predates the Store
+        # recording buildings); the Store wins a position both
+        # claim.
+        day_start = 100800  # 125-04-01
+        abs_start = absolute_tick(125, day_start)
+        store = FakeStore()
+        store.add_building(7, "Workshop", "Carpenters",
+                           [93, 105, 175], abs_start,
+                           abs_start + 1199)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "m1-20261127-073557.jsonl").write_text(
+                json.dumps({"kind": "action", "action": {
+                    "name": "build_workshop", "ok": True,
+                    "reason": "still workshop #8 built at "
+                              "[95, 108, 175] "
+                              "(construction_stage 3)"}}) + "\n"
+                + json.dumps({"kind": "action", "action": {
+                    "name": "build_workshop", "ok": True,
+                    "reason": "mason workshop #99 built at "
+                              "[93, 105, 175] "
+                              "(construction_stage 3)"}}) + "\n")
+            feed = diary.build_diary_feed(
+                store, FakeJournal(), day_start, "SomeFort", 125,
+                run_logs_dir=tmp)
+        self.assertEqual(feed["workshops"], [
+            {"pos": [93, 105, 175], "id": 7,
+             "kind": "Carpenters"},
+            {"pos": [95, 108, 175], "id": 8, "kind": "still"},
+        ])
 
     def test_next_day_brewing_accounts_for_ledger_rise(self):
         # Live 336-05-13 (diary_error 5532/5533): the ledger

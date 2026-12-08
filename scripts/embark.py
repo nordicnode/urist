@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("embark: navigating to the embark screen ...",
                       flush=True)
                 res = embark.navigate_to_embark_screen(
-                    client, wid, args.display)
+                    client, wid, args.display, df_dir=df_dir)
                 print(f"embark: {res}", flush=True)
                 if args.to_screen and not args.full:
                     return 0

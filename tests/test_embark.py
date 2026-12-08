@@ -600,6 +600,35 @@ def _nav_mocks(monkeypatch, wait_either, screen_names):
     return keys, escapes
 
 
+def test_screen_name_parses_lua_output_and_walks_parents():
+    # The Lua walks up through generic `viewscreen` wrappers (the
+    # load screen's top is generic; its parent is
+    # viewscreen_loadgamest — live 2026-12-08) and prints the
+    # first specific viewscreen_* name. Pin the parent walk in
+    # the sent code and the Python-side parsing of its output.
+    class FakeClient:
+        def __init__(self, out):
+            self.out = out
+            self.code = None
+
+        def run_lua(self, code, timeout=30.0):
+            self.code = code
+            return self.out
+
+    cases = [
+        ("viewscreen_titlest\n", "viewscreen_titlest"),
+        ("viewscreen_loadgamest\n", "viewscreen_loadgamest"),
+        ("viewscreen_choose_start_sitest\n", embark.SCREEN_EMBARK),
+        ("viewscreen\n", "viewscreen"),
+        ("garbage", "garbage"),
+        ("", ""),
+    ]
+    for out, want in cases:
+        fake = FakeClient(out)
+        assert embark._screen_name(fake) == want
+        assert "vs = vs.parent" in fake.code
+
+
 def test_nav_no_saves_return_only(monkeypatch):
     # No fort saves: "Start Playing" is already selected, so a bare
     # Return reaches adopt. No Down must be pressed (Down overshoots
@@ -612,16 +641,88 @@ def test_nav_no_saves_return_only(monkeypatch):
     assert escapes == []
 
 
-def test_nav_with_saves_down_after_load_screen(monkeypatch):
+def test_nav_with_saves_refuses_at_load_screen(monkeypatch):
     # Fort saves exist: Return lands on the load screen ("Continue
-    # Playing" was selected), so Escape back and use Down+Return.
+    # Playing" was selected). The guard Escapes back to the title
+    # and refuses with a named reason — it never presses Down past
+    # "Continue Playing" and never selects a saved fort
+    # (clear-other-regions finding 3).
     keys, escapes = _nav_mocks(
-        monkeypatch, ["raise", "viewscreen_adopt_regionst"],
-        [embark.SCREEN_LOAD])
-    res = embark.navigate_to_embark_screen(object(), "1", ":97")
-    assert res == {"ok": True, "screen": embark.SCREEN_EMBARK}
-    assert keys == ["Return", "Down", "Return"]
+        monkeypatch, ["raise"], [embark.SCREEN_LOAD])
+    import pytest
+    with pytest.raises(embark.EmbarkError) as exc:
+        embark.navigate_to_embark_screen(object(), "1", ":97")
+    assert "refusing fort-bearing" in str(exc.value)
+    assert "Continue Playing" in str(exc.value)
+    assert keys == ["Return"]
     assert len(escapes) == 1
+
+
+def _save_dir(tmp_path, name, world_file=None):
+    d = tmp_path / "data" / "save" / name
+    d.mkdir(parents=True)
+    if world_file:
+        (d / world_file).write_bytes(b"X")
+    return d
+
+
+def test_nav_df_dir_fort_bearing_refuses_before_keys(monkeypatch,
+                                                     tmp_path):
+    # df_dir given + a world.sav anywhere (incl. current/): refuse
+    # before waiting on the title or pressing a single key, naming
+    # the fort save dirs.
+    _save_dir(tmp_path, "region6", "world.dat")
+    _save_dir(tmp_path, "gen2-region7-00332-01-15", "world.sav")
+    _save_dir(tmp_path, "current", "world.sav")
+    keys, escapes = _nav_mocks(monkeypatch, [], [])
+    monkeypatch.setattr(
+        embark, "_wait_screen",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("must refuse before waiting")))
+    import pytest
+    with pytest.raises(embark.EmbarkError) as exc:
+        embark.navigate_to_embark_screen(
+            object(), "1", ":97", df_dir=tmp_path)
+    msg = str(exc.value)
+    assert "refusing fort-bearing" in msg
+    assert "gen2-region7-00332-01-15" in msg
+    assert "current" in msg
+    assert keys == [] and escapes == []
+
+
+def test_nav_df_dir_clean_copy_navigates(monkeypatch, tmp_path):
+    # Clean copy: only a pristine world.dat (+ empty current/) —
+    # the guard passes and navigation proceeds as before.
+    _save_dir(tmp_path, "region6", "world.dat")
+    _save_dir(tmp_path, "current")
+    keys, escapes = _nav_mocks(
+        monkeypatch, ["viewscreen_adopt_regionst"], [])
+    res = embark.navigate_to_embark_screen(
+        object(), "1", ":97", df_dir=str(tmp_path))
+    assert res == {"ok": True, "screen": embark.SCREEN_EMBARK}
+    assert keys == ["Return"] and escapes == []
+
+
+def test_nav_df_dir_no_save_dir_navigates(monkeypatch, tmp_path):
+    # Fresh copy, DF has not created data/save yet: no fort saves.
+    keys, _ = _nav_mocks(
+        monkeypatch, ["viewscreen_adopt_regionst"], [])
+    res = embark.navigate_to_embark_screen(
+        object(), "1", ":97", df_dir=tmp_path)
+    assert res["ok"] is True and keys == ["Return"]
+
+
+def test_nav_df_dir_malformed_refuses(monkeypatch, tmp_path):
+    # A guard that cannot inspect its target must not wave it
+    # through: wrong type and missing dir both refuse by name.
+    keys, _ = _nav_mocks(monkeypatch, [], [])
+    import pytest
+    for bad in (123, ["x"], "", tmp_path / "nope"):
+        with pytest.raises(embark.EmbarkError) as exc:
+            embark.navigate_to_embark_screen(
+                object(), "1", ":97", df_dir=bad)
+        assert "df_dir" in str(exc.value)
+    assert keys == []
 
 
 def test_nav_lost_key_retries_return(monkeypatch):

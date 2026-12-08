@@ -1051,7 +1051,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         with DFHackClient(HOST, args.port, timeout=30.0) as client:
             nav = embark.navigate_to_embark_screen(
-                client, wid, args.display)
+                client, wid, args.display, df_dir=df_dir)
             print(f"generate_scenario: {nav}", flush=True)
             if args.diagnose:
                 verdicts = _diagnose_embark(client, df_dir, wid,

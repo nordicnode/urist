@@ -4,7 +4,9 @@ Pre-push self-review gate, read as a critic. First pass
 2026-12-07 (implementation, live proof then owed); second pass
 2026-12-08 after rebase onto origin/main @ 6485fc7 and the live
 proof, covering the full diff vs origin/main plus the bus-pos
-fix found live. No new endpoints.
+fix found live. (Push history is a fast-forward merge of
+origin/main into the old branch tip, tree-identical to the
+rebased proof tip — never force-push.) No new endpoints.
 
 ## Checked (2026-12-07 pass, still valid after rebase)
 

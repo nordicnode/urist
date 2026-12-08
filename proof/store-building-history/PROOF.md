@@ -5,7 +5,11 @@
 2026-12-08: development resumed on the VM. The branch was rebased
 onto `origin/main` @ 6485fc7 BEFORE the live proof (clean rebase,
 no conflicts; `store.py` had changed on main since the old base
-126b781), so the live proof ran the final code. The live leg left
+126b781), so the live proof ran the final code. For the push, the
+same tree was reconstructed as a fast-forward merge of
+`origin/main` into the previously pushed branch tip (5464ef4) —
+never force-push — and verified tree-identical to the rebased
+proof tip (`git diff` empty). The live leg left
 open by the 2026-12-07 wind-down is now proven, including
 demolished-building persistence. One extra root-cause fix landed
 from the live run (bus completion `pos`, below).
@@ -183,5 +187,6 @@ scratch/store-building-history/stack.json`, exit 0: "stack
 
 ## Branch
 
-`track/store-building-history`, rebased onto `origin/main` @
-6485fc7. Not merged — the coordinator merges.
+`track/store-building-history`, based on `origin/main` @ 6485fc7
+(tree-identical to the rebased proof tip; see Status). Not
+merged — the coordinator merges.

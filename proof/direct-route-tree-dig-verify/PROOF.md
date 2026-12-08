@@ -33,7 +33,7 @@ tick 101323), daemon HTTP 8800 (pid 54119, loop paused, diary
 off), recorded at startup with `teardown_scratch.py record`
 (`~/workspace/df-agent-harness/scratch/direct-route-tree-dig-verify/stack.json`).
 Ports/display verified free first. Driver: `bringup.py` +
-`probe.py` (`probe.log`, `probe-results.json`, PROBE-OK):
+`probe.py` (`probe-results.json`, PROBE-OK):
 
 - Trunk: live plant with `tree_info` at (5,24,125), tile class
   confirmed `"tree"` via the harness column read

@@ -777,6 +777,65 @@ def _worst_needs(unit: dict[str, Any], n: int = 3) -> str:
         f"{w.get('need')} focus {w.get('focus')}" for w in worst)
 
 
+# Weather / season announcements are not combat (RA-1). The
+# game's reports vector carries every announcement too — live
+# scratch 2026-12-08, clean base: announcements and reports were
+# the identical 4 entries (ids 1-4, incl. WEATHER_BECOMES_CLEAR
+# "The weather has cleared." and WEATHER_BECOMES_RAIN "It has
+# started raining.") — so rendering both lists verbatim printed
+# every announcement twice, the second copy labelled "Combat
+# reports". assembler._reports already filters this way; the
+# text rendering must too. Type decides when present
+# (WEATHER_* / SEASON_*), opening words are the fallback for
+# old collects — same rule as assembler._is_weather, kept local
+# because observe is the low-level layer assembler builds on.
+_WEATHER_PREFIXES = (
+    "It has started raining", "It has stopped raining",
+    "The weather has cleared",
+    "It is now spring", "It is now summer",
+    "It is now autumn", "It is now winter",
+    "It has started snowing", "It has stopped snowing",
+)
+
+
+def _is_weather_entry(entry: dict[str, Any]) -> bool:
+    atype = entry.get("announcement_type")
+    if isinstance(atype, str) and atype.strip():
+        return atype.strip().startswith(("WEATHER_", "SEASON_"))
+    text = entry.get("text")
+    return isinstance(text, str) and text.startswith(
+        _WEATHER_PREFIXES)
+
+
+def _combat_entries(reports: dict[str, Any]) -> list[dict[str, Any]]:
+    """The reports-vector entries that are actually combat: not
+    already shown as an announcement (same year/time/text), not
+    a weather/season announcement, and not a repeat of an entry
+    already kept. Malformed (non-dict) entries are dropped."""
+    def key_of(e: dict[str, Any]) -> tuple:
+        # Unhashable field values (a malformed collect) key on
+        # their repr — never a crash in the renderer.
+        return tuple(
+            v if isinstance(v, (str, int, float, bool, type(None)))
+            else repr(v)
+            for v in (e.get("year"), e.get("time"), e.get("text")))
+
+    shown = {
+        key_of(a)
+        for a in reports.get("announcements") or []
+        if isinstance(a, dict)}
+    kept: list[dict[str, Any]] = []
+    for r in reports.get("reports") or []:
+        if not isinstance(r, dict):
+            continue
+        key = key_of(r)
+        if key in shown or _is_weather_entry(r):
+            continue
+        shown.add(key)
+        kept.append(r)
+    return kept
+
+
 def render_text(state: dict[str, Any]) -> str:
     """Compact human-readable rendering of a state document from collect().
 
@@ -942,7 +1001,10 @@ def render_text(state: dict[str, Any]) -> str:
         for a in anns:
             lines.append(f"  [{a.get('year')}-{a.get('time')}] "
                          f"{a.get('text')}")
-        reps = reports.get("reports") or []
+        # RA-1: the reports vector repeats every announcement;
+        # only the entries that are actually combat print here,
+        # once each (see _combat_entries).
+        reps = _combat_entries(reports)
         lines.append(
             f"Combat reports ({reports.get('report_count')} total, "
             f"last {len(reps)}):")

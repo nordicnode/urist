@@ -2814,11 +2814,19 @@ class TestAIWriter(unittest.TestCase):
         # accumulated across days.
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
-            for day_start in (100800, 102000):
+            # Day two's prose differs: repeating day one's
+            # sentences verbatim is exactly what the quality
+            # validator now rejects (R3-P1-4).
+            day_two = ("Olon Medtobalod was still thirsty the "
+                       "next day, and still at the still with "
+                       "nothing to show for it. I left him to "
+                       "it and went about the fort.")
+            for day_start, prose in ((100800, self.GOOD),
+                                     (102000, day_two)):
                 feed = diary.build_diary_feed(
                     _olons(day_start), FakeJournal(), day_start,
                     "Erushtathtat", 125, state_dir=state)
-                diary.write_ai_entry(StubClient(self.GOOD), feed,
+                diary.write_ai_entry(StubClient(prose), feed,
                                      state)
             text = (state / "diary.md").read_text()
             self.assertEqual(text.count("## 125-04-"), 2)

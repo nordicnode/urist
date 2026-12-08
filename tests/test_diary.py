@@ -1681,6 +1681,160 @@ class TestRecheck8Regression(unittest.TestCase):
                     "One. Two. Three.", bad_feed)
 
 
+class TestDiaryQualityShape(unittest.TestCase):
+    """R3-P1-4 second pass: exact shape bars from docs/DIARY.md
+    and the diary prompt that the validator could not see --
+    stock/count leads, verbatim sentence repeats (recent entries
+    and within the entry), and summary/vow/drink-zero/stock-level
+    closes. Fixtures mirror the 125-04-01 Olon feed (drink
+    38 -> 35, Olon featured and thirsty) used by TestAIWriter;
+    the degraded entries are that entry with one bar broken.
+    Narrow on purpose: a stock-change close and a count lead
+    naming its dwarves pass, as the re-check 9 fixed entries do.
+    """
+
+    GOOD = ("Olon Medtobalod spent the day at the still, "
+            "thirsty and snapping at the others by evening. "
+            "I watched him from the doorway and said nothing "
+            "at all.")
+
+    def _feed(self, **over):
+        feed = {
+            "dwarves": [{"name": "Olon Medtobalod",
+                         "featured": True}],
+            "group_counts": [],
+            "summary": {
+                "date": "125-04-01",
+                "stocks_start": {"drink": 38, "population": 7},
+                "stocks_end": {"drink": 35, "population": 7},
+                "decisions": [],
+            },
+            "events": {"reports": [{"kind": "report"}],
+                       "completions": [{"job": "Drink2",
+                                        "count": 3}]},
+            "threads": [],
+            "recent_entries": [{
+                "date": "125-03-28",
+                "body": ("Olon Medtobalod watched the empty "
+                         "barrels all afternoon and said "
+                         "nothing to anyone. "
+                         "Drink: 40 -> 38"),
+            }],
+        }
+        feed.update(over)
+        return feed
+
+    def test_good_entry_passes(self):
+        self.assertEqual(
+            diary._validate_ai_entry(self.GOOD, self._feed()),
+            self.GOOD)
+
+    def test_stock_level_lead_rejected(self):
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                "Drink stands at thirty-five. " + self.GOOD,
+                self._feed())
+        self.assertIn("leads with a stock level",
+                      str(ctx.exception))
+
+    def test_bare_count_lead_rejected(self):
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                "Seven citizens were in the fort. " + self.GOOD,
+                self._feed())
+        self.assertIn("leads with a bare count",
+                      str(ctx.exception))
+
+    def test_count_lead_naming_dwarf_passes(self):
+        body = ("One of the citizens, Olon Medtobalod, spent "
+                "the day thirsty at the still and snapping by "
+                "evening. I watched him from the doorway.")
+        self.assertEqual(
+            diary._validate_ai_entry(body, self._feed()), body)
+
+    def test_verbatim_recent_sentence_rejected(self):
+        body = ("Olon Medtobalod watched the empty barrels all "
+                "afternoon and said nothing to anyone. "
+                + self.GOOD)
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(body, self._feed())
+        self.assertIn("from a recent entry", str(ctx.exception))
+
+    def test_verbatim_repeat_within_entry_rejected(self):
+        body = self.GOOD + " " + self.GOOD.split(". ")[0] + "."
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(body, self._feed())
+        self.assertIn("repeats a sentence verbatim",
+                      str(ctx.exception))
+
+    def test_short_repeat_is_not_a_refrain(self):
+        body = ("Nothing stirred but the wind. " + self.GOOD
+                + " Nothing stirred but the wind.")
+        self.assertEqual(
+            diary._validate_ai_entry(body, self._feed()), body)
+
+    def test_banned_closes_rejected(self):
+        for close, what in (
+                ("That is the whole of the day.",
+                 "a summary of the day"),
+                ("Tomorrow I will find him a drink.",
+                 "a vow about tomorrow"),
+                ("Drink stands at thirty-five.",
+                 "closes on a stock level")):
+            with self.subTest(close=close):
+                with self.assertRaises(ValueError) as ctx:
+                    diary._validate_ai_entry(
+                        self.GOOD + " " + close, self._feed())
+                self.assertIn(what, str(ctx.exception))
+
+    def test_drink_zero_close_rejected(self):
+        feed = self._feed()
+        feed["summary"]["stocks_start"] = {"drink": 0,
+                                           "population": 7}
+        feed["summary"]["stocks_end"] = {"drink": 0,
+                                         "population": 7}
+        with self.assertRaises(ValueError) as ctx:
+            diary._validate_ai_entry(
+                self.GOOD + " There is no drink in the fort.",
+                feed)
+        self.assertIn("drink-zero", str(ctx.exception))
+
+    def test_stock_change_close_passes(self):
+        # 125-04-02 fixed (re-check 9 PASS) closes on exactly
+        # this move: a change is an event trace, not a level.
+        body = (self.GOOD
+                + " Drink went from thirty-eight to "
+                  "thirty-five.")
+        self.assertEqual(
+            diary._validate_ai_entry(body, self._feed()), body)
+
+    def test_event_leads_pass(self):
+        # A material moved by a dwarf and a numbered event are
+        # news, not stock levels or bare counts.
+        for body in (
+                "Wood was hauled in by Olon Medtobalod before "
+                "the light went, and he stacked it by the door. "
+                "I watched him from the doorway.",
+                "Four dwarves were wounded today, Olon "
+                "Medtobalod among them, and the still stood "
+                "empty. I watched from the doorway."):
+            with self.subTest(body=body):
+                diary._check_entry_shape(body, self._feed())
+
+    def test_malformed_feed_never_crashes_shape_check(self):
+        for bad in ({"recent_entries": "x"},
+                    {"recent_entries": [None, {"body": 123},
+                                        {"body": None}]},
+                    {"dwarves": [{"name": 123}, None, "x"]},
+                    {"dwarves": "x"}):
+            with self.subTest(bad=bad):
+                feed = self._feed()
+                feed.update(bad)
+                diary._check_entry_shape(self.GOOD, feed)
+        for bad_body in (None, 123, [], ""):
+            diary._check_entry_shape(bad_body, self._feed())
+
+
 class TestMalformedDiaryReads(unittest.TestCase):
     """Malformed feed/summary values never raise out of the diary
     read path.

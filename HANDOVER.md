@@ -38,7 +38,9 @@ direct-route-tree-dig-verify MERGED 2026-12-08 (gate: teardown DOWN rc=0, suite 
 
 daemon-startup-zombie MERGED `ba5e13c` 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7697 passed exact invocation, ruff clean, tree identical). Residual holes after Dec-5 stale-pid fix: squatter HTTP server false-healthy, wrong-state-dir pid file made stop kill another daemon, cleanup edges. All fixed + live-proven before/after on VM scratch. dfh.py — deploy owed with appoint-incidentals.
 
-appoint-incidentals MERGED `329eb96` 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7703 passed exact invocation, ruff clean, tree identical; first gate suite run interrupted by runtime restart, re-run green). All three items real: remote-server.json docs corrected (both keys required if file exists), ui._screenshot no longer silently no-ops (xwd/import/scrot fallbacks, honest False + warning), stale FREEINFERENCE comment corrected. Live-proven on VM scratch. ui.py daemon code — deploy owed.
+appoint-incidentals MERGED `329eb96` 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7703 passed exact invocation, ruff clean, tree identical; first gate suite run interrupted by runtime restart, re-run green). All three items real: remote-server.json docs corrected (both keys required if file exists), ui._screenshot no longer silently no-ops (xwd/import/scrot fallbacks, honest False + warning), stale FREEINFERENCE comment corrected. Live-proven on VM scratch. ui.py daemon code — deploy owed. Deploy VERIFIED 2026-12-08: pause 200 (journal max 4236), pull to `093e9cb`, resume 200, fresh decision 4239 tick 283840 year 340.
+
+reload-rpc-port MERGED 2026-12-08 (gate: teardown DOWN rc=0, rebased onto main, suite 7711 passed exact invocation, ruff clean, tree identical). reload_fort.py gains --df-port/--df-dir/--display (defaults exactly the live stack); missing ./dfhack refuses before killing (exit 5). Live-proven twice on VM scratch incl. kill+relaunch scratch-only. Script-only; ships on next pull, no daemon restart needed.
 
 ## WIND-DOWN — 2026-12-07 ~07:35 PT (development local on Mikey's machine via Freebuff)
 

@@ -249,8 +249,13 @@ def _fetch_context(base: str, token: str, *,
     collect the way a snapshot fetch can (a snapshot fetch in
     the pre-first-tick window takes the free lock and runs its
     own cold collect, minutes on a mature fort, while the
-    planner starves behind it). Once the prompt answers 200
-    the cache is warm and the snapshot fetch takes the cached
+    planner starves behind it — the snapshot route's pre-tick
+    guard 503s that window now, so on NO_SNAPSHOT the worker
+    also probes the snapshot route once per poll: a stale
+    cache with a paused/stalled loop fresh-collects there and
+    restashes the cache the prompt reads, while warming /
+    tick-in-flight answers the retryable COLLECT_IN_PROGRESS.
+    Once the prompt answers 200 the cache is warm and the snapshot fetch takes the cached
     path (~2 ms). A snapshot 503 COLLECT_IN_PROGRESS — or a
     timeout on either call — loops back to the prompt probe
     and waits, until the budget runs out. Connection refused
@@ -279,6 +284,32 @@ def _fetch_context(base: str, token: str, *,
                     exc.kind == "http"
                     and exc.code in RETRYABLE_PROMPT_CODES):
                 last_error = exc
+                if exc.code == "NO_SNAPSHOT":
+                    # Cold or stale cache: the snapshot route is
+                    # the one that can warm it (fresh collect +
+                    # restash when the loop is paused/stalled;
+                    # retryable 503 while warming or a tick is
+                    # in flight). Its answer is not kept — the
+                    # prompt is re-probed next poll and the
+                    # snapshot re-fetched on the cached path, so
+                    # the pair always describes the same tick.
+                    remaining = deadline - now()
+                    if remaining > 0:
+                        try:
+                            _request(
+                                "GET", f"{base}/v1/snapshot",
+                                token,
+                                timeout=min(snapshot_timeout,
+                                            max(remaining, 5.0)))
+                        except FetchError as snap_exc:
+                            if snap_exc.kind == "timeout" or (
+                                    snap_exc.kind == "http"
+                                    and snap_exc.code
+                                    in RETRYABLE_SNAPSHOT_CODES):
+                                last_error = snap_exc
+                            else:
+                                raise SystemExit(
+                                    str(snap_exc)) from snap_exc
             else:
                 # Connection refused (daemon down), a 401, a
                 # CATALOG_INCOMPLETE: retrying cannot fix it

@@ -417,7 +417,9 @@ ATTENTION, and FAILURE FEEDBACK are never cut.
 typical (the figure the presentation constraint states). At 50
 dwarves it is larger, but it does not grow linearly with
 population: the per-section caps (8 exceptions in Units, 3
-workshop clauses per system section, 3 opportunities) and the
+workshop clauses per system section, 3 opportunities, Attention
+capped at 12 urgent + 8 lower-priority items with identical
+briefings rendered once) and the
 accountant's cut order hold it under the 30K target, with the
 60K warning and 100K compaction thresholds behind it. The exact
 cost at 50 dwarves is UNVERIFIED: no 50-dwarf fort has been
@@ -436,7 +438,12 @@ needs no fresh collect and answers in milliseconds even while
 a tick, a site derivation, or a quicksave holds the RPC lock.
 The response is labelled, never presented as fresh:
 `fresh: false` plus the snapshot's tick (`snapshot_tick`) and
-its age in seconds (`snapshot_age_s`). `?fresh=1` forces the
+its age in seconds (`snapshot_age_s`). A cache older than
+600 s is never served as the current tick: the route falls
+through to a fresh collect (503 `COLLECT_IN_PROGRESS` while a
+tick holds the lock), and `GET /v1/decider/prompt` 503s
+`NO_SNAPSHOT` with a `stale` detail instead of handing the
+decider a duplicate tick. `?fresh=1` forces the
 old fresh-collect path (same live=False wording) — that collect
 takes 30-40 s on a mature fort, so a fresh request can still
 time out on a short client timeout. The full state document

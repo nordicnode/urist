@@ -1,0 +1,100 @@
+{
+  "snapshot": {
+    "status": 200,
+    "fresh": true,
+    "tick": 101323,
+    "tokens": 3595,
+    "sections": [
+      "affordances",
+      "areas",
+      "attention",
+      "blocked",
+      "buildings",
+      "burrows",
+      "clothing",
+      "dig",
+      "entities",
+      "events",
+      "flood",
+      "gather",
+      "goals",
+      "header",
+      "history",
+      "jobs",
+      "kitchen",
+      "levers",
+      "materials",
+      "military",
+      "opportunities",
+      "placement",
+      "reports",
+      "status",
+      "stocks",
+      "stuck",
+      "suggestion",
+      "trade",
+      "units",
+      "workqueue"
+    ],
+    "critical_present": {
+      "stocks": true,
+      "buildings": true,
+      "placement": true,
+      "jobs": true,
+      "dig": true
+    },
+    "stocks_head": "Stocks: drink 38, food 32 total (edible raw 32), wood 123, stone 0, brewable plants 3 stacks (12 plants; 1 stack = 1 brew), 2 more brews possible (fort-wide), brewable ungathered in the field: 122 shrubs (gather box [138, 75, 175, 148, 85, 175]), empty barrels 2, food stacks 7, raw food stacks 7.",
+    "placement_head": [
+      "Placement (verified free + reachable):",
+      "  furniture 1x1: (93,103,175) far from any hostile, but on the fort's main level; (91,105,175) far from any hostile, but on the fort's main level; (95,105,175) far from any hostile, but on the fort's main level.",
+      "  stockpile 5x5: (92,87,176) far from any hostile, but far from a workshop; (93,87,176) far from any hostile, but in the open; (93,86,176) far from any hostile, but far from a workshop."
+    ],
+    "attention_tokens": 718
+  },
+  "prompt_fresh": {
+    "status": 200,
+    "snapshot_tick": 101323,
+    "snapshot_age_s": 0.1
+  },
+  "flood": {
+    "tokens": 3563,
+    "cuts": [],
+    "attention_tokens": 877,
+    "critical_present": {
+      "stocks": true,
+      "buildings": true,
+      "placement": true,
+      "jobs": true,
+      "dig": true
+    },
+    "stocks_head": "Stocks: drink 38, food 32 total (edible raw 32), wood 123, stone 0, brewable plants 3 stacks (12 plants; 1 stack = 1 brew), 2 more brews possible (fort-wide), empty barrels 2, food stacks 7, raw food stacks 7.",
+    "hidden_line": [
+      "  (+44 more items not shown, including 44 urgent)"
+    ]
+  },
+  "prompt_stale": {
+    "status": 503,
+    "body": {
+      "error": {
+        "code": "NO_SNAPSHOT",
+        "message": "the cached snapshot is stale; wait for a fresh planner tick",
+        "detail": {
+          "stale": true,
+          "snapshot_age_s": 619.6,
+          "snapshot_tick": 101323
+        }
+      },
+      "request_id": "8292fb95cb5c"
+    }
+  },
+  "snapshot_after_stale": {
+    "status": 200,
+    "fresh": true,
+    "tick": 101323
+  },
+  "prompt_recovered": {
+    "status": 200,
+    "snapshot_age_s": 0.0
+  }
+}
+PROBE-OK

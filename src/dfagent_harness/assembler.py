@@ -23,7 +23,10 @@ is a bug in the assembler, not a property of the fort.
 Cut order (research doc §6), applied when over budget: drop
 recent history -> drop old reports -> compact units to counts ->
 drop secondary sections. THREATS, ATTENTION, and FAILURE FEEDBACK
-are NEVER dropped.
+are NEVER dropped; ATTENTION is bounded at render time (both
+halves capped, identical briefings rendered once) so it cannot
+starve the executable core — Stocks, Buildings, Placement, Jobs,
+Dig compact under pressure but are never dropped outright.
 
 Diffing (design §7): each section is hashed and compared with the
 Store's last snapshot for that section. An unchanged section
@@ -58,7 +61,8 @@ __all__ = [
     "TokenAccountant", "assemble", "suggest", "sample_daily",
     "sample_daily_days",
     "TARGET_TOKENS", "WARNING_TOKENS", "COMPACTION_TOKENS",
-    "NEVER_TOKENS", "MAX_ATTENTION_ITEMS", "MAX_EXCEPTION_ITEMS",
+    "NEVER_TOKENS", "MAX_ATTENTION_ITEMS",
+    "MAX_HIGH_ATTENTION_ITEMS", "MAX_EXCEPTION_ITEMS",
     "MAX_WORK_QUEUE_ITEMS",
     "MAX_REPORTS", "MAX_EVENTS", "MAX_AREAS", "MAX_HISTORY",
     "MAX_OTHER_BUILDINGS", "MAX_QUEUED_BUILDINGS",
@@ -78,12 +82,24 @@ COMPACTION_TOKENS = 100000
 NEVER_TOKENS = 140000
 
 # Section bounds (design §6.1).
-# MAX_ATTENTION_ITEMS stays 8: the P12 split (see
-# _attention_items) already renders P0/P1 in full and caps
-# only P2/P3, so the survival items the old flat cap pushed
-# out are protected — raising the cap would only move the
-# push-out point for low-priority items, not remove it.
+# MAX_ATTENTION_ITEMS stays 8 for the P2/P3 half (the P12
+# split in _attention_items). The P0/P1 half is capped too
+# (snapshot-section-starvation, 2026-12-08): it was uncapped,
+# and per-citizen / per-hostile P1 items each repeat the same
+# ~700-1000 char briefing, so a threat/stress-heavy fort grew
+# the never-cut Attention section without bound (~14K
+# accountant tokens for 60 same-briefing items, measured) and
+# fit() then compacted/dropped every cuttable section —
+# Stocks, Buildings, Placement, Jobs, Dig — trying to reach
+# a target the attention floor alone had blown. 16 urgent
+# items covers the worst live-proven case whole (the
+# 11-ghost fort: 11 ghost items + last-citizen + breaking,
+# VG-16) with headroom, and is far more than the decider can
+# act on in one tick (max 2 actions); the hidden count is
+# named, never silent, and identical briefings render once
+# (see _attention_items).
 MAX_ATTENTION_ITEMS = 8
+MAX_HIGH_ATTENTION_ITEMS = 16
 MAX_EXCEPTION_ITEMS = 8
 # Throughput step E: top deferred items named per domain in the
 # Work queue section (the section stays compact: one line per
@@ -183,6 +199,17 @@ MAX_STUCK_IDLE_NAMES = 3
 # Sections that are never cut, in any order.
 NEVER_CUT = ("attention", "header", "status", "suggestion",
              "survival")
+# Sections that may compact under budget pressure but must
+# never be dropped outright (snapshot-section-starvation,
+# 2026-12-08): the decider's executable core. Without Stocks
+# it has no food/drink numbers, without Buildings/Placement
+# no verified build site (the mason's workshop was
+# unexecutable for hours on 2026-12-07 for exactly this),
+# without Jobs/Dig no view of work in flight. Their cut forms
+# are one-liners (placement: its first lines), so keeping
+# them costs tens of tokens, not thousands.
+NEVER_DROP = ("stocks", "buildings", "placement", "jobs",
+              "dig")
 
 
 class TokenAccountant:
@@ -228,15 +255,22 @@ class TokenAccountant:
           oversize; the normal cut order still runs.
         - total > COMPACTION_TOKENS: aggressive compaction — every
           cuttable section is dropped outright (no compacted
-          forms); only the never-cut core is sent.
-        - total > NEVER_TOKENS: the same core-only result, marked
-          NEVER — no snapshot over NEVER tokens ever leaves fit().
+          forms), except the NEVER_DROP core (stocks, buildings,
+          placement, jobs, dig), which keeps its compact form:
+          the decider without food/drink numbers or a verified
+          build site cannot act at all, and the compact forms
+          cost tens of tokens.
+        - total > NEVER_TOKENS: the same result, marked NEVER.
         After the cut loop, if the total is still over target, a
-        second pass drops the remaining cuttable sections entirely:
+        second pass drops the remaining cuttable sections entirely
+        (NEVER_DROP sections excepted — they compact, never drop):
         a compacted form that still leaves the snapshot over
         target is not a fit. The never-cut sections are the floor:
         they alone can keep the total over target, and that is
-        accepted — they are never cut by design.
+        accepted — they are never cut by design, and Attention
+        is bounded at render time (_attention_items caps both
+        halves and dedupes briefings) so the floor cannot grow
+        with the fort.
         """
         total = sum(self.count(s["text"]) for s in sections)
         cuts: list[str] = []
@@ -248,13 +282,15 @@ class TokenAccountant:
         if total > NEVER_TOKENS:
             cuts.append(f"NEVER: snapshot {total} tokens exceeds "
                         f"never threshold ({NEVER_TOKENS}); sent "
-                        "never-cut core only")
+                        "never-cut core plus compacted "
+                        "never-drop sections only")
         aggressive = total > COMPACTION_TOKENS
         if aggressive:
             cuts.append(f"COMPACTION: snapshot {total} tokens "
                         f"exceeds compaction threshold "
                         f"({COMPACTION_TOKENS}); dropped every "
-                        "cuttable section")
+                        "cuttable section except the compacted "
+                        "never-drop core")
         # Cut in priority order (lowest priority first).
         ordered = sorted(
             (s for s in sections if s["name"] not in NEVER_CUT),
@@ -263,7 +299,8 @@ class TokenAccountant:
             if total <= self.target:
                 break
             old = self.count(s["text"])
-            if aggressive:
+            protected = s["name"] in NEVER_DROP
+            if aggressive and not protected:
                 new_text = ""
             elif s.get("cut") is not None:
                 new_text = s["cut"]()
@@ -272,6 +309,12 @@ class TokenAccountant:
                 # rather than crash fit() (the suggestion section
                 # has no cut; previously reaching it raised).
                 new_text = ""
+            if protected and not new_text:
+                # Never-drop: a cut that returns "" (or no cut at
+                # all) keeps the section's first line — the
+                # headline the decider acts on — instead of
+                # starving the section out entirely.
+                new_text = s["text"].split("\n")[0]
             if not new_text:
                 cuts.append(f"dropped {s['name']} "
                             f"({old} tokens)")
@@ -301,7 +344,8 @@ class TokenAccountant:
                 for s in ordered:
                     if total <= self.target:
                         break
-                    if not s.get("text"):
+                    if not s.get("text") \
+                            or s["name"] in NEVER_DROP:
                         continue
                     old = self.count(s["text"])
                     cuts.append(f"dropped {s['name']} "
@@ -438,39 +482,87 @@ def _attention_items(items: list[dict[str, Any]],
                      ) -> tuple[str, str]:
     """Render an already-built attention list.
 
-    P12 (info-delivery review L12): the 8-item cap applies only
-    to P2/P3 — P0/P1 items are always shown in full. On a
-    threat-heavy tick the old flat cap pushed the survival items
-    (trend, distress, ghost) out, and their briefing lines went
-    with them; the split keeps the items the planner's own rules
-    still act on visible. Raising the cap to 12 instead would
-    only move the push-out point, not remove it. A dropped
-    lower-priority item is named by the trailing count line, so
-    the model knows the list was cut instead of complete.
+    P12 (info-delivery review L12): the 8-item cap applies to
+    P2/P3, so a threat-heavy tick cannot push the survival
+    items out with arrivals. The P0/P1 half is capped at
+    MAX_HIGH_ATTENTION_ITEMS, ranked P0 first
+    (snapshot-section-starvation, 2026-12-08): uncapped, the
+    per-citizen/per-hostile P1 items — each repeating the same
+    briefing — grew this never-cut section without bound and
+    fit() starved Stocks/Buildings/Placement/Jobs/Dig out of
+    the snapshot entirely. Hidden items are named by the
+    trailing count line, so the model knows the list was cut
+    instead of complete; the planner's own rules still see
+    the full list (this cap is render-only).
 
     An item with a ``briefing`` carries it inline (the situation
     briefing + its wiki references) — a few lines under its item,
     never a separate section, so a tick with no briefed items
-    costs nothing. ``live`` drops the briefing's wiki route line
-    (live play cannot query, and the briefing prose is the
-    inlined fact the page would have carried).
+    costs nothing. An identical briefing renders once, under
+    the first item that carries it: twenty hostiles share one
+    hostile briefing, and repeating it twenty times taught the
+    model nothing the first copy did not. ``live`` drops the
+    briefing's wiki route line (live play cannot query, and
+    the briefing prose is the inlined fact the page would
+    have carried).
     """
-    items = [it for it in items if isinstance(it, dict)]
-    high = [it for it in items if _attention_priority(it) <= 1]
+    items = [it for it in items if isinstance(it, dict)] \
+        if isinstance(items, list) else []
+    high = sorted(
+        (it for it in items if _attention_priority(it) <= 1),
+        key=_attention_priority)
     low = [it for it in items if _attention_priority(it) >= 2]
-    shown = high + low[:MAX_ATTENTION_ITEMS]
+    shown_high = high[:MAX_HIGH_ATTENTION_ITEMS]
+    shown = shown_high + low[:MAX_ATTENTION_ITEMS]
     hidden = len(items) - len(shown)
+    hidden_high = len(high) - len(shown_high)
     if not shown:
         return "Attention: nothing needs acting on.", "0 items"
     lines = ["Attention (most urgent first):"]
+    seen_briefings: set[tuple[Any, ...]] = set()
     for it in shown:
         lines.append(f"  [P{_attention_priority(it)}] "
                      f"{it.get('text') or '?'}")
-        lines.extend(_briefing_lines(it.get("briefing"),
-                                     live=live))
-    if hidden:
+        briefing = it.get("briefing")
+        signature = _briefing_signature(briefing)
+        if signature is not None:
+            if signature in seen_briefings:
+                continue
+            seen_briefings.add(signature)
+        lines.extend(_briefing_lines(briefing, live=live))
+    if hidden_high:
+        lines.append(f"  (+{hidden} more items not shown, "
+                     f"including {hidden_high} urgent)")
+    elif hidden:
         lines.append(f"  (+{hidden} lower-priority items not shown)")
     return "\n".join(lines), f"{len(shown)} items"
+
+
+def _briefing_signature(briefing: Any) -> Optional[tuple[Any, ...]]:
+    """A hashable identity for a briefing dict, or None when
+    there is no briefing to dedupe. The kind names it when
+    present (brief_for stamps it); otherwise the rendered
+    fields + wiki slugs are the identity. Malformed values
+    degrade to their repr, never a raise — a weird briefing
+    renders (or not) exactly as _briefing_lines handles it,
+    it just may not dedupe."""
+    if not isinstance(briefing, dict) or not briefing:
+        return None
+    kind = briefing.get("kind")
+    if isinstance(kind, str) and kind:
+        return ("kind", kind)
+    parts: list[Any] = []
+    for key in ("what", "matters", "options", "cost"):
+        value = briefing.get(key)
+        parts.append(value if isinstance(value, str) else None)
+    refs = briefing.get("wiki")
+    slugs = tuple(
+        r.get("slug") for r in refs
+        if isinstance(r, dict) and isinstance(r.get("slug"), str)
+    ) if isinstance(refs, list) else ()
+    if not any(parts) and not slugs:
+        return None
+    return ("fields", *parts, slugs)
 
 
 def _briefing_lines(briefing: Any,
@@ -490,10 +582,13 @@ def _briefing_lines(briefing: Any,
                        ("Options", "options"),
                        ("Cost of ignoring", "cost")):
         text = briefing.get(key)
-        if text:
+        if isinstance(text, str) and text:
             out.append(f"    {label}: {text}")
-    refs = briefing.get("wiki") or []
-    slugs = [r.get("slug") for r in refs if r.get("slug")]
+    refs = briefing.get("wiki")
+    slugs = [r.get("slug") for r in refs
+             if isinstance(r, dict)
+             and isinstance(r.get("slug"), str) and r.get("slug")] \
+        if isinstance(refs, list) else []
     if slugs and not live:
         first = slugs[0]
         listed = ", ".join(slugs)
@@ -5030,8 +5125,12 @@ def assemble(state: dict[str, Any],
                  cut=lambda: _cut_or_first(
                      lambda: _areas_compact(areas, survey, tick),
                      areas_text)),
+        # Placement is never-drop and already bounded (<=3 sites
+        # per kind, 8 kinds): its cut form is itself. The old
+        # cut=lambda: "" dropped the verified sites first under
+        # pressure — the exact section a build decision needs.
         _section("placement", placement_text, placement_short, 55,
-                 cut=lambda: ""),
+                 cut=lambda: placement_text),
         _section("trade", trade_text, trade_short, 55,
                  cut=lambda: trade_text.split("\n")[0]),
         _section("military", military_text, military_short, 75,

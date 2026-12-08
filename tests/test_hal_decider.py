@@ -534,7 +534,7 @@ class TestDeciderRoutes(unittest.TestCase):
         snap = {"text": text, "tokens": 10, "tick": 1234}
         daemon = _FakeDaemon(snapshot={
             "snap": snap, "tick": 1234, "loop_tick": 7,
-            "assembled_at": 0.0})
+            "assembled_at": time.monotonic()})
         bus = EventBus()
         server, port = _serve(bus, daemon=daemon, token=TOKEN)
         try:
@@ -561,7 +561,7 @@ class TestDeciderRoutes(unittest.TestCase):
         snap = {"text": SNAPSHOT, "tokens": 10, "tick": 1234}
         daemon = _FakeDaemon(snapshot={
             "snap": snap, "tick": 1234, "loop_tick": 7,
-            "assembled_at": 0.0})
+            "assembled_at": time.monotonic()})
         bus = EventBus()
         server, port = _serve(bus, daemon=daemon, token=TOKEN)
         try:
@@ -596,7 +596,7 @@ class TestHalDeciderScript(unittest.TestCase):
         snap = {"text": SNAPSHOT, "tokens": 10, "tick": 1234}
         daemon = _FakeDaemon(snapshot={
             "snap": snap, "tick": 1234, "loop_tick": 7,
-            "assembled_at": 0.0})
+            "assembled_at": time.monotonic()})
         bus = EventBus()
         # A client object must be attached for /v1/snapshot to
         # answer at all; the cached path never calls it.
@@ -976,12 +976,38 @@ class TestFetchRetry(unittest.TestCase):
         # The 2026-12-06 live shape: the prompt 503s
         # NO_SNAPSHOT while the cache is cold, then answers
         # once the first tick warms it. The worker must wait,
-        # not die — and must poll the PROMPT (lock-free), never
-        # a snapshot fetch that would barge the cold collect.
+        # not die. On each NO_SNAPSHOT it also probes the
+        # snapshot route once (snapshot-section-starvation):
+        # the pre-tick guard 503s that probe while warming, so
+        # it cannot barge the cold collect, and a stale cache
+        # with a paused loop fresh-collects there instead.
         clock = _FakeClock()
         script = {"/v1/decider/prompt": [
             _daemon_error("NO_SNAPSHOT"),
             _daemon_error("NO_SNAPSHOT"),
+            _daemon_error("NO_SNAPSHOT"), _prompt_ok()],
+            "/v1/snapshot": [
+                _daemon_error("COLLECT_IN_PROGRESS"),
+                _daemon_error("COLLECT_IN_PROGRESS"),
+                _daemon_error("COLLECT_IN_PROGRESS"),
+                _snapshot_ok()]}
+        with _ScriptedServer(script) as stub:
+            snapshot, prompt = _HAL_DECIDER._fetch_context(
+                stub.url, TOKEN, sleep=clock.sleep, now=clock.now)
+        self.assertEqual(snapshot["snapshot_tick"], 1234)
+        self.assertEqual(prompt["loop_tick"], 7)
+        self.assertEqual(stub.count("/v1/decider/prompt"), 4)
+        self.assertEqual(stub.count("/v1/snapshot"), 4)
+        self.assertEqual(clock.sleeps, [10.0, 10.0, 10.0])
+
+    def test_stale_prompt_recovers_via_snapshot_collect(self):
+        # Stale-cache shape (2026-12-07 live: same tick served
+        # at age 889.6 s): the prompt 503s NO_SNAPSHOT (stale),
+        # the snapshot probe fresh-collects and restashes the
+        # cache, the next prompt answers. The visit decides on
+        # the fresh tick, never the duplicate.
+        clock = _FakeClock()
+        script = {"/v1/decider/prompt": [
             _daemon_error("NO_SNAPSHOT"), _prompt_ok()],
             "/v1/snapshot": [_snapshot_ok()]}
         with _ScriptedServer(script) as stub:
@@ -989,9 +1015,8 @@ class TestFetchRetry(unittest.TestCase):
                 stub.url, TOKEN, sleep=clock.sleep, now=clock.now)
         self.assertEqual(snapshot["snapshot_tick"], 1234)
         self.assertEqual(prompt["loop_tick"], 7)
-        self.assertEqual(stub.count("/v1/decider/prompt"), 4)
-        self.assertEqual(stub.count("/v1/snapshot"), 1)
-        self.assertEqual(clock.sleeps, [10.0, 10.0, 10.0])
+        self.assertEqual(stub.count("/v1/decider/prompt"), 2)
+        self.assertEqual(stub.count("/v1/snapshot"), 2)
 
     def test_snapshot_collect_in_progress_retries(self):
         # The snapshot route's fast 503 (deadlock fix): the
@@ -1049,7 +1074,9 @@ class TestFetchRetry(unittest.TestCase):
         # message that names the cold cache and the next visit.
         clock = _FakeClock()
         script = {"/v1/decider/prompt": [
-            _daemon_error("NO_SNAPSHOT")]}
+            _daemon_error("NO_SNAPSHOT")],
+            "/v1/snapshot": [
+                _daemon_error("COLLECT_IN_PROGRESS")]}
         with _ScriptedServer(script) as stub:
             with self.assertRaises(SystemExit) as ctx:
                 _HAL_DECIDER._fetch_context(

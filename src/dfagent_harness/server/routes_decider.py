@@ -26,7 +26,8 @@ from ..decision_llm import (
     validate_decision_body,
 )
 from .context import ServerContext
-from .helpers import _error, _json
+from .helpers import (_error, _json, _snapshot_cache_age_s,
+                      _snapshot_cache_stale)
 
 #: The prompt-assembly decider, built once: the catalog is
 #: static per code version, so rebuilding it per request would
@@ -76,6 +77,25 @@ def decider_prompt(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
         _error(handler, 503, "NO_SNAPSHOT",
                "no assembled snapshot yet; wait for a planner tick")
         return
+    # Stale-cache guard (snapshot-section-starvation,
+    # 2026-12-08): the prompt IS the decider's input, so a
+    # cache past SNAPSHOT_CACHE_MAX_AGE_S must not be handed
+    # out as the current tick — live, the same tick was served
+    # across multiple 5-minute visits (age 889.6 s) and the
+    # decider re-acted on it. NO_SNAPSHOT is the worker's
+    # retryable code: it waits for a fresh tick (or triggers
+    # the snapshot route's fresh collect, which restashes the
+    # cache) instead of deciding on a duplicate.
+    if _snapshot_cache_stale(cached):
+        _age = _snapshot_cache_age_s(cached)
+        _error(handler, 503, "NO_SNAPSHOT",
+               "the cached snapshot is stale; wait for a fresh "
+               "planner tick",
+               {"stale": True,
+                "snapshot_age_s": (round(_age, 1)
+                                   if _age is not None else None),
+                "snapshot_tick": cached.get("tick")})
+        return
     snap = cached["snap"]
     text = snap.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -100,6 +120,8 @@ def decider_prompt(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
         "system": messages[0]["content"],
         "user": messages[1]["content"],
         "snapshot_tick": tick,
+        "snapshot_age_s": round(
+            _snapshot_cache_age_s(cached) or 0.0, 1),
         "loop_tick": cached.get("loop_tick"),
         "catalog_omitted": omitted,
         "inbox_waiting": EXTERNAL_DECIDER_INBOX.waiting(),

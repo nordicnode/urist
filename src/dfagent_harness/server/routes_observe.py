@@ -5,7 +5,9 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Optional
 
 from .context import ServerContext
-from .helpers import _cursor_array, _error, _json, _needs_still_site
+from .helpers import (_cursor_array, _error, _json,
+                      _needs_still_site, _snapshot_cache_age_s,
+                      _snapshot_cache_stale)
 
 
 def _live_memory(ctx: ServerContext, attr: str
@@ -151,20 +153,28 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
     # it. ?fresh=1 forces the old fresh-collect path below (the
     # same live=False wording); before the first tick there is
     # no cache and the route falls through to fresh.
+    # Stale-cache guard (snapshot-section-starvation,
+    # 2026-12-08): a cache older than SNAPSHOT_CACHE_MAX_AGE_S
+    # (or of unknown age) is NOT served — the same tick was
+    # served across multiple 5-minute decider visits at age
+    # 889.6 s live, and the decider re-acted on it. The fetch
+    # falls through to the fresh path: a paused/stalled loop
+    # gets a current collect, a tick in flight answers the
+    # retryable COLLECT_IN_PROGRESS 503 below. The pre-tick
+    # warming gate is untouched (it keys on cache-None).
     if (query.get("fresh") or [""])[0] != "1" \
             and ctx.daemon is not None:
         cached = getattr(ctx.daemon, "_last_http_snapshot", None)
         if isinstance(cached, dict) \
-                and isinstance(cached.get("snap"), dict):
+                and isinstance(cached.get("snap"), dict) \
+                and not _snapshot_cache_stale(cached):
             snap = dict(cached["snap"])
             snap["cost"] = {"tokens": snap["tokens"], "ms": 0}
             snap["fresh"] = False
             snap["snapshot_tick"] = cached.get("tick")
             snap["loop_tick"] = cached.get("loop_tick")
-            _at = cached.get("assembled_at")
-            _age = (time.monotonic() - _at
-                    if isinstance(_at, (int, float)) else 0.0)
-            snap["snapshot_age_s"] = round(max(0.0, _age), 1)
+            snap["snapshot_age_s"] = round(
+                _snapshot_cache_age_s(cached) or 0.0, 1)
             _json(handler, 200, snap)
             return
     t0 = time.monotonic()
@@ -726,6 +736,22 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
     # in production, but a stubbed planner in tests may not.
     snap["loop_tick"] = (getattr(_planner, "ticks", None)
                          if _planner is not None else None)
+    # A fresh collect refreshes the tick cache: without this, a
+    # stale-cache fall-through (loop paused/stalled) left the
+    # stale entry in place, so the decider prompt route kept
+    # 503ing on it and every snapshot fetch re-collected. The
+    # stashed copy is the unlabelled assemble result, the same
+    # shape _record_snapshot stashes; the tick path overwrites
+    # it on its next tick either way.
+    if ctx.daemon is not None:
+        _stash = {k: v for k, v in snap.items()
+                  if k not in ("fresh", "loop_tick")}
+        ctx.daemon._last_http_snapshot = {
+            "snap": _stash,
+            "tick": snap.get("tick"),
+            "loop_tick": snap["loop_tick"],
+            "assembled_at": time.monotonic(),
+        }
     _json(handler, 200, snap)
 
 def cursor(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:

@@ -7,11 +7,52 @@ out of the old monolithic ``server.py`` (item-19 refactor).
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable, Optional
 
 HEALTH_PATH = "/v1/health"
+
+#: How old the daemon's cached tick snapshot may be before the
+#: snapshot/prompt routes stop serving it as the current tick
+#: (snapshot-section-starvation, 2026-12-08). The cache is
+#: refreshed every planner tick (30 s interval; a tick's collect
+#: is 30-40 s on a mature fort), so a healthy cache is well
+#: under a few minutes old. Observed live 2026-12-07: the same
+#: tick served across multiple 5-minute decider visits at age
+#: 889.6 s, and the decider re-acted on it. Past this bound the
+#: snapshot route falls through to a fresh collect (503
+#: COLLECT_IN_PROGRESS while a tick holds the lock) and the
+#: prompt route 503s NO_SNAPSHOT (retryable) instead of
+#: handing the decider a duplicate tick. 600 s = two decider
+#: visits / twenty planner intervals: far past any healthy
+#: tick, well under the observed duplicate.
+SNAPSHOT_CACHE_MAX_AGE_S = 600.0
+
+
+def _snapshot_cache_age_s(cached: Any) -> Optional[float]:
+    """Age of a ``_last_http_snapshot`` cache entry in seconds,
+    or None when the entry is absent/malformed (no numeric
+    ``assembled_at``). None means "age unknown" — callers treat
+    it as stale, never as fresh: a cache entry the daemon
+    recorded always carries a monotonic stamp, so an unstamped
+    entry is not one the tick path wrote."""
+    if not isinstance(cached, dict):
+        return None
+    at = cached.get("assembled_at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return None
+    return max(0.0, time.monotonic() - at)
+
+
+def _snapshot_cache_stale(cached: Any) -> bool:
+    """True when the cached snapshot is too old (or of unknown
+    age) to serve as the current tick."""
+    age = _snapshot_cache_age_s(cached)
+    return age is None or age > SNAPSHOT_CACHE_MAX_AGE_S
+
+
 _HEARTBEAT_SECONDS = 30.0
 
 #: SDL 1.2 keysyms for PassKeyboardEvent (PROTOCOL.md §2.6).

@@ -5222,6 +5222,37 @@ class Journal:
         return [dict(zip(keys, r)) for r in rows]
 
     @_locked
+    def loop_block_history(self, limit: int = 1000
+                           ) -> list[dict[str, Any]]:
+        """Every loop block/unblock event, oldest first (LP-6).
+
+        The Planner rebuilds its general failure memory
+        (``_failed``) from these at construction, so a daemon
+        restart resumes with the known blocks instead of
+        re-running the loop until severity 2 re-engages. The
+        newest ``limit`` events are read (then reversed to
+        oldest-first for replay): a block older than the window
+        whose unblock is inside it replays as a no-op clear, and
+        only a still-open block older than the whole window is
+        lost — the same re-discovery cost as before this rebuild,
+        never a wrong block. ``limit`` is validated like
+        ``craft_futility_history``'s.
+        """
+        if (not isinstance(limit, int) or isinstance(limit, bool)
+                or limit < 1):
+            raise ValueError(
+                f"limit must be a positive int, got {limit!r}")
+        limit = min(limit, self.DECISIONS_MAX_LIMIT)
+        rows = self._db.execute(
+            "SELECT id, at, tick, year, kind, detail "
+            "FROM daemon_events "
+            "WHERE kind IN ('loop_blocked', 'loop_unblocked') "
+            "ORDER BY id DESC LIMIT ?",
+            (limit,)).fetchall()
+        keys = ("id", "at", "tick", "year", "kind", "detail")
+        return [dict(zip(keys, r)) for r in reversed(rows)]
+
+    @_locked
     def decisions_in_range(self, tick_start: int,
                            tick_end: int) -> list[dict[str, Any]]:
         """Decisions whose tick falls in [tick_start, tick_end],
@@ -5555,6 +5586,100 @@ def rebuild_craft_futility(events: Any) -> dict[str, Any]:
                              "reason": reason},
             "engaged_tick": tick}
     return state
+
+
+# The detail shape _block / _prune_failures write:
+# "<action> goal=<goal_key>[ at [x, y, z]] is blocked until its
+# cause clears :: <reason>" and the loop_unblocked twin ("is back
+# on the table — ... :: <reason>", plus the rewind guards' "the
+# fort rewound past its engagement (tick N < M) :: <reason>").
+# goal_key is matched lazily up to the site / verb tail, so a
+# goal_key containing spaces still parses; a detail that does not
+# match this shape is not a block record this rebuild can trust.
+_LOOP_BLOCK_DETAIL = re.compile(
+    r"^(?P<action>\S+) goal=(?P<goal>.+?)"
+    r"(?: at \[(?P<site>-?\d+(?:, -?\d+)*)\])?"
+    r" is (?:blocked until its cause clears|back on the table)"
+    r"(?: — [^:]*)? :: (?P<reason>.*)$", re.DOTALL)
+
+
+def rebuild_loop_blocks(events: Any) -> dict[str, Any]:
+    """Rebuild the general failure memory from journal rows (LP-6).
+
+    The R2-1 block (``_failed``) was per daemon run (the
+    craft-futility block alone was rebuilt, audit #12 follow-up),
+    so every restart reset every other known loop block and the
+    loop had to re-establish — six executed failures spread over
+    the 180 s backoff, ~20 min — before severity 2 re-blocked it.
+    The durable journal already records every engagement
+    (``loop_blocked``, written by ``_block``) and every clear
+    (``loop_unblocked``, written by ``_prune_failures`` or a
+    rewind guard), so the still-open blocks are re-derived here
+    at Planner construction by replaying those events oldest ->
+    newest (by id): a ``loop_blocked`` sets the
+    (action, goal_key, site) record, a later ``loop_unblocked``
+    for the same key clears it. Returns {"failed": {key: record},
+    "engaged_ticks": {key: tick}} — the engagement ticks feed the
+    rewind guard, exactly like the craft rebuild's.
+
+    Craft-futility rows are skipped: ``rebuild_craft_futility``
+    owns that block (it also restores the count and backoff), and
+    double-owning it here would fight its rewind guard. Rows of
+    any other kind, rows whose detail does not parse as a block
+    record, and a site that is not a 3- or 6-int pos/box are
+    skipped, never raised over — one corrupt row must not lose
+    the good records, and a journal failure rebuilds to empty
+    (the Planner wraps this call so construction never dies).
+    A non-int tick still engages the block (the cause check at
+    tick start is the backstop) but leaves no engagement tick,
+    so the rewind guard cannot compare — fail closed, the craft
+    rebuild's rule.
+    """
+    failed: dict[tuple[str, str, tuple], dict[str, Any]] = {}
+    engaged: dict[tuple[str, str, tuple], int] = {}
+    if not isinstance(events, list):
+        return {"failed": failed, "engaged_ticks": engaged}
+    rows = [r for r in events if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("id")
+              if isinstance(r.get("id"), int)
+              and not isinstance(r.get("id"), bool) else 0)
+    for row in rows:
+        kind = row.get("kind")
+        if kind not in ("loop_blocked", "loop_unblocked"):
+            continue
+        detail = row.get("detail")
+        if not isinstance(detail, str):
+            continue
+        if CRAFT_FUTILE_REASON in detail:
+            continue  # rebuild_craft_futility owns this block
+        m = _LOOP_BLOCK_DETAIL.match(detail.strip())
+        if m is None:
+            continue
+        site: tuple = ()
+        if m.group("site") is not None:
+            try:
+                site = tuple(int(v) for v in
+                             m.group("site").split(", "))
+            except ValueError:
+                continue
+            if len(site) not in (3, 6):
+                continue
+        key = (m.group("action"), m.group("goal"), site)
+        if kind == "loop_unblocked":
+            failed.pop(key, None)
+            engaged.pop(key, None)
+            continue
+        tick = row.get("tick")
+        if not isinstance(tick, int) or isinstance(tick, bool):
+            tick = None
+        reason = m.group("reason").strip() or "unknown cause"
+        failed[key] = {"reason": reason, "tick": tick,
+                       "site": site}
+        if tick is None:
+            engaged.pop(key, None)
+        else:
+            engaged[key] = tick
+    return {"failed": failed, "engaged_ticks": engaged}
 
 
 # ----------------------------------------------------------------------
@@ -6078,6 +6203,30 @@ class Planner:
                 "count": 0, "focus": None, "needy": None,
                 "tick": None}
             self._craft_futile_rebuilt_tick = None
+        # LP-6: rebuild the general failure memory the same way —
+        # every still-open loop block (not just craft futility)
+        # resumes across a restart, so the first post-restart
+        # repeat is refused "blocked" instead of re-running the
+        # loop for ~20 min until severity 2 re-engages. The
+        # engagement ticks are kept per key for the rewind guard
+        # (_prune_rebuilt_loop_blocks). A journal failure rebuilds
+        # to no blocks, never kills startup. The loop detector's
+        # own history/severity still resets — the block is the
+        # intervention, and it is what must survive.
+        self._loop_rebuilt_ticks: dict[tuple[str, str, tuple],
+                                       int] = {}
+        try:
+            _blocks = rebuild_loop_blocks(
+                self.journal.loop_block_history())
+            for _key, _rec in _blocks["failed"].items():
+                # Never overwrite a live/craft record for the
+                # same key (the craft rebuild ran first).
+                self._failed.setdefault(_key, dict(_rec))
+            self._loop_rebuilt_ticks = {
+                k: v for k, v in _blocks["engaged_ticks"].items()
+                if k in self._failed}
+        except Exception:  # noqa: BLE001 - never kill startup
+            self._loop_rebuilt_ticks = {}
         # Prerequisite chain (planner-prerequisite-chain): the
         # (action, kind/job) pairs already announced with a
         # prerequisite_chain journal event this run, so the event
@@ -6832,6 +6981,16 @@ class Planner:
                 "planner_error",
                 "prune_rebuilt_craft_futility failed: "
                 f"{exc}",
+                tick=tick)
+        # LP-6: the same confirm-or-clear for the general
+        # journal-rebuilt loop blocks, before _prune_failures
+        # runs its cause check on what survives.
+        try:
+            self._prune_rebuilt_loop_blocks(tick)
+        except Exception as exc:  # noqa: BLE001 - prune is advisory
+            self.journal.log_event(
+                "planner_error",
+                f"prune_rebuilt_loop_blocks failed: {exc}",
                 tick=tick)
         blocked = frozenset(
             k for k, rec in self._last_failure.items()
@@ -8540,6 +8699,53 @@ class Planner:
             "the fort rewound past its engagement "
             f"(tick {tick} < {engaged}) :: {reason}",
             tick=tick)
+
+    def _prune_rebuilt_loop_blocks(self, tick: Any) -> None:
+        """Confirm or clear journal-rebuilt loop blocks (LP-6).
+
+        The general twin of ``_prune_rebuilt_craft_futility``:
+        a tick at or past a block's engagement tick confirms it
+        (marker drops, block stands under the cause check); a
+        tick before it means the fort rewound past the
+        engagement, so exactly that block is undone and the
+        clear is journalled as ``loop_unblocked`` — a later
+        restart must not resurrect it. A record whose tick no
+        longer matches the engagement was re-blocked live since
+        the restart: live state supersedes, marker drops only.
+        A malformed tick skips the check (fail closed). The
+        year-local-tick caveat is the craft guard's: a restart
+        across a year boundary can read as a rewind and clear a
+        late-year block, costing one re-discovery, never a wedge.
+        """
+        if not self._loop_rebuilt_ticks:
+            return
+        if (not isinstance(tick, int)
+                or isinstance(tick, bool)):
+            return
+        for key, engaged in list(
+                self._loop_rebuilt_ticks.items()):
+            record = self._failed.get(key)
+            if record is None or record.get("tick") != engaged:
+                self._loop_rebuilt_ticks.pop(key, None)
+                continue
+            if tick >= engaged:
+                self._loop_rebuilt_ticks.pop(key, None)
+                continue
+            del self._failed[key]
+            self._loop_rebuilt_ticks.pop(key, None)
+            action, goal_key, site = key
+            site_txt = (f" at {list(site)}" if site else "")
+            reason = (record.get("reason")
+                      if isinstance(record.get("reason"), str)
+                      and record["reason"].strip()
+                      else "unknown cause")
+            self.journal.log_event(
+                "loop_unblocked",
+                f"{action} goal={goal_key}{site_txt} is back on "
+                f"the table — the fort rewound past its "
+                f"engagement (tick {tick} < {engaged}) :: "
+                f"{reason}",
+                tick=tick)
 
     def _prune_failures(self, state: dict[str, Any],
                         dig_site: Optional[dict[str, Any]]) -> None:

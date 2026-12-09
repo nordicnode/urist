@@ -165,6 +165,30 @@ that the previous day has no story instead of inventing one. Diary
 disabled (`diary_enabled: false`) writes no marker at all: a day
 skipped deliberately is not a failure.
 
+## Rejected text is kept in the journal
+
+A rejected entry never lands as prose, but the text must not vanish:
+without it nobody can find out why the model or the worker wrote
+something the validator refused. Both diary paths keep it in the
+`diary_error` detail, bounded:
+
+- The DeepSeek writer (`write_ai_entry`) raises after its last
+  attempt with the validator's message first, then one line per
+  distinct rejected text (`_rejected_entry_error`); the daemon's
+  per-day failure handler journals that message and the traceback.
+- The HAL route (`POST /v1/diary/entry`) returns the validator's
+  message to the poster AND journals one `diary_error` row through
+  `rejected_text_note`: `HAL diary entry for <date> rejected:
+  <reason>; Rejected diary entry (<reason>) — failing sentence:
+  <sentence>`. A corrected entry that lands leaves no rejection
+  row behind.
+
+The note names the failing sentence when the validator's error
+quotes it or names one of its numbers, else the entry's first 500
+characters with the cut marked. Identical repeats collapse to one
+line with a count. The gap marker still carries only the one-line
+reason (`failure_reason`), so a marker never holds model prose.
+
 The rebuild writes no failure marker: its AI write failing keeps
 the old entry in place, so the date is not missing and a marker
 would destroy a real entry to record a failed rewrite.

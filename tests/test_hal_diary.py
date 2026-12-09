@@ -577,6 +577,10 @@ class TestHalDiaryRoutes(unittest.TestCase):
                 # The daemon journaled the HAL write.
                 self.assertEqual(
                     len(daemon.journal.kinds("diary_entry")), 1)
+                # A stored entry leaves no rejection row behind.
+                self.assertEqual(
+                    [e for e in daemon.journal.kinds("diary_error")
+                     if "rejected" in e["detail"]], [])
                 # The day is no longer pending.
                 status, body = _get(port, "/v1/diary/pending")
                 self.assertEqual(body["pending"], [])
@@ -604,6 +608,14 @@ class TestHalDiaryRoutes(unittest.TestCase):
                 self.assertIn("GAP — no diary entry for this day",
                               text)
                 self.assertNotIn("Two dwarves were wounded", text)
+                # The rejected text is retained in the journal, not
+                # only returned to the poster: without this row the
+                # entry could never be investigated (the marker
+                # keeps only the first line).
+                rejected = [e["detail"] for e in daemon.journal.kinds(
+                    "diary_error") if "rejected" in e["detail"]]
+                self.assertEqual(len(rejected), 1)
+                self.assertIn("Two dwarves were wounded", rejected[0])
                 # The day is still pending (a GAP is not a real
                 # entry) and a corrected entry replaces the marker.
                 status, body = _get(port, "/v1/diary/pending")

@@ -4829,3 +4829,32 @@ class TestDuplicateLedger(unittest.TestCase):
             self.assertEqual(
                 self._ledger(9600, state),
                 ((22, 15), (46, 42)))
+
+
+class TestRejectedTextNote(unittest.TestCase):
+    """The diary keeps no prose that failed the validator, but the
+    rejection must leave the text where an operator can read it.
+    rejected_text_note is the one-line form both diary paths use."""
+
+    def test_names_the_failing_sentence(self):
+        note = diary.rejected_text_note(
+            ValueError("diary AI entry claims 4 wounds but the feed says 34"),
+            "Olon spent the day at the still. Four dwarves carried "
+            "wounds today. The barrels stood empty.")
+        self.assertIn("Rejected diary entry", note)
+        self.assertIn("claims 4 wounds", note)
+        self.assertIn("failing sentence", note)
+        self.assertIn("Four dwarves carried wounds today", note)
+        self.assertNotIn("Olon spent the day", note)
+
+    def test_falls_back_to_a_capped_excerpt(self):
+        note = diary.rejected_text_note(
+            ValueError("diary AI entry names none of the featured dwarves"),
+            "Olon was thirsty. " + "The fort was quiet. " * 100)
+        self.assertIn("first 500 chars", note)
+        self.assertIn("... (truncated)", note)
+        self.assertLess(len(note), 700)
+
+    def test_empty_text_is_named_not_invented(self):
+        note = diary.rejected_text_note(ValueError("too short"), "")
+        self.assertIn("(empty — no text returned)", note)

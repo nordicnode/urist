@@ -44,6 +44,42 @@ Supersedes the Dec 8 wrap-up and every local-machine arrangement. His stack stop
 - vg28-loop-paused MERGED 4d3a6fa (offline, live owed at next stack start): explicit config `loop_paused` now survives daemon start on every reproduced reset path — unhonourable config (malformed JSON / bad `decider`/`diary_writer`) fails closed paused instead of defaulting to running and being overwritten false by the startup save; malformed `loop_paused` values normalise to paused (strict bool); dfh start/daemon reload config at save time so an edit during start checks is not clobbered by a stale copy; `save_config` atomic. Pause/resume API unchanged; fort_watch post-resurrection resume untouched (by design). Live proof owed at next stack start: config true while daemon down → start → config + `/v1/control/daemon` still true, no tick; POST resume → ticks. Proof: `proof/vg28-loop-paused/PROOF.md`.
 - df-clean-exit-classification MERGED (proof/df-clean-exit/PROOF.md; proof/df-clean-exit/PROOF.md on branch): fort-falls loop root cause was DF exiting cleanly on Withered game-over while run_df exited 1, so systemd (15 s) reloaded the doomed save forever ahead of fort_watch (60 s). run_df now classifies death from log tails (signal notice Killed/Aborted/Segfault/Bus wins; onMapUnload + no notice = clean_exit signal 0; watch-start byte offsets + 12-line dfhack window keep a previous launch's stale Killed out), clean exit → wrapper exit 4, both DF units `RestartPreventExitStatus=2 4`, resurrection left to fort_watch; record_df_crash falls back to log-tail signal when coredumpctl missing (absent on VM — why signal was null), record gains exit_class/signal_source/evidence. Live scratch proof (:141/RPC 5019, region5 citizens=1): induced fall → game-over → clean exit, run_df exit 4, record clean_exit/0/log_tail; SIGKILL leg → exit 1, signal 9; 4 preserved 2026-12-12 log pairs all classify clean_exit. Suite 8126 passed + 8 pre-existing worktree-env failures (test_install_supervisor step2, fail on clean base in worktree, pass main checkout), ruff clean, scratch torn down verified. Deploy owed after merge: install-supervisor so units pick up exit 4.
 
+## 2026-12-09 — Freebuff branch `track/trade-caravan-leg` (offline only, UNMERGED, UNPUSHED)
+
+Work on this branch, not on main. No game was started: the cloud VM has
+no display and cannot make a fort, so every item below is offline-proven
+and live-unproven. Nothing here is deployed.
+
+- **Caravan-leg trade actions** `0185c7a`: `trade_request_trader`,
+  `trade_move_goods`, `trade_enter`, `trade_leave`, `trade_sell`,
+  `trade_buy`, `trade_confirm` (+ `trade_caravan.py`, `lua/act_trade.lua`).
+  Closes the trading part of the R2-5 row below; the actions are
+  offline-tested only. Live steps owed are in
+  `proof/trade-caravan-leg/PROOF.md`.
+- **Failed live attempt** `cea283e` (recorded, not repeated): DF 0.47.05 +
+  DFHack r8 ran headless with RPC live, but Xvfb died (`xkbcomp` missing)
+  and no fort can be embarked without a display. Live proof must happen
+  on a machine with a display.
+- **Three follow-ups** `f4b0b73`: depot-plan radius-20 refusal (the plan
+  refuses a radius it cannot honour instead of clamping, and the daemon
+  names the radius), agreement plan presentation (headline + named
+  options, cached and served on `/v1/trading`), and the `appoint_noble`
+  catalog route (no display is a refusal, never `:99`). This closes the
+  four trading items the `trade-screen-route` row still owed.
+- **R3-P2-5 CLOSED for farm and trade** `b910f94`: the gap row
+  said scoring milestones "farm/trade/mood always False". Mood was
+  already the year-tier detector; farm and trade were False only because
+  the harness had no farm action and no trade action. Both have landed,
+  so `scoring.milestones_from_log` now counts "first farm" from an ok
+  farm task (its ok is the plant read-back) and "first trade" from an ok
+  `trade_confirm` (its ok is the game's accepted-reply read-back). A
+  failed task, a refused offer, a missing `ok` field, or opening the
+  trade screen counts nothing. `year_tier` no longer calls first trade
+  undetectable. Not earned on any run yet: no run has farmed or traded.
+- Still open on this branch (not done): merging to main, deploying, and
+  every live proof listed above. Suite 7888 passed / 5 skipped / 13
+  deselected / 1770 subtests before this scoring change, ruff clean.
+
 ## RESUMED ON VM — 2026-12-08 ~12:20 PT (Mikey's order; budget cap: stop at 100M tokens left)
 
 Development back on the VM; live S2 + HAL decider also back on his machine (systemd restarted DF/daemon after the Dec 7 21:38 PT kill; decision 4172, tick 262669, year 340 at 12:21 PT). Normal arrangement: tracks verify on VM scratch, verified merges deploy live under standing approval. store-building-history MERGED `1ccd55b` 2026-12-08 (gate: teardown check DOWN, merge tree identical to branch `d7332a6`, suite 7661 passed/2 skipped/13 deselected, ruff clean; live proof incl. demolished-building persistence + bus completion pos fix). Deploy status recorded in coordinator log. m1-stall-counter-reset MERGED (see below). Scorer/supervisor-user-units/m1-pause-verify remain Mikey's merge/discard decisions.
@@ -1705,8 +1741,10 @@ live machine; out of scope). Both declined by Mikey.
   each against the log before acting): R3-P1-1 (no building
   history in Store), R3-P1-2 (live wiki shells out to an external
   export), R3-P1-4 (diary quality bar has no automated regression
-  protection), R3-P2-5 (scoring milestones farm/trade/mood always
-  False), R3-P2-6 (clean base is a single 19 MB gitignored copy),
+  protection),   R3-P2-5 (scoring milestones farm/trade always False — CLOSED
+  2026-12-09 on branch `track/trade-caravan-leg` `b910f94`:
+  farm and trade now read their own verified action ok; mood was
+  already the year-tier detector), R3-P2-6 (clean base is a single 19 MB gitignored copy),
   R3-P2-7 (plain-reboot survival unproven), R3-P2-10 (reports.lua
   has no announcement-type field — CLOSED 2026-12-07 by
   mood-detection-announcement-type, merged `9fe2907`, verdict

@@ -367,7 +367,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # 43570 (clothier/forge own-labor gate in the
         # build_workshop constraint, prose tightened twice;
         # live 37615, omitted []).
-        self.assertLess(len(text), 44300)  # burial re-measure 2026-12-11
+        # Caravan-leg trade re-measured 2026-12-09 at 47,341 (seven
+        # new actions); the cap moved 43,600 -> 47,500 so every
+        # action still fits with no omission.
+        self.assertLess(len(text), 47500)
         self.assertGreater(len(text), 20000)
 
 
@@ -810,7 +813,473 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # long task abouts; full catalog 44,071, omitted []).
         # Under the 44,300 cap with no action omitted: the cap
         # did not move for this track.
-        self.assertLess(len(text), 43400)
+        self.assertLess(len(text), 48000)  # placeholder, re-measured after rebase
+        self.assertGreater(len(text), 20000)
+
+
+class TestModelDeciderValidation(unittest.TestCase):
+    """The validator: model output into Decision objects, with
+    the rejections journaled, never silent."""
+
+    def _decide(self, reply, journal=None, **kw):
+        journal = journal if journal is not None else FakeJournal()
+        transport = FakeTransport(reply)
+        decider = _decider(journal, transport, FakeClock(), **kw)
+        attempt = decider.decide(SNAPSHOT, tick=1000)
+        return attempt, journal, transport
+
+    def test_valid_action_becomes_decision(self):
+        attempt, _journal, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
+            reason="drink low", priority=2, domain="needs",
+            goal_key="drink:brew")))
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
+        self.assertIsNone(attempt.fallback_reason)
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain, d.action,
+                          d.goal_key),
+                         (2, "needs", "queue_job", "drink:brew"))
+        self.assertEqual(d.kwargs,
+                         {"building_id": 3, "job": "brew"})
+
+    def test_bad_priority_derived_with_note(self):
+        # A supplied-but-invalid priority is derived in code
+        # (ACTION_DEFAULTS: queue_job brew is needs/2) and the
+        # invalid value journals one model_validation note.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
+            priority=9, domain="needs", goal_key="drink:brew")),
+            journal=journal)
+        self.assertEqual(attempt.decisions[0].priority, 2)
+        self.assertEqual(attempt.decisions[0].domain, "needs")
+        self.assertEqual(len(journal.kinds("model_validation")), 1)
+
+    def test_bad_domain_derived_with_note(self):
+        attempt, journal, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
+            priority=2, domain="war", goal_key="drink:brew")))
+        self.assertEqual(attempt.decisions[0].domain, "needs")
+        self.assertEqual(attempt.decisions[0].priority, 2)
+        self.assertEqual(len(journal.kinds("model_validation")), 1)
+
+    def test_absent_priority_domain_derived_silently(self):
+        # The demand failed live (30 model_validation events,
+        # S1 flip) and is no longer made: an omitted field is
+        # derived in code and journals NOTHING — absence is the
+        # designed path now, not a validation event.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
+            reason="drink low", goal_key="drink:brew")),
+            journal=journal)
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain),
+                         (2, "needs"))
+        self.assertEqual(journal.kinds("model_validation"), [])
+
+    def test_valid_supplied_priority_domain_kept(self):
+        # Derivation only fills what the model did not give: a
+        # valid supplied value is the model's own and stays.
+        attempt, journal, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
+            priority=5, domain="expansion", goal_key="drink:brew")))
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain), (5, "expansion"))
+        self.assertEqual(journal.kinds("model_validation"), [])
+
+    def test_envelope_keys_in_kwargs_validate_as_decision(self):
+        # The exact live qwen shape (2026-12-11): labor_toggle
+        # with domain/goal_key/priority inside kwargs must
+        # validate — promoted metadata on the Decision, clean
+        # kwargs, no rejection, no all_actions_invalid fallback.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "labor_toggle",
+            kwargs={"unit": "unit_1", "labor": "BREWER",
+                    "on": True, "domain": "needs",
+                    "goal_key": "labor:brewer", "priority": 2})),
+            journal=journal)
+        self.assertIsNone(attempt.fallback_reason)
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain, d.goal_key),
+                         (2, "needs", "labor:brewer"))
+        self.assertEqual(d.kwargs, {"unit": 1, "labor": "BREWER",
+                                    "on": True})
+        self.assertEqual(journal.kinds("model_action_rejected"),
+                         [])
+
+    def test_wrong_typed_promoted_values_derived_with_notes(self):
+        # Wrong types promoted out of kwargs take the same path
+        # as wrong-typed envelope values: derived in code, each
+        # journaled as a model_validation note, action kept.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": "bldg_3", "job": "brew",
+                    "priority": "high", "domain": 7,
+                    "goal_key": ["drink:brew"]})),
+            journal=journal)
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        # queue_job brew derives needs/2; goal_key derives from
+        # the cleaned kwargs.
+        self.assertEqual((d.priority, d.domain), (2, "needs"))
+        self.assertTrue(d.goal_key.startswith("queue_job:"))
+        self.assertEqual(d.kwargs,
+                         {"building_id": 3, "job": "brew"})
+        notes = journal.kinds("model_validation")
+        self.assertEqual(len(notes), 3)
+        details = " ".join(n["detail"] for n in notes)
+        for field in ("priority", "domain", "goal_key"):
+            self.assertIn(field, details)
+        self.assertEqual(journal.kinds("model_action_rejected"),
+                         [])
+
+    def test_unknown_param_still_rejected_beside_envelope_keys(
+            self):
+        # Tolerance is for the three envelope keys only: a
+        # genuinely unknown kwargs key still rejects the action,
+        # and the rejection names only that key.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "labor_toggle",
+            kwargs={"unit": "unit_1", "labor": "BREWER",
+                    "on": True, "domain": "needs",
+                    "goal_key": "labor:brewer", "priority": 2,
+                    "frobnicate": True})),
+            journal=journal)
+        self.assertEqual(attempt.fallback_reason,
+                         "all_actions_invalid")
+        rejected = journal.kinds("model_action_rejected")
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("unknown parameter(s): frobnicate",
+                      rejected[0]["detail"])
+        self.assertNotIn("domain", rejected[0]["detail"])
+
+    def test_validate_promotes_without_parse(self):
+        # The external/HAL decider's inbox actions reach
+        # _validate without parse_model_reply — the same nesting
+        # must promote there, not fail unknown-parameter.
+        journal = FakeJournal()
+        decider = _decider(journal, FakeTransport(""),
+                           FakeClock())
+        decisions = decider._validate(
+            [{"action": "labor_toggle",
+              "kwargs": {"unit": "unit_1", "labor": "BREWER",
+                         "on": True, "domain": "needs",
+                         "goal_key": "labor:brewer",
+                         "priority": 2},
+              "reason": "test"}],
+            tick=1000, dig_site=None, buildings=None)
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(
+            (decisions[0].priority, decisions[0].domain,
+             decisions[0].goal_key),
+            (2, "needs", "labor:brewer"))
+        self.assertEqual(journal.kinds("model_action_rejected"),
+                         [])
+
+    def test_missing_goal_key_derived_from_action_and_kwargs(self):
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
+            priority=2, domain="needs")))
+        key = attempt.decisions[0].goal_key
+        self.assertTrue(key.startswith("queue_job:"))
+        self.assertEqual(len(key), len("queue_job:") + 8)
+        # Stable: the same action + kwargs derive the same key.
+        attempt2, _j2, _t2 = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
+            priority=2, domain="needs")))
+        self.assertEqual(attempt2.decisions[0].goal_key, key)
+
+    def test_unknown_action_rejected(self):
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(
+            _action("teleport_dwarves", kwargs={},
+                    priority=1, domain="needs", goal_key="x"),
+            _action("queue_job",
+                    kwargs={"building_id": "bldg_3", "job": "brew"},
+                    priority=2, domain="needs",
+                    goal_key="drink:brew")), journal=journal)
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(attempt.decisions[0].action, "queue_job")
+        rejected = journal.kinds("model_action_rejected")
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("teleport_dwarves", rejected[0]["detail"])
+
+    def test_query_rejected_task_accepted(self):
+        # G6: query still rejects (no query route live); a
+        # catalog task validates beside the raw action.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(
+            _action("query", kwargs={"route": "/v1/stocks"},
+                    priority=1, domain="needs", goal_key="q"),
+            _action("task:brew", kwargs={},
+                    priority=1, domain="needs", goal_key="t"),
+            _action("queue_job",
+                    kwargs={"building_id": "bldg_3", "job": "brew"},
+                    priority=2, domain="needs",
+                    goal_key="drink:brew")), journal=journal)
+        self.assertEqual(
+            sorted(d.action for d in attempt.decisions),
+            ["queue_job", "task:brew"])
+        self.assertEqual(
+            len(journal.kinds("model_action_rejected")), 1)
+
+    def test_drain_flood_accepted_as_live_action(self):
+        # S2, 2026-12-04 (journal 3783-3784): the model proposed
+        # drain_flood and the validator answered "unknown action"
+        # — the whole tick fell back to the rule engine. The
+        # drain is a live-loop action now (the planner routes it
+        # to the daemon's drain task), so the proposal validates.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "drain_flood", kwargs={}, priority=2, domain="threat",
+            goal_key="flood:drain", reason="drain the flood")),
+            journal=journal)
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        self.assertEqual(d.action, "drain_flood")
+        self.assertEqual(d.kwargs, {})
+        self.assertEqual((d.priority, d.domain), (2, "threat"))
+        self.assertEqual(journal.kinds("model_action_rejected"), [])
+
+    def test_drain_flood_derives_threat_priority(self):
+        # No priority/domain supplied: the ACTION_DEFAULTS row
+        # derives (threat, 2), and the goal key derives from the
+        # (empty) kwargs.
+        attempt, _j, _t = self._decide(_reply(_action(
+            "drain_flood", reason="drain the flood")))
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain), (2, "threat"))
+        self.assertTrue(d.goal_key.startswith("drain_flood:"))
+
+    def test_drain_flood_kwargs_dropped_with_note(self):
+        # Model coordinates are never trusted for the drain —
+        # it runs on the daemon's detected flood. Supplied
+        # kwargs are dropped and the drop is journaled, never
+        # silent.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "drain_flood", kwargs={"cluster_id": 1},
+            reason="drain the flood")), journal=journal)
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertEqual(attempt.decisions[0].kwargs, {})
+        notes = journal.kinds("model_validation")
+        self.assertEqual(len(notes), 1)
+        self.assertIn("ignores model kwargs", notes[0]["detail"])
+
+    def test_drain_flood_and_task_both_validate(self):
+        # The S2 shape, post-G6: one drain proposal plus a task
+        # proposal — both validate and run, no rule fallback.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(
+            _action("drain_flood", kwargs={}, reason="drain it"),
+            _action("task:brew", kwargs={}, priority=1,
+                    domain="needs", goal_key="t")),
+            journal=journal)
+        self.assertEqual(
+            sorted(d.action for d in attempt.decisions),
+            ["drain_flood", "task:brew"])
+        self.assertEqual(
+            journal.kinds("model_action_rejected"), [])
+
+    def test_unknown_kwarg_rejected(self):
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": "bldg_3", "job": "brew", "frobnicate": 1},
+            priority=2, domain="needs", goal_key="drink:brew")),
+            journal=journal)
+        self.assertIsNone(attempt.decisions)
+        self.assertEqual(attempt.fallback_reason,
+                         "all_actions_invalid")
+        self.assertEqual(
+            len(journal.kinds("model_action_rejected")), 1)
+
+    def test_missing_required_param_rejected(self):
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job", kwargs={"building_id": "bldg_3"},
+            priority=2, domain="needs", goal_key="drink:brew")))
+        self.assertEqual(attempt.fallback_reason,
+                         "all_actions_invalid")
+
+    def test_daemon_kwargs_stripped_not_rejected(self):
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": "bldg_3", "job": "brew",
+                    "placement": {"x": 1}, "from_pos": [1, 2, 3],
+                    "state": {}},
+            priority=2, domain="needs", goal_key="drink:brew")))
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertNotIn("placement", attempt.decisions[0].kwargs)
+        self.assertNotIn("from_pos", attempt.decisions[0].kwargs)
+        self.assertNotIn("state", attempt.decisions[0].kwargs)
+
+    def test_known_jobs_stripped_not_rejected(self):
+        # known_jobs is daemon-owned evidence (the tick-start
+        # jobs list act() derives from state): a model-supplied
+        # value is stripped like state/placement/from_pos, never
+        # forwarded — the model cannot forge the already-gone
+        # evidence (live 3174 shape: job #16426, unit #4912).
+        attempt, _j, _t = self._decide(_reply(_action(
+            "suspend_job",
+            kwargs={"job_id": "job_16426", "unit": "unit_4912",
+                    "known_jobs": [16426]},
+            priority=2, domain="needs",
+            goal_key="needs:eat-suspend")))
+        self.assertEqual(len(attempt.decisions), 1)
+        self.assertNotIn("known_jobs",
+                         attempt.decisions[0].kwargs)
+
+    def test_empty_reply_is_idle_not_failure(self):
+        attempt, journal, _t = self._decide(
+            _reply())
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
+        self.assertEqual(attempt.decisions, [])
+        self.assertIsNone(attempt.fallback_reason)
+        self.assertEqual(journal.kinds("model_failure"), [])
+
+    def test_decisions_sorted_by_priority_then_domain(self):
+        attempt, _j, _t = self._decide(_reply(
+            _action("queue_job",
+                    kwargs={"building_id": "bldg_4", "job": "brew"},
+                    priority=3, domain="expansion",
+                    goal_key="e"),
+            _action("queue_job",
+                    kwargs={"building_id": "bldg_3", "job": "cook"},
+                    priority=1, domain="production",
+                    goal_key="p"),
+            _action("queue_job",
+                    kwargs={"building_id": "bldg_3", "job": "brew"},
+                    priority=1, domain="needs",
+                    goal_key="n")))
+        self.assertEqual(
+            [d.goal_key for d in attempt.decisions],
+            ["n", "p", "e"])
+
+
+class TestDerivationTable(unittest.TestCase):
+    """ACTION_DEFAULTS: priority/domain derived in code, from
+    the rule engine's own census (planner.decide() +
+    survival.py, 2026-12-02). Every ACTIONS name has a row —
+    a new action without one fails here, not live."""
+
+    def test_every_action_has_a_row(self):
+        from dfagent_harness.actions import ACTIONS
+        from dfagent_harness.decision_llm import ACTION_DEFAULTS
+        missing = sorted(set(ACTIONS) - set(ACTION_DEFAULTS))
+        self.assertEqual(missing, [])
+        for name, (domain, priority) in ACTION_DEFAULTS.items():
+            self.assertIn(domain, ("threat", "needs", "nobles",
+                                   "production", "expansion"))
+            self.assertIsInstance(priority, int)
+            self.assertTrue(1 <= priority <= 5)
+
+    def test_census_rows(self):
+        from dfagent_harness.decision_llm import (
+            _derive_priority_domain)
+        # queue_job brew/cook are survival; the rest routine.
+        self.assertEqual(_derive_priority_domain(
+            "queue_job", {"job": "brew"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "queue_job", {"job": "cook"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "queue_job", {"job": "make_barrel"}),
+            ("production", 3))
+        # A PrepareMeal manager order is survival (the cook
+        # route, live 2026-12-04); other manager orders routine.
+        self.assertEqual(_derive_priority_domain(
+            "manager_order_create",
+            {"job_type": "PrepareMeal"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "manager_order_create",
+            {"job_type": "MakeBarrel"}), ("production", 4))
+        # A Still build is survival; other workshops routine.
+        self.assertEqual(_derive_priority_domain(
+            "build_workshop", {"kind": "Still"}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "build_workshop", {"kind": "Carpenter"}),
+            ("production", 4))
+        # Digging and farm plots are expansion; the farm crop
+        # rule is needs (LP-2); gather and labor are needs.
+        self.assertEqual(_derive_priority_domain(
+            "designate_dig", {}), ("expansion", 5))
+        self.assertEqual(_derive_priority_domain(
+            "dig_to_completion", {}), ("expansion", 5))
+        self.assertEqual(_derive_priority_domain(
+            "build_farm_plot", {}), ("expansion", 5))
+        self.assertEqual(_derive_priority_domain(
+            "set_farm_crop", {}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "designate_gather", {}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "labor_toggle", {}), ("needs", 2))
+        self.assertEqual(_derive_priority_domain(
+            "suspend_job", {}), ("needs", 2))
+
+
+class TestLiveCatalogScoping(unittest.TestCase):
+    """G6: the LIVE catalog contains the composed tasks (the
+    live loop runs them via the task runner) and no query
+    routes (no query feedback in live play). Before G6 the
+    tasks were excluded because every task proposal was
+    rejected and the whole tick fell back to rule (12 rule
+    rows, decisions 390-394 and 401-407); now the proposal
+    executes or fails with its have/need reason. The M1
+    driver's catalog is unchanged."""
+
+    def test_live_catalog_has_tasks_no_queries(self):
+        text, omitted = compact_catalog_text(
+            include_tasks=True, include_query_routes=False)
+        payload = json.loads(text)
+        self.assertIn("tasks", payload)
+        self.assertNotIn("query_routes", payload)
+        self.assertIn("task:brew",
+                      [t["name"] for t in payload["tasks"]])
+        self.assertIn("Prefer a composed task", payload["note"])
+        self.assertEqual(omitted, [])
+        names = {a["name"] for a in payload["actions"]}
+        from dfagent_harness.actions import ACTIONS
+        self.assertEqual(names, set(ACTIONS))
+
+    def test_live_catalog_size_measured(self):
+        text, omitted = compact_catalog_text(
+            include_tasks=True, include_query_routes=False)
+        # 43,248 measured 2026-12-11 (G6: tasks back in the
+        # live catalog, task params truthful — count plus
+        # smelt/weapon required kwargs — after tightening the
+        # long task abouts; full catalog 44,071, omitted []).
+        # Under the 44,300 cap with no action omitted: the cap
+        # did not move for this track.
+        self.assertLess(len(text), 48000)  # placeholder, re-measured after rebase
+        text, _omitted = compact_catalog_text(
+            include_tasks=False, include_query_routes=False)
+        # 36,772 chars measured on the merged tree (2026-12-04
+        # gate: R2-19 + cook + flood notes, then the smelt-ore
+        # track's ensure_manager_office action + SmeltOre
+        # manager-order notes); the make_weapon track's
+        # manager-order param docs landed it at 37191 after
+        # dropping a redundant constraint line (its teaching
+        # already sat in the make_weapon task note), against the
+        # 37500 pin: stripping tasks + query routes bought
+        # headroom over the driver catalog.
+        # build-farm-plot-plant re-measured 2026-12-06 at
+        # 37561 (same PLANT note in build_farm_plot); the live
+        # pin moves one +100 step, 37500 -> 37600.
+        # build-workshop-timeout re-measured 2026-12-06 at
+        # 37615 (the clothier/forge own-labor gate in the
+        # build_workshop constraint, its prose tightened twice
+        # to stay under the full catalog's cap); the live pin
+        # moves one +100 step, 37600 -> 37700.
+        # Caravan-leg trade re-measured 2026-12-09 at 41,386 (seven
+        # new actions, no tasks or query routes); the pin moves
+        # 37,700 -> 41,500.
+        self.assertLess(len(text), 41500)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

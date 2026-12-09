@@ -234,12 +234,21 @@ yet is named here so the plan does not pretend otherwise.
   auto-ended, because a fort with a depot can use the trade agreement.
   Until trade exists, the dipscript jump stays the default, because the
   meeting freezes the clock and there is nothing to gain from it.
-- The trade screen is game-committing and the harness refuses it.
-  `docs/DIALOGS.md` records the live verification: a trade screen
-  (`tradegoods/NoTraders`) was shown, `dialogs.advance` returned
+- The trade screen is game-committing and `dialogs.advance` still
+  refuses it. `docs/DIALOGS.md` records the live verification: a trade
+  screen (`tradegoods/NoTraders`) was shown, `dialogs.advance` returned
   `ok=false` with `blocked_by="tradegoods/NoTraders"`, and the screen
   was NOT dismissed. The harness names a game-committing modal and
   returns it as a failure, never choosing for the player.
+- The caravan leg has its own actions beside that refusal (§8.6):
+  `trade_request_trader`, `trade_move_goods`, `trade_enter`, `trade_sell`,
+  `trade_buy`, `trade_confirm`, `trade_leave`. They are built and
+  offline-tested only.
+  No caravan has ever been at a depot under the harness, so every
+  game-facing step is unproven live; the live steps owed are listed in
+  `proof/trade-caravan-leg/PROOF.md`. The general refusal stays: a
+  trade screen the agent did not enter through `trade_enter` is still
+  handed back as a blocked modal, never dismissed by `dialogs`.
 - A caravan briefing exists in `briefings.py`: what a caravan is, what
   usually matters, the options, the cost of ignoring it. It is served
   when a caravan event fires. The event kinds exist in the event system.
@@ -616,6 +625,33 @@ as named options with a one-line why each. The harness owns valuation,
 filtering, hauling, and bookkeeping. That is the standing cognitive
 load rule, applied to trade.
 
+### 8.6 The trade screen itself (caravan-leg actions)
+
+Seven actions drive the screen, each verified from the game's read-back
+(§10.1 records what is still guesswork about it):
+
+1. `trade_request_trader(broker_only=True)` sets the depot's flag and
+   is verified by the flag reading back. A dwarf must still walk there.
+2. `trade_move_goods(items)` creates the game's own BringItemToDepot
+   jobs (`autotrade.cpp` recipe) and verifies the job ids in the jobs
+   read-back. It means "marked for hauling", not "at the depot".
+3. `trade_enter()` requires one depot, an `AtDepot` caravan and a
+   trader at it, then opens the screen through the depot menu
+   (`simulateInput`). A failed entry closes the screen again. Success is
+   the trade screen's own fields (`viewscreen_tradegoodsst`).
+4. `trade_sell(items)` / `trade_buy(items)` select stacks on the fort /
+   merchant list by writing the screen's own `broker_selected` /
+   `trader_selected` flags (no UI keystroke) and verify them and the
+   counts from the read-back. They do not confirm; the screen stays
+   open.
+5. `trade_confirm(sell, buy, offer_approved=True)` is the only
+   game-committing step. It refuses without the agent's approval, and
+   refuses when the screen's selection is not exactly the approved
+   offer. Success requires `trade_reply = TradeAccepted` AND the sold
+   goods gone from the depot. A counteroffer is a refusal, not a retry.
+   The harness never seizes and never gifts. A refused confirm leaves
+   the screen up; `trade_leave` closes it.
+
 ## 9. Implementation phases, in order
 
 Each phase is done only when its live-verification bar is met against
@@ -705,6 +741,16 @@ the real game. A phase is not done because the code is written.
 ## 10. Open questions
 
 ### 10.1 How the trade screen itself is driven
+
+Status: answered on paper by the caravan leg (§8.6) and **not yet in
+the game**. The actions read `viewscreen_tradegoodsst`
+(`has_traders`, `depot`, `caravan`, `broker_items`/`trader_items`,
+`*_selected`, `*_count`, `trade_reply`) and drive the screen with
+`dfhack.gui.simulateInput`; the struct and key names come from
+0.47.05 df-structures and the DFHack source, not from a live screen.
+The live steps that would settle steps 2 to 3 below are in
+`proof/trade-caravan-leg/PROOF.md`. Until they run, treat the entry
+feed and the writability of the selection as unproven.
 
 This is the biggest open question in the whole plan, and the plan does
 not pretend to know the answer. The trade screen is game-committing:

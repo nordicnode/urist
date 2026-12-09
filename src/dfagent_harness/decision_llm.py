@@ -416,7 +416,12 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 #: completeness test pins the measurement, so a catalog that
 #: outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 44300  # burial action+task 2026-12-11, prose tightened first
+# Re-measured 2026-12-09: the caravan-leg trade feature added seven
+# actions (trade_request_trader, trade_move_goods, trade_enter,
+# trade_leave, trade_sell, trade_buy, trade_confirm). The full driver
+# catalog now measures 47,341 chars; the cap moves to 47,500 so no
+# action is omitted (the completeness tests pin this).
+CATALOG_MAX_CHARS = 47500
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -572,6 +577,17 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # G1/VG-37: enabling burial is ghost prevention (needs).
     "set_coffin_burial": ("needs", 3),
     "build_well": ("needs", 2),
+    # Caravan leg: trading is an economic errand, so production
+    # at the mid priority. trade_confirm is the game-committing
+    # step and inherits the same row (the planner's approval
+    # gate, not the priority, is its guard).
+    "trade_request_trader": ("production", 4),
+    "trade_move_goods": ("production", 4),
+    "trade_enter": ("production", 4),
+    "trade_leave": ("production", 4),
+    "trade_sell": ("production", 4),
+    "trade_buy": ("production", 4),
+    "trade_confirm": ("production", 4),
     # R2-15: shelter actions. create_burrow is preparation
     # (mid priority); set_civilian_alert is the emergency
     # switch — the live equivalent of locking a door.

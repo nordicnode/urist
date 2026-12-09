@@ -737,6 +737,95 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"burrow_name": "Shelter"},
     },
+    "trade_request_trader": {
+        "params": {
+            "broker_only": "True (default) calls the broker only; "
+                           "False calls whoever is nearest.",
+        },
+        "constraints": [
+            "Sets the depot flag at once, but a dwarf must still "
+            "walk to the depot; trade_enter refuses until one "
+            "arrives.",
+        ],
+        "example": {"broker_only": True},
+    },
+    "trade_move_goods": {
+        "params": {
+            "items": "List of {\"item_id\": int, \"count\": int "
+                     "optional}. Get ids from the snapshot.",
+        },
+        "constraints": [
+            "Creates the game's BringItemToDepot jobs: the goods "
+            "are [PENDING] until haulers finish, then at the depot.",
+            "Refuses forbidden, in-job, in-building, trader-owned "
+            "and already-at-depot items before writing anything.",
+        ],
+        "example": {"items": [{"item_id": 4717}]},
+    },
+    "trade_enter": {
+        "constraints": [
+            "Needs exactly one depot, a caravan at it and a trader "
+            "at it. A failed entry closes the screen again, so it "
+            "never blocks the clock.",
+        ],
+        "example": {},
+    },
+    "trade_leave": {
+        "constraints": [
+            "Closes the trade screen (LEAVESCREEN) and verifies the "
+            "focus left it. A failed confirm leaves the screen up, "
+            "and it blocks later UI input — close it when done.",
+        ],
+        "example": {},
+    },
+    "trade_sell": {
+        "params": {
+            "items": "Fort goods to offer: {\"item_id\": int, "
+                     "\"count\": int optional}.",
+        },
+        "constraints": [
+            "The trade screen must be open (trade_enter). An id not "
+            "on the fort's list is refused by name. Selection is "
+            "verified from the screen; the trade is not confirmed.",
+        ],
+        "example": {"items": [{"item_id": 4717}]},
+    },
+    "trade_buy": {
+        "params": {
+            "items": "Caravan goods to take: {\"item_id\": int, "
+                     "\"count\": int optional}.",
+        },
+        "constraints": [
+            "The trade screen must be open (trade_enter). An id not "
+            "on the merchant's list is refused by name. Selection "
+            "is verified from the screen; the trade is not "
+            "confirmed.",
+        ],
+        "example": {"items": [{"item_id": 9001}]},
+    },
+    "trade_confirm": {
+        "params": {
+            "sell": "The approved offer's fort goods (trade_sell "
+                    "shape).",
+            "buy": "The approved offer's caravan goods (trade_buy "
+                    "shape).",
+            "offer_approved": "Must be true: the agent approved "
+                              "this named offer.",
+        },
+        "constraints": [
+            "Game-committing. Refuses without offer_approved and "
+            "when the screen selection does not match the offer "
+            "exactly (an extra selected stack is a refusal).",
+            "Success requires the game's trade_reply "
+            "TradeAccepted and the sold goods gone from the depot; "
+            "a counteroffer is a refusal, not a retry.",
+            "A failed confirm leaves the screen open: call "
+            "trade_leave before doing anything else.",
+        ],
+        "example": {"sell": [{"item_id": 4717}],
+                    "buy": [{"item_id": 9001}],
+                    "offer_approved": True},
+    },
 }
 
 

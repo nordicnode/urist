@@ -113,6 +113,12 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     "set_item_forbidden": {"item_id": "item"},
     "manager_order_remove": {"order_id": "order"},
     "create_burrow": {"citizen_ids": "unit"},
+    # The trade depot is a building; trade_enter's optional
+    # depot_id names one (bldg_<n>). The item lists the other
+    # trade actions take are nested {"item_id": ...} dicts, so
+    # they take no prefix here (the module exports the parser
+    # for them; the action normalises them itself).
+    "trade_enter": {"depot_id": "bldg"},
 }
 
 #: (action, parameter) whose value is a LIST of typed ids

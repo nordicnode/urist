@@ -1,0 +1,709 @@
+"""Offline tests for the caravan-leg trade feature (TRADING.md §2.3).
+
+Two layers, no game and no daemon:
+
+* ``trade_caravan`` is pure: fabricated depot dumps, screen dumps and
+  item lists exercise every plan, gate and verdict, including the
+  failure shapes the live game produces.
+* The six actions in ``actions.py`` drive a scripted fake client: each
+  test feeds the helper responses the real ``act_trade.lua`` would
+  return, and checks the action's verdict, its reason and whether the
+  helper was called at all (a refused gate must not touch the game).
+
+The helper's Lua is checked by name only (it cannot run here; the live
+steps are in proof/trade-caravan-leg/PROOF.md).
+"""
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from dfagent_harness import actions  # noqa: E402
+from dfagent_harness.trade_caravan import (  # noqa: E402
+    effect_verdict,
+    normalise_items,
+    parse_depot_dump,
+    parse_screen_dump,
+    plan_move_goods,
+    plan_selection,
+    reply_verdict,
+    selection_matches,
+    the_caravan,
+    the_depot,
+)
+
+LUA = Path(__file__).resolve().parent.parent / "src" / \
+    "dfagent_harness" / "lua" / "act_trade.lua"
+
+
+# -- builders --------------------------------------------------------------
+
+def _depot(**over):
+    d = {"id": 10, "x": 112, "y": 101, "z": 175,
+         "center": [114, 103, 175], "accessible": 3,
+         "trader_requested": False, "anyone_can_trade": False,
+         "times_used": None, "items": []}
+    d.update(over)
+    return d
+
+
+def _caravan(**over):
+    c = {"id": 0, "entity": 12, "race": "Dwarven",
+         "civ_name": "The Mountainhomes", "trade_state": "AtDepot",
+         "time_remaining": 36000,
+         "merchants": [{"unit_id": 5407, "name": "As",
+                        "at_depot_job": True}]}
+    c.update(over)
+    return c
+
+
+def _depot_dump(depots=None, caravans=None, traders=None):
+    return {"ok": True,
+            "depots": [_depot()] if depots is None else depots,
+            "caravans": [_caravan()] if caravans is None
+            else caravans,
+            "traders_at_depot": [5407] if traders is None else traders}
+
+
+def _screen(broker=None, trader=None, reply="Welcome", **over):
+    s = {"ok": True, "is_trade_screen": True,
+         "focus": "tradegoods/Trading", "has_traders": True,
+         "is_unloading": False, "depot_id": 10,
+         "caravan_entity": 12, "trade_state": "AtDepot",
+         "trader_name": "Urist", "broker_name": "As",
+         "trade_reply": reply, "has_offer": False,
+         "in_right_pane": True,
+         "broker": broker if broker is not None
+         else [{"id": 4717, "count": 1, "selected": False}],
+         "trader": trader if trader is not None
+         else [{"id": 9001, "count": 5, "selected": False}],
+         "counteroffer": []}
+    s.update(over)
+    return s
+
+
+class FakeTrade:
+    """A client that returns scripted helper responses, in order."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def run_lua_json(self, code, timeout=None):
+        self.calls += 1
+        if not self.responses:
+            raise AssertionError("unexpected helper call")
+        return self.responses.pop(0)
+
+
+# -- pure: item specs ------------------------------------------------------
+
+class TestItems(unittest.TestCase):
+
+    def test_valid(self):
+        assert normalise_items([{"item_id": 4717}]) == [
+            {"item_id": 4717}]
+        assert normalise_items([{"item_id": 1, "count": 5}]) == [
+            {"item_id": 1, "count": 5}]
+
+    def test_malformed(self):
+        with pytest.raises(TypeError):
+            normalise_items("4717")
+        with pytest.raises(TypeError):
+            normalise_items([4717])
+        with pytest.raises(TypeError):
+            normalise_items([{"item_id": "4717"}])
+        with pytest.raises(ValueError):
+            normalise_items([{"item_id": 1, "count": 0}])
+        with pytest.raises(ValueError):
+            normalise_items([{"item_id": 1}, {"item_id": 1}])
+        with pytest.raises(TypeError):
+            normalise_items([{"item_id": True}])
+
+
+# -- pure: depot dump ------------------------------------------------------
+
+class TestDepotDump(unittest.TestCase):
+
+    def test_parses_one_depot_and_caravan(self):
+        dump = parse_depot_dump(_depot_dump())
+        assert dump["depots"][0]["id"] == 10
+        assert dump["depots"][0]["center"] == [114, 103, 175]
+        assert dump["caravans"][0]["trade_state"] == "AtDepot"
+        assert dump["traders_at_depot"] == [5407]
+
+    def test_accepts_a_json_string(self):
+        import json
+        assert parse_depot_dump(json.dumps(_depot_dump()))["depots"]
+
+    def test_malformed(self):
+        with pytest.raises(ValueError):
+            parse_depot_dump("{bad json")
+        with pytest.raises(ValueError):
+            parse_depot_dump({"ok": False, "error": "boom"})
+        with pytest.raises(ValueError):
+            parse_depot_dump({"ok": True})
+        with pytest.raises(ValueError):
+            parse_depot_dump(_depot_dump(
+                depots=[_depot(center=[1, 2])]))
+        with pytest.raises(ValueError):
+            parse_depot_dump(_depot_dump(
+                depots=[_depot(trader_requested="yes")]))
+
+    def test_the_depot_refuses_none_and_many(self):
+        depot, why = the_depot(parse_depot_dump(_depot_dump(depots=[])))
+        assert depot is None and "no trade depot" in why
+        depot, why = the_depot(parse_depot_dump(_depot_dump(
+            depots=[_depot(), _depot(id=11)])))
+        assert depot is None and "more than one" in why
+        depot, why = the_depot(parse_depot_dump(_depot_dump()))
+        assert depot["id"] == 10 and why == ""
+
+    def test_the_caravan_names_other_states(self):
+        car, why = the_caravan(parse_depot_dump(_depot_dump(
+            caravans=[_caravan(trade_state="Approaching")])))
+        assert car is None
+        assert "no caravan at the depot" in why
+        assert "Approaching" in why
+        car, why = the_caravan(parse_depot_dump(_depot_dump()))
+        assert car["trade_state"] == "AtDepot"
+
+    def test_two_caravans_at_depot_refused(self):
+        car, why = the_caravan(parse_depot_dump(_depot_dump(
+            caravans=[_caravan(), _caravan(id=1, civ_name="Others")])))
+        assert car is None and "more than one" in why
+
+
+# -- pure: move goods ------------------------------------------------------
+
+class TestMoveGoodsPlan(unittest.TestCase):
+
+    def test_ok(self):
+        plan = plan_move_goods(_depot_dump(), [{"item_id": 4717}])
+        assert plan["ok"] is True
+        assert plan["depot_id"] == 10
+
+    def test_no_depot(self):
+        plan = plan_move_goods(_depot_dump(depots=[]),
+                               [{"item_id": 4717}])
+        assert plan["ok"] is False
+        assert "no trade depot" in plan["refusals"][0]
+
+    def test_no_caravan(self):
+        plan = plan_move_goods(_depot_dump(caravans=[]),
+                               [{"item_id": 4717}])
+        assert plan["ok"] is False
+        assert any("no caravan" in r for r in plan["refusals"])
+
+    def test_already_at_depot(self):
+        plan = plan_move_goods(
+            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            [{"item_id": 4717}])
+        assert plan["ok"] is False
+        assert plan["already_at_depot"] == [4717]
+        assert any("already at the depot" in r
+                   for r in plan["refusals"])
+
+    def test_empty_list(self):
+        plan = plan_move_goods(_depot_dump(), [])
+        assert plan["ok"] is False
+
+
+# -- pure: screen dump and selection ---------------------------------------
+
+class TestScreenAndSelection(unittest.TestCase):
+
+    def test_parses_a_screen(self):
+        s = parse_screen_dump(_screen())
+        assert s["is_trade_screen"] is True
+        assert s["has_traders"] is True
+        assert s["broker"][0]["id"] == 4717
+        assert s["trade_reply"] == "Welcome"
+
+    def test_not_a_screen(self):
+        s = parse_screen_dump({"ok": True, "is_trade_screen": False,
+                               "focus": "dwarfmode/Default"})
+        assert s["is_trade_screen"] is False
+        assert "broker" not in s
+
+    def test_malformed(self):
+        with pytest.raises(ValueError):
+            parse_screen_dump({"ok": True, "is_trade_screen": True})
+        with pytest.raises(ValueError):
+            parse_screen_dump("{bad json")
+        with pytest.raises(ValueError):
+            parse_screen_dump({"ok": False, "error": "boom"})
+
+    def test_plan_selection_wrong_side_is_named(self):
+        plan = plan_selection(_screen(), "sell", [{"item_id": 9001}])
+        assert plan["ok"] is False
+        assert plan["missing"] == [9001]
+        assert any("not on the sell list" in r
+                   for r in plan["refusals"])
+
+    def test_plan_selection_screen_not_open(self):
+        plan = plan_selection(
+            {"ok": True, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"}, "sell", [{"item_id": 1}])
+        assert plan["ok"] is False
+        assert any("not open" in r for r in plan["refusals"])
+
+    def test_plan_selection_no_traders(self):
+        plan = plan_selection(_screen(has_traders=False), "buy",
+                              [{"item_id": 9001}])
+        assert plan["ok"] is False
+        assert any("no traders" in r for r in plan["refusals"])
+
+    def test_plan_selection_ok_on_each_side(self):
+        assert plan_selection(_screen(), "sell",
+                              [{"item_id": 4717}])["ok"] is True
+        assert plan_selection(_screen(), "buy",
+                              [{"item_id": 9001}])["ok"] is True
+
+    def test_selection_matches_exact(self):
+        s = _screen(broker=[{"id": 4717, "count": 1,
+                             "selected": True}],
+                    trader=[{"id": 9001, "count": 5,
+                             "selected": True}])
+        out = selection_matches(s, [{"item_id": 4717}],
+                               [{"item_id": 9001, "count": 5}])
+        assert out["ok"] is True
+
+    def test_selection_matches_reports_every_gap(self):
+        s = _screen(broker=[{"id": 4717, "count": 1,
+                             "selected": False},
+                            {"id": 4718, "count": 1,
+                             "selected": True}],
+                    trader=[{"id": 9001, "count": 5,
+                             "selected": True}])
+        out = selection_matches(s, [{"item_id": 4717}],
+                               [{"item_id": 9001}])
+        assert out["ok"] is False
+        assert any("not selected" in m for m in out["mismatches"])
+        assert any("not in the approved offer" in m
+                   for m in out["mismatches"])
+
+    def test_selection_matches_count_and_zero(self):
+        s = _screen(broker=[{"id": 4717, "count": 2,
+                             "selected": True}])
+        out = selection_matches(s, [{"item_id": 4717, "count": 5}],
+                               [])
+        assert out["ok"] is False
+        assert any("less than the approved" in m
+                   for m in out["mismatches"])
+        s = _screen(broker=[{"id": 4717, "count": 0,
+                             "selected": True}])
+        out = selection_matches(s, [{"item_id": 4717}], [])
+        assert out["ok"] is False
+        assert any("shows count 0" in m for m in out["mismatches"])
+
+
+# -- pure: verdicts --------------------------------------------------------
+
+class TestVerdicts(unittest.TestCase):
+
+    def test_only_trade_accepted_is_a_trade(self):
+        assert reply_verdict("TradeAccepted")["accepted"] is True
+        gift = reply_verdict("OfferAccepted")
+        assert gift["accepted"] is False
+        assert "GIFT" in gift["reason"]
+
+    def test_refusals_are_named(self):
+        for reply, word in (
+                ("RefusedLoss", "lose money"),
+                ("RefusedTooHeavy", "weight limit"),
+                ("RefusedLossTooHeavy", "too small a profit"),
+                ("Counteroffer", "does not haggle"),
+                ("EmptyTrade", "empty"),
+                ("HalfEmptyBroker", "fort's side"),
+                ("OffendedBoth", "offended"),
+                ("Seizure", "never seizes")):
+            out = reply_verdict(reply)
+            assert out["accepted"] is False, reply
+            assert word in out["reason"], reply
+
+    def test_unknown_reply_is_a_refusal_not_a_guess(self):
+        out = reply_verdict("Result17")
+        assert out["accepted"] is False
+        assert "unattested" in out["reason"]
+        assert "Result17" in out["reason"]
+
+    def test_effect(self):
+        assert effect_verdict([4717, 4718], [4718],
+                             [4717])["ok"] is True
+        out = effect_verdict([4717], [4717], [4717])
+        assert out["ok"] is False
+        assert out["still_at_depot"] == [4717]
+        out = effect_verdict([], [4717], [4717])
+        assert out["ok"] is False
+        assert "not at the depot before" in out["reason"]
+
+
+# -- the Lua helper --------------------------------------------------------
+
+class TestLuaHelper(unittest.TestCase):
+
+    def test_names_the_real_structures_and_the_recipe(self):
+        src = LUA.read_text()
+        for token in (
+                "viewscreen_tradegoodsst.T_trade_reply",
+                "broker_items", "broker_selected", "broker_count",
+                "trader_items", "trader_selected", "trader_count",
+                "BringItemToDepot",
+                "df.job_item_ref.T_role.Hauled",
+                "general_ref_building_holderst",
+                "trade_flags.trader_requested",
+                "trade_flags.anyone_can_trade",
+                "dfhack.gui.simulateInput",
+                "BUILDJOB_DEPOT_TRADE", "TRADE_TRADE"):
+            assert token in src, token
+
+    def test_every_op_is_dispatched(self):
+        src = LUA.read_text()
+        for op in ("probe_depot", "probe_screen", "enter", "leave",
+                   "select", "confirm", "move_goods",
+                   "request_trader"):
+            assert f'op == "{op}"' in src, op
+
+    def test_never_seizes_or_gifts(self):
+        src = LUA.read_text()
+        assert "TRADE_SEIZE" not in src
+        assert "TRADE_OFFER" not in src
+
+
+# -- actions ---------------------------------------------------------------
+
+class TestTradeActions(unittest.TestCase):
+
+    def _jobs(self, job_ids, jtype="BringItemToDepot"):
+        return {"list": [{"id": i, "type": jtype} for i in job_ids]}
+
+    def test_enter_success(self):
+        client = FakeTrade(_depot_dump(),
+                           {"ok": True, "screen": _screen()})
+        with mock.patch.object(actions, "_read_section"):
+            out = actions.trade_enter(client)
+        assert out.ok is True
+        assert out.action == "trade_enter"
+        assert "trade screen open" in out.reason
+        assert client.calls == 2
+
+    def test_enter_no_caravan(self):
+        client = FakeTrade(_depot_dump(caravans=[]))
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert caught.value.kind == "precondition"
+        assert "no caravan at the depot" in caught.value.reason
+        assert client.calls == 1
+
+    def test_enter_no_trader(self):
+        client = FakeTrade(_depot_dump(traders=[]))
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert caught.value.kind == "precondition"
+        assert "no trader is at depot #10" in caught.value.reason
+        assert "trade_request_trader" in caught.value.reason
+        assert client.calls == 1
+
+    def test_enter_refused_by_another_screen(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": False, "kind": "precondition",
+            "error": "another screen is up (topicmeeting); close it "
+                     "before entering the trade screen"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert caught.value.kind == "precondition"
+        assert "another screen is up" in caught.value.reason
+
+    def test_enter_screen_does_not_open(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": False, "kind": "verification",
+            "error": "the trade screen did not open (focus "
+                     "buildjob/Depot)"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert caught.value.kind == "verification"
+        assert "did not open" in caught.value.reason
+
+    def test_enter_opened_without_traders(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": False, "kind": "precondition",
+            "error": "the trade screen opened with no traders at the "
+                     "depot"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert caught.value.kind == "precondition"
+        assert "no traders" in caught.value.reason
+
+    def test_move_goods_success(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": True, "depot_id": 10, "center": [114, 103, 175],
+            "jobs": [{"item_id": 4717, "job_id": 900}]})
+        with mock.patch.object(actions, "_read_section",
+                               return_value=self._jobs([900])):
+            out = actions.trade_move_goods(
+                client, [{"item_id": 4717}])
+        assert out.ok is True
+        assert "marked 1 item(s)" in out.reason
+        assert out.after["jobs"] == [900]
+
+    def test_move_goods_jobs_not_created(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": True, "depot_id": 10, "center": [114, 103, 175],
+            "jobs": [{"item_id": 4717, "job_id": 900}]})
+        with mock.patch.object(actions, "_read_section",
+                               return_value={"list": []}):
+            with pytest.raises(actions._Fail) as caught:
+                actions.trade_move_goods(
+                    client, [{"item_id": 4717}])
+        assert caught.value.kind == "verification"
+        assert "0 of 1" in caught.value.reason
+
+    def test_move_goods_already_at_depot_never_writes(self):
+        client = FakeTrade(_depot_dump(
+            depots=[_depot(items=[{"id": 4717}])]))
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_move_goods(client, [{"item_id": 4717}])
+        assert caught.value.kind == "precondition"
+        assert "already at the depot" in caught.value.reason
+        assert client.calls == 1
+
+    def test_move_goods_refused_by_game_before_writing(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": False, "kind": "precondition",
+            "error": "cannot move goods to the depot: #4717 (forbidden)"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_move_goods(client, [{"item_id": 4717}])
+        assert caught.value.kind == "precondition"
+        assert "forbidden" in caught.value.reason
+
+    def test_request_trader_success(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": True, "depot_id": 10, "trader_requested": True,
+            "anyone_can_trade": False})
+        out = actions.trade_request_trader(client)
+        assert out.ok is True
+        assert out.after["trader_requested"] is True
+        assert "a dwarf must still walk there" in out.reason
+
+    def test_request_trader_flag_did_not_take(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": True, "depot_id": 10, "trader_requested": False,
+            "anyone_can_trade": False})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_request_trader(client)
+        assert caught.value.kind == "verification"
+        assert "did not read back" in caught.value.reason
+
+    def test_request_trader_no_depot(self):
+        client = FakeTrade(_depot_dump(depots=[]))
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_request_trader(client)
+        assert caught.value.kind == "precondition"
+        assert "no trade depot" in caught.value.reason
+
+    def test_sell_success(self):
+        client = FakeTrade(_screen(), {
+            "ok": True, "written": [4717],
+            "screen": _screen(
+                broker=[{"id": 4717, "count": 1,
+                         "selected": True}])})
+        out = actions.trade_sell(client, [{"item_id": 4717}])
+        assert out.ok is True
+        assert out.action == "trade_sell"
+
+    def test_sell_wrong_id_never_writes(self):
+        client = FakeTrade(_screen())
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_sell(client, [{"item_id": 9001}])
+        assert caught.value.kind == "precondition"
+        assert "not on the sell list" in caught.value.reason
+        assert client.calls == 1
+
+    def test_sell_selection_did_not_take(self):
+        client = FakeTrade(_screen(), {
+            "ok": True, "written": [4717], "screen": _screen()})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_sell(client, [{"item_id": 4717}])
+        assert caught.value.kind == "verification"
+        assert "did not take the selection" in caught.value.reason
+
+    def test_sell_screen_not_open(self):
+        client = FakeTrade({"ok": True, "is_trade_screen": False,
+                            "focus": "dwarfmode/Default"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_sell(client, [{"item_id": 4717}])
+        assert caught.value.kind == "precondition"
+        assert "not open" in caught.value.reason
+
+    def test_buy_success(self):
+        client = FakeTrade(_screen(), {
+            "ok": True, "written": [9001],
+            "screen": _screen(
+                trader=[{"id": 9001, "count": 5,
+                         "selected": True}])})
+        out = actions.trade_buy(client, [{"item_id": 9001,
+                                          "count": 5}])
+        assert out.ok is True
+        assert out.action == "trade_buy"
+
+    def test_buy_count_clamped_is_named(self):
+        client = FakeTrade(_screen(), {
+            "ok": True, "written": [9001],
+            "screen": _screen(
+                trader=[{"id": 9001, "count": 2,
+                         "selected": True}])})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_buy(client, [{"item_id": 9001,
+                                        "count": 5}])
+        assert caught.value.kind == "verification"
+        assert "less than the requested 5" in caught.value.reason
+
+    def test_leave_closes_the_screen(self):
+        client = FakeTrade({"ok": True, "feeds": 1,
+                            "is_trade_screen": False,
+                            "focus": "dwarfmode/Default"})
+        out = actions.trade_leave(client)
+        assert out.ok is True
+        assert "closed after 1 LEAVESCREEN" in out.reason
+        assert out.after["focus"] == "dwarfmode/Default"
+
+    def test_leave_when_no_screen_is_open(self):
+        client = FakeTrade({"ok": True, "feeds": 0,
+                            "is_trade_screen": False,
+                            "focus": "dwarfmode/Default"})
+        out = actions.trade_leave(client)
+        assert out.ok is True
+        assert "nothing to close" in out.reason
+
+    def test_leave_that_does_not_close_is_a_failure(self):
+        client = FakeTrade({"ok": True, "feeds": 3,
+                            "is_trade_screen": True,
+                            "focus": "tradegoods/Trading"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_leave(client)
+        assert caught.value.kind == "verification"
+        assert "still open after 3 LEAVESCREEN" in caught.value.reason
+
+    def test_confirm_refused_without_approval(self):
+        client = FakeTrade()
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(client, [{"item_id": 4717}],
+                                  [{"item_id": 9001}])
+        assert caught.value.kind == "precondition"
+        assert "has not approved a named offer" in caught.value.reason
+        assert client.calls == 0
+
+    def test_confirm_selection_mismatch_never_confirms(self):
+        client = FakeTrade(_screen(
+            broker=[{"id": 4717, "count": 1, "selected": True},
+                    {"id": 4718, "count": 1, "selected": True}],
+            trader=[{"id": 9001, "count": 5,
+                     "selected": True}]))
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(
+                client, [{"item_id": 4717}], [{"item_id": 9001}],
+                offer_approved=True)
+        assert caught.value.kind == "precondition"
+        assert "does not match the approved offer" in caught.value.reason
+        assert "not in the approved offer" in caught.value.reason
+        assert client.calls == 1
+
+    def test_confirm_game_refuses(self):
+        client = FakeTrade(_screen(
+            broker=[{"id": 4717, "count": 1, "selected": True}],
+            trader=[{"id": 9001, "count": 5, "selected": True}]),
+            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            {"ok": True, "screen": _screen(
+                reply="RefusedLoss",
+                broker=[{"id": 4717, "count": 1, "selected": True}],
+                trader=[{"id": 9001, "count": 5,
+                         "selected": True}])})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(
+                client, [{"item_id": 4717}], [{"item_id": 9001}],
+                offer_approved=True)
+        assert caught.value.kind == "verification"
+        assert "RefusedLoss" in caught.value.reason
+        assert "lose money" in caught.value.reason
+
+    def test_confirm_counteroffer_is_a_refusal(self):
+        client = FakeTrade(_screen(
+            broker=[{"id": 4717, "count": 1, "selected": True}],
+            trader=[{"id": 9001, "count": 5, "selected": True}]),
+            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            {"ok": True, "screen": _screen(
+                reply="Counteroffer",
+                broker=[{"id": 4717, "count": 1, "selected": True}],
+                trader=[{"id": 9001, "count": 5,
+                         "selected": True}])})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(
+                client, [{"item_id": 4717}], [{"item_id": 9001}],
+                offer_approved=True)
+        assert caught.value.kind == "verification"
+        assert "does not haggle" in caught.value.reason
+
+    def test_confirm_accepted_and_verified(self):
+        client = FakeTrade(_screen(
+            broker=[{"id": 4717, "count": 1, "selected": True}],
+            trader=[{"id": 9001, "count": 5, "selected": True}]),
+            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            {"ok": True, "screen": _screen(
+                reply="TradeAccepted",
+                broker=[{"id": 4717, "count": 1, "selected": False}],
+                trader=[{"id": 9001, "count": 5,
+                         "selected": False}])},
+            _depot_dump(depots=[_depot(items=[])]))
+        out = actions.trade_confirm(
+            client, [{"item_id": 4717}], [{"item_id": 9001}],
+            offer_approved=True)
+        assert out.ok is True
+        assert out.after["reply"] == "TradeAccepted"
+        assert out.after["still_at_depot"] == []
+
+    def test_confirm_accepted_but_goods_still_there(self):
+        client = FakeTrade(_screen(
+            broker=[{"id": 4717, "count": 1, "selected": True}],
+            trader=[{"id": 9001, "count": 5, "selected": True}]),
+            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            {"ok": True, "screen": _screen(reply="TradeAccepted")},
+            _depot_dump(depots=[_depot(items=[{"id": 4717}])]))
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(
+                client, [{"item_id": 4717}], [{"item_id": 9001}],
+                offer_approved=True)
+        assert caught.value.kind == "verification"
+        assert "still in the depot" in caught.value.reason
+
+    def test_confirm_screen_closed_without_reply(self):
+        client = FakeTrade(_screen(
+            broker=[{"id": 4717, "count": 1, "selected": True}],
+            trader=[{"id": 9001, "count": 5, "selected": True}]),
+            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            {"ok": False, "kind": "verification",
+             "error": "the trade screen closed without a readable "
+                      "reply; the trade may or may not have happened "
+                      "— re-read the depot before any retry"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(
+                client, [{"item_id": 4717}], [{"item_id": 9001}],
+                offer_approved=True)
+        assert caught.value.kind == "verification"
+        assert "may or may not have happened" in caught.value.reason
+
+    def test_confirm_offer_approved_must_be_bool(self):
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(FakeTrade(), [], [],
+                                  offer_approved="yes")
+        assert caught.value.kind == "precondition"
+        assert "must be a bool" in caught.value.reason
+
+
+if __name__ == "__main__":
+    unittest.main()

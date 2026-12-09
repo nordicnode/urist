@@ -2347,6 +2347,17 @@ class TestCoverage(unittest.TestCase):
         "set_civilian_alert": {"burrow_name": "Shelter"},
         "set_coffin_burial": {"building_id": 41},
         "build_well": {"pos": [95, 95, 175]},
+        # Caravan-leg trade: no state carries these effects, so every
+        # check is the shared unverifiable-with-reason factory; the
+        # kwargs just have to be the actions' own shapes.
+        "trade_request_trader": {},
+        "trade_move_goods": {"items": [{"item_id": 101}]},
+        "trade_enter": {},
+        "trade_leave": {},
+        "trade_sell": {"items": [{"item_id": 101}]},
+        "trade_buy": {"items": [{"item_id": 101}]},
+        "trade_confirm": {"sell": [{"item_id": 101}],
+                          "offer_approved": True},
         "task:brew": {},
         "task:cook": {},
         "task:smelt_ore": {"ore_token": "NATIVE_GOLD",

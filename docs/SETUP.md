@@ -46,6 +46,7 @@ modern distros (gcc-4.8 is the legacy alternative in the same release).
 ## System packages (apt)
 
 ```sh
+sudo apt-get update
 # The harness itself: git, Python 3.12 with venv, and Xvfb for the
 # headless display. Without python3-venv, `python3 -m venv .venv`
 # fails; without xvfb there is no display for the game.

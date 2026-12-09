@@ -272,10 +272,11 @@ yet is named here so the plan does not pretend otherwise.
   brewable-plant rule. It answers "have X, need Y" for any job or
   workshop, from fresh per-tick collects. The trading plan builds the
   buy list on top of this, not beside it.
-- The scoring system records a "first trade" milestone, but
-  `scoring.py` documents it as always False today: no trade has ever
-  happened, so the milestone cannot be detected yet. Trading work makes
-  it detectable.
+- The scoring system records a "first trade" milestone, and
+  `scoring.milestones_from_log` now reads it: an ok `trade_confirm` in
+  the run log is a completed trade (that action reports ok only when
+  the game's reply reads accepted and the sold goods leave the depot).
+  No trade has happened yet, so no run has earned the milestone.
 - Observation gaps that trade depends on: the units section emits
   citizens in full detail and hostiles, but the fort's animals appear
   only as a count (GOAL.md records this as a verified gap). Livestock

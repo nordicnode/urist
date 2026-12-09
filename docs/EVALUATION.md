@@ -213,11 +213,13 @@ the system prompt and the catalog are not). A failure taxonomy:
 model_failure is a count, not a classified reason. Every one of
 these is a Phase 1 gap.
 
-**What is NOT yet detectable.** First farm, first trade, and first
-mood resolved are always False: no plant action, no trade event,
-and no mood event exist in the harness yet. They become detectable
-only when those systems land; the code must not claim them before
-then.
+**What is NOT yet detectable.** First caravan traded and first
+artifact are always False: a caravan arriving and leaving is a
+cycle, not a trade, and no artifact event exists. First farm and
+first trade ARE detectable now — the farm task and the seven trade
+actions landed in 2026-12-09, and each milestone reads that
+action's own verified ok (a plant read-back; an accepted trade
+reply). First mood resolved reads the snapshot mood lines.
 
 **The driver (scripts/m1_driver.py).** Defaults: 1 day (1200
 ticks), 150 ticks advanced per decision tick (8 decision ticks per

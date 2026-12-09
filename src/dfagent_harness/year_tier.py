@@ -699,13 +699,12 @@ def year_milestones_from_log(
     Returns (achieved, reasons): achieved is the subset of
     YEAR_MILESTONES with positive evidence; reasons records,
     for every milestone, why it did or did not count — so a False
-    is auditable, not silent. "First trade", "first caravan
-    traded", and "first artifact" are always False with their
-    reason: no trade action exists in actions.ACTIONS and no
-    trade-completion or artifact event exists, so they are not
-    detectable yet — a caravan cycle is not a trade, and report
-    text mentioning "artifact" is an unvalidated diary keyword,
-    not a verified artifact signal.
+    is auditable, not silent. "First trade" is scored from the run
+    log by scoring.milestones_from_log (an ok trade_confirm), not
+    here; "first caravan traded" and "first artifact" are always
+    False with their reason: a caravan cycle is not a trade, and
+    report text mentioning "artifact" is an unvalidated diary
+    keyword, not a verified artifact signal.
     """
     run = _require_dict(run, "run")
     achieved: set[str] = set()
@@ -740,8 +739,9 @@ def year_milestones_from_log(
     reasons["first mood resolved"] = mood_reason
 
     reasons["first trade"] = (
-        "not detectable: no trade action exists in "
-        "actions.ACTIONS and no trade-completion event exists")
+        "not a year-tier milestone: a completed trade is detected "
+        "by scoring.milestones_from_log from an ok trade_confirm "
+        "action (its ok is the game's own accepted-reply read-back)")
     reasons["first caravan traded"] = (
         "not detectable: a caravan arriving and leaving is a "
         "cycle, not a trade — no trade-completion event exists")

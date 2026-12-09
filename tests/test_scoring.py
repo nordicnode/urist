@@ -555,6 +555,80 @@ def _boundary_log(tmp: Path) -> Path:
                           run_end_tick=300)
 
 
+class TestFarmTradeMilestones(unittest.TestCase):
+    """R3-P2-5: first farm and first trade were always False while
+    the harness had no farm action and no trade action. Both landed
+    (the farm task and the seven trade actions), so the run log now
+    carries the evidence. Each counts only on the action's own
+    verified ok — never on a queue, a refusal or a missing field."""
+
+    def test_farm_task_ok_counts(self):
+        run = {"actions": [{"name": "run_task", "ok": True,
+                            "params": {"name": "farm"}}],
+               "snapshots": []}
+        self.assertEqual(milestones_from_log(run), {"first farm"})
+
+    def test_farm_task_failure_does_not_count(self):
+        run = {"actions": [{"name": "run_task", "ok": False,
+                            "params": {"name": "farm"}}],
+               "snapshots": []}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_fallback_logged_farm_task_counts(self):
+        # The stall fallback logs its own call as task:<name>.
+        run = {"actions": [{"name": "task:farm", "ok": True,
+                            "params": {}}],
+               "snapshots": []}
+        self.assertEqual(milestones_from_log(run), {"first farm"})
+
+    def test_another_task_is_not_a_farm(self):
+        run = {"actions": [{"name": "run_task", "ok": True,
+                            "params": {"name": "smelt_ore"}}],
+               "snapshots": []}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_trade_confirm_ok_counts(self):
+        run = {"actions": [{"name": "trade_confirm", "ok": True,
+                            "params": {"sell": [{"item_id": 1}]}}],
+               "snapshots": []}
+        self.assertEqual(milestones_from_log(run), {"first trade"})
+
+    def test_refused_trade_does_not_count(self):
+        # trade_confirm reports ok=false when the game refuses the
+        # offer: goods did not move, so no trade happened.
+        run = {"actions": [{"name": "trade_confirm", "ok": False,
+                            "params": {}}],
+               "snapshots": []}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_opening_selling_or_buying_is_not_a_trade(self):
+        run = {"actions": [
+            {"name": "trade_enter", "ok": True, "params": {}},
+            {"name": "trade_sell", "ok": True, "params": {}},
+            {"name": "trade_buy", "ok": True, "params": {}},
+            {"name": "trade_leave", "ok": True, "params": {}},
+        ], "snapshots": []}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_missing_ok_is_not_evidence(self):
+        run = {"actions": [{"name": "trade_confirm", "params": {}},
+                            {"name": "run_task",
+                             "params": {"name": "farm"}}],
+               "snapshots": []}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_both_milestones_are_worth_four_points(self):
+        self.assertEqual(
+            milestone_bonus({"first farm", "first trade"}), 4.0)
+        run = {"actions": [
+            {"name": "run_task", "ok": True,
+             "params": {"name": "farm"}},
+            {"name": "trade_confirm", "ok": True, "params": {}},
+        ], "snapshots": []}
+        self.assertEqual(milestones_from_log(run),
+                         {"first farm", "first trade"})
+
+
 class TestTickConversion(unittest.TestCase):
     def test_run_local_tick(self):
         # Absolute -> year-local; bare year_ticks pass through.

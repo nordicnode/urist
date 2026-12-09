@@ -217,6 +217,33 @@ class TestDfWindowId(unittest.TestCase):
             self.assertEqual(df_window_id(":97"), "4194312")
         self.assertEqual(seen["argv"][0], tools_xdotool)
 
+    def test_env_inherits_ld_library_path(self):
+        # The extracted scratch/tools xdotool needs
+        # LD_LIBRARY_PATH (libxdo) to load; a stripped env made
+        # the lookup return None with the game up (live scratch
+        # 2026-12-08, broker appoint). DISPLAY is overridden,
+        # the rest of the caller's env is inherited.
+        import os
+        import subprocess
+        import unittest.mock as mock
+
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["env"] = kwargs.get("env") or {}
+            return subprocess.CompletedProcess(argv, 0,
+                                               stdout="4194312\n")
+
+        with mock.patch.dict(os.environ,
+                             {"LD_LIBRARY_PATH": "/x/lib"}), \
+                mock.patch("dfagent_harness.ui.shutil.which",
+                           return_value="xdotool"), \
+                mock.patch("dfagent_harness.ui.subprocess.run",
+                           fake_run):
+            self.assertEqual(df_window_id(":133"), "4194312")
+        self.assertEqual(seen["env"]["DISPLAY"], ":133")
+        self.assertEqual(seen["env"]["LD_LIBRARY_PATH"], "/x/lib")
+
     def test_xdotool_nowhere_is_none(self):
         # No xdotool anywhere on PATH: return None without
         # invoking a subprocess at all.

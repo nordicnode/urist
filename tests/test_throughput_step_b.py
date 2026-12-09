@@ -305,6 +305,32 @@ class AgingSortTests(unittest.TestCase):
         # aged, never the journaled priority.
         self.assertEqual(decisions[0].priority, 5)
 
+    def test_aged_appoints_beat_aged_production(self):
+        # R2-5 live scratch: aging floors every once-deferred
+        # decision at effective P1 (one planner tick advances
+        # thousands of game ticks), so with domain rank as the
+        # only tiebreak aged P4 production preempted the P2
+        # manager / P3 broker appoints every tick. Static
+        # priority breaks the effective tie first.
+        state = load_state()
+        state["buildings"]["list"].append(
+            {"id": 99, "type": "TradeDepot", "subtype": None,
+             "center": [112, 101, 175]})
+        now = absolute_tick_from_state(state)
+        aged = {k: now - 10000 for k in (
+            "production:carpenter", "nobles:manager",
+            "nobles:broker")}
+        decisions = decide(state, sites=_sites(),
+                           dig_site=_dig_site(), manager=False,
+                           broker=False,
+                           deferred_first_seen=aged, now_tick=now)
+        self.assertLess(self._index(decisions, "nobles:manager"),
+                        self._index(decisions,
+                                    "production:carpenter"))
+        self.assertLess(self._index(decisions, "nobles:broker"),
+                        self._index(decisions,
+                                    "production:carpenter"))
+
     def test_malformed_aging_input_degrades_to_no_aging(self):
         state = load_state()
         now = absolute_tick_from_state(state)

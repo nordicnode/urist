@@ -270,7 +270,15 @@ def df_window_id(display: str) -> Optional[str]:
     xdotool = shutil.which("xdotool")
     if xdotool is None:
         return None
-    env = {"DISPLAY": display, "PATH": "/usr/bin:/bin"}
+    # Inherit the caller's environment (like _keys), overriding
+    # only DISPLAY: the extracted scratch/tools xdotool needs
+    # LD_LIBRARY_PATH to load libxdo at all, and a stripped
+    # env made every lookup return None with the game up
+    # (live scratch 2026-12-08: manager + broker appoints
+    # failed "no Dwarf Fortress window" on a display where
+    # xdotool search found the window from the shell).
+    env = dict(os.environ)
+    env["DISPLAY"] = display
     try:
         out = subprocess.run(
             [xdotool, "search", "--onlyvisible", "--class",

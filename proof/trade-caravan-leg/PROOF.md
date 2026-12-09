@@ -2,14 +2,72 @@
 
 ## Verdict: IMPLEMENTED + OFFLINE-TESTED. LIVE PROOF NOT DONE (owed).
 
-This branch was built on a machine with no Dwarf Fortress and no DFHack
-game. Nothing in it has been run against the game. Every game-facing
-claim below is a design statement plus an offline test; the live steps
-that would prove it are listed at the end. Do not merge this on the
-strength of this file alone.
+First written on a machine with no game; the live attempt on 2026-12-09
+reached a running game but not a fort (see "Live attempt" below). No
+trade action has been exercised against a game. Every game-facing claim
+below is a design statement plus an offline test; the live steps that
+would prove it are listed at the end. Do not merge this on the strength
+of this file alone.
 
-No scratch stack was started for this track, so there is no stack to
-tear down (AGENTS.md scratch-stack rule, clause 3).
+A Dwarf Fortress 0.47.05 + DFHack 0.47.05-r8 instance was started for
+the live attempt (headless, `PRINT_MODE:TEXT`, RPC on 5000) and stopped
+again; no daemon/scratch stack was left running (AGENTS.md
+scratch-stack rule, clause 3).
+
+## Live attempt 2026-12-09 (cloud VM, Ubuntu 24.04, no root)
+
+Goal: run the ten steps below against a real game. Result: the game
+**runs** here, but a fort cannot be created in this container, so the
+steps were not reached.
+
+What worked, with the game's own output:
+
+1. Downloaded the game and DFHack and unpacked their distro libraries
+   into a private tree (no root):
+   `curl https://www.bay12games.com/dwarves/df_47_05_linux.tar.bz2` ->
+   13 MB; `dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2` from the
+   DFHack GitHub release -> 18 MB. `apt-get -o Dir::Cache=/tmp/apt/cache
+   -d -y install xvfb ... libsdl2-2.0-0 ...` fetched 192 .debs (104 MB),
+   `dpkg-deb -x` into `/tmp/sysroot` (441 MB).
+2. The game binary needed its shipped old `libstdc++` moved aside
+   (`CXXABI_1.3.9 not found`), `libncursesw.so.5` mapped to the system
+   `libncursesw.so.6`, and `libpulsecommon-16.1.so` on the library path
+   (`Failed loading SDL2 library` until then).
+3. **The game runs**: `PRINT_MODE:TEXT`, `SDL_VIDEODRIVER=dummy`, no
+   display, under a pty. DFHack attached and the RPC answered:
+   `{'dwarf_fortress_version': '0.47.05', 'dfhack_version':
+   '0.47.05-r8', 'remote_fortress_reader_version': '0.21.0'}`.
+   `dfhack.gui.getCurFocus()` read `movieplayer`, then, with
+   `[INTRO:NO]`, `title`.
+4. `./dfhack -gen 1 777 "QUICK"` (a 33x33 world, 5 years of history)
+   generated `data/save/region1` in 90 s and quit as documented.
+
+What blocked the fort, at which command:
+
+- **A display cannot start.** `Xvfb :99 -screen 0 1280x1024x24` dies:
+  `_XSERVTransmkdir: ERROR: euid != 0,directory /tmp/.X11-unix will not
+  be created.` then `sh: 1: /usr/bin/xkbcomp: not found`,
+  `XKB: Failed to compile keymap`, `Fatal server error:`,
+  `(EE) Failed to activate virtual core keyboard: 2(EE)`. The X server
+  hardcodes `/usr/bin/xkbcomp`, `XKB_BINDIR` does not override it,
+  `/tmp/.X11-unix` can only be made user-owned, and there is no root to
+  install the package (`sudo: The "no new privileges" flag is set`).
+- **The pre-game UI cannot be driven without a window.**
+  `src/dfagent_harness/embark.py` states: "there is no non-UI way to
+  embark in DFHack 0.47.05-r8, so the embark screen is driven with
+  xdotool keystrokes sent to the DF window". With no X display there is
+  no window for xdotool. RPC key feed is accepted but ignored:
+  `dfhack.gui.simulateInput(vs, "SELECT")` (and `"A"`, `"B"`,
+  `"DOWN"`) returned `true` while `getCurFocus()` stayed `title`;
+  keystrokes written to the TEXT-mode pty advanced the "Press any key"
+  prompt but did not move the title menu.
+- **No fort save exists** and none can be made without the embark UI, so
+  there is no depot, no broker and no caravan to test against.
+
+So: the ten steps below remain **not run**. Nothing in
+`trade_caravan.py` or `act_trade.lua` was called against the game. A
+host with a display (or a `dfhack` window under Xvfb as on the dev VM)
+and a fort save is what closes this.
 
 ## What was built
 

@@ -1,5 +1,15 @@
 # SELF-REVIEW — caravan leg
 
+## Live attempt (2026-12-09): no fort, so no live proof
+
+The game runs in this container (DF 0.47.05 + DFHack 0.47.05-r8,
+`PRINT_MODE:TEXT`, RPC live, a 33x33 world generated), but an X display
+cannot start and `embark.py` needs xdotool against a DF window, so no
+fort could be embarked. Detail and the exact errors: `PROOF.md`, "Live attempt".
+Consequence: every trade action is still offline-only. The next person
+should run the ten steps on a host with a display (or bring a fort save
+here and load it with DFHack's `load-save`).
+
 ## What a reviewer should look at first
 
 1. **`lua/act_trade.lua` cannot be tested here.** Every struct and field

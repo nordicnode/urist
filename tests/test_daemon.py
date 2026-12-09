@@ -2717,6 +2717,30 @@ class TradingWiringTests(unittest.TestCase):
                 self.assertFalse(daemon._leader_available())
             self._close(daemon)
 
+    def test_broker_present_tri_state(self):
+        # R2-5: the planner appoints only on a known-absent
+        # broker. _broker_name's None conflates absent with a
+        # failed probe; _broker_present must not.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = mock.Mock()
+            cases = [
+                ({"ok": True, "nobles": {"TRADE": [
+                    {"id": 2, "name": "Urist Broker",
+                     "unit_id": 6}]}}, True),
+                ({"ok": True, "nobles": {"TRADE": []}}, False),
+                ({"ok": False, "error": "boom"}, None),
+            ]
+            for probe, want in cases:
+                with self.subTest(want=want):
+                    daemon._nobles_cache = (-1, None)
+                    with mock.patch(
+                            "dfagent_harness.actions.nobles",
+                            return_value=probe):
+                        self.assertIs(daemon._broker_present(),
+                                      want)
+            self._close(daemon)
+
 
 class DepotPlanDerivationTests(unittest.TestCase):
     """Depot wiring: Daemon._derive_depot_plan runs the wagon-path

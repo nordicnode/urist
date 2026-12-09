@@ -6150,6 +6150,97 @@ class DecideDepotTests(unittest.TestCase):
             self._depot_decisions(state, self._plan()), [])
 
 
+class DecideBrokerTests(unittest.TestCase):
+    """Broker rule (R2-5): a built depot with no broker appoints
+    one. ui.appoint_noble always supported "broker"; no rule
+    proposed it, so the trade route dead-ended at "broker: none
+    appointed". Every other shape is silence."""
+
+    def _broker_decisions(self, state, broker):
+        return [d for d in decide(state, broker=broker)
+                if d.goal_key == "nobles:broker"]
+
+    def _depot_state(self):
+        state = load_state()
+        _add_building(state, "TradeDepot", bid=12)
+        return state
+
+    def test_depot_no_broker_appoints_first_sane(self):
+        state = self._depot_state()
+        found = self._broker_decisions(state, False)
+        self.assertEqual(len(found), 1)
+        d = found[0]
+        self.assertEqual(d.action, "ui:appoint_noble")
+        self.assertEqual(d.kwargs["position"], "broker")
+        self.assertEqual(d.kwargs["unit_id"],
+                         state["units"]["citizens"][0]["id"])
+        self.assertEqual(d.priority, 3)
+
+    def test_no_depot_is_silence(self):
+        # Nothing to trade at yet: no appoint.
+        self.assertEqual(
+            self._broker_decisions(load_state(), False), [])
+
+    def test_broker_present_or_unknown_is_silence(self):
+        state = self._depot_state()
+        for broker in (True, None):
+            with self.subTest(broker=broker):
+                self.assertEqual(
+                    self._broker_decisions(state, broker), [])
+
+    def test_missing_buildings_section_is_silence(self):
+        state = self._depot_state()
+        del state["buildings"]
+        self.assertEqual(self._broker_decisions(state, False), [])
+
+    def test_insane_first_citizen_skipped(self):
+        state = self._depot_state()
+        first = state["units"]["citizens"][0]
+        first["mood"] = 5
+        first["mood_name"] = "Melancholy"
+        found = self._broker_decisions(state, False)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].kwargs["unit_id"],
+                         state["units"]["citizens"][1]["id"])
+
+    def test_all_insane_is_silence(self):
+        state = self._depot_state()
+        for c in state["units"]["citizens"]:
+            c["mood"] = 6
+            c["mood_name"] = "Raving"
+        self.assertEqual(self._broker_decisions(state, False), [])
+
+    def test_net_appoints_broker_on_model_tick(self):
+        # The safety net carries rule 3b like rule 3: a caravan
+        # window does not wait for a rule tick.
+        state = self._depot_state()
+        net = _safety_net_decisions(state, None, None, [],
+                                    broker=False)
+        appts = [d for d in net if d.goal_key == "nobles:broker"]
+        self.assertEqual(len(appts), 1)
+        self.assertEqual(appts[0].kwargs["position"], "broker")
+        self.assertEqual(appts[0].decider, "rule")
+        self.assertEqual(appts[0].fallback_reason,
+                         SAFETY_NET_REASON)
+
+    def test_net_broker_gates(self):
+        state = self._depot_state()
+        for kw in ({"broker": True}, {"broker": None},
+                   {"broker": False,
+                    "blocked": frozenset({"nobles:broker"})}):
+            with self.subTest(kw=kw):
+                net = _safety_net_decisions(state, None, None, [],
+                                            **kw)
+                self.assertFalse(
+                    [d for d in net
+                     if d.goal_key == "nobles:broker"])
+        # No depot: the net is silent too.
+        net = _safety_net_decisions(load_state(), None, None, [],
+                                    broker=False)
+        self.assertFalse([d for d in net
+                          if d.goal_key == "nobles:broker"])
+
+
 def _eat_state(hunger=35000, job=None, jobs=None, food=45,
                sole=False):
     """Athelunol fixture with citizen 0 hungry mid-job (VG-23).
@@ -10436,7 +10527,7 @@ class TestSurvivalEscalationTick(unittest.TestCase):
         net_cook.fallback_reason = "safety_net"
 
         def _net(state, events, sites, model_decisions,
-                 manager=None, blocked=None):
+                 manager=None, broker=None, blocked=None):
             return [net_cook]
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -1376,6 +1376,28 @@ def _deferred_ages(deferred_first_seen: Any,
     return ages
 
 
+def _decision_sort_key(d: "Decision",
+                       ages: dict[str, int]) -> tuple[int, int, int]:
+    """Sort key: (effective priority, static priority, domain).
+
+    The static-priority middle term is the R2-5 fix. Aging is
+    5 game ticks per step, but one planner tick advances the
+    game thousands of ticks, so EVERY decision deferred once
+    floors at effective priority 1 — and with domain rank as
+    the only tiebreak, aged production (rank 2) then preempts
+    the nobles appoints (rank 3) forever while any aged
+    production want exists (live scratch 2026-12-08: manager
+    P2 and broker P3 deferred 8 straight ticks behind aged
+    P4 clothing/bed wants, journal ids 16-66). Static priority
+    between effective and domain restores the intended order
+    among floored decisions — an aged P4 still outranks a
+    fresh P5 (effective 1 < 5), it just no longer outranks an
+    aged P2/P3 appoint."""
+    return (effective_priority(d.priority,
+                               ages.get(d.goal_key, 0)),
+            d.priority, domain_rank(d.domain))
+
+
 def _is_survival_decision(d: "Decision") -> bool:
     """True when a decision spends a survival-budget slot:
     threat P1 or needs P1/P2 (the design's survival set). Static
@@ -1445,9 +1467,54 @@ def _manager_appoint_decision(
         goal_key="nobles:manager")
 
 
+def _broker_appoint_decision(
+        citizen_list: list) -> Optional[Decision]:
+    """The broker-appoint decision, or None (R2-5 trade route).
+
+    Same candidate discipline as the manager appoint: the first
+    sane working citizen, insane dwarves skipped (they never
+    appear in the appoint chooser). The caller gates on a trade
+    depot existing and no broker appointed — without a depot
+    there is no trade screen for a broker to work, and the
+    snapshot's "broker: none appointed" was previously a dead
+    end: ui.appoint_noble supported "broker" (TRADE) but no
+    rule ever proposed it, so a caravan could arrive at a depot
+    with nobody whose Appraisal makes trade values accurate
+    (TRADING.md section 8). Priority 3: below the manager (who gates
+    all manager orders), above infrastructure — a caravan's
+    window is finite once it is at the depot.
+    """
+    _working = [c for c in citizen_list
+                if isinstance(c, dict)
+                and c.get("profession")
+                not in _NONWORKING_PROFESSIONS]
+    _first = _working[0] if _working else None
+    leader = next((c for c in _working
+                   if not _is_mood_insane(c)), None)
+    if leader is None:
+        return None
+    _detail = ("trade depot built but no broker appointed — "
+               "trade values are estimates without a broker's "
+               "Appraisal, and the trade screen needs a trader "
+               "at the depot (TRADING.md section 8)")
+    if _first is not None and _first is not leader:
+        _detail += (f". {_first.get('name')} "
+                    f"({_insane_mood_label(_first)}) skipped "
+                    "— insane dwarves never appear in the "
+                    "appoint chooser; appointing "
+                    f"{leader.get('name')} instead")
+    return Decision(
+        3, "nobles", "appoint a broker",
+        _detail,
+        "ui:appoint_noble",
+        {"position": "broker", "unit_id": leader["id"]},
+        goal_key="nobles:broker")
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
+           broker: Optional[bool] = None,
            blocked: Optional[frozenset] = None,
            dig_site: Optional[dict[str, Any]] = None,
            sites: Optional[dict[str, Any]] = None,
@@ -1479,8 +1546,10 @@ def decide(state: dict[str, Any],
 
     ``manager`` overrides the noble read (the daemon passes the
     probe_nobles result; None means "unknown — do not decide on
-    nobles this tick"). ``blocked`` is the set of goal keys in
-    backoff (the planner passes its failed goals): blocked decisions
+    nobles this tick"). ``broker`` is the same tri-state for the
+    TRADE noble: False plus an existing trade depot appoints a
+    broker (R2-5); True/None, or no depot, is silence.
+    ``blocked`` is the set of goal keys in backoff (the planner passes its failed goals): blocked decisions
     are dropped, and suppression rules ignore blocked goals — so a
     failed still build does not also block the carpenter and the dig
     that could unblock it. ``dig_site`` is the area-derived dig site
@@ -3595,6 +3664,20 @@ def decide(state: dict[str, Any],
                     _detail, "log", {"message": _detail},
                     goal_key="nobles:manager"))
 
+    # -- 3b. Broker (R2-5: the trade route's missing appoint) ----------
+    # Fires only on a known-absent broker AND a depot the
+    # buildings collect can see. No depot: nothing to trade at,
+    # no appoint. Unknown broker (probe failed): silence, never
+    # a guessed vacancy. No sane candidate: silence here (the
+    # manager rule already logs that shape; a second log row
+    # for the same empty chooser is spam).
+    if broker is False and has_b and any(
+            isinstance(b, dict) and b.get("type") == "TradeDepot"
+            for b in s["buildings"]):
+        _broker_appt = _broker_appoint_decision(s["citizen_list"])
+        if _broker_appt is not None:
+            decisions.append(_broker_appt)
+
     # -- 4. Production: workshops ---------------------------------------
     carpenter = _workshop(s, "Carpenters")
     if has_b and has_s and carpenter is None \
@@ -4717,8 +4800,8 @@ def decide(state: dict[str, Any],
         decisions = [d for d in decisions
                      if d.action != "designate_gather"]
 
-    # Throughput step B: sort by (effective priority, domain
-    # rank). Aging reads the Planner's first-seen map (step E's
+    # Throughput step B: sort by (effective priority, static
+    # priority, domain rank) — see _decision_sort_key. Aging reads the Planner's first-seen map (step E's
     # _deferred_first_seen, keyed by goal_key): a decision
     # deferred N game ticks runs N // 5 priority steps hotter,
     # floored at 1 — but only inside its own domain budget
@@ -4732,9 +4815,7 @@ def decide(state: dict[str, Any],
     # for that decision — decide() never dies on the aging
     # input (see _deferred_ages).
     _ages = _deferred_ages(deferred_first_seen, now_tick)
-    decisions.sort(key=lambda d: (
-        effective_priority(d.priority, _ages.get(d.goal_key, 0)),
-        domain_rank(d.domain)))
+    decisions.sort(key=lambda d: _decision_sort_key(d, _ages))
     # Dedup identical actions (same act + kwargs): the drink-gather
     # and food-gather rules can both fire on the same box in one
     # tick — running designate_gather twice is a no-op re-mark, so
@@ -5601,6 +5682,7 @@ def _safety_net_decisions(state: dict[str, Any],
                           sites: Optional[dict[str, Any]],
                           decisions: list[Decision],
                           manager: Optional[bool] = None,
+                          broker: Optional[bool] = None,
                           blocked: Optional[frozenset] = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
@@ -5726,6 +5808,23 @@ def _safety_net_decisions(state: dict[str, Any],
             _appoint = None
         if _appoint is not None:
             net.append(_credit(_appoint))
+    # Broker appoint (rule 3b, R2-5): same reasoning as the
+    # manager — model ticks never run decide(), and a caravan
+    # window does not wait for a rule tick. Same gates as
+    # decide(): known-absent broker, depot visible, not in
+    # backoff.
+    if (broker is False and "nobles:broker" not in _blocked
+            and s.get("has_buildings") and any(
+                isinstance(b, dict)
+                and b.get("type") == "TradeDepot"
+                for b in s["buildings"])):
+        try:
+            _broker_appt = _broker_appoint_decision(
+                s["citizen_list"])
+        except Exception:  # noqa: BLE001 - that step stays out
+            _broker_appt = None
+        if _broker_appt is not None:
+            net.append(_credit(_broker_appt))
     return net
 
 
@@ -5769,9 +5868,7 @@ def _merge_safety_net(model_decisions: list[Decision],
         kept.append(d)
     merged = list(model_decisions) + kept
     ages = _deferred_ages(deferred_first_seen, now_tick)
-    merged.sort(key=lambda d: (
-        effective_priority(d.priority, ages.get(d.goal_key, 0)),
-        domain_rank(d.domain)))
+    merged.sort(key=lambda d: _decision_sort_key(d, ages))
     seen: set[tuple[str, str]] = set()
     deduped: list[Decision] = []
     for d in merged:
@@ -6128,6 +6225,7 @@ class Planner:
             events: Optional[list[dict[str, Any]]] = None,
             *, tick: Optional[int] = None,
             manager: Optional[bool] = None,
+            broker: Optional[bool] = None,
             blocked: Any = frozenset(),
             dig_site: Optional[dict[str, Any]] = None,
             sites: Optional[dict[str, Any]] = None,
@@ -6196,7 +6294,8 @@ class Planner:
                 # rows credit the rule engine on themselves.
                 _net = _safety_net_decisions(
                     state, events, sites, attempt.decisions,
-                    manager=manager, blocked=blocked)
+                    manager=manager, broker=broker,
+                    blocked=blocked)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)
@@ -6214,7 +6313,8 @@ class Planner:
             self._threat_sealed_doors &= {
                 _d["id"] for _d in locked_doors(state)}
         decisions = decide(
-            state, events, manager=manager, blocked=blocked,
+            state, events, manager=manager, broker=broker,
+            blocked=blocked,
             dig_site=dig_site, sites=sites,
             gather_box=gather_box, trends=trends,
             readiness=readiness,
@@ -6615,6 +6715,7 @@ class Planner:
     def tick(self, state: dict[str, Any],
              events: Optional[list[dict[str, Any]]] = None,
              manager: Optional[bool] = None,
+             broker: Optional[bool] = None,
              dig_site: Optional[dict[str, Any]] = None,
              sites: Optional[dict[str, Any]] = None,
              gather_box: Optional[tuple[int, ...]] = None,
@@ -6855,6 +6956,7 @@ class Planner:
         try:
             decisions, _decider, _fallback = self._decide_tick(
                 state, events, tick=tick, manager=manager,
+                broker=broker,
                 blocked=blocked, dig_site=dig_site,
                 sites=sites, gather_box=gather_box,
                 trends=trends, readiness=readiness,

@@ -4375,6 +4375,7 @@ class Daemon:
         # probe read assignments while the game ticked. The game is
         # unpaused only at the end of the tick, below.
         manager = self._manager_present()
+        broker = self._broker_present()
         sites = self._derive_sites(state)
         # Cache the derived sites for the snapshot route: the
         # snapshot (server._snapshot) cannot trigger a scan, but the
@@ -4612,7 +4613,7 @@ class Daemon:
                 state, list(self._recent_events),
                 # Skipped when the cold-cache warm-up above already
                 # derived this tick: the warm-up IS the derivation.
-                manager=manager,
+                manager=manager, broker=broker,
                 dig_site=(self._dig_site if _dig_warmed_this_tick
                           else self._derive_dig_site(state)),
                 sites=sites,
@@ -7569,6 +7570,17 @@ class Daemon:
             return None
         return bool((cached.get("nobles") or {})
                     .get("MANAGE_PRODUCTION"))
+
+    def _broker_present(self) -> Optional[bool]:
+        """True when a broker (TRADE noble) is appointed, False
+        when not, None when the probe failed (planner skips the
+        broker appoint). _broker_name cannot carry this: it
+        returns None for both absent and unknown, and appointing
+        on an unknown would re-appoint over a sitting broker."""
+        probe = self._nobles()
+        if probe is None:
+            return None
+        return bool((probe.get("nobles") or {}).get("TRADE"))
 
     def _broker_name(self) -> Optional[str]:
         """The broker's name (the TRADE noble), or None when no

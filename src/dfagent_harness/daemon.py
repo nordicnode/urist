@@ -6278,6 +6278,14 @@ class Daemon:
                     "rewind_error",
                     f"season tracker re-seed failed: {exc}")
         if report["voided_diary"] or report["voided_seasons"]:
+            # R2-23: the caches built on the old timeline are void
+            # here too. Each is re-derived on its own next tick or
+            # time gate, so clearing them only costs one re-derive
+            # and removes a snapshot that would name the future the
+            # fort no longer has (a site for the old fort, a trade
+            # plan for the old caravan).
+            cleared = self._invalidate_timeline_caches()
+            report["caches_cleared"] = cleared
             seasons = ", ".join(
                 f"{s} {y}" for y, s in report["voided_seasons"]) \
                 or "none"
@@ -6286,8 +6294,46 @@ class Daemon:
                 f"fort rewound to {fort_date} "
                 f"({fort_season} {year}): voided diary entries "
                 f"{report['voided_diary'] or 'none'}; voided "
-                f"season records {seasons}")
+                f"season records {seasons}; cleared caches "
+                f"{', '.join(cleared) or 'none'}")
         return report
+
+    def _invalidate_timeline_caches(self) -> list[str]:
+        """Drop every cache derived from the timeline the rewind
+        voided (R2-23), and return the names that held something.
+
+        A rewind reloads an older save: the fort's placement, the
+        sites, the moods, the ghosts, the nobles probe, the trade
+        plan, the flood reach and the thread reach all describe a
+        future that no longer exists. The per-tick snapshot cache is
+        cleared for the same reason (a 600 s max age would otherwise
+        serve the void timeline for up to ten minutes).
+
+        Only caches are cleared: the diary's season tracker re-seeds
+        from the surviving records above, and the Store keeps its
+        history on purpose (it is the year tier's evidence).
+        """
+        cleared: list[str] = []
+        for attr in ("_placement_cache", "_sites_cache", "_moods_cache",
+                     "_thread_reach_cache", "_trading_cache",
+                     "_last_http_snapshot"):
+            if getattr(self, attr, None) is not None:
+                cleared.append(attr.lstrip("_"))
+                setattr(self, attr, None)
+        if getattr(self, "_nobles_cache", (0, None))[1] is not None:
+            cleared.append("nobles_cache")
+        self._nobles_cache = (0, None)
+        if getattr(self, "_ghosts_cache", None):
+            cleared.append("ghosts_cache")
+        self._ghosts_cache = []
+        if getattr(self, "_flood_connectivity_cache", None):
+            cleared.append("flood_connectivity_cache")
+        self._flood_connectivity_cache = {}
+        if hasattr(self, "_placement_cache_at"):
+            self._placement_cache_at = 0.0
+        if hasattr(self, "_sites_cache_at"):
+            self._sites_cache_at = 0.0
+        return cleared
 
     def _check_rewind_at_start(self) -> Optional[int]:
         """LP-24, start-time half: read the fort's clock with one

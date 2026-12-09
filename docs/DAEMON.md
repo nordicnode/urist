@@ -218,6 +218,26 @@ contended lock) the event falls back to the last known value and
 says so in its detail ("pause flag unreadable; last known unpaused
 (read Ns ago)") instead of overclaiming a live read.
 
+## Rewind: the caches go with the void timeline (R2-23)
+
+A rewind reloads an older save. The diary and the season records past
+the fort's date are voided (LP-24); the caches built on that timeline
+are voided with them (`Daemon._invalidate_timeline_caches`, called
+from `_check_rewind_from_status` only when something was voided). The
+cleared caches are the placement cache, the sites cache, the moods
+cache, the thread-reach cache, the trade plan cache, the nobles probe
+cache, the ghosts cache, the flood-connectivity cache, and the last
+HTTP snapshot — a snapshot with a 600 s max age would otherwise serve
+the void timeline for up to ten minutes. Each is re-derived on its
+own next tick or time gate, so the cost is one re-derive, and a
+snapshot taken straight after the reload cannot name the old fort's
+site, caravan, moods or ghosts. The `rewind_void` journal row names
+the caches it cleared (or says `none`), so the event is auditable.
+
+A forward run clears nothing: the check is a no-op, and clearing good
+caches on every tick would throw away a verified site or trade plan.
+The Store's history is never cleared — it is the year tier's evidence.
+
 ## Backup pruning (H9)
 
 Dated autobackups accumulate at ~50 MB per quicksave (1800 s

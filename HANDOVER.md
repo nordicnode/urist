@@ -76,6 +76,10 @@ and live-unproven. Nothing here is deployed.
   failed task, a refused offer, a missing `ok` field, or opening the
   trade screen counts nothing. `year_tier` no longer calls first trade
   undetectable. Not earned on any run yet: no run has farmed or traded.
+- **Diary rejected text** and **R2-23 stale-cache invalidation** are
+  closed in this branch's later commits (see the two Queued rows and
+  the git log by subject: "diary: keep the rejected entry text in the
+  journal", "daemon: drop the old timeline's caches on a rewind").
 - Still open on this branch (not done): merging to main, deploying, and
   every live proof listed above. Suite 7888 passed / 5 skipped / 13
   deselected / 1770 subtests before this scoring change, ruff clean.
@@ -1757,8 +1761,14 @@ live machine; out of scope). Both declined by Mikey.
   rehearsal), R2-10..R2-21 (breadth systems: military, hospital,
   wells/pumps, traps, flood, burrows, justice, moods, engraving,
   clothing, industries, farming/animal breadth — several since
-  landed in part; check the log), R2-22..R2-35 (Free Pi JWT expiry,
-  stale-cache invalidation, diary validator gaps, HARNESS_ROLE /
+  landed in part; check the log),   R2-22..R2-35 (Free Pi JWT expiry,
+  stale-cache invalidation — R2-23 CLOSED 2026-12-09 on
+  `track/trade-caravan-leg`, commit "daemon: drop the old timeline's
+  caches on a rewind": the snapshot cache already had a 600 s max
+  age, and what was still missing was the rewind path, which voided
+  the diary and season records but left the placement, sites, moods,
+  thread-reach, trade, nobles, ghosts, flood and last-snapshot
+  caches naming the future the fort no longer had — diary validator gaps, HARNESS_ROLE /
   MISTAKES tensions, step remainders, design-doc UNVERIFIED debt —
   104 marks), RA-1/RA-2/RA-3 (reopened by the uniform-bar audit:
   weather/combat duplication, stale "just arrived" baselines,

@@ -89,6 +89,12 @@ def _journal_kinds(daemon):
     return [e["kind"] for e in daemon.journal.recent_events(limit=50)]
 
 
+def _journal_events(daemon):
+    """(kind, detail) rows, for tests that read the message too."""
+    return [(e["kind"], e["detail"])
+            for e in daemon.journal.recent_events(limit=50)]
+
+
 class TestLastEntryDate(unittest.TestCase):
     def test_missing_diary_is_none(self):
         with tempfile.TemporaryDirectory() as d:
@@ -273,6 +279,89 @@ class TestCheckRewindFromStatus(unittest.TestCase):
             self.assertIsNone(
                 daemon._season_tracker.current_key())
             self.assertIn("rewind_void", _journal_kinds(daemon))
+            self._close(daemon)
+
+    def test_rewind_clears_the_old_timeline_caches(self):
+        # R2-23: every cache built on the void timeline goes. Each
+        # one is re-derived on its own next tick or time gate, so a
+        # snapshot taken right after the reload must not name the
+        # old fort's site, trade plan, moods or ghosts.
+        with tempfile.TemporaryDirectory() as tmp:
+            _diary_fixture(tmp)
+            _season_fixture(tmp)
+            daemon = self._daemon(tmp)
+            daemon._placement_cache = {"depot": [{"pos": [40, 40, 175]}]}
+            daemon._sites_cache = {"workshop": [{"pos": [50, 50, 175]}]}
+            daemon._moods_cache = {"moods": [{"unit_id": 1}]}
+            daemon._thread_reach_cache = {"threads": []}
+            daemon._trading_cache = {"depot": {"id": 12},
+                                     "agreement_plan": {"requests": []}}
+            daemon._nobles_cache = (1234, {"manager": 5409})
+            daemon._ghosts_cache = [{"unit_id": 7}]
+            daemon._flood_connectivity_cache = {(1, 1): True}
+            daemon._last_http_snapshot = {"tick": 999, "text": "old"}
+            report = daemon._check_rewind_from_status(
+                self._status(129, TICK_129_04_22))
+            cleared = report["caches_cleared"]
+            for name in ("placement_cache", "sites_cache",
+                         "moods_cache", "thread_reach_cache",
+                         "trading_cache", "nobles_cache",
+                         "ghosts_cache", "flood_connectivity_cache",
+                         "last_http_snapshot"):
+                self.assertIn(name, cleared)
+            self.assertIsNone(daemon._placement_cache)
+            self.assertIsNone(daemon._sites_cache)
+            self.assertIsNone(daemon._moods_cache)
+            self.assertIsNone(daemon._thread_reach_cache)
+            self.assertIsNone(daemon._trading_cache)
+            self.assertIsNone(daemon._last_http_snapshot)
+            self.assertEqual(daemon._nobles_cache, (0, None))
+            self.assertEqual(daemon._ghosts_cache, [])
+            self.assertEqual(daemon._flood_connectivity_cache, {})
+            self.assertEqual(daemon._placement_cache_at, 0.0)
+            self.assertEqual(daemon._sites_cache_at, 0.0)
+            row = [d for k, d in _journal_events(daemon)
+                   if k == "rewind_void"][-1]
+            self.assertIn("cleared caches", row)
+            self.assertIn("placement_cache", row)
+            self._close(daemon)
+
+    def test_forward_run_keeps_the_caches(self):
+        # A forward run voids nothing, so the caches stay: clearing
+        # them would throw away a good site or trade plan every
+        # tick's check.
+        with tempfile.TemporaryDirectory() as tmp:
+            _diary_fixture(tmp)
+            write_season_record(
+                Path(tmp), build_season_record(129, "Spring"))
+            daemon = self._daemon(tmp)
+            placement = {"depot": [{"pos": [40, 40, 175]}]}
+            daemon._placement_cache = placement
+            daemon._trading_cache = {"depot": {"id": 12}}
+            daemon._last_http_snapshot = {"tick": 999}
+            report = daemon._check_rewind_from_status(
+                self._status(129, TICK_129_07_03))
+            self.assertEqual(report["voided_diary"], [])
+            self.assertEqual(report["voided_seasons"], [])
+            self.assertNotIn("caches_cleared", report)
+            self.assertEqual(daemon._placement_cache, placement)
+            self.assertEqual(daemon._trading_cache, {"depot": {"id": 12}})
+            self.assertEqual(daemon._last_http_snapshot, {"tick": 999})
+            self._close(daemon)
+
+    def test_empty_caches_cleared_is_named_none(self):
+        # A rewind with nothing cached still voids and still says so,
+        # so the journal row is never ambiguous.
+        with tempfile.TemporaryDirectory() as tmp:
+            _diary_fixture(tmp)
+            _season_fixture(tmp)
+            daemon = self._daemon(tmp)
+            report = daemon._check_rewind_from_status(
+                self._status(129, TICK_129_04_22))
+            self.assertEqual(report["caches_cleared"], [])
+            row = [d for k, d in _journal_events(daemon)
+                   if k == "rewind_void"][-1]
+            self.assertIn("cleared caches none", row)
             self._close(daemon)
 
     def test_forward_run_is_a_noop(self):

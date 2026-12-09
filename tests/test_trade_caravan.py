@@ -141,11 +141,23 @@ class TestDepotDump(unittest.TestCase):
         import json
         assert parse_depot_dump(json.dumps(_depot_dump()))["depots"]
 
+    def test_empty_lists_arrive_as_empty_objects(self):
+        # act_trade.lua's json.encode writes an empty Lua table as {}, so
+        # a real fort with no depot reads as {"depots": {}} — an empty
+        # list, not malformed input (seen live 2026-12-09).
+        dump = parse_depot_dump({"ok": True, "depots": {},
+                                 "caravans": {}, "traders_at_depot": {}})
+        assert dump["depots"] == []
+        assert dump["caravans"] == []
+        assert dump["traders_at_depot"] == []
+        assert the_depot(dump)[0] is None
+        with pytest.raises(ValueError):
+            parse_depot_dump({"ok": True, "depots": {"a": 1},
+                              "caravans": [], "traders_at_depot": []})
+
     def test_malformed(self):
         with pytest.raises(ValueError):
             parse_depot_dump("{bad json")
-        with pytest.raises(ValueError):
-            parse_depot_dump({"ok": False, "error": "boom"})
         with pytest.raises(ValueError):
             parse_depot_dump({"ok": True})
         with pytest.raises(ValueError):

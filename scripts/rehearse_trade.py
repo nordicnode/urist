@@ -153,6 +153,7 @@ class RealGame:
         self.probe: Optional[Probe] = None
         self.actions: Optional[Bridge] = None
         self._xvfb: Optional[subprocess.Popen] = None
+        self.fort: dict[str, Any] = {}
         self._owned_display = False
         self._started_game = False
         self._log_path = HARNESS / "logs" / "trade-rehearsal-df.log"
@@ -172,6 +173,9 @@ class RealGame:
             raise trade_rehearsal.RehearsalError(
                 "display", "Xvfb is not on PATH",
                 "install xvfb, or pass --display with an existing display")
+        # A fresh checkout has no logs/ (gitignored); the xvfb log is
+        # opened before _launch makes the directory, so make it here.
+        self._log_path.parent.mkdir(parents=True, exist_ok=True)
         log = open(self._log_path.with_name(
             self._log_path.name + ".xvfb"), "ab")
         self._xvfb = subprocess.Popen(
@@ -273,6 +277,11 @@ class RealGame:
             raise trade_rehearsal.RehearsalError(
                 "fort", "the loaded save shows no citizens",
                 "check --save names a fort save, not an empty world")
+        # The fort facts the gate rows carry, so a refused run still says
+        # which real fort it read (the result file has no other row for
+        # the load).
+        self.fort = {"save": region, "date": status.get("date"),
+                     "citizens": population, "paused": True}
         self._check_depot_gate()
 
     def _check_depot_gate(self) -> None:
@@ -281,15 +290,21 @@ class RealGame:
         dump = self.probe.depot()
         depot, depot_why = trade_caravan.the_depot(dump)
         caravan, caravan_why = trade_caravan.the_caravan(dump)
+        read = (f" (fort {self.fort.get('save')} at {self.fort.get('date')}, "
+                f"{self.fort.get('citizens')} citizens, paused; the probe "
+                f"read {len(dump.get('depots') or [])} depot(s), "
+                f"{len(dump.get('caravans') or [])} caravan(s), "
+                f"{len(dump.get('traders_at_depot') or [])} trader(s) "
+                "at the depot)")
         if depot is None:
             raise trade_rehearsal.RehearsalError(
-                "depot gate", f"no usable trade depot: {depot_why}",
+                "depot gate", f"no usable trade depot: {depot_why}{read}",
                 "build the depot on this save (run the daemon's depot "
                 "plan, or build it by hand) and retry")
         if caravan is None:
             raise trade_rehearsal.RehearsalError(
                 "caravan gate", f"no caravan can be traded with: "
-                                f"{caravan_why}",
+                                f"{caravan_why}{read}",
                 "run this when a caravan is AT the depot; the row above "
                 "records the refusal, which is itself a live fact")
 
@@ -348,7 +363,8 @@ def _env_checks(args: argparse.Namespace) -> list[trade_rehearsal.EnvCheck]:
     checks = trade_rehearsal.check_environment(
         display=args.display, df_dir=args.df_dir,
         dfhack_port=args.dfhack_port,
-        need_xdotool=not args.dry_run)
+        need_xdotool=not args.dry_run,
+        own_display=bool(args.own_display))
     for key, label in (("sell_items", "--sell-items"),
                        ("buy_items", "--buy-items")):
         value = getattr(args, key)

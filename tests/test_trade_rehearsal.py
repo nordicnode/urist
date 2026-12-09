@@ -225,6 +225,29 @@ class TestHappyPath(unittest.TestCase):
         self.assertEqual(summary["steps_run"], 10)
         self.assertEqual(game.started, 1)
         self.assertEqual(game.stopped, 1)
+        self.assertEqual(game.loads, 1)  # the fort is loaded once, first
+
+    def test_the_run_loads_the_fort_and_binds_after_start(self):
+        # The real game fills client/actions/probe in start() and loads
+        # the save itself. Found live 2026-12-09: Ctx kept the Nones and
+        # the run never called load_save, so the steps ran against the
+        # title screen and step 1 raised AttributeError.
+        game = FakeGame()
+        game.client = None
+        game.actions = None
+        game.probe = None
+        real_start = game.start
+
+        def start():
+            real_start()
+            game.client = object()
+            game.actions = FakeActions(game.state)
+            game.probe = FakeProbe(game.state)
+        game.start = start
+        result, rows = _run(game)
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(game.loads, 1)
+        self.assertEqual([r["kind"] for r in rows].count("step"), 10)
 
     def test_the_step_list_is_ten_named_steps(self):
         keys = [s.key for s in tr.STEPS]
@@ -273,6 +296,30 @@ class TestGateRefusals(unittest.TestCase):
         summary = [r for r in _rows(out) if r["kind"] == "summary"][-1]
         self.assertEqual(summary["status"], "fail")
         self.assertIn("RPC", summary["detail"])
+
+    def test_a_stage_refusal_writes_its_own_gate_row(self):
+        # docs/LIVE_TRADE_REHEARSAL.md: "a gate row is in the result
+        # file" for every stage that stops the run. The depot gate
+        # refusal is a live fact, so it must be a row, not only the
+        # summary's detail (found live 2026-12-09).
+        err = tr.RehearsalError(
+            "depot gate",
+            "no usable trade depot: no trade depot on the map",
+            "build the depot on this save and retry")
+        game = FakeGame(start_error=err)
+        tmp = tempfile.mkdtemp()
+        out = Path(tmp) / "live.jsonl"
+        with self.assertRaises(tr.RehearsalError):
+            tr.run_rehearsal(game, out_path=out, config=_config(),
+                             echo=lambda _m: None)
+        rows = _rows(out)
+        gate = [r for r in rows if r["kind"] == "gate"][-1]
+        self.assertEqual(gate["name"], "depot gate")
+        self.assertEqual(gate["status"], "fail")
+        self.assertIn("no trade depot on the map", gate["detail"])
+        self.assertIn("build the depot", gate["hint"])
+        self.assertEqual(rows[-1]["kind"], "summary")
+        self.assertEqual(rows[-1]["status"], "fail")
 
     def test_no_trader_at_start_passes_the_refusal_step(self):
         # No trader at the depot yet is the normal start: step 1 records
@@ -464,7 +511,10 @@ class TestCrashRestart(unittest.TestCase):
         self.assertTrue(result.ok, result.detail)
         self.assertEqual(result.restarts, 1)
         self.assertEqual(game.restarts, 1)
-        self.assertEqual(game.loads, 1)
+        # Two loads: the run loads the fort before step 1, and the
+        # restart loads it again. (The old expectation of one load was
+        # the bug that ran the steps against the title screen.)
+        self.assertEqual(game.loads, 2)
         crash = [r for r in rows if r["kind"] == "crash_restart"]
         self.assertEqual(len(crash), 1)
         self.assertEqual(crash[0]["resume_at"], "enter")
@@ -571,6 +621,28 @@ class TestEnvironmentChecks(unittest.TestCase):
         bad = tr.first_failure(checks)
         self.assertEqual(bad.name, "display")
         self.assertIn("no socket", bad.detail)
+
+    def test_own_display_gate_checks_xvfb_not_the_socket(self):
+        # --own-display :N starts Xvfb in this run, so the socket cannot
+        # exist at gate time (found live 2026-12-09: the documented
+        # command refused at the display gate every time).
+        checks = tr.check_environment(
+            display=":987", df_dir=None, dfhack_port=5000,
+            own_display=True,
+            which=lambda n: "/usr/bin/Xvfb" if n == "Xvfb"
+            else "/usr/bin/xdotool")
+        disp = [c for c in checks if c.name == "display"][0]
+        self.assertTrue(disp.ok)
+        self.assertIn("started by this run", disp.detail)
+        self.assertIn(":987", disp.detail)
+
+    def test_own_display_without_xvfb_fails(self):
+        checks = tr.check_environment(
+            display=":987", df_dir=None, dfhack_port=5000,
+            own_display=True, which=lambda _n: None)
+        disp = [c for c in checks if c.name == "display"][0]
+        self.assertFalse(disp.ok)
+        self.assertIn("Xvfb is not on PATH", disp.detail)
 
     def test_missing_game_binary_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

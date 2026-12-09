@@ -142,6 +142,7 @@ def check_environment(*, display: Optional[str],
                       df_dir: Optional[Path],
                       dfhack_port: int,
                       need_xdotool: bool = True,
+                      own_display: bool = False,
                       which: Callable[[str], Optional[str]] = None
                       ) -> list[EnvCheck]:
     """Every environment gate, checked without touching a game.
@@ -159,6 +160,19 @@ def check_environment(*, display: Optional[str],
             "no display given (DISPLAY is unset and --display was not "
             "passed)",
             "pass --display :N, or --own-display to start Xvfb :N"))
+    elif own_display:
+        # ``--own-display :N`` means THIS run starts Xvfb on it, so the
+        # socket cannot exist yet: requiring one (found live 2026-12-09)
+        # refused every run the docs describe. The gate is Xvfb itself;
+        # the runner then refuses a display that already has a socket.
+        found = which("Xvfb")
+        checks.append(EnvCheck(
+            "display", bool(found),
+            (f"{display} will be started by this run (Xvfb at {found})"
+             if found else
+             f"Xvfb is not on PATH, so {display} cannot be started"),
+            "" if found else
+            "install xvfb, or pass --display with an existing display"))
     else:
         sock = _display_socket(display)
         if sock is None:
@@ -670,6 +684,18 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
         result.rows.append(row)
         write_rows(out_path, result.rows)
 
+    def bind() -> None:
+        """Re-read the game's live handles from the started game.
+
+        ``Ctx`` is built before ``game.start()``, so its client, its
+        actions and its probe are None until the game fills them in
+        (found live 2026-12-09: step 1 raised ``'NoneType' object has
+        no attribute 'trade_enter'``). A restart builds new ones.
+        """
+        ctx.client = getattr(game, "client", None)
+        ctx.actions = getattr(game, "actions", None)
+        ctx.probe = getattr(game, "probe", None)
+
     checks = env_checks if env_checks is not None else []
     for check in checks:
         record(_row("gate", status="pass" if check.ok else "fail",
@@ -709,6 +735,14 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
     restarts_left = max(0, int(max_restarts))
     try:
         game.start()
+        # The run loads the fort itself: the script's RealGame owns the
+        # display, the RPC, load-save, the pause check and the depot
+        # gate, and nothing else called it (found live 2026-12-09: the
+        # steps ran against the title screen).
+        loader = getattr(game, "load_save", None)
+        if callable(loader):
+            loader()
+        bind()
         index = 0
         while index < len(steps):
             step = steps[index]
@@ -744,6 +778,7 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
                 try:
                     game.restart()
                     game.load_save()
+                    bind()
                 except RehearsalError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - restart failed
@@ -790,6 +825,15 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
         result.ok = False
         result.failed_step = result.failed_step or exc.stage
         result.detail = result.detail or exc.one_line()
+        # A stage that stops the run is a gate, and docs/
+        # LIVE_TRADE_REHEARSAL.md promises a gate row for it (display,
+        # RPC, fort, depot, caravan). Found live 2026-12-09: the depot
+        # refusal reached only the summary, so the result file did not
+        # carry the reason as its own row.
+        if not any(r["kind"] == "gate" and r.get("name") == exc.stage
+                   for r in result.rows):
+            record(_row("gate", status="fail", now=now, name=exc.stage,
+                        detail=exc.detail, hint=exc.hint))
         record(_row("summary", status="fail", now=now,
                     restarts=result.restarts,
                     steps_run=sum(1 for r in result.rows

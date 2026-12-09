@@ -478,3 +478,81 @@ the ten steps and touches no game. Exit codes: 0 pass, 1 step fail,
 
 This pass was offline only: no display in the cloud VM, so the command
 has not been run against a real game here.
+
+## Live attempt on the owner's machine — 2026-12-09: a fort loaded, no depot
+
+**Result: not a pass.** The rehearsal ran against a real game on this
+machine and stopped at the depot gate, because no save here has a built
+trade depot (so none can have a caravan at one).
+
+- **Isolation.** The live fort (S2, `gen2-region7-00332-01-15`, display
+  `:99`, RPC 5000, pid 875) was never touched. The run used a reflink
+  copy of the DF tree at `~/urist-rehearsal/df` (its own
+  `dfhack-config/remote-server.json` port 5060, its own `data/save`) and
+  `--own-display :121` (Xvfb started and stopped by the run).
+- **Command** (from this worktree, with `~/urist/.venv/bin/python`):
+  `scripts/rehearse_trade.py --own-display :121 --df-dir
+  ~/urist-rehearsal/df --dfhack-port 5060 --save
+  gen2-region7-00332-01-15 --sell-items 17,26 --buy-items 24`
+  (ids 17, 26, 24 are real items read from this fort: two battle axes
+  and an armour stand. No caravan exists, so the buy id is a fort id,
+  not a caravan good.)
+- **What happened.** Exit 2. All six environment gates passed, the run
+  started Xvfb and the game, the RPC answered, the save loaded, the
+  fort was verified PAUSED (340-10-18, 28 citizens), and the depot gate
+  refused with the probe's own read:
+  `no usable trade depot: no trade depot on the map — build one first
+  (build_depot) (fort gen2-region7-00332-01-15 at 340-10-18, 28
+  citizens, paused; the probe read 0 depot(s), 0 caravan(s), 0
+  trader(s) at the depot)`.
+- **Rows:** `proof/trade-caravan-leg/live-proof.jsonl` — six `gate`
+  passes, the `depot gate` fail row, and the `summary`. Steps 1–10 did
+  not run; `TradeAccepted` and the sold/bought rows were not produced.
+
+### No save on this machine has a trade depot
+
+- Every `gamelog.txt` on the machine (S2's DF dir, the owner's
+  `~/Games/df-0.47.05` install, and every scratch tree) logs each
+  caravan arrival with "The merchants need a trade depot to unload
+  their goods." — 45 arrivals in total, 0 depots.
+- Both probed saves of the only live fort are copies, loaded on the
+  rehearsal display: 340-09-21 (31 citizens) and 340-10-18 (28
+  citizens); each read 0 depots and 0 caravans.
+- The clean base (`region2-00125-04-01`) refuses every depot site
+  (`proof/depot-plan-radius/`).
+- So the closest save this machine can offer is a fort with goods but
+  no depot, and that is what the run above used.
+
+### Harness bugs found live and fixed here
+
+1. `scripts/rehearse_trade.py::_start_display` opened its Xvfb log
+   under `logs/` before creating `logs/`; a fresh worktree (the dir is
+   gitignored) died with `FileNotFoundError` before any gate.
+2. `trade_caravan._req_list`: Lua's `json.encode` writes an empty table
+   as `{}`, so a real probe of a fort with no depot arrived as
+   `{"depots": {}}` and the parser called it malformed. An empty dict
+   now reads as an empty list; a dict with keys still fails.
+3. `check_environment`'s display gate demanded a socket for
+   `--own-display :N` — the socket the run itself creates later — so
+   the documented command could never pass. With `own_display` it now
+   checks for Xvfb instead.
+4. `run_rehearsal` built `Ctx` before `game.start()`, so `ctx.actions`
+   stayed `None` (step 1 raised `'NoneType' object has no attribute
+   'trade_enter'`), and it never called the script's `load_save()`, so
+   the steps would have run against the title screen. The run now
+   loads the fort after start and re-binds the handles (and again
+   after a restart).
+5. The doc promises "a gate row is in the result file" for every stage
+   that stops the run; a `RehearsalError` reached only the summary. It
+   now writes its own gate row — that is the row carrying the depot
+   refusal above.
+
+Focused checks after the fixes: **116 passed**
+(`tests/test_trade_rehearsal.py` 48, `tests/test_trade_caravan.py`
+68); `ruff check src scripts tests` clean. Each fix has a test.
+
+### Still unproven
+
+All ten steps and every item under "What this does NOT prove" above.
+No live trade has been performed on this branch; `TradeAccepted` has
+not been seen.

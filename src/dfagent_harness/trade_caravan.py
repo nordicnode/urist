@@ -104,6 +104,14 @@ def _req_dict(value: Any, field: str) -> dict[str, Any]:
 
 
 def _req_list(value: Any, field: str) -> list[Any]:
+    # Lua's json.encode writes an EMPTY table as ``{}``, not ``[]``: a
+    # live probe of a fort with no depot, caravan or trader arrives as
+    # an empty dict. There an empty table is an empty list, so an empty
+    # dict reads as one (found live 2026-12-09: the no-depot gate
+    # reported "malformed" instead of "no trade depot"). A dict with
+    # keys still fails.
+    if isinstance(value, dict) and not value:
+        return []
     if not isinstance(value, list):
         raise TypeError(f"{field} must be a list, got "
                         f"{type(value).__name__}")

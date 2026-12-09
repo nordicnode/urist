@@ -78,12 +78,23 @@ local function centre(b)
   return cx, cy, b.z
 end
 
+local function stack_count(item)
+  -- A stack's size, whichever item API this DFHack build exposes.
+  -- nil is honest: the post-trade check refuses to assume a count.
+  local ok, n = pcall(function() return item:getStackSize() end)
+  if ok and type(n) == "number" then return n end
+  ok, n = pcall(function() return dfhack.items.getStackSize(item) end)
+  if ok and type(n) == "number" then return n end
+  return nil
+end
+
 local function depot_items(b)
   local out = {}
   local ok = pcall(function()
     for _, ref in ipairs(b.contained_items) do
       if ref.item ~= nil then
-        out[#out + 1] = {id = ref.item.id}
+        out[#out + 1] = {id = ref.item.id,
+                         count = stack_count(ref.item)}
       end
     end
   end)

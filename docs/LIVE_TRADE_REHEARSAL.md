@@ -71,19 +71,24 @@ failure, exit 3 is a lock, 0 is a pass.
    row — that refusal is itself a live fact.
 5. **The ten steps**, in this order. Each passes only on a game
    read-back; a missing read-back is a fail, never an "assumed ok".
+   The steps call the real actions, whose refusals arrive as
+   exceptions; the rehearsal turns a named refusal into a row (with the
+   action's own evidence, such as the game's `trade_reply`) and keeps a
+   dead RPC as a crash to restart. The accepted trade passes only when
+   the depot counts prove the sold and bought quantities moved.
 
 | # | Step | Action | Passes on |
 |---|---|---|---|
 | 1 | a trade screen cannot open with no trader | `trade_enter` | the game's refusal naming `trade_request_trader` |
 | 2 | request a trader | `trade_request_trader` | `trade_flags.trader_requested` read back |
-| 3 | wait for the trader | `probe_depot` | `traders_at_depot` non-empty (polls up to `--trader-wait-s`, default 600 s) |
+| 3 | wait for the trader | `probe_depot` | `traders_at_depot` non-empty (polls up to `--trader-wait-s`, default 60 s) |
 | 4 | move the goods to the depot | `trade_move_goods` | the created hauling job ids |
 | 5 | open the trade screen | `trade_enter` | `tradegoods` screen up with `has_traders` |
 | 6 | select fort goods | `trade_sell` | `broker_selected` reads back the ids |
 | 7 | select caravan goods | `trade_buy` | `trader_selected` reads back the ids |
 | 8 | a bad offer is refused | `trade_confirm(sell=[])` | a `Refused*` / counteroffer reply, screen still up |
 | 9 | close the screen | `trade_leave` | the focus left the screen |
-| 10 | the real trade completes | `trade_confirm(sell, buy, offer_approved=True)` | `TradeAccepted` **and** the sold ids gone from the depot |
+| 10 | the real trade completes | `trade_confirm(sell, buy, offer_approved=True)` | `TradeAccepted` **and** the depot counts show every sold quantity left and every bought quantity arrived (`effect.ok`, with `sold`/`bought` rows in the evidence) |
 
 5. **Cleanup on every exit path.** The game this run started is killed
    by cwd (`kill_df`, never a bare `pkill`), the Xvfb it started is

@@ -1022,6 +1022,74 @@ def test_plan_depot_radius_fields_absent_when_no_radius_given():
     assert "radius_honored" not in plan
 
 
+# -- depot radius refusal on the clean base -------------------------------
+# The parked track/depot-plan-radius branch ran the finder on a clean
+# base (region2-00125-04-01, anchor (93,105), surface z 175) at r20 and
+# r30 and wagon-probed the r30 rects. The live geometry is replayed
+# here as data: radius 30 renders, is honoured by the map, and every
+# rect is still refused by the site gates (open sky, no wagon path, no
+# stockpile). This test pins the honest outcome on that base, so a
+# later change cannot turn it into "no site within the radius".
+
+def _clean_base_r30_sites():
+    # proof/depot-plan-radius/live-proof.jsonl, variant B/D/F:
+    # [112,101,175] [113,101,175] [114,105,175] [114,104,175]
+    # [114,106,175]; edge distances are derived from the 192x192 map.
+    return [
+        _site(pos=(112, 101, 175), inside=False,
+              wagon_accessible=False, parking_free=False,
+              edge_distance=79, near_stockpile=None),
+        _site(pos=(113, 101, 175), inside=False,
+              wagon_accessible=False, edge_distance=78,
+              near_stockpile=None),
+        _site(pos=(114, 105, 175), inside=False,
+              wagon_accessible=False, edge_distance=77,
+              near_stockpile=None),
+        _site(pos=(114, 104, 175), inside=False,
+              wagon_accessible=False, edge_distance=77,
+              near_stockpile=None),
+        _site(pos=(114, 106, 175), inside=False,
+              wagon_accessible=False, edge_distance=77,
+              near_stockpile=None),
+    ]
+
+
+def test_clean_base_depot_plan_refuses_every_r30_site_by_name():
+    plan = plan_depot(_state(), _clean_base_r30_sites(), radius=30,
+                      radius_honored=True, radius_clipped={})
+    assert plan["buildable"] is False
+    assert plan["site"] is None
+    refusal = " | ".join(plan["refusals"])
+    assert "no legal depot site" in refusal
+    assert refusal.count("site at") == 5
+    assert "not inside the fort" in refusal
+    assert "no wagon path from the map edge" in refusal
+    assert "near_stockpile unknown" in refusal
+    assert "no 3x4 parking space" in refusal
+
+
+def test_clean_base_radius_is_honoured_so_the_sites_are_the_block():
+    plan = plan_depot(_state(), _clean_base_r30_sites(), radius=30,
+                      radius_honored=True, radius_clipped={})
+    assert plan["radius_honored"] is True
+    assert plan["radius_used"] == 30
+    assert not any("cannot be honoured" in r for r in plan["refusals"])
+
+
+def test_clean_base_r20_sites_are_refused_by_the_same_gates():
+    # The finder's r20 search on this base returned hilltop rects at
+    # z 176 (surface+1), also open to the sky; the refusal names the
+    # gates, not the radius.
+    r20 = [_site(pos=(93, 87, 176), inside=False,
+                 wagon_accessible=False, edge_distance=87,
+                 near_stockpile=None)]
+    plan = plan_depot(_state(), r20, radius=20,
+                      radius_honored=True, radius_clipped={})
+    assert plan["buildable"] is False
+    assert plan["site"] is None
+    assert "not inside the fort" in " | ".join(plan["refusals"])
+
+
 def test_plan_depot_rejects_a_bad_radius():
     with pytest.raises(ValueError):
         plan_depot(_state(), [_site()], radius=-1)

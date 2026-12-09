@@ -1,11 +1,14 @@
 """Offline tests for the live trade rehearsal (trade_rehearsal.py).
 
-Every test drives a fake game: one that answers every step, ones that
-refuse each gate, and ones that die mid-run (once, and twice). The real
-actions are replaced by a programmable fake, so the step logic — what
-counts as a pass, which read-back proves it, what happens after a
-crash — is proven here, and the live script only supplies the
-processes. No game, no display, no RPC.
+Most tests drive a fake game: one that answers every step, ones that
+refuse each gate, and ones that die mid-run (once, and twice). The step
+logic — what counts as a pass, which read-back proves it, what happens
+after a crash — is proven there, and the live script only supplies the
+processes. ``TestRealActionContract`` also drives the real
+``actions.trade_*`` functions with a scripted DFHack client, so the
+result shapes and refusal exceptions the script relies on are pinned
+against the code, not only against the fake. No game, no display, no
+RPC.
 """
 
 import json
@@ -15,19 +18,22 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness import actions as real_actions  # noqa: E402
 from dfagent_harness import trade_rehearsal as tr  # noqa: E402
 
 
 class Res:
     """A fake ActionResult."""
 
-    def __init__(self, ok=True, reason="", detail=None):
+    def __init__(self, ok=True, reason="", detail=None, after=None):
         self.ok = ok
         self.reason = reason
         self.detail = detail or {}
+        self.after = after or {}
 
 
 class FakeState:
@@ -69,7 +75,10 @@ class FakeActions:
                 self.state.traders = ["merchant"]
             return Res(detail={"trader_requested": True})
         if name == "trade_move_goods":
-            return Res(detail={"job_ids": [11, 12]})
+            items = a[1] if len(a) > 1 else kw.get("items") or []
+            return Res(after={"jobs": [11, 12]}, detail={
+                "jobs": [{"item_id": i["item_id"], "job_id": jid}
+                         for i, jid in zip(items, (11, 12))]})
         if name in ("trade_sell", "trade_buy"):
             items = a[1] if len(a) > 1 else kw.get("items")
             selected = [{"item_id": i["item_id"]} for i in items]
@@ -85,8 +94,22 @@ class FakeActions:
                 return Res(False, "the merchant refused the offer",
                            {"trade_reply": "RefusedLoss"})
             self.state.screen_open = False
-            return Res(detail={"trade_reply": "TradeAccepted",
-                               "sold_ids_still_at_depot": []})
+            effect = {
+                "ok": True, "mismatches": [],
+                "sold": [{"item_id": s["item_id"],
+                          "wanted": s.get("count", 1),
+                          "before": 1, "after": 0,
+                          "moved": 1, "ok": True} for s in sell],
+                "bought": [{"item_id": b["item_id"],
+                            "wanted": b.get("count", 1),
+                            "before": 0,
+                            "after": b.get("count", 1),
+                            "gained": b.get("count", 1),
+                            "ok": True} for b in buy]}
+            return Res(after={"reply": "TradeAccepted"},
+                       detail={"trade_reply": "TradeAccepted",
+                               "reply": "TradeAccepted",
+                               "effect": effect})
         if name == "trade_leave":
             self.state.screen_open = False
             return Res(reason="nothing to close")
@@ -195,6 +218,8 @@ class TestHappyPath(unittest.TestCase):
                          "RefusedLoss")
         self.assertEqual(by_key["accepted_offer"]["evidence"]["reply"],
                          "TradeAccepted")
+        self.assertTrue(by_key["accepted_offer"]["evidence"]
+                        ["effect"]["ok"])
         summary = [r for r in rows if r["kind"] == "summary"][-1]
         self.assertEqual(summary["status"], "pass")
         self.assertEqual(summary["steps_run"], 10)
@@ -384,13 +409,22 @@ class TestStepRefusals(unittest.TestCase):
             if not sell:
                 return Res(False, "refused",
                            {"trade_reply": "RefusedLoss"})
+            effect = {"ok": False,
+                      "mismatches": ["sold item #4717 left 0, less "
+                                     "than the approved 1"],
+                      "sold": [{"item_id": 4717, "wanted": 1,
+                                "before": 1, "after": 1, "moved": 0,
+                                "ok": False}],
+                      "bought": [{"item_id": 9001, "wanted": 2,
+                                  "before": 0, "after": 2,
+                                  "gained": 2, "ok": True}]}
             return Res(detail={"trade_reply": "TradeAccepted",
-                               "sold_ids_still_at_depot": [4717]})
+                               "effect": effect})
         game.actions.overrides["trade_confirm"] = confirm
         result, rows = _run(game)
         self.assertFalse(result.ok)
         self.assertEqual(result.failed_step, "accepted_offer")
-        self.assertIn("still at the depot",
+        self.assertIn("left 0",
                       [r for r in rows if r["kind"] == "step"][-1]["detail"])
 
     def test_accepted_offer_refused_is_a_failure(self):
@@ -636,6 +670,175 @@ class TestParseItems(unittest.TestCase):
         for bad in ("", "abc", "12:x", "12:0"):
             with self.assertRaises(tr.RehearsalError):
                 tr.parse_items(bad)
+
+
+# -- steps against the real actions ---------------------------------------
+
+class ScriptedClient:
+    """A DFHack client that returns scripted helper responses, in order."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def run_lua_json(self, code, timeout=None):
+        self.calls += 1
+        if not self.responses:
+            raise AssertionError("unexpected helper call")
+        return self.responses.pop(0)
+
+
+def _depot_dump(*, items=None, traders=(5407,), caravans=True,
+                requested=False):
+    depot = {"id": 10, "x": 112, "y": 101, "z": 175,
+             "center": [114, 103, 175], "accessible": 3,
+             "trader_requested": requested,
+             "anyone_can_trade": False, "times_used": None,
+             "items": list(items or [])}
+    car = {"id": 0, "entity": 12, "race": "Dwarven",
+           "civ_name": "The Mountainhomes", "trade_state": "AtDepot",
+           "time_remaining": 3600,
+           "merchants": [{"unit_id": 5407, "name": "As",
+                          "at_depot_job": True}]}
+    return {"ok": True, "depots": [depot],
+            "caravans": [car] if caravans else [],
+            "traders_at_depot": list(traders)}
+
+
+def _screen(**over):
+    s = {"ok": True, "is_trade_screen": True,
+         "focus": "tradegoods/Trading", "has_traders": True,
+         "is_unloading": False, "depot_id": 10, "caravan_entity": 12,
+         "trade_state": "AtDepot", "trader_name": "Urist",
+         "broker_name": "As", "trade_reply": "Welcome",
+         "has_offer": False, "in_right_pane": True,
+         "broker": [{"id": 4717, "count": 3, "selected": True}],
+         "trader": [{"id": 9001, "count": 5, "selected": True}],
+         "counteroffer": []}
+    s.update(over)
+    return s
+
+
+class StaticProbe:
+    """The real probe's parsed shapes, held still for one step."""
+
+    def __init__(self, dump, *, open_=False):
+        self.dump = dump
+        self.open = open_
+
+    def depot(self):
+        return self.dump
+
+    def screen(self):
+        return {"is_trade_screen": self.open, "has_traders": True}
+
+
+class TestRealActionContract(unittest.TestCase):
+    """The one command drives the real actions, not a friendly fake.
+
+    These tests call ``actions.trade_*`` (the real code, with a
+    scripted DFHack client) through the rehearsal steps. They pin the
+    contract the live script relies on: a refusal arrives as a
+    ``_Fail`` and the step reads it, the probe is the parsed depot
+    dump (not the fake's ``{"depot": ...}``), ``trade_move_goods``
+    reports jobs in ``after``/``detail``, and the accepted trade
+    passes only on the depot count read-back.
+    """
+
+    def _ctx(self, client, dump, *, open_=False, config=None):
+        return tr.Ctx(client=client, actions=real_actions,
+                      probe=StaticProbe(dump, open_=open_),
+                      config=config or {})
+
+    def test_step_one_reads_a_real_no_trader_refusal(self):
+        dump = _depot_dump(traders=())
+        client = ScriptedClient(dump)
+        ev = tr._step_no_trader(self._ctx(client, dump))  # noqa: SLF001
+        self.assertIn("trade_request_trader", ev["reason"])
+        self.assertEqual(ev["kind"], "precondition")
+        self.assertFalse(ev["screen_open"])
+
+    def test_step_two_accepts_the_real_depot_dump_shape(self):
+        client = ScriptedClient(
+            _depot_dump(traders=()),
+            {"ok": True, "trader_requested": True,
+             "anyone_can_trade": False},
+        )
+        dump = _depot_dump(traders=(), requested=True)
+        ev = tr._step_request_trader(self._ctx(client, dump))  # noqa: SLF001
+        self.assertTrue(ev["trade_flags"]["trader_requested"])
+
+    def test_step_three_reads_traders_from_the_real_dump(self):
+        ev = tr._step_wait_for_trader(  # noqa: SLF001
+            self._ctx(ScriptedClient(), _depot_dump()))
+        self.assertEqual(ev["traders_at_depot"], [5407])
+
+    def test_step_four_reads_the_real_job_shape(self):
+        client = ScriptedClient(
+            _depot_dump(),
+            {"ok": True, "depot_id": 10,
+             "jobs": [{"item_id": 4717, "job_id": 11},
+                      {"item_id": 4718, "job_id": 12}]},
+        )
+        jobs = {"list": [{"id": 11, "type": "BringItemToDepot"},
+                         {"id": 12, "type": "BringItemToDepot"}]}
+        with mock.patch.object(real_actions, "_read_section",
+                               return_value=jobs):
+            ctx = self._ctx(client, _depot_dump(), config={
+                "sell_items": [{"item_id": 4717},
+                               {"item_id": 4718}]})
+            ev = tr._step_move_goods(ctx)  # noqa: SLF001
+        self.assertEqual(ev["job_ids"], [11, 12])
+
+    def test_step_eight_reads_the_game_refusal_reply(self):
+        screen = _screen(broker=[{"id": 4717, "count": 3,
+                                  "selected": False}])
+        client = ScriptedClient(
+            screen,
+            _depot_dump(items=[{"id": 4717, "count": 3}]),
+            {"ok": True, "screen": _screen(
+                trade_reply="RefusedLoss",
+                broker=[{"id": 4717, "count": 3,
+                         "selected": False}])},
+        )
+        ctx = self._ctx(
+            client, _depot_dump(), open_=True,
+            config={"buy_items": [{"item_id": 9001, "count": 5}]})
+        ev = tr._step_refused_offer(ctx)  # noqa: SLF001
+        self.assertEqual(ev["reply"], "RefusedLoss")
+        self.assertTrue(ev["screen_open"])
+
+    def test_step_ten_requires_the_moved_quantities(self):
+        client = ScriptedClient(
+            _screen(),
+            _depot_dump(items=[{"id": 4717, "count": 3}]),
+            {"ok": True, "screen": _screen(trade_reply="TradeAccepted")},
+            _depot_dump(items=[{"id": 9001, "count": 5}]),
+        )
+        ctx = self._ctx(
+            client, _depot_dump(), open_=True,
+            config={"sell_items": [{"item_id": 4717}],
+                    "buy_items": [{"item_id": 9001, "count": 5}]})
+        ev = tr._step_accepted_offer(ctx)  # noqa: SLF001
+        self.assertEqual(ev["reply"], "TradeAccepted")
+        self.assertEqual(ev["effect"]["sold"][0]["moved"], 3)
+        self.assertEqual(ev["effect"]["bought"][0]["gained"], 5)
+
+    def test_step_ten_fails_when_the_bought_count_is_short(self):
+        client = ScriptedClient(
+            _screen(),
+            _depot_dump(items=[{"id": 4717, "count": 3}]),
+            {"ok": True, "screen": _screen(trade_reply="TradeAccepted")},
+            _depot_dump(items=[{"id": 9001, "count": 2}]),
+        )
+        ctx = self._ctx(
+            client, _depot_dump(), open_=True,
+            config={"sell_items": [{"item_id": 4717}],
+                    "buy_items": [{"item_id": 9001, "count": 5}]})
+        with self.assertRaises(tr.StepFail) as caught:
+            tr._step_accepted_offer(ctx)  # noqa: SLF001
+        self.assertIn("gained 2, less than the approved 5",
+                      caught.exception.detail)
 
 
 if __name__ == "__main__":

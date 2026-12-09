@@ -275,7 +275,8 @@ yet is named here so the plan does not pretend otherwise.
 - The scoring system records a "first trade" milestone, and
   `scoring.milestones_from_log` now reads it: an ok `trade_confirm` in
   the run log is a completed trade (that action reports ok only when
-  the game's reply reads accepted and the sold goods leave the depot).
+  the game's reply reads accepted and the depot counts show the
+  approved quantities moved, both ways).
   No trade has happened yet, so no run has earned the milestone.
 - Observation gaps that trade depends on: the units section emits
   citizens in full detail and hostiles, but the fort's animals appear
@@ -701,10 +702,14 @@ Seven actions drive the screen, each verified from the game's read-back
 5. `trade_confirm(sell, buy, offer_approved=True)` is the only
    game-committing step. It refuses without the agent's approval, and
    refuses when the screen's selection is not exactly the approved
-   offer. Success requires `trade_reply = TradeAccepted` AND the sold
-   goods gone from the depot. A counteroffer is a refusal, not a retry.
-   The harness never seizes and never gifts. A refused confirm leaves
-   the screen up; `trade_leave` closes it.
+   offer. Success requires `trade_reply = TradeAccepted` AND the
+   approved quantities moved in the depot read-back: each sold stack's
+   count falls by at least its approved count (a partly sold stack may
+   stay with less) and each bought stack's count rises by at least its
+   approved count. A count the game does not report is a failure, never
+   an assumption. A counteroffer is a refusal, not a retry. The harness
+   never seizes and never gifts. A refused confirm leaves the screen
+   up; `trade_leave` closes it.
 
 ## 9. Implementation phases, in order
 

@@ -35,7 +35,7 @@ Ground rules carried over from TRADING.md §11:
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Optional
 
 #: Plain side name -> the viewscreen list that holds it. The fort's
 #: goods are the broker side (offer); the merchant's are the trader
@@ -595,32 +595,133 @@ def reply_verdict(reply: Any) -> dict[str, Any]:
     return {"accepted": False, "reply": name, "reason": reason}
 
 
-def effect_verdict(before: Any, after: Any, sold_ids: Any) -> dict[str,
-                                                                  Any]:
-    """Did the sold goods leave the depot?
+#: Sentinel for "the item id was absent" versus "the id is present but
+#: its count could not be read" (None). The two are different answers:
+#: absent means zero, unreadable means the quantity is unproven.
+_MISSING = object()
 
-    ``before`` and ``after`` are item id lists from the depot dump;
-    ``sold_ids`` is the approved sell list's ids. After an accepted
-    trade every sold id must be gone from the depot (the merchant
-    holds it now). Returns ``{"ok", "still_at_depot", "reason"}``.
+
+def _depot_counts(items: Any, field: str) -> dict[int, Optional[int]]:
+    """Item id -> stack count from a depot item list.
+
+    Entries are the depot dump's ``{"id": int, "count": int | None}``
+    or a plan's ``{"item_id": int, "count": ...}``. ``count`` is
+    optional because a read-back may not give it; None means "the
+    game did not say" and :func:`effect_verdict` refuses instead of
+    treating it as zero.
     """
-    before_ids = {_req_int(v, "before id") for v in _req_list(
-        before, "before")}
-    after_ids = {_req_int(v, "after id") for v in _req_list(
-        after, "after")}
-    sold = {_req_int(v, "sold id") for v in _req_list(sold_ids,
-                                                      "sold_ids")}
-    missing_before = sorted(sold - before_ids)
-    still = sorted(sold & after_ids)
-    if missing_before:
-        return {"ok": False, "still_at_depot": still,
-                "reason": ("the approved offer names goods that were "
-                           "not at the depot before the trade: "
-                           + ", ".join(f"#{i}" for i in missing_before))}
-    if still:
-        return {"ok": False, "still_at_depot": still,
-                "reason": ("the game accepted the trade but the sold "
-                           "goods are still in the depot: "
-                           + ", ".join(f"#{i}" for i in still))}
-    return {"ok": True, "still_at_depot": [],
-            "reason": "the sold goods left the depot"}
+    out: dict[int, Optional[int]] = {}
+    for i, raw in enumerate(_req_list(items, field)):
+        rec = _req_dict(raw, f"{field}[{i}]")
+        raw_id = rec["id"] if "id" in rec else rec.get("item_id")
+        item_id = _req_int(raw_id, f"{field}[{i}].id")
+        out[item_id] = _opt_int(rec.get("count"), f"{field}[{i}].count")
+    return out
+
+
+def effect_verdict(before: Any, after: Any, sell: Any = None,
+                   buy: Any = None) -> dict[str, Any]:
+    """Did the trade move the approved quantities, both ways?
+
+    ``before`` and ``after`` are the depot's item lists
+    (``{"id", "count"}``) read before and after the confirm; ``sell``
+    and ``buy`` are the approved offer in :func:`normalise_items`
+    shape.
+
+    Sold goods: the depot's count must fall by at least the approved
+    quantity. A partly sold stack may stay in the depot with less —
+    the old check demanded the whole stack vanish, which is wrong for
+    a count sale. Bought goods: the depot's count must rise by at
+    least the approved quantity (absent before is zero; bought goods
+    land in the depot).
+
+    A count the read-back does not give is a refusal, never an
+    assumption: without the numbers the trade is not proven. Returns
+    ``{"ok", "mismatches", "sold", "bought", "reason"}``; the rows
+    carry before, after, wanted and moved per item.
+    """
+    before_counts = _depot_counts(before, "before")
+    after_counts = _depot_counts(after, "after")
+    mismatches: list[str] = []
+    sold_rows: list[dict[str, Any]] = []
+    bought_rows: list[dict[str, Any]] = []
+
+    for spec in normalise_items(sell or []):
+        item_id = spec["item_id"]
+        wanted = spec.get("count", 1)
+        before_raw = before_counts.get(item_id, _MISSING)
+        after_raw = after_counts.get(item_id, _MISSING)
+        before_n = None if before_raw is _MISSING else before_raw
+        after_n = None if after_raw is _MISSING else after_raw
+        moved: Optional[int] = None
+        ok = False
+        if before_raw is _MISSING:
+            mismatches.append(
+                f"sold item #{item_id} is not in the depot read-back "
+                "before the trade")
+        elif before_n is None:
+            mismatches.append(
+                f"the depot read-back gives no count for sold item "
+                f"#{item_id} before the trade, so the quantity cannot "
+                "be verified")
+        elif after_raw is not _MISSING and after_n is None:
+            mismatches.append(
+                f"the depot read-back gives no count for sold item "
+                f"#{item_id} after the trade, so the quantity cannot "
+                "be verified")
+        else:
+            after_count = 0 if after_raw is _MISSING else after_n
+            assert before_n is not None and after_count is not None
+            moved = before_n - after_count
+            ok = moved >= wanted
+            if not ok:
+                mismatches.append(
+                    f"sold item #{item_id} left {moved}, less than the "
+                    f"approved {wanted}")
+        sold_rows.append({
+            "item_id": item_id, "wanted": wanted,
+            "before": before_n,
+            "after": 0 if after_raw is _MISSING else after_n,
+            "moved": moved, "ok": ok})
+
+    for spec in normalise_items(buy or []):
+        item_id = spec["item_id"]
+        wanted = spec.get("count", 1)
+        before_raw = before_counts.get(item_id, _MISSING)
+        after_raw = after_counts.get(item_id, _MISSING)
+        before_n = 0 if before_raw is _MISSING else before_raw
+        after_n = None if after_raw is _MISSING else after_raw
+        gained: Optional[int] = None
+        ok = False
+        if before_raw is not _MISSING and before_n is None:
+            mismatches.append(
+                f"the depot read-back gives no count for bought item "
+                f"#{item_id} before the trade, so the quantity cannot "
+                "be verified")
+        elif after_raw is _MISSING:
+            mismatches.append(
+                f"bought item #{item_id} did not arrive at the depot")
+        elif after_n is None:
+            mismatches.append(
+                f"the depot read-back gives no count for bought item "
+                f"#{item_id} after the trade, so the quantity cannot "
+                "be verified")
+        else:
+            assert before_n is not None
+            gained = after_n - before_n
+            ok = gained >= wanted
+            if not ok:
+                mismatches.append(
+                    f"bought item #{item_id} gained {gained}, less than "
+                    f"the approved {wanted}")
+        bought_rows.append({
+            "item_id": item_id, "wanted": wanted,
+            "before": before_n, "after": after_n,
+            "gained": gained, "ok": ok})
+
+    return {"ok": not mismatches, "mismatches": mismatches,
+            "sold": sold_rows, "bought": bought_rows,
+            "reason": ("; ".join(mismatches) if mismatches else
+                       f"the approved quantities moved: "
+                       f"{len(sold_rows)} sold, {len(bought_rows)} "
+                       "bought")}

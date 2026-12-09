@@ -1025,12 +1025,21 @@ CLAIM_TIMEOUT = 30.0
 
 
 class _Fail(Exception):
-    """An action failure with a stable kind and a human reason."""
+    """An action failure with a stable kind and a human reason.
 
-    def __init__(self, kind: str, reason: str) -> None:
+    ``evidence`` is the game read-back that made the refusal (the
+    trade reply, the failed quantity check); it is empty when the
+    action stopped before reading anything. Callers that report a
+    refusal (the live rehearsal) put these fields in their result row
+    instead of parsing the reason text.
+    """
+
+    def __init__(self, kind: str, reason: str,
+                 evidence: Optional[dict[str, Any]] = None) -> None:
         super().__init__(reason)
         self.kind = kind
         self.reason = reason
+        self.evidence = dict(evidence or {})
 
 
 @dataclass
@@ -4408,10 +4417,14 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
 
     Verification: the game's own ``trade_reply`` must be
     TradeAccepted; a counteroffer, a refusal or an unattested reply is
-    a named failure. Then the depot read-back must show the sold goods
-    gone from the depot. The harness never seizes and never gifts. A
-    failed confirm leaves the screen up (the agent may change the
-    offer); close it with trade_leave when the agent is done.
+    a named failure. Then the depot read-back must show the approved
+    quantities actually moved: every sold item's count down by at least
+    its approved count (a partly sold stack may stay with less), and
+    every bought item's count up by at least its approved count. A
+    count the game does not report is a failure, never an assumption.
+    The harness never seizes and never gifts. A failed confirm leaves
+    the screen up (the agent may change the offer); close it with
+    trade_leave when the agent is done.
     """
     started = time.monotonic()
     sell_specs = _trade_items(sell or [])
@@ -4437,7 +4450,7 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
             + "; ".join(match.get("mismatches") or []))
     dump_before = _trade_depot_state(client, timeout=timeout)
     depot_before = _trade_depot_of(dump_before)
-    before_items = [i["id"] for i in depot_before.get("items") or []]
+    before_items = list(depot_before.get("items") or [])
     out = _trade_op(client, "confirm", timeout=timeout)
     if not out.get("ok", False):
         raise _Fail(out.get("kind") or "verification",
@@ -4455,29 +4468,40 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
         raise _Fail(
             "verification",
             f"the game refused the offer ({verdict['reply']}): "
-            f"{verdict['reason']}")
+            f"{verdict['reason']}",
+            evidence={"trade_reply": verdict["reply"],
+                      "reason": verdict["reason"]})
     dump_after = _trade_depot_state(client, timeout=timeout)
     depot_after = _trade_depot_of(dump_after)
-    after_items = [i["id"] for i in depot_after.get("items") or []]
-    effect = trade_caravan.effect_verdict(
-        before_items, after_items,
-        [s["item_id"] for s in sell_specs])
+    after_items = list(depot_after.get("items") or [])
+    try:
+        effect = trade_caravan.effect_verdict(
+            before_items, after_items, sell_specs, buy_specs)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("verification",
+                    "the post-trade depot read-back is malformed: "
+                    f"{exc}") from exc
     if not effect.get("ok"):
-        raise _Fail("verification", str(effect.get("reason")))
+        raise _Fail("verification", str(effect.get("reason")),
+                    evidence={"trade_reply": verdict["reply"],
+                              "effect": effect})
     return ActionResult(
         ok=True, action="trade_confirm",
         before={"reply": screen.get("trade_reply"),
                 "depot_items": len(before_items)},
         after={"reply": verdict["reply"],
                "depot_items": len(after_items),
-               "still_at_depot": effect["still_at_depot"]},
+               "sold": effect["sold"], "bought": effect["bought"],
+               "mismatches": effect["mismatches"]},
         reason=(f"trade accepted by the game ({verdict['reply']}); "
-                f"sold {len(sell_specs)} item(s), bought "
-                f"{len(buy_specs)} item(s); every sold item left the "
-                "depot"),
+                f"the depot counts show {len(effect['sold'])} sold "
+                f"and {len(effect['bought'])} bought item(s) moved by "
+                "the approved amounts"),
         took_ms=round((time.monotonic() - started) * 1000),
         detail={"sell": sell_specs, "buy": buy_specs,
-                "reply": verdict["reply"]})
+                "reply": verdict["reply"],
+                "trade_reply": verdict["reply"],
+                "effect": effect})
 
 
 #: Noble positions ``appoint_noble`` can seat. The names are

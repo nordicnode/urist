@@ -333,15 +333,71 @@ class TestVerdicts(unittest.TestCase):
         assert "unattested" in out["reason"]
         assert "Result17" in out["reason"]
 
-    def test_effect(self):
-        assert effect_verdict([4717, 4718], [4718],
-                             [4717])["ok"] is True
-        out = effect_verdict([4717], [4717], [4717])
+    def test_effect_sold_and_bought_quantities(self):
+        out = effect_verdict(
+            [{"id": 4717, "count": 5}],
+            [{"id": 4717, "count": 3},
+             {"id": 9001, "count": 5}],
+            [{"item_id": 4717, "count": 2}],
+            [{"item_id": 9001, "count": 5}])
+        assert out["ok"] is True
+        assert out["sold"][0]["moved"] == 2
+        assert out["bought"][0]["gained"] == 5
+
+    def test_effect_a_partly_sold_stack_may_stay(self):
+        # The old check demanded the whole id vanish; a count sale
+        # leaves the rest of the stack in the depot.
+        out = effect_verdict([{"id": 4717, "count": 5}],
+                             [{"id": 4717, "count": 4}],
+                             [{"item_id": 4717}])
+        assert out["ok"] is True
+        assert out["sold"][0]["after"] == 4
+
+    def test_effect_short_sale_is_named(self):
+        out = effect_verdict([{"id": 4717, "count": 5}],
+                             [{"id": 4717, "count": 4}],
+                             [{"item_id": 4717, "count": 2}])
         assert out["ok"] is False
-        assert out["still_at_depot"] == [4717]
-        out = effect_verdict([], [4717], [4717])
+        assert "left 1, less than the approved 2" in out["reason"]
+
+    def test_effect_sold_goods_still_there(self):
+        out = effect_verdict([{"id": 4717, "count": 1}],
+                             [{"id": 4717, "count": 1}],
+                             [{"item_id": 4717}])
         assert out["ok"] is False
-        assert "not at the depot before" in out["reason"]
+        assert "left 0" in out["reason"]
+
+    def test_effect_sold_item_missing_before(self):
+        out = effect_verdict([], [{"id": 4717, "count": 1}],
+                             [{"item_id": 4717}])
+        assert out["ok"] is False
+        assert "not in the depot read-back before" in out["reason"]
+
+    def test_effect_bought_item_must_arrive(self):
+        out = effect_verdict([], [], [], [{"item_id": 9001}])
+        assert out["ok"] is False
+        assert "did not arrive at the depot" in out["reason"]
+
+    def test_effect_short_buy_is_named(self):
+        out = effect_verdict([{"id": 9001, "count": 2}],
+                             [{"id": 9001, "count": 4}],
+                             [], [{"item_id": 9001, "count": 5}])
+        assert out["ok"] is False
+        assert "gained 2, less than the approved 5" in out["reason"]
+
+    def test_effect_an_unread_count_is_a_refusal(self):
+        # No count means the quantity is unproven; never treat it as
+        # zero or as a pass.
+        out = effect_verdict([{"id": 4717, "count": None}],
+                             [{"id": 9001, "count": 1}],
+                             [{"item_id": 4717}], [{"item_id": 9001}])
+        assert out["ok"] is False
+        assert "no count for sold item #4717" in out["reason"]
+        assert "cannot be verified" in out["reason"]
+        out = effect_verdict([], [{"id": 9001, "count": None}],
+                             [], [{"item_id": 9001}])
+        assert out["ok"] is False
+        assert "no count for bought item #9001" in out["reason"]
 
 
 # -- the Lua helper --------------------------------------------------------
@@ -360,7 +416,8 @@ class TestLuaHelper(unittest.TestCase):
                 "trade_flags.trader_requested",
                 "trade_flags.anyone_can_trade",
                 "dfhack.gui.simulateInput",
-                "BUILDJOB_DEPOT_TRADE", "TRADE_TRADE"):
+                "BUILDJOB_DEPOT_TRADE", "TRADE_TRADE",
+                "getStackSize"):
             assert token in src, token
 
     def test_every_op_is_dispatched(self):
@@ -649,37 +706,46 @@ class TestTradeActions(unittest.TestCase):
         assert caught.value.kind == "verification"
         assert "does not haggle" in caught.value.reason
 
-    def test_confirm_accepted_and_verified(self):
+    def test_confirm_accepted_and_quantities_verified(self):
         client = FakeTrade(_screen(
             broker=[{"id": 4717, "count": 1, "selected": True}],
             trader=[{"id": 9001, "count": 5, "selected": True}]),
-            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            _depot_dump(depots=[_depot(items=[{"id": 4717,
+                                             "count": 1}])]),
             {"ok": True, "screen": _screen(
                 reply="TradeAccepted",
                 broker=[{"id": 4717, "count": 1, "selected": False}],
                 trader=[{"id": 9001, "count": 5,
                          "selected": False}])},
-            _depot_dump(depots=[_depot(items=[])]))
+            _depot_dump(depots=[_depot(items=[{"id": 9001,
+                                             "count": 5}])]))
         out = actions.trade_confirm(
             client, [{"item_id": 4717}], [{"item_id": 9001}],
             offer_approved=True)
         assert out.ok is True
         assert out.after["reply"] == "TradeAccepted"
-        assert out.after["still_at_depot"] == []
+        assert out.after["sold"][0]["moved"] == 1
+        assert out.after["bought"][0]["gained"] == 5
+        assert out.detail["effect"]["ok"] is True
 
     def test_confirm_accepted_but_goods_still_there(self):
         client = FakeTrade(_screen(
             broker=[{"id": 4717, "count": 1, "selected": True}],
             trader=[{"id": 9001, "count": 5, "selected": True}]),
-            _depot_dump(depots=[_depot(items=[{"id": 4717}])]),
+            _depot_dump(depots=[_depot(items=[{"id": 4717,
+                                             "count": 1}])]),
             {"ok": True, "screen": _screen(reply="TradeAccepted")},
-            _depot_dump(depots=[_depot(items=[{"id": 4717}])]))
+            _depot_dump(depots=[_depot(items=[{'id': 4717,
+                                              'count': 1},
+                                             {'id': 9001,
+                                              'count': 5}])]))
         with pytest.raises(actions._Fail) as caught:
             actions.trade_confirm(
                 client, [{"item_id": 4717}], [{"item_id": 9001}],
                 offer_approved=True)
         assert caught.value.kind == "verification"
-        assert "still in the depot" in caught.value.reason
+        assert "left 0" in caught.value.reason
+        assert caught.value.evidence["effect"]["sold"][0]["ok"] is False
 
     def test_confirm_screen_closed_without_reply(self):
         client = FakeTrade(_screen(

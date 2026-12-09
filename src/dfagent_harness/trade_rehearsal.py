@@ -5,9 +5,13 @@ never starts a process and never talks to a game by itself: the game,
 the display and the DFHack client arrive as an injected ``game``
 object, and the ten steps call the real trade actions through
 ``ctx.actions``. The tests drive fakes (a game that answers, a game
-that refuses each gate, a game that dies mid-run), so the ordering,
-the gates, the restart rule and the result rows are proven offline.
-The script supplies the real processes.
+that refuses each gate, a game that dies mid-run) for the ordering,
+the gates, the restart rule and the result rows, and drive the
+``actions.trade_*`` functions themselves (with a scripted DFHack
+client) for the contract the live script depends on: a named refusal
+arrives as ``_Fail`` and becomes a ``Refusal``, the probe is the real
+parsed depot dump, and the accepted trade passes only on the depot
+count read-back. The script supplies the real processes.
 
 Every step follows the same rule as the actions it drives: it passes
 only on a game read-back, and a refusal is a fail with the game's own
@@ -91,6 +95,26 @@ class GameDead(Exception):
     restart budget left it restarts the game, reloads the save and
     resumes at the step that needs the screen, recording the restart.
     """
+
+
+@dataclass
+class Refusal:
+    """A game refusal from a real action, in the result shape.
+
+    The real actions raise ``actions._Fail`` (``kind`` + ``reason``);
+    the rehearsal steps want to read a refusal as an answer, not a
+    crash. ``Ctx.call`` turns a ``_Fail`` into this object, keeping the
+    action's own evidence (the trade reply, the failed count check), so
+    a refusal row carries the game's words. A transport failure is
+    ``GameDead`` and is never turned into a refusal.
+    """
+
+    kind: str
+    reason: str
+    evidence: dict[str, Any] = field(default_factory=dict)
+    ok: bool = False
+    detail: dict[str, Any] = field(default_factory=dict)
+    after: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -225,6 +249,28 @@ class Ctx:
                 "what to trade)")
         return value
 
+    def call(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        """Call one action, returning a refusal as an answer.
+
+        The real actions raise ``_Fail`` for a refused gate; a step
+        that must judge a refusal (no trader, a bad offer) would
+        otherwise crash. Any exception that carries a ``kind`` and a
+        ``reason`` is that action's refusal and becomes ``Refusal``.
+        ``GameDead`` and every other exception propagate unchanged.
+        """
+        action = getattr(self.actions, name)
+        try:
+            return action(*args, **kwargs)
+        except GameDead:
+            raise
+        except Exception as exc:  # noqa: BLE001 - only named refusals
+            if (hasattr(exc, "kind") and hasattr(exc, "reason")
+                    and isinstance(getattr(exc, "kind"), str)):
+                return Refusal(
+                    kind=str(exc.kind), reason=str(exc.reason),
+                    evidence=dict(getattr(exc, "evidence", None) or {}))
+            raise
+
 
 # -- the ten steps --------------------------------------------------------
 
@@ -254,19 +300,102 @@ def _demand_ok(res: Any, what: str) -> dict[str, Any]:
     return {"ok": True}
 
 
+def depot_view(result: Any) -> dict[str, Any]:
+    """The one depot and the traders, from either probe shape.
+
+    ``trade_rehearsal``'s steps are tested against ``{"depot": {...},
+    "traders_at_depot": [...]}``, while the real probe returns the
+    parsed depot dump (``{"depots": [...], "traders_at_depot":
+    [...]}``). Both shapes are normalised here so the step reads the
+    game, not a test fixture. Two depots (or none) give ``depot``
+    None, which the caller reports with its own words.
+    """
+    rec = result if isinstance(result, dict) else {}
+    if isinstance(rec.get("depot"), dict):
+        depot = rec["depot"]
+        return {"depot": depot,
+                "traders_at_depot": (rec.get("traders_at_depot")
+                                     or depot.get("traders_at_depot")
+                                     or [])}
+    depots = rec.get("depots") or []
+    depot = depots[0] if len(depots) == 1 and isinstance(
+        depots[0], dict) else None
+    if depot is not None:
+        depot = dict(depot)
+        depot["trade_flags"] = {
+            "trader_requested": bool(depot.get("trader_requested")),
+            "anyone_can_trade": bool(depot.get("anyone_can_trade")),
+        }
+    return {"depot": depot,
+            "traders_at_depot": rec.get("traders_at_depot") or []}
+
+
+def screen_open(screen: Any) -> bool:
+    """Is a trade screen up? Both probe shapes are accepted.
+
+    The real ``probe_screen`` returns ``is_trade_screen``; the
+    rehearsal's own fake reads ``open``. A missing field is False
+    (no screen proven), never a guessed yes.
+    """
+    rec = screen if isinstance(screen, dict) else {}
+    if "open" in rec:
+        return bool(rec.get("open"))
+    return bool(rec.get("is_trade_screen"))
+
+
+def screen_has_traders(screen: Any) -> bool:
+    return bool((screen if isinstance(screen, dict) else {})
+                .get("has_traders"))
+
+
+def selected_rows(screen: Any, side: str) -> list[Any]:
+    """The selected rows on one side, from either screen shape.
+
+    The real screen dump carries ``broker`` / ``trader`` rows with a
+    ``selected`` flag; the rehearsal's fake carries ``broker_selected``
+    / ``trader_selected``. ``side`` is ``sell`` (broker) or ``buy``
+    (trader).
+    """
+    rec = screen if isinstance(screen, dict) else {}
+    key = "broker" if side == "sell" else "trader"
+    rows = rec.get(key)
+    if isinstance(rows, list):
+        return [r for r in rows
+                if isinstance(r, dict) and r.get("selected")]
+    fake_key = "broker_selected" if side == "sell" else "trader_selected"
+    return list(rec.get(fake_key) or [])
+
+
+def job_ids(res: Any) -> list[int]:
+    """The created hauling job ids from a trade_move_goods result.
+
+    The action reports them in ``after["jobs"]`` (and the raw records
+    in ``detail["jobs"]``); older fakes used ``detail["job_ids"]``.
+    All three are read so a rename never reads as "no jobs".
+    """
+    detail = getattr(res, "detail", None) or {}
+    after = getattr(res, "after", None) or {}
+    ids = list(after.get("jobs") or detail.get("job_ids") or [])
+    if not ids:
+        ids = [j.get("job_id") for j in (detail.get("jobs") or [])
+               if isinstance(j, dict) and j.get("job_id") is not None]
+    return [i for i in ids if isinstance(i, int)]
+
+
 def _step_no_trader(ctx: Ctx) -> dict[str, Any]:
     """A trade screen cannot open with no trader, and leaves nothing up."""
-    res = ctx.actions.trade_enter(ctx.client)
+    res = ctx.call("trade_enter", ctx.client)
     screen = ctx.probe.screen()
     evidence = {"reason": getattr(res, "reason", ""),
-                "screen_open": bool(screen.get("open"))}
+                "kind": getattr(res, "kind", ""),
+                "screen_open": screen_open(screen)}
     if getattr(res, "ok", False):
-        ctx.actions.trade_leave(ctx.client)
+        ctx.call("trade_leave", ctx.client)
         raise StepFail(
             "trade_enter opened the screen with no trader at the depot: "
             "the no-trader gate is gone", evidence)
-    if screen.get("open"):
-        ctx.actions.trade_leave(ctx.client)
+    if screen_open(screen):
+        ctx.call("trade_leave", ctx.client)
         raise StepFail(
             "trade_enter refused but left a screen up, which would block "
             "the clock", evidence)
@@ -278,10 +407,11 @@ def _step_no_trader(ctx: Ctx) -> dict[str, Any]:
 
 
 def _step_request_trader(ctx: Ctx) -> dict[str, Any]:
-    res = ctx.actions.trade_request_trader(ctx.client)
+    res = ctx.call("trade_request_trader", ctx.client)
     evidence = _demand_ok(res, "trade_request_trader")
     detail = getattr(res, "detail", None) or {}
-    flags = (ctx.probe.depot().get("depot") or {}).get("trade_flags") or {}
+    view = depot_view(ctx.probe.depot())
+    flags = (view.get("depot") or {}).get("trade_flags") or {}
     evidence["trade_flags"] = flags
     evidence["detail"] = detail
     if not (flags.get("trader_requested") or flags.get("anyone_can_trade")):
@@ -296,7 +426,7 @@ def _step_wait_for_trader(ctx: Ctx) -> dict[str, Any]:
     deadline = ctx.config.get("trader_wait_s", TRADER_WAIT_S)
     step = ctx.config.get("trader_poll_s", TRADER_POLL_S)
     while waited <= deadline:
-        traders = (ctx.probe.depot().get("depot") or {}).get(
+        traders = depot_view(ctx.probe.depot()).get(
             "traders_at_depot") or []
         if traders:
             return {"traders_at_depot": traders,
@@ -310,28 +440,28 @@ def _step_wait_for_trader(ctx: Ctx) -> dict[str, Any]:
 
 def _step_move_goods(ctx: Ctx) -> dict[str, Any]:
     items = ctx.items("sell_items")
-    res = ctx.actions.trade_move_goods(ctx.client, items)
+    res = ctx.call("trade_move_goods", ctx.client, items)
     evidence = _demand_ok(res, "trade_move_goods")
-    detail = getattr(res, "detail", None) or {}
-    jobs = detail.get("job_ids") or []
-    evidence["job_ids"] = jobs
-    if not jobs:
+    ids = job_ids(res)
+    evidence["job_ids"] = ids
+    if not ids:
         raise StepFail(
-            "the move returned ok with no hauling job ids in its detail: "
-            f"{detail!r}", evidence)
+            "the move returned ok with no hauling job ids in its "
+            f"result: {getattr(res, 'detail', None)!r}", evidence)
     return evidence
 
 
 def _step_enter(ctx: Ctx) -> dict[str, Any]:
-    res = ctx.actions.trade_enter(ctx.client)
+    res = ctx.call("trade_enter", ctx.client)
     evidence = _demand_ok(res, "trade_enter")
     screen = ctx.probe.screen()
-    evidence["screen"] = {k: screen.get(k) for k in
-                          ("open", "has_traders", "depot_id")}
-    if not screen.get("open"):
+    evidence["screen"] = {"open": screen_open(screen),
+                          "has_traders": screen_has_traders(screen),
+                          "depot_id": (screen or {}).get("depot_id")}
+    if not screen_open(screen):
         raise StepFail("trade_enter returned ok but the screen does not "
                        "read as open", evidence)
-    if not screen.get("has_traders"):
+    if not screen_has_traders(screen):
         raise StepFail("the trade screen is up but reports no traders",
                        evidence)
     return evidence
@@ -339,11 +469,12 @@ def _step_enter(ctx: Ctx) -> dict[str, Any]:
 
 def _step_select_sell(ctx: Ctx) -> dict[str, Any]:
     first = ctx.items("sell_items")[0]
-    res = ctx.actions.trade_sell(ctx.client, [first])
+    res = ctx.call("trade_sell", ctx.client, [first])
     evidence = _demand_ok(res, "trade_sell")
     screen = ctx.probe.screen()
-    evidence["broker_selected"] = screen.get("broker_selected")
-    if not screen.get("broker_selected"):
+    chosen = selected_rows(screen, "sell")
+    evidence["broker_selected"] = chosen
+    if not chosen:
         raise StepFail("trade_sell returned ok but the screen's broker "
                        "selection does not read back", evidence)
     return evidence
@@ -351,11 +482,12 @@ def _step_select_sell(ctx: Ctx) -> dict[str, Any]:
 
 def _step_select_buy(ctx: Ctx) -> dict[str, Any]:
     first = ctx.items("buy_items")[0]
-    res = ctx.actions.trade_buy(ctx.client, [first])
+    res = ctx.call("trade_buy", ctx.client, [first])
     evidence = _demand_ok(res, "trade_buy")
     screen = ctx.probe.screen()
-    evidence["trader_selected"] = screen.get("trader_selected")
-    if not screen.get("trader_selected"):
+    chosen = selected_rows(screen, "buy")
+    evidence["trader_selected"] = chosen
+    if not chosen:
         raise StepFail("trade_buy returned ok but the screen's trader "
                        "selection does not read back", evidence)
     return evidence
@@ -364,12 +496,16 @@ def _step_select_buy(ctx: Ctx) -> dict[str, Any]:
 def _step_refused_offer(ctx: Ctx) -> dict[str, Any]:
     """A bad offer (nothing for something) must be refused by the game."""
     buy = ctx.items("buy_items")[0]
-    res = ctx.actions.trade_confirm(ctx.client, sell=[], buy=[buy],
-                                    offer_approved=True)
+    res = ctx.call("trade_confirm", ctx.client, sell=[], buy=[buy],
+                   offer_approved=True)
     detail = getattr(res, "detail", None) or {}
-    evidence = {"reply": detail.get("trade_reply"),
-                "reason": getattr(res, "reason", ""),
-                "screen_open": bool(ctx.probe.screen().get("open"))}
+    evidence = {
+        "reply": (getattr(res, "evidence", None) or {}).get(
+            "trade_reply")
+        or detail.get("trade_reply") or detail.get("reply"),
+        "reason": getattr(res, "reason", ""),
+        "kind": getattr(res, "kind", ""),
+        "screen_open": screen_open(ctx.probe.screen())}
     if getattr(res, "ok", False):
         raise StepFail(
             "the game accepted an offer of nothing for something; record "
@@ -384,26 +520,29 @@ def _step_refused_offer(ctx: Ctx) -> dict[str, Any]:
 
 
 def _step_leave(ctx: Ctx) -> dict[str, Any]:
-    res = ctx.actions.trade_leave(ctx.client)
+    res = ctx.call("trade_leave", ctx.client)
     evidence = _demand_ok(res, "trade_leave")
     screen = ctx.probe.screen()
-    evidence["screen_open"] = bool(screen.get("open"))
-    if screen.get("open"):
+    evidence["screen_open"] = screen_open(screen)
+    if screen_open(screen):
         raise StepFail("trade_leave returned ok but the screen is still "
                        "up", evidence)
     return evidence
 
 
 def _step_accepted_offer(ctx: Ctx) -> dict[str, Any]:
+    """The real trade, proven by the reply AND the moved quantities."""
     sell = ctx.items("sell_items")
     buy = ctx.items("buy_items")
-    res = ctx.actions.trade_confirm(ctx.client, sell=sell, buy=buy,
-                                    offer_approved=True)
+    res = ctx.call("trade_confirm", ctx.client, sell=sell, buy=buy,
+                   offer_approved=True)
     detail = getattr(res, "detail", None) or {}
-    evidence = {"reply": detail.get("trade_reply"),
-                "reason": getattr(res, "reason", ""),
-                "sold_ids_still_at_depot":
-                    detail.get("sold_ids_still_at_depot")}
+    evidence = {
+        "reply": (detail.get("trade_reply") or detail.get("reply")
+                  or (getattr(res, "after", None) or {}).get("reply")),
+        "reason": getattr(res, "reason", ""),
+        "effect": detail.get("effect") or {},
+    }
     if not getattr(res, "ok", False):
         raise StepFail(
             "the accepted offer failed: "
@@ -412,10 +551,20 @@ def _step_accepted_offer(ctx: Ctx) -> dict[str, Any]:
         raise StepFail(
             f"ok came back with reply {evidence['reply']!r}, not "
             "TradeAccepted", evidence)
-    if evidence["sold_ids_still_at_depot"]:
+    effect = evidence["effect"]
+    if not effect:
         raise StepFail(
-            "the trade reported accepted but the sold goods are still at "
-            f"the depot: {evidence['sold_ids_still_at_depot']}", evidence)
+            "trade_confirm returned ok without the post-trade quantity "
+            "read-back; the trade is not proven", evidence)
+    if not effect.get("ok"):
+        raise StepFail(
+            "the trade was accepted but the depot counts do not show the "
+            "approved quantities: "
+            + "; ".join(effect.get("mismatches") or []), evidence)
+    if not effect.get("sold") or not effect.get("bought"):
+        raise StepFail(
+            "the quantity read-back has an empty sold or bought side; "
+            "both were asked for", evidence)
     return evidence
 
 

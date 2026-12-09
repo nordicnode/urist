@@ -14,6 +14,10 @@ the live attempt (headless, `PRINT_MODE:TEXT`, RPC on 5000) and stopped
 again; no daemon/scratch stack was left running (AGENTS.md
 scratch-stack rule, clause 3).
 
+A later offline pass on 2026-12-09 closed the quantity check, the
+rehearsal's action contract and the clean-base depot refusal, all still
+without a game; see "Finishing pass" at the end.
+
 ## Live attempt 2026-12-09 (cloud VM, Ubuntu 24.04, no root)
 
 Goal: run the ten steps below against a real game. Result: the game
@@ -124,7 +128,9 @@ never writes to the game (the tests assert the helper call count).
 
 ## What is proven offline
 
-- 60 tests in `tests/test_trade_caravan.py`:
+- 67 tests in `tests/test_trade_caravan.py` (60 at the first pass;
+  the 2026-12-09 pass replaced the single effect test with the
+  quantity cases):
   - pure: strict parsing (raw dict and JSON string), malformed reads are
     errors; no depot / two depots / no caravan / two caravans / caravan
     names its non-`AtDepot` state; move-goods plan refusals; screen
@@ -335,3 +341,140 @@ proof.
 - Live unproven: the whole action end to end — one appointment through the
   catalog route on a fort with a display. `ui.appoint_noble` underneath it
   was proven live on 2026-11-26 and 2026-12-04; this wrapper was not.
+
+## Finishing pass 2026-12-09 — the six owed items, offline only
+
+No game was started: this VM has no display and cannot embark a fort
+(see the live attempt above). Everything below is offline-proven;
+nothing is live-proven. The verdict at the top stands.
+
+### What each owed item now has
+
+| # | Owed item | Offline status | Live status |
+|---|---|---|---|
+| 1 | Trade screen entry, selection, confirm | Built in `0185c7a`, tested. This pass fixed the rehearsal so it can actually drive the real actions (below). | Unproven |
+| 2 | Sell the named goods, buy the named goods, verify the quantity after the trade | **New**: `trade_confirm` proves the approved quantities moved both ways from the depot count read-back; the depot probe now reads each stack's size. A short or unreadable count is a named failure. | Unproven |
+| 3 | Move goods to and from the depot and the caravan | Fort -> depot hauling (`trade_move_goods`, `0185c7a`), sold goods -> caravan and bought goods -> depot proven by the same post-trade count check. The game's own haulers move bought goods on from the depot; this leg stops at the depot read-back and does not claim a stockpile. | Unproven |
+| 4 | Request the trader and walk them to the depot | Flag read-back (`trade_request_trader`); step 3 polls the real parsed depot dump for `traders_at_depot` with a 60 s default. | Unproven |
+| 5 | Agreement plan presentation, `appoint_noble` catalog route | Built in `f4b0b73`, tested (`tests/test_trading.py`, `tests/test_appoint_noble_action.py`). | Unproven |
+| 6 | Depot-plan radius refusal on a clean base | Code in `f4b0b73`; the parked audit and live geometry are now on this branch at `proof/depot-plan-radius/` (copied, not redone), and `tests/test_trading.py` replays the clean-base r20/r30 geometry as data. | Unproven; state-dependent |
+
+### The action contract (why the one command could not have passed)
+
+The rehearsal's first version was tested against fakes whose results
+were friendlier than the real actions: the steps expected a refusal
+returned as `ok=False`, `detail["job_ids"]`, `detail["trade_reply"]`,
+a probe shaped `{"depot": ...}`, and a screen with `open` /
+`broker_selected`. The real actions raise `actions._Fail`, report jobs
+in `after["jobs"]` / `detail["jobs"]`, report the reply in
+`detail["reply"]`, and the real probe returns the parsed depot dump
+(`depots`/`caravans`/`traders_at_depot`) and screen (`is_trade_screen`,
+`broker` rows). Step 1 or 8 would have crashed, step 3 would never have
+seen the trader, and step 4 would have read no job ids.
+
+Now `Ctx.call` turns a named refusal (`kind` + `reason`) into a
+`Refusal` row, `GameDead` stays a crash, and small normalisers accept
+both the real and the fake shapes (`depot_view`, `screen_open`,
+`selected_rows`, `job_ids`). `tests/test_trade_rehearsal.py` gained a
+`TestRealActionContract` class that drives the **real** `actions.trade_*`
+functions through steps 1, 2, 3, 4, 8 and 10 (including a short bought
+count), so the contract is pinned against the code the script calls.
+
+### Quantity verification, exactly
+
+- `act_trade.lua`'s `probe_depot` now returns `{id, count}` per depot
+  item (`getStackSize`, with `dfhack.items.getStackSize` as the
+  fallback). A count it cannot read stays `nil`.
+- `trade_caravan.effect_verdict(before, after, sell, buy)` compares the
+  depot's counts before and after the confirm. For each sold spec the
+  count must fall by at least its approved count; a partly sold stack
+  may remain with less (the old check wrongly demanded the whole stack
+  vanish). For each bought spec the count must rise by at least its
+  approved count. A count that is `nil` is a refusal naming the item
+  and the side: the quantity is never assumed.
+- `trade_confirm` raises a verification failure with the effect rows in
+  the refusal's evidence, and on success returns `after["sold"]`,
+  `after["bought"]` and `detail["effect"]` so the live row carries the
+  numbers.
+- Step 10 passes only when `trade_reply == "TradeAccepted"` **and**
+  `detail["effect"]["ok"]` is true with a non-empty sold and bought
+  side.
+
+### The depot-plan radius refusal on a clean base (item 6)
+
+The parked `track/depot-plan-radius` commit `3a0c441` (proof only) is
+now on this branch under `proof/depot-plan-radius/`: its audit, its
+geometry script, its live `live-proof.jsonl`, and the scratch starter.
+It was copied, not re-run. Its finding, which stands:
+
+- On the clean base (region2-00125-04-01, anchor (93,105), surface
+  z 175), r20 returns hilltop rects at z 176 and r30 returns five
+  surface rects; all are refused by the wagon probe (open sky, no
+  wagon path, no stockpile). No legal depot site exists on that base.
+- The r20 refusal the trade-screen-route row saw is therefore
+  state-dependent and was not reproduced there. What *is* proven
+  offline is the refusal path: `find_sites` refuses a radius outside
+  3..30 instead of clamping, reports `radius_honored` /
+  `radius_clipped`, and `plan_depot` refuses an unhonoured radius with
+  the radius and cut sides named (`f4b0b73`).
+- `tests/test_trading.py` now replays the recorded r30 and r20 sites as
+  data: `buildable` stays False, `site` stays None, every site's block
+  is named (inside, wagon, parking, stockpile), and the radius is
+  honoured, so the sites — not a clipped search — are the block.
+
+Decision still open (not built, not hidden): the parked audit's next
+step is to escalate the daemon's search from r20 to r30 with
+`probe_budget >= 30` when r20 yields no rects. That is a change to what
+the daemon searches, not to the refusal, and on the clean base r30
+still yields no legal site. Whether to escalate or to keep the single
+r20 search and the honest refusal is the owner's call.
+
+### Still not provable without a live game
+
+The list above under "What this does NOT prove" still holds: the
+viewscreen struct/field names, the depot-menu key feed, the writability
+of the selection arrays, `LEAVESCREEN`, the real `trade_reply`
+strings, and the `BringItemToDepot` recipe. This pass adds two:
+
+1. **The stack-size read.** `item:getStackSize()` (or
+   `dfhack.items.getStackSize`) is the documented API, but no live game
+   has returned a count through `probe_depot`. If both names fail, every
+   depot count is `nil`, and the quantity check refuses loudly — a safe
+   failure, not a silent trade.
+2. **Where bought goods land.** The check requires the bought count to
+   rise at the depot. If a real trade places bought goods somewhere
+   else first, the accepted offer reads as a failure with
+   "bought item #N did not arrive at the depot" and the live run says
+   so. That refusal is the probe that answers it.
+
+### The exact command (the live route)
+
+On a Linux machine with a display, a DF 0.47.05 + DFHack tree, and a
+save with a fort, one built depot, and a caravan at that depot:
+
+```
+.venv/bin/python scripts/rehearse_trade.py --own-display :121 \
+    --df-dir third_party/df_47_05 --save <save> \
+    --sell-items <ids> --buy-items <ids>
+```
+
+Each id may carry a count (`4717:2`). The run writes
+`proof/trade-caravan-leg/live-proof.jsonl`; step 10's row carries the
+sold and bought count rows under `evidence.effect`. `--dry-run` lists
+the ten steps and touches no game. Exit codes: 0 pass, 1 step fail,
+2 gate, 3 lock.
+
+### Checks run for this pass
+
+- Focused: **215 passed** (`tests/test_trade_caravan.py` 67,
+  `tests/test_trade_rehearsal.py` 44, `tests/test_trading.py` 104); 17
+  of those tests are new in this pass, and every new code path fails
+  without its change (the quantity cases, the real-action contract,
+  and the clean-base replay).
+- Full offline suite, CI-style (`DFH_WIKI_DIR=/nonexistent` plus the
+  exact `.github/workflows/offline-tests.yml` command): **7960 passed,
+  5 skipped, 13 deselected, 1770 subtests, rc 0, 340 s**.
+- `ruff check src scripts tests`: clean.
+
+This pass was offline only: no display in the cloud VM, so the command
+has not been run against a real game here.

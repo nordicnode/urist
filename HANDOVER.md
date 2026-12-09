@@ -105,6 +105,29 @@ and live-unproven. Nothing here is deployed.
   answering fake, each gate refusal, each step refusal, one and two deaths,
   dry run, lock, cleanup); route in `docs/LIVE_TRADE_REHEARSAL.md`, command in
   `proof/trade-caravan-leg/PROOF.md`. Not run against a game — no display here.
+- **Trading leg finished offline** (this commit): the six owed items are
+  closed offline and live-unproven. `trade_confirm` now verifies the
+  approved QUANTITIES both ways from the depot read-back (sold counts
+  fall, bought counts rise, a partly sold stack may stay, an unreadable
+  count is a refusal), and `act_trade.lua`'s depot probe reads each
+  stack size. The rehearsal now drives the real actions: a named refusal
+  becomes a row (with the action's evidence), `GameDead` stays a crash,
+  and the real probe/screen/job shapes are read (the first version was
+  tested only against friendlier fakes, so it could not have passed
+  live). The parked `track/depot-plan-radius` audit + live geometry are
+  copied in and the clean-base r20/r30 refusal is replayed in
+  `tests/test_trading.py`. Item status: 1 offline-proven; 2 offline-proven
+  (quantities); 3 offline-proven to the depot read-back (the game's own
+  haulers move bought goods on; no stockpile claim); 4 offline-proven
+  (flag + 60 s arrival poll); 5 offline-proven (`f4b0b73`); 6
+  offline-proven refusal, live state-dependent, escalation r20->r30 not
+  built (owner's decision). Tests: focused 215 passed
+  (`test_trade_caravan.py` 67, `test_trade_rehearsal.py` 44,
+  `test_trading.py` 104; 17 of them new in this commit); full CI-style
+  offline suite (`DFH_WIKI_DIR=/nonexistent`, the exact workflow
+  command) 7960 passed / 5 skipped / 13 deselected / 1770 subtests,
+  rc 0, 340 s; ruff clean. Nothing merged, nothing deployed, nothing
+  pushed.
 - Still open on this branch (not done): merging to main, deploying, and
   every live proof listed above. Suite 7888 passed / 5 skipped / 13
   deselected / 1770 subtests before this scoring change, ruff clean.

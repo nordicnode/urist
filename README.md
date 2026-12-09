@@ -73,20 +73,17 @@ intervention. That last part is the goal, and it is not done yet.
 
 ## Status
 
-The model plays a live fort: it decides every tick; the rule engine is
-only the fallback. The live model is DeepSeek V4 Flash through
-FreeInference, falling back to Free Pi DeepSeek V4.1 Flash.
+The model plays a live fort: it decides every tick, and the rule
+engine is only the fallback for a tick the model fails. The live
+fort is S2, Mörulethad, an aquifer site now in year 340. S1 fell in
+year 1053: a human invasion and the reanimated dead killed all 20 of
+its dwarves. Its replacement, S3, fell the same day in year 677: the
+dead rose as zombies and overran the fort.
 
-The live fort is S2, Mörulethad, an aquifer site in year 334: two dozen
-dwarves, a still built on the first day. S1 fell in year 1053: a human
-invasion and the reanimated dead killed all 20 of its dwarves. Its
-replacement, S3, fell the same day in year 677: the dead rose as
-zombies and overran the fort. The diary is written by the model each
-in-game day.
-
-The model has played a full in-game day end to end before (built a still,
-brewed drink that completed and raised drink stock). Trading, military,
-traps, and fortress history are written but not yet proven live.
+The model has played a full in-game day end to end before (built a
+still, brewed drink that completed and raised drink stock). Trading,
+military, traps, and fortress history are written but not yet proven
+live.
 
 ## S1, the first live fort
 
@@ -114,9 +111,11 @@ door still got built — decision 676.
 
 ## Quickstart
 
-Requirements: Linux, Python 3.12, Dwarf Fortress 0.47.05, DFHack
-0.47.05-r8, and Xvfb. Full setup, with exact download URLs and
-checksums, is in [docs/SETUP.md](docs/SETUP.md).
+Requirements: Linux (x86_64), Python 3.12 with `venv`, Xvfb, and the
+system libraries Dwarf Fortress needs (SDL 1.2, GTK 2, OpenGL — the
+exact apt list is in [docs/SETUP.md](docs/SETUP.md)). You do not need
+to download Dwarf Fortress or DFHack separately: the exact tarballs
+are in the clone, under `third_party/downloads/`.
 
 ```sh
 git clone https://github.com/nordicnode/urist.git
@@ -125,24 +124,70 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-Put a DF 0.47.05 install with DFHack r8 in `third_party/df_47_05/`
-(see [docs/SETUP.md](docs/SETUP.md)), then:
+Install the game from the bundled tarballs (checksums and the
+download fallback are in [docs/SETUP.md](docs/SETUP.md)):
 
 ```sh
-# Observe the fort once
-.venv/bin/python scripts/dfh-observe.py
+cd third_party
+tar --no-same-owner -xjf downloads/df_47_05_linux.tar.bz2
+mv df_linux df_47_05
+tar --no-same-owner -xjf downloads/dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2 -C df_47_05
+rm df_47_05/libs/libstdc++.so.6 df_47_05/libs/libgcc_s.so.1
+sed -i 's/^\[SOUND:YES\]/[SOUND:NO]/' df_47_05/data/init/init.txt
+cd ..
+```
+
+Start a virtual display, then generate a world and embark. This
+launches the game itself and leaves it running, paused, in fortress
+mode. World generation is the slow step: a full-history small region
+can take an hour or more on a slow CPU.
+
+```sh
+Xvfb :99 -screen 0 1024x768x24 &
+.venv/bin/python scripts/embark.py --df-dir third_party/df_47_05 \
+    --display :99 --port 5000 --region 1 --full
+```
+
+Now observe the fort once, and start the daemon:
+
+```sh
+# Observe the fort once (read-only)
+.venv/bin/python scripts/dfh-observe.py --port 5000 --format text
 
 # Start the daemon (HTTP API on 127.0.0.1:8765)
 .venv/bin/python scripts/dfh.py start
 
-# Check it
+# Check it: health needs no auth; everything else needs the token
+curl http://127.0.0.1:8765/v1/health
 .venv/bin/python scripts/dfh.py status
+curl -H "Authorization: Bearer $(cat ~/.config/df-agent-harness/token)" \
+    http://127.0.0.1:8765/v1/snapshot
 ```
+
+The daemon keeps its config, token, journal, and log in
+`~/.config/df-agent-harness/` (override with `--state-dir`). It will
+not start until the game is running — if DFHack RPC is not
+reachable, `dfh.py start` fails and says so. Stop it with
+`.venv/bin/python scripts/dfh.py stop`. The game itself ignores
+SIGTERM: stop it by PID (`kill -9 <pid>` after checking
+`/proc/<pid>/cwd` is your `third_party/df_47_05`), never by process
+name, which would kill every Dwarf Fortress on the machine.
 
 Any model can drive it. Pick a provider and model with the driver's
 `--provider` and `--model` flags (see `.venv/bin/python
 scripts/m1_driver.py --help`); nothing in the harness depends on one
 provider.
+
+Wiki lookup is optional: without the external wiki export the
+harness still runs and the wiki routes answer `503
+WIKI_UNAVAILABLE` (see [docs/SETUP.md](docs/SETUP.md)).
+
+Run the offline test suite (no game needed) with:
+
+```sh
+.venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py' \
+  -k "not TestBriefingsLive and not TestCatalogLive and not TestDiagnoseLive and not TestSitesLive and not TestTasksLive and not TestWikiLive"
+```
 
 Full API and internals: [docs/PROTOCOL.md](docs/PROTOCOL.md),
 [docs/DAEMON.md](docs/DAEMON.md), [docs/PLANNER.md](docs/PLANNER.md).

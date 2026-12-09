@@ -995,3 +995,31 @@ def test_generate_world_reuse_skips_preset_check(monkeypatch, tmp_path):
                             AssertionError("must not run -gen")))
     res = embark.generate_world(tmp_path, 6, 20261127, reuse_world=True)
     assert res["ok"] is True and res["reused"] is True
+
+
+def test_embark_script_launch_sets_rpc_port_env(monkeypatch, tmp_path):
+    # Clean-machine rehearsal: a fresh DF install listens on RPC
+    # 5000, so scripts/embark.py --full --port N must launch DF with
+    # DFHACK_PORT=N or it waits forever on a port nothing answers.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "embark_script",
+        Path(__file__).resolve().parent.parent / "scripts" / "embark.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            captured["argv"] = argv
+            captured.update(kwargs)
+
+    monkeypatch.setattr(script.subprocess, "Popen", FakePopen)
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+    script._launch_df(tmp_path, ":134", 5033)
+    assert captured["argv"] == ["./dfhack"]
+    assert captured["cwd"] == tmp_path
+    assert captured["env"]["DISPLAY"] == ":134"
+    assert captured["env"]["DFHACK_PORT"] == "5033"
+    assert captured["env"]["SDL_VIDEODRIVER"] == "x11"

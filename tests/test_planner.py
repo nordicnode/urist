@@ -30,6 +30,7 @@ from dfagent_harness.planner import (  # noqa: E402
     _safety_net_decisions,
     decide,
     rebuild_craft_futility,
+    rebuild_loop_blocks,
     recent_death_needs,
     state_summary,
 )
@@ -4877,6 +4878,165 @@ class PlannerCraftFutilityTests(unittest.TestCase):
                               blocked[1]["detail"])
             finally:
                 planner.journal.close()
+
+
+class PlannerLoopBlockRebuildTests(unittest.TestCase):
+    """LP-6: the general R2-1 failure memory survives a restart.
+
+    Before this, only the craft-futility block was rebuilt from
+    the journal; every other loop block reset on daemon restart
+    and the loop re-ran (~20 min of backoff-spread failures)
+    before severity 2 re-blocked it. Details below are the live
+    journal shapes _block / _prune_failures write (bed site
+    [94, 101, 175] blocked 2026-11-29, events 717 + 782).
+    """
+
+    def _row(self, row_id, kind, tick, detail):
+        return {"id": row_id, "at": 1700000000.0, "tick": tick,
+                "year": None, "kind": kind, "detail": detail}
+
+    _BED = ("build_workshop goal=needs:bed at [94, 101, 175] is "
+            "blocked until its cause clears :: site not free: "
+            "shrub at 94,101")
+
+    def test_rebuild_open_blocks_and_clears(self):
+        rebuilt = rebuild_loop_blocks([
+            self._row(1, "loop_blocked", 100, self._BED),
+            self._row(2, "loop_blocked", 110,
+                      "queue_job goal=drink:brew is blocked until "
+                      "its cause clears :: no still"),
+            self._row(3, "loop_unblocked", 120,
+                      "queue_job goal=drink:brew is back on the "
+                      "table — its cause cleared :: no still"),
+            self._row(4, "loop_blocked", 130,
+                      "designate_dig goal=expansion:dig at "
+                      "[1, 2, 3, 4, 5, 6] is blocked until its "
+                      "cause clears :: new entrance refused"),
+        ])
+        self.assertEqual(
+            set(rebuilt["failed"]),
+            {("build_workshop", "needs:bed", (94, 101, 175)),
+             ("designate_dig", "expansion:dig", (1, 2, 3, 4, 5, 6))})
+        self.assertEqual(rebuilt["engaged_ticks"], {
+            ("build_workshop", "needs:bed", (94, 101, 175)): 100,
+            ("designate_dig", "expansion:dig",
+             (1, 2, 3, 4, 5, 6)): 130})
+        rec = rebuilt["failed"][
+            ("build_workshop", "needs:bed", (94, 101, 175))]
+        self.assertEqual(rec["site"], (94, 101, 175))
+        self.assertIn("shrub at 94,101", rec["reason"])
+
+    def test_rebuild_skips_craft_and_malformed_rows(self):
+        # Craft rows belong to rebuild_craft_futility; malformed
+        # rows never raise and never invent a block.
+        self.assertEqual(rebuild_loop_blocks(None)["failed"], {})
+        self.assertEqual(
+            rebuild_loop_blocks("nope")["failed"], {})
+        rebuilt = rebuild_loop_blocks([
+            None, "x", 7,
+            self._row(1, "loop_blocked", 100,
+                      "queue_job goal=needs:craft is blocked "
+                      "until its cause clears :: craft relief "
+                      "is futile: 3 crafts queued"),
+            self._row(2, "planner_error", 100, self._BED),
+            self._row(3, "loop_blocked", 100, "garbage"),
+            self._row(4, "loop_blocked", 100,
+                      "build_workshop goal=needs:bed at [94, 101] "
+                      "is blocked until its cause clears :: x"),
+            self._row(5, "loop_blocked", "100", self._BED),
+        ])
+        # Only the bad-tick bed row survives: block engaged, no
+        # engagement tick (rewind guard cannot compare).
+        self.assertEqual(
+            set(rebuilt["failed"]),
+            {("build_workshop", "needs:bed", (94, 101, 175))})
+        self.assertEqual(rebuilt["engaged_ticks"], {})
+        self.assertIsNone(rebuilt["failed"][
+            ("build_workshop", "needs:bed", (94, 101, 175))]["tick"])
+
+    def test_history_newest_window_oldest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / "j.db")
+            for bad in (True, "10", 0, -1):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        journal.loop_block_history(limit=bad)
+            for i in range(5):
+                journal.log_event("loop_blocked", self._BED,
+                                  tick=100 + i)
+            rows = journal.loop_block_history(limit=3)
+            self.assertEqual([r["tick"] for r in rows],
+                             [102, 103, 104])
+            journal.close()
+
+    def test_restart_resumes_block_and_refuses_repeat(self):
+        # The LP-6 defect: a fresh Planner over a journal holding
+        # an open block starts with it — loop_warnings names it
+        # and the matching decision is blocked, a different site
+        # is not.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "j.db"
+            journal = Journal(path)
+            journal.log_event("loop_blocked", self._BED, tick=100)
+            journal.close()
+            journal = Journal(path)
+            planner = Planner(client=object(), journal=journal)
+            try:
+                key = ("build_workshop", "needs:bed",
+                       (94, 101, 175))
+                self.assertIn(key, planner._failed)
+                self.assertEqual(planner._loop_rebuilt_ticks,
+                                 {key: 100})
+                warnings = planner.loop_warnings()
+                self.assertEqual(len(warnings), 1)
+                self.assertEqual(warnings[0]["site"],
+                                 [94, 101, 175])
+                bed = Decision(
+                    priority=2, domain="needs", decision="bed",
+                    reason="beds short", action="build_workshop",
+                    kwargs={"kind": "bed", "pos": [94, 101, 175]},
+                    goal_key="needs:bed")
+                self.assertIsNotNone(planner._is_blocked(bed))
+                bed.kwargs = {"kind": "bed", "pos": [95, 101, 175]}
+                self.assertIsNone(planner._is_blocked(bed))
+            finally:
+                journal.close()
+
+    def test_rewind_clears_rebuilt_block_and_journals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "j.db"
+            journal = Journal(path)
+            journal.log_event("loop_blocked", self._BED, tick=100)
+            journal.close()
+            journal = Journal(path)
+            planner = Planner(client=object(), journal=journal)
+            try:
+                planner._prune_rebuilt_loop_blocks(100)
+                self.assertEqual(len(planner._failed), 1)
+                self.assertEqual(planner._loop_rebuilt_ticks, {})
+            finally:
+                journal.close()
+            # Rewound restart: tick before engagement clears it
+            # and journals loop_unblocked, so the next restart
+            # does not resurrect it.
+            journal = Journal(path)
+            planner = Planner(client=object(), journal=journal)
+            try:
+                planner._prune_rebuilt_loop_blocks(90)
+                self.assertEqual(planner._failed, {})
+                events = journal.recent_events(
+                    kind="loop_unblocked")
+                self.assertEqual(len(events), 1)
+                self.assertIn("rewound past its engagement",
+                              events[0]["detail"])
+            finally:
+                journal.close()
+            journal = Journal(path)
+            planner = Planner(client=object(), journal=journal)
+            try:
+                self.assertEqual(planner._failed, {})
+            finally:
+                journal.close()
 
 
 class PlannerLoopInterventionTests(unittest.TestCase):

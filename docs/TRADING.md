@@ -989,32 +989,42 @@ of the buy list, or with the number of goods in the trade
 stockpile. If a future change makes it grow with any of those,
 the change is refused until the section is capped again.
 
-### 13.2 Query route: GET /v1/trading (UNVERIFIED)
+### 13.2 Query route: GET /v1/trading
 
-GET /v1/trading returns the full detail, read from the fresh
-collect, not from a cache. This route does not exist yet; it is
-part of the implementation phases in §9, and the snapshot
-section above is written against it as a design target, not
-against a live route.
+Wired (settled 2026-12-09 by reading the route table, not by a live
+call): `GET /v1/trading` is in `server/handler.py`'s `ROUTES` and
+served by `routes_observe.trading`. It answers from the daemon's
+per-tick trading cache — not from a fresh collect, and not from a
+game read — so it 503s with `NO_TRADING_CACHE` before the first
+planner tick and with `NO_DAEMON` when the server has no daemon.
 
-- The full buy list, ranked, with have/need per item and the
-  reason each item is on the list (§4).
-- The full sell list: surplus goods by category with computed
-  values, the never-sell list with reasons, and the export
-  mandates in force (§5).
-- Depot state: whether one exists, its id, position, wagon
-  accessibility, and what is in the trade stockpile.
-- Caravan state: whether one is present, which civilization it
-  is from, what it brought (by category, not per item), and
-  when it leaves.
-- Broker state: who the broker is, their appraiser and
-  negotiator skill, and whether a trade agreement exists.
+The payload keys, exactly what the route body carries:
+
+- `buy` — the ranked buy list, with have/need and reason (§4), or
+  `null` while it is not computed.
+- `sell` and `sell_status` — the sell list (§5), or `null` plus the
+  status naming why it is unavailable (for example, no DFHack
+  client to probe the depot).
+- `depot` — the trade depot's id/centre when one exists.
+- `depot_plan` and `depot_plan_status` — the depot plan (§8.1) and
+  its summary, or the refusal reason, including the radius
+  refusal.
+- `caravan` — the caravan at the depot (race, state, ticks left)
+  or `null`.
+- `broker`, `leader_available` — the broker appointment and the
+  expedition-leader availability.
+- `season`, `next_caravan_race` — the calendar facts the snapshot
+  also carries.
+- `agreement_plan`, `agreement_presentation` — the agreement plan
+  (§8.3) and the presentation built from it.
 
 The snapshot carries the summary and the ids; the route carries
-the detail. The agent asks the route when it needs to choose
-what to buy or sell, never as a matter of routine. Until the
-route exists, the same detail is behind GET /v1/stocks,
-GET /v1/wealth, and GET /v1/buildings, which do exist today.
+the detail. The agent asks the route when it needs to choose what
+to buy or sell, never as a matter of routine.
+
+`tests/test_server.py` pins the route's answers (the cache payload,
+and the 503 shapes), and `tests/test_documented_routes.py` fails if
+the route leaves the table while this page still claims it.
 
 ### 13.3 Briefing: what arrives just in time
 

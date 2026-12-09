@@ -801,9 +801,12 @@ during a run. Scores are read after the run ends:
   raw input (fortress value from lua/wealth.lua). The other
   dimensions are computed from the run log and the store, not
   from a live route.
-- A proposed GET /v1/scores route (UNVERIFIED: does not exist)
-  would return past scores for a model and scenario, for the
-  leaderboard, never for a running model.
+- A proposed GET /v1/scores route would return past scores for a
+  model and scenario, for the leaderboard, never for a running
+  model. Settled 2026-12-09: it does not exist — the route table
+  `server/handler.py` has no `/v1/scores`, and scores are read after
+  the run from `scores.db` via `scripts/score_run.py`.
+  `tests/test_documented_routes.py` keeps that fact pinned.
 
 The two rows that exist today are both DeepSeek V4.1 Flash on
 1-day runs on the clean base 125-04-01: 91.8 and 91.7. They are

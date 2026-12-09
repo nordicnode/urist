@@ -80,6 +80,18 @@ and live-unproven. Nothing here is deployed.
   closed in this branch's later commits (see the two Queued rows and
   the git log by subject: "diary: keep the rejected entry text in the
   journal", "daemon: drop the old timeline's caches on a rewind").
+- **Phase 4 M3+M4 error-surfacing scoping: SKIPPED, still open.** The
+  row's briefs (`error-surfacing-m3m4-brief.md` and the M5/M6, M8–M10,
+  phase-1/2/3 briefs) live in `hidden_files/` on Mikey's machine, not
+  in this repo, and the milestone definitions M1–M10 appear in no file
+  in the tree. The row also says "After the M1 proof", which is a live
+  run. A Freebuff pass cannot scope it without inventing the
+  milestones' meaning; it needs either the briefs copied into the repo
+  or the owner's go-ahead to write the definitions from the log.
+- **UNVERIFIED debt audited** (see the gap-register row): 5 marks the
+  code answers are settled and pinned by
+  `tests/test_documented_routes.py`; the rest stay open with their
+  reasons in `proof/unverified-audit/PROOF.md`.
 - Still open on this branch (not done): merging to main, deploying, and
   every live proof listed above. Suite 7888 passed / 5 skipped / 13
   deselected / 1770 subtests before this scoring change, ruff clean.
@@ -1768,9 +1780,15 @@ live machine; out of scope). Both declined by Mikey.
   age, and what was still missing was the rewind path, which voided
   the diary and season records but left the placement, sites, moods,
   thread-reach, trade, nobles, ghosts, flood and last-snapshot
-  caches naming the future the fort no longer had — diary validator gaps, HARNESS_ROLE /
+  caches naming the future the fort no longer had —   diary validator gaps, HARNESS_ROLE /
   MISTAKES tensions, step remainders, design-doc UNVERIFIED debt —
-  104 marks), RA-1/RA-2/RA-3 (reopened by the uniform-bar audit:
+  AUDITED 2026-12-09 on `track/trade-caravan-leg` (commit "docs:
+  settle the UNVERIFIED marks the code answers"): 5 marks settled by
+  code (the `GET /v1/history` wiring, the season-boundary trigger,
+  the run-end partial write, `GET /v1/trading` in TRADING.md §13.2,
+  the absent `GET /v1/scores`), 542 remain and stay open for the
+  reasons in `proof/unverified-audit/PROOF.md` — game behaviour,
+  unbuilt routes, measurements, live-only bars) |, RA-1/RA-2/RA-3 (reopened by the uniform-bar audit:
   weather/combat duplication, stale "just arrived" baselines,
   _advance_clock transport exception), LP-13 (the Udibendok
   fort-survival emergency — historical; the fort fell, the stress

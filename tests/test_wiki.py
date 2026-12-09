@@ -189,7 +189,13 @@ class TestWikiUnavailable(unittest.TestCase):
             self.assertTrue(result["results"])
 
     def test_timeout_is_named_not_a_hang_or_escape(self):
-        with mock.patch(
+        # Patch DFQ/WIKI_DIR to the fixture: without it, a machine
+        # with no wiki export (CI) raises "query tool not found"
+        # before the mocked subprocess is reached.
+        from wiki_fixture import FIXTURE_DIR, FIXTURE_DFQ
+        with mock.patch.multiple(
+                wiki, DFQ=FIXTURE_DFQ, WIKI_DIR=FIXTURE_DIR), \
+                mock.patch(
                 "dfagent_harness.wiki.subprocess.run",
                 side_effect=subprocess.TimeoutExpired(
                     cmd="dfq.py", timeout=120)):
@@ -212,7 +218,10 @@ class TestWikiUnavailable(unittest.TestCase):
                 "sqlite3.DatabaseError: file is not a database"):
             fake = mock.Mock(returncode=1, stdout="",
                              stderr=stderr)
-            with mock.patch(
+            from wiki_fixture import FIXTURE_DIR, FIXTURE_DFQ
+            with mock.patch.multiple(
+                    wiki, DFQ=FIXTURE_DFQ, WIKI_DIR=FIXTURE_DIR), \
+                    mock.patch(
                     "dfagent_harness.wiki.subprocess.run",
                     return_value=fake):
                 with self.assertRaises(
@@ -230,7 +239,10 @@ class TestWikiUnavailable(unittest.TestCase):
                         '{"results": ["alcohol"]}', "not json"):
             fake = mock.Mock(returncode=0, stdout=payload,
                              stderr="")
-            with mock.patch(
+            from wiki_fixture import FIXTURE_DIR, FIXTURE_DFQ
+            with mock.patch.multiple(
+                    wiki, DFQ=FIXTURE_DFQ, WIKI_DIR=FIXTURE_DIR), \
+                    mock.patch(
                     "dfagent_harness.wiki.subprocess.run",
                     return_value=fake):
                 with self.assertRaises(
@@ -241,7 +253,10 @@ class TestWikiUnavailable(unittest.TestCase):
                     wiki.prefetch_for_event("low_drink")
         # Empty page text rc 0 is malformed, not an empty page.
         fake = mock.Mock(returncode=0, stdout="", stderr="")
-        with mock.patch("dfagent_harness.wiki.subprocess.run",
+        from wiki_fixture import FIXTURE_DIR, FIXTURE_DFQ
+        with mock.patch.multiple(
+                wiki, DFQ=FIXTURE_DFQ, WIKI_DIR=FIXTURE_DIR), \
+                mock.patch("dfagent_harness.wiki.subprocess.run",
                         return_value=fake):
             with self.assertRaises(wiki.WikiUnavailableError):
                 wiki.wiki_page("alcohol")

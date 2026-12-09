@@ -231,3 +231,59 @@ Read the depot/caravan section before each step.
 Record each step's raw reads in `live-proof.jsonl` beside this file and
 replace the verdict line above with the result. Until then this leg is
 offline-only.
+
+## Offline items added after the live attempt closed (2026-12-09)
+
+Three pieces were built and tested offline only. No game was started; the
+cloud VM has no display and cannot make a fort, so nothing here is live
+proof.
+
+### 1. Depot-plan radius refusal — PROVEN OFFLINE, LIVE UNPROVEN
+
+- Proven offline: `placement.find_sites` refuses a radius outside 3..30 and
+  a non-integer radius with `ValueError` (never clamps); it reports
+  `radius`, `radius_used`, `radius_honored` and `radius_clipped` (side ->
+  tiles), including on the `from_pos is None` early return.
+  `trading.plan_depot` refuses a radius the finder could not honour: the
+  refusal names the radius and the cut sides, `site` stays `None` and
+  `buildable` stays `False`. `depot_probe.plan_depot_from_probe` passes the
+  radius through. `daemon.DEPOT_PLAN_RADIUS = 20` is what the daemon asks
+  for; an unhonoured radius becomes a status naming the radius and the cut
+  sides, and the probe is not called. A `no rects` status names the
+  searched radius and says nothing beyond it was searched.
+- Live unproven: that a 20-tile radius at a real fort's centre is fully
+  inside the map (it is a fact about the map, not about the code), and that
+  the refusal text reaches a real model turn. Both need a fort.
+- Not proven by the tests: that a clipped radius would have hidden a usable
+  site; the tests prove the refusal, not the counterfactual.
+
+### 2. Agreement plan presentation — PROVEN OFFLINE, LIVE UNPROVEN
+
+- Proven offline: `trading.agreement_presentation` returns
+  `{ready, race, requests, warnings, headline, options, recommendation,
+  summary}`; options are `drop_warned_items` (only with warnings),
+  `accept_plan`, `request_fewer`, `skip_agreement`, or
+  `surface_without_plan` when the plan is `None`; the recommendation is the
+  first option; a malformed plan raises `ValueError`; `max_shown` caps the
+  headline; the daemon caches it as `agreement_presentation` (a build
+  failure journals `trading_error` and presents none); the liaison
+  journal line and the Trade snapshot's optional fourth line use it; the
+  `/v1/trading` payload carries it.
+- Live unproven: that a real liaison meeting reads well to a model, and
+  that the option names match what an agent then does. No liaison has met
+  the harness.
+
+### 3. `appoint_noble` catalog route — PROVEN OFFLINE, LIVE UNPROVEN
+
+- Proven offline: the action refuses an unknown position, a non-integer
+  unit and a missing display **before any key is sent** (the tests assert
+  `ui.appoint_noble` was not called); it reads `DF_AGENT_DISPLAY` when no
+  `display` is given and an explicit display wins; `ok=False` is a
+  `verification` failure carrying the UI's reason; a UI crash is a
+  `transport` failure; it is in `ACTIONS`, `__all__`, the catalog notes,
+  `ACTION_DEFAULTS`, the typed-id table (`unit`) and the postcondition
+  table (`unverifiable`, reasoned). Catalog size re-measured (48,220 full,
+  43,088 live) and the cap and pins moved to 48,400 / 43,200.
+- Live unproven: the whole action end to end — one appointment through the
+  catalog route on a fort with a display. `ui.appoint_noble` underneath it
+  was proven live on 2026-11-26 and 2026-12-04; this wrapper was not.

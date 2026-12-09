@@ -103,7 +103,7 @@ challenge it):
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Optional
 
 from .trade_screen import (
     elf_offer_allowed,
@@ -414,7 +414,10 @@ def depot_site_ok(site: Any) -> dict[str, Any]:
                        "a legal depot site"}
 
 
-def plan_depot(state: Any, candidates: Any) -> dict[str, Any]:
+def plan_depot(state: Any, candidates: Any, *,
+               radius: Any = None,
+               radius_honored: Any = True,
+               radius_clipped: Any = None) -> dict[str, Any]:
     """Plan the depot build: site + material, or why not.
 
     ``state`` is the observe state (``stocks`` and
@@ -432,6 +435,16 @@ def plan_depot(state: Any, candidates: Any) -> dict[str, Any]:
     sees the whole picture: a depot already built, no legal
     site, no material, or several at once.
 
+    ``radius`` is the search radius the candidates came from
+    (``placement.find_sites``' ``search_radius``), ``radius_honored``
+    is that finder's verdict on it, and ``radius_clipped`` names the
+    map-edge tiles it could not search (side -> tiles). A radius the
+    finder could not honour is a REFUSAL, not a site: a plan that
+    silently searched 5 tiles while claiming 20 is worse than no
+    plan, because the planner then says "no site exists" about
+    ground nobody looked at. With no radius passed the plan is
+    built from the candidates alone (the pre-radius behaviour).
+
     Two limits are flagged in the result, never hidden: the
     stone check is a proxy (the stocks section does not
     split economic from non-economic stone, so the live
@@ -447,6 +460,28 @@ def plan_depot(state: Any, candidates: Any) -> dict[str, Any]:
     stocks = _require_dict(stocks, "state stocks")
     cands = _require_list(candidates, "depot candidates")
     refusals: list[str] = []
+    radius_norm: Optional[int] = None
+    if radius is not None:
+        radius_norm = _require_int(radius, "radius")
+        if radius_norm < 0:
+            raise ValueError(f"radius must be >= 0, got {radius_norm}")
+    if not isinstance(radius_honored, bool):
+        raise ValueError(
+            f"radius_honored must be a bool, got {radius_honored!r}")
+    clipped = dict(radius_clipped or {})
+    if clipped and not radius_honored:
+        sides = ", ".join(f"{k} {int(v)}" for k, v in
+                          sorted(clipped.items()))
+        refusals.append(
+            f"the depot search radius {radius_norm} cannot be "
+            f"honoured: the map edge cuts it on {sides} tile(s), "
+            "so the searched area is smaller than the plan claims — "
+            "refusing rather than searching a smaller area")
+    elif not radius_honored:
+        refusals.append(
+            f"the depot search radius {radius_norm} cannot be "
+            "honoured (the finder reported it) — refusing rather "
+            "than searching a smaller area")
 
     buildings = _building_list(st)
     existing = [b for b in buildings
@@ -459,13 +494,14 @@ def plan_depot(state: Any, candidates: Any) -> dict[str, Any]:
 
     site = None
     site_refusals: list[str] = []
-    for cand in cands:
+    radius_refused = not radius_honored
+    for cand in ([] if radius_refused else cands):
         verdict = depot_site_ok(cand)
         if verdict["ok"]:
             site = cand
             break
         site_refusals.append(verdict["summary"])
-    if site is None:
+    if site is None and not radius_refused:
         if not cands:
             refusals.append("no depot site candidates were offered")
         else:
@@ -495,6 +531,12 @@ def plan_depot(state: Any, candidates: Any) -> dict[str, Any]:
         "refusals": refusals,
         "summary": summary,
     }
+    if radius_norm is not None:
+        out["radius"] = radius_norm
+        out["radius_honored"] = radius_honored
+        out["radius_clipped"] = clipped
+        out["radius_used"] = radius_norm - max(
+            (int(v) for v in clipped.values()), default=0)
     if material is not None and material["stock"] == "stone_units":
         out["caveat"] = ("stone check is a proxy: the stocks "
                          "section does not split economic from "
@@ -1546,6 +1588,141 @@ def plan_agreement(buy: Any, *, race: Any = None,
             "summary": summary}
 
 
+def agreement_presentation(plan: Any, *, race: Any = None,
+                           max_shown: Any = AGREEMENT_MAX_REQUESTS
+                           ) -> dict[str, Any]:
+    """The agent-facing presentation of a planned agreement (§8.3).
+
+    ``plan`` is :func:`plan_agreement`'s result, or None when the
+    buy list is not computed yet. ``race`` is the civilization's
+    race (the liaison arrives with the dwarven caravan).
+
+    The meeting itself is a game-committing modal: the agent picks
+    named options, and the harness never chooses for it. Returns
+    ``{"ready": bool, "race": str, "requests": [...], "warnings":
+    [...], "headline": str, "options": [{option, reason}],
+    "recommendation": str, "summary": str}``.
+
+    The options are the only choices the agent gets, and each says
+    what it costs:
+
+    * ``accept_plan`` — enter the meeting and request the planned
+      items (the liaison records the agreement either way).
+    * ``request_fewer`` — request only the top half; every request
+      raises that item's price for the fort (§2.4).
+    * ``drop_warned_items`` — present only when a warning fired (a
+      survival item in the requests); the fort can make those
+      itself, so they are the ones to drop.
+    * ``skip_agreement`` — request nothing. The agreement is still
+      recorded; the fort asks for nothing this year.
+    * ``surface_without_plan`` — only when there is no plan at all
+      (the buy list is uncomputed); the meeting can still be
+      surfaced, but the fort has nothing to ask for.
+
+    A malformed plan (a request without an item, want or reason)
+    raises ValueError — a presentation built on a broken plan would
+    put made-up numbers in front of the agent.
+    """
+    race_norm = _normalise_race(race) if race is not None else "dwarf"
+    max_shown = _require_int(max_shown, "max_shown")
+    if max_shown < 1:
+        raise ValueError(f"max_shown must be >= 1, got {max_shown}")
+    if plan is None:
+        headline = ("trade agreement: no plan yet (the buy list is "
+                    "not computed), so there is nothing to request")
+        return {
+            "ready": False, "race": race_norm,
+            "requests": [], "warnings": [],
+            "headline": headline,
+            "options": [{
+                "option": "surface_without_plan",
+                "reason": ("the meeting can be surfaced anyway; the "
+                           "liaison draws up the agreement and the "
+                           "fort requests nothing it planned"),
+            }],
+            "recommendation": "surface_without_plan",
+            "summary": ("agreement not planned: surface the meeting "
+                        "without requests"),
+        }
+    try:
+        agr = _require_dict(plan, "agreement plan")
+        raw = _require_list(agr.get("requests"),
+                            "agreement requests")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"agreement plan is malformed: {exc}") from exc
+    requests: list[dict[str, Any]] = []
+    for i, req in enumerate(raw):
+        req = _require_dict(req, f"agreement request {i}")
+        try:
+            requests.append({
+                "item": _require_str(req.get("item"),
+                                     "agreement request item"),
+                "want": _require_int(req.get("want"),
+                                     "agreement request want"),
+                "reason": _require_str(req.get("reason"),
+                                       "agreement request reason"),
+            })
+        except (TypeError, ValueError) as exc:
+            # One error type for a broken plan: a presentation
+            # built on it would put made-up numbers in front of
+            # the agent.
+            raise ValueError(
+                f"agreement plan is malformed: {exc}") from exc
+    warnings = [str(w) for w in agr.get("warnings") or []]
+    shown = requests[:max_shown]
+    if not requests:
+        headline = (f"trade agreement with the {race_norm} caravan: "
+                    "request nothing (the buy list is empty)")
+        options = [{
+            "option": "accept_plan",
+            "reason": ("enter the meeting and request nothing: the "
+                       "liaison still records the agreement"),
+        }]
+    else:
+        items = ", ".join(r["item"] for r in shown)
+        headline = (f"trade agreement with the {race_norm} caravan: "
+                    f"request {len(requests)} item(s) — {items}")
+        if len(requests) > len(shown):
+            headline += f" (+{len(requests) - len(shown)} more)"
+        if warnings:
+            headline += f"; {len(warnings)} warning(s)"
+        options = []
+        if warnings:
+            options.append({
+                "option": "drop_warned_items",
+                "reason": ("drop the warned survival items first: the "
+                           "fort can make them itself and a request "
+                           "raises their price — "
+                           + warnings[0]),
+            })
+        options.append({
+            "option": "accept_plan",
+            "reason": (f"enter the meeting and request {len(requests)} "
+                       f"item(s): {items}"),
+        })
+        fewer = max(1, len(requests) // 2)
+        options.append({
+            "option": "request_fewer",
+            "reason": (f"request only the top {fewer}: every request "
+                       "raises that item's price for the fort"),
+        })
+        options.append({
+            "option": "skip_agreement",
+            "reason": ("request nothing: the agreement is still "
+                       "recorded and the fort asks for nothing "
+                       "this year"),
+        })
+    recommendation = options[0]["option"]
+    summary = (headline + "; options: "
+               + " / ".join(o["option"] for o in options)
+               + f"; recommendation: {recommendation}")
+    return {"ready": True, "race": race_norm, "requests": requests,
+            "warnings": warnings, "headline": headline,
+            "options": options, "recommendation": recommendation,
+            "summary": summary}
+
+
 def agreement_record(agreement: Any, *, tick: Any, year: Any,
                      season: Any, civ: Any, race: Any = None
                      ) -> dict[str, Any]:
@@ -1949,7 +2126,8 @@ def trade_snapshot_lines(state: Any, *, buy: Any = None,
                          sell: Any = None,
                          caravan: Any = None,
                          broker: Any = None,
-                         depot_plan: Any = None) -> list[str]:
+                         depot_plan: Any = None,
+                         agreement: Any = None) -> list[str]:
     """The snapshot Trade section (§13.1), three lines.
 
     ``state`` is the observe state (``buildings`` for the
@@ -1958,9 +2136,14 @@ def trade_snapshot_lines(state: Any, *, buy: Any = None,
     ``caravan`` is a :func:`trade_screen.describe_caravan`
     result (or None when no caravan is present).
     ``broker`` is the broker's name (or None when none is
-    appointed). ``depot_plan`` is the ``trading.plan_depot``
+    appointed).     ``depot_plan`` is the ``trading.plan_depot``
     result from the daemon's depot derivation (or None when
     no plan exists — the line then names why, never a guess).
+    ``agreement`` is the ``trading.agreement_presentation``
+    result from the trading cache (or None when there is no
+    liaison plan to present); it adds a fourth line with the
+    planned requests and the named options — the section stays
+    three lines when no agreement is planned.
 
     Line 1 names the depot, the caravan, and the broker. A
     missing depot is an exception, not a blank: the line
@@ -2049,4 +2232,13 @@ def trade_snapshot_lines(state: Any, *, buy: Any = None,
                      "workshop.")
     else:
         line3 = "Sell: uncomputed."
-    return [line1, line2, line3]
+    lines = [line1, line2, line3]
+    if agreement is not None:
+        agr = _require_dict(agreement, "agreement presentation")
+        headline = _require_str(agr.get("headline"),
+                               "agreement headline")
+        options = [o.get("option") for o in agr.get("options") or []
+                   if isinstance(o, dict) and o.get("option")]
+        lines.append("Agreement: " + headline
+                     + ". Options: " + ", ".join(options) + ".")
+    return lines

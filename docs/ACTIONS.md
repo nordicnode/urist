@@ -315,6 +315,44 @@ being assigned). A meager office suffices — one chair.
   `ensure_manager_office` re-assigned it live (manager #5409,
   chair #17, "Meager Office") before `task:smelt_ore` ran.
 
+### `appoint_noble(noble, unit, display=None, timeout=30.0)`
+
+Seat a citizen in a noble position. `noble` is one of
+`manager`, `broker`, `bookkeeper`, `expedition_leader`,
+`militia_commander`, `sheriff`, `hammerer`,
+`chief_medical_dwarf`; `unit` is the citizen's unit id (the typed
+`unit_<n>` form is coerced by the route). This is the catalog
+route for the nobles screen, so a model can appoint a broker
+without a hand-written `ui:` step.
+
+* **Mechanism:** `ui.appoint_noble` — opens the nobles screen
+  with keys, finds the position row by its code (never by
+  index), and navigates the two-list chooser closed-loop until
+  the target unit is selected. The Lua write path is still not
+  used: it does not register live (2026-11-26, 2026-12-04).
+* **Preconditions, all before any key is sent:** a known
+  position name; an integer unit id; and a display. `display`
+  is the X display the game window lives on. When it is
+  omitted the action reads `DF_AGENT_DISPLAY`. When neither is
+  set the action refuses and names both fixes — there is no
+  fallback to `:99`, because a guessed display sends
+  keystrokes to whatever window happens to be there.
+* **Postcondition:** `ui.appoint_noble`'s own nobles-screen
+  read-back — the seat's holder is the target unit, and on a
+  replace the old holder is out. A `ok=False` result (an insane
+  candidate, the chooser not reaching the target) is a
+  `verification` failure with the UI's reason, never a success
+  on a key feed alone. A refusal before the screen opens sends
+  nothing.
+* **Postcondition check:** `unverifiable` in the harness's own
+  table, with the reason that the observe state carries no
+  nobles section; the screen read-back inside the action is the
+  evidence until state exposes the seat.
+* **Live evidence:** none for the action itself. Its mechanism
+  is `ui.appoint_noble`, proven live (manager #5409 appointed,
+  then broker seats on the scratch fort); the catalog wrapper
+  is offline-tested only — see `proof/trade-caravan-leg/PROOF.md`.
+
 ### `manager_order_remove(order_id)`
 
 Remove a manager order by id (erase from `world.manager_orders` +

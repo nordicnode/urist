@@ -3024,10 +3024,12 @@ def _check_ui(action: str) -> Verdict:
 # -- registry + entry point ---------------------------------------------------
 
 
-def _make_trade_check(why: str):
-    """A trade action's effect cannot be seen in the observe state.
+def _make_unobservable_check(why: str):
+    """An action's effect cannot be seen in the observe state.
 
-    Kept as one factory so the seven reasons sit together in the
+    Used by the trade actions (no trade screen, depot flags or
+    per-item depot stock in state) and by appoint_noble (no nobles
+    section). Kept as one factory so the reasons sit together in the
     table and cannot drift apart. Never returns pass.
     """
 
@@ -3076,35 +3078,39 @@ _CHECKS: dict[str, Any] = {
     # these effects can be re-verified from state. Each returns
     # unverifiable with the reason, never a silent pass; the
     # action's own read-back is the evidence (see actions.py).
-    "trade_request_trader": _make_trade_check(
+    "trade_request_trader": _make_unobservable_check(
         "the observe state carries no depot trade flags, so the "
         "trader request cannot be re-read from state — the action's "
         "own trade_flags read-back is the evidence"),
-    "trade_move_goods": _make_trade_check(
+    "trade_move_goods": _make_unobservable_check(
         "the observe state carries no depot job list, so the created "
         "BringItemToDepot jobs cannot be re-read from state — the "
         "action's own jobs read-back is the evidence"),
-    "trade_enter": _make_trade_check(
+    "trade_enter": _make_unobservable_check(
         "the observe state carries no viewscreen focus, so the open "
         "trade screen cannot be re-read from state — the action's own "
         "screen read-back is the evidence"),
-    "trade_leave": _make_trade_check(
+    "trade_leave": _make_unobservable_check(
         "the observe state carries no viewscreen focus, so the closed "
         "trade screen cannot be re-read from state — the action's own "
         "focus read-back is the evidence"),
-    "trade_sell": _make_trade_check(
+    "trade_sell": _make_unobservable_check(
         "the observe state carries no trade screen, so the selection "
         "cannot be re-read from state — the action's own screen "
         "read-back is the evidence"),
-    "trade_buy": _make_trade_check(
+    "trade_buy": _make_unobservable_check(
         "the observe state carries no trade screen, so the selection "
         "cannot be re-read from state — the action's own screen "
         "read-back is the evidence"),
-    "trade_confirm": _make_trade_check(
+    "trade_confirm": _make_unobservable_check(
         "the trade screen and the depot's per-item stock are not in "
         "the observe state, so the trade_reply and the goods leaving "
         "the depot cannot be re-read from state — the action's own "
         "two read-backs are the evidence"),
+    "appoint_noble": _make_unobservable_check(
+        "the observe state carries no nobles section, so the seat's "
+        "holder cannot be re-read from state — ui.appoint_noble's "
+        "own nobles-screen read-back is the evidence"),
     "create_burrow": _check_create_burrow,
     "set_civilian_alert": _check_set_civilian_alert,
     "task:brew": _check_task_brew,

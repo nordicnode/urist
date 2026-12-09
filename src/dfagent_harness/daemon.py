@@ -1188,6 +1188,19 @@ _MAX_RECIPE_DEPTH = 3
 #: planner ticks at the live ~60-70 s tick period.
 DEPOT_PLAN_REPROBE_S = 600.0
 
+#: Depot site search radius (tiles from the fort centre), passed
+#: to ``placement.find_sites`` as ``search_radius``. 20 keeps the
+#: search on ground the wagon probe can actually reach from the
+#: fort (a depot 30 tiles out needs a 30-tile wagon road before
+#: anything else works), and it is the radius every live geometry
+#: run covered (depot-plan-radius PROOF: variants A/C at r20). The
+#: finder now refuses rather than clamps a radius it cannot honour
+#: (map edge, out of range), and the derivation below turns that
+#: refusal into a status the model sees — never a silent smaller
+#: search. A caller that wants a wider search changes this name,
+#: not the call site.
+DEPOT_PLAN_RADIUS = 20
+
 #: Farm season-plan re-probe interval (seconds of wall clock):
 #: the plan costs ~12 RPC probes (one site probe per plot, one
 #: seeds probe, one crop probe per candidate), so a cached plan
@@ -4742,16 +4755,21 @@ class Daemon:
                 liaison = res.get("liaison")
                 if liaison and blocked != self._last_liaison_focus:
                     self._last_liaison_focus = blocked
-                    plan = (self._trading_cache or {}).get(
-                        "agreement_plan") or {}
-                    requests = plan.get("requests") or []
-                    req_text = "; ".join(
-                        str(r.get("item") or r)
-                        for r in requests[:3]) or "none planned"
+                    pres = (self._trading_cache or {}).get(
+                        "agreement_presentation") or {}
+                    headline = pres.get("headline")
+                    opts = [o.get("option") for o in
+                            pres.get("options") or []
+                            if isinstance(o, dict) and o.get("option")]
+                    if headline:
+                        agr_text = (f"agreement: {headline}; "
+                                    "options: " + ", ".join(opts))
+                    else:
+                        agr_text = ("agreement: no plan presented "
+                                    "(the buy list is not computed)")
                     self.journal.log_event(
                         "liaison_meeting",
-                        f"{liaison.get('summary')}; agreement "
-                        f"requests: {req_text}")
+                        f"{liaison.get('summary')}; {agr_text}")
                     print(f"dfh planner: liaison meeting surfaced: "
                           f"{liaison.get('summary')}",
                           flush=True)
@@ -10934,6 +10952,7 @@ class Daemon:
         broker = self._broker_name()
         leader = self._leader_available()
         agreement = None
+        presentation = None
         if buy is not None:
             try:
                 agreement = self._probe_timed(
@@ -10942,6 +10961,15 @@ class Daemon:
                         buy, race=race or "dwarf"))
             except (ValueError, TypeError):
                 agreement = None
+        if agreement is not None:
+            try:
+                presentation = trading.agreement_presentation(
+                    agreement, race=race or "dwarf")
+            except (ValueError, TypeError) as exc:
+                self.journal.log_event(
+                    "trading_error",
+                    f"agreement presentation failed: {exc}; "
+                    "presenting none")
         return {
             "buy": buy,
             "sell": sell,
@@ -10955,6 +10983,7 @@ class Daemon:
             "season": season,
             "next_caravan_race": race,
             "agreement_plan": agreement,
+            "agreement_presentation": presentation,
         }
 
     def _derive_depot_plan(
@@ -11060,18 +11089,34 @@ class Daemon:
                     "plan waits for the dig site)")
             found = placement_mod.find_sites(
                 self.client, "depot", 5, 5, centre, surface_z,
-                from_pos, limit=5, ctx=ctx)
+                from_pos, limit=5, search_radius=DEPOT_PLAN_RADIUS,
+                ctx=ctx)
+            if not found.get("radius_honored", True):
+                clipped = found.get("radius_clipped") or {}
+                sides = ", ".join(f"{k} {int(v)}" for k, v in
+                                  sorted(clipped.items())) or "unknown"
+                return None, (
+                    f"depot search radius {DEPOT_PLAN_RADIUS} cannot be "
+                    f"honoured: the map edge cuts it on {sides} "
+                    "tile(s), so the searched area is smaller than "
+                    "the plan claims — refusing rather than searching "
+                    "a smaller area")
             rects = depot_probe.rects_from_placement_sites(
                 found.get("sites") or [])
             if not rects:
                 return _refuse(
-                    "no verified 5x5 depot rects near the "
-                    "fort centre")
+                    f"no verified 5x5 depot rects within "
+                    f"{DEPOT_PLAN_RADIUS} tiles of the fort centre "
+                    f"(searched radius {DEPOT_PLAN_RADIUS}; nothing "
+                    "beyond it is searched)")
             corridor = [list(entrance),
                         [centre[0], centre[1], surface_z]]
             out = depot_probe.plan_depot_from_probe(
                 self.client, state, rects,
-                stockpile_pos=stockpile_pos, corridor=corridor)
+                stockpile_pos=stockpile_pos, corridor=corridor,
+                radius=DEPOT_PLAN_RADIUS,
+                radius_honored=True,
+                radius_clipped={})
         except Exception as exc:  # noqa: BLE001 - a failed probe
             # is a status, never a dead tick
             self.journal.log_event(

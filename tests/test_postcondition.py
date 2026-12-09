@@ -2358,6 +2358,7 @@ class TestCoverage(unittest.TestCase):
         "trade_buy": {"items": [{"item_id": 101}]},
         "trade_confirm": {"sell": [{"item_id": 101}],
                           "offer_approved": True},
+        "appoint_noble": {"noble": "manager", "unit": 15196},
         "task:brew": {},
         "task:cook": {},
         "task:smelt_ore": {"ore_token": "NATIVE_GOLD",

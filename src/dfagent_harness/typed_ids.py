@@ -119,6 +119,7 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     # they take no prefix here (the module exports the parser
     # for them; the action normalises them itself).
     "trade_enter": {"depot_id": "bldg"},
+    "appoint_noble": {"unit": "unit"},
 }
 
 #: (action, parameter) whose value is a LIST of typed ids

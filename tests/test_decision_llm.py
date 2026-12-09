@@ -369,8 +369,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # live 37615, omitted []).
         # Caravan-leg trade re-measured 2026-12-09 at 47,341 (seven
         # new actions); the cap moved 43,600 -> 47,500 so every
-        # action still fits with no omission.
-        self.assertLess(len(text), 47500)
+        # action still fits with no omission. The appoint_noble
+        # route re-measured the same day at 48,220; the cap moved
+        # 47,500 -> 48,400.
+        self.assertLess(len(text), 48400)
         self.assertGreater(len(text), 20000)
 
 
@@ -1277,9 +1279,10 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # to stay under the full catalog's cap); the live pin
         # moves one +100 step, 37600 -> 37700.
         # Caravan-leg trade re-measured 2026-12-09 at 41,386 (seven
-        # new actions, no tasks or query routes); the pin moves
-        # 37,700 -> 41,500.
-        self.assertLess(len(text), 41500)
+        # new actions, no tasks or query routes); the pin moved
+        # 37,700 -> 41,500. appoint_noble re-measured 43,088; the
+        # pin moves 41,500 -> 43,200.
+        self.assertLess(len(text), 43200)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

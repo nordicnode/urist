@@ -909,4 +909,5 @@ def trading(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
         "season": cache.get("season"),
         "next_caravan_race": cache.get("next_caravan_race"),
         "agreement_plan": cache.get("agreement_plan"),
+        "agreement_presentation": cache.get("agreement_presentation"),
     })

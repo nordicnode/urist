@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import contextvars
 import difflib
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -116,6 +117,7 @@ __all__ = [
     "trade_move_goods",
     "trade_enter",
     "trade_leave",
+    "appoint_noble",
     "trade_sell",
     "trade_buy",
     "trade_confirm",
@@ -4478,6 +4480,89 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
                 "reply": verdict["reply"]})
 
 
+#: Noble positions ``appoint_noble`` can seat. The names are
+#: ui.appoint_noble's own keys (the nobles screen's rows, found by
+#: position code, never by index).
+APPOINTABLE_NOBLES: frozenset[str] = frozenset({
+    "expedition_leader", "militia_commander", "sheriff", "hammerer",
+    "manager", "chief_medical_dwarf", "broker", "bookkeeper",
+})
+
+
+def appoint_noble(client: DFHackClient, noble: str, unit: Any,
+                  display: Optional[str] = None,
+                  timeout: float = 30.0) -> ActionResult:
+    """Seat a citizen in a noble position through the nobles screen.
+
+    ``noble`` is a position name from :data:`APPOINTABLE_NOBLES`
+    (``manager``, ``broker``, ``bookkeeper``, ...). ``unit`` is the
+    citizen's unit id (the typed ``unit_<n>`` form is coerced by the
+    route). ``display`` is the X display the game window lives on;
+    when it is omitted the ``DF_AGENT_DISPLAY`` environment variable
+    is used. There is no fallback display: an action that guessed
+    ``:99`` would send keystrokes to whatever window is there.
+
+    The mechanism is ``ui.appoint_noble``: the nobles screen is
+    opened with keys, the position row is found by its code, and the
+    chooser is navigated closed-loop until the target unit is
+    selected (verified live 2026-11-26 and 2026-12-04; the Lua-write
+    path does NOT register). This action adds the catalog route and
+    maps every refusal to a named failure; it does not re-open the
+    screen or retry.
+
+    Verification: ``ui.appoint_noble``'s own read-back of the
+    nobles screen (the seat's holder is the target unit; on a
+    replace, the old holder is out). A failed appointment is a
+    failure here too — the action never reports ok on a key feed
+    alone. A refusal before the screen opens sends no keys.
+    """
+    if not isinstance(noble, str) or not noble:
+        raise _Fail("precondition", "noble must be a position name")
+    if noble not in APPOINTABLE_NOBLES:
+        raise _Fail(
+            "precondition",
+            f"unknown noble position {noble!r} "
+            f"(choose from {sorted(APPOINTABLE_NOBLES)})")
+    if isinstance(unit, bool) or unit is None:
+        raise _Fail("precondition", f"bad unit {unit!r}")
+    try:
+        unit_id = int(unit)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("precondition", f"bad unit {unit!r}") from exc
+    disp = display if display is not None \
+        else os.environ.get("DF_AGENT_DISPLAY")
+    if not isinstance(disp, str) or not disp:
+        raise _Fail(
+            "precondition",
+            "no display configured: pass display or set "
+            "DF_AGENT_DISPLAY (the nobles screen needs the game "
+            "window; no UI action falls back to :99)")
+    started = time.monotonic()
+    # Imported here: ui imports this module for _run_helper/nobles,
+    # so a module-level import would be circular.
+    from . import ui as ui_mod
+    try:
+        out = ui_mod.appoint_noble(client, noble, unit_id, disp,
+                                   timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - a UI run is a result
+        raise _Fail("transport",
+                    f"the nobles screen run failed: {exc}") from exc
+    if not isinstance(out, dict):
+        raise _Fail("transport",
+                    f"the nobles screen returned no result ({out!r})")
+    reason = str(out.get("reason") or "the appointment failed")
+    if not out.get("ok"):
+        raise _Fail("verification", reason)
+    appointed = out.get("appointed")
+    return ActionResult(
+        ok=True, action="appoint_noble",
+        before={"noble": noble, "unit": unit_id, "display": disp},
+        after={"appointed": appointed},
+        reason=reason,
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"noble": noble, "unit": unit_id, "display": disp})
+
+
 #: Every df.unit_labor name (the farming labor is PLANT,
 #: not FARMING/FARMER). Generated from the grounded source,
 #: tests/fixtures/runtime-enums-0.47.05-r8.json
@@ -7653,6 +7738,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "trade_sell": trade_sell,
     "trade_buy": trade_buy,
     "trade_confirm": trade_confirm,
+    "appoint_noble": appoint_noble,
     "create_burrow": create_burrow,
     "set_civilian_alert": set_civilian_alert,
 }

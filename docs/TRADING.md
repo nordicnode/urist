@@ -553,6 +553,29 @@ open sky. The site is verified before the build is queued (terrain,
 occupancy, reachability, wagon path), and a failure names a verified
 alternative site. Exactly one depot is ever built.
 
+**The search radius is part of the claim.** The site finder
+(`placement.find_sites`) searches every tile within a stated
+radius of the fort centre, between `MIN_SEARCH_RADIUS` (3) and
+`MAX_SEARCH_RADIUS` (30) tiles. A radius outside that range, or
+one that is not an integer, is refused with `ValueError`; the
+finder never silently clamps it, because a smaller search than
+the caller asked for is how "no site exists" comes to be said
+about ground nobody looked at. The map edge is the honest
+limit: when the centre sits close to an edge, the finder cannot
+reach the full radius, so the result says exactly that —
+`radius` (requested), `radius_used` (what the edge allows),
+`radius_honored: False`, and `radius_clipped` (`{"west": 15,
+"north": 15}`) naming each side and the tiles it cost. The
+daemon asks for 20 tiles (`daemon.DEPOT_PLAN_RADIUS`), so the
+trade plan's `no verified depot rects` answer always means
+"within 20 tiles of the fort centre": the status line says
+which radius was searched and that nothing beyond it was
+searched. When the edge cuts the radius, `trading.plan_depot`
+refuses the plan instead of building on the smaller area: the
+refusal names the radius and the cut sides, `site` stays
+`None`, `buildable` stays `False`, and nothing is probed or
+queued.
+
 ### 8.2 Caravan detection and arrival
 
 The event system must notice a caravan the way it notices an invasion:
@@ -585,6 +608,36 @@ loads up to four of each requested type first.
 The meeting itself is driven by the existing dialog machinery
 (`resolve_meeting.lua`, proven live). The agreement negotiation is a
 separate depot interaction, not part of the liaison conversation script.
+
+**The agreement is presented, not dumped.** `trading.plan_agreement`
+is pure: it turns the buy list into requests (item, want, reason)
+and warnings (a survival item, a banned export). Until the
+caravan-leg work it had no presentation, so a meeting surfaced a
+bare request list. `trading.agreement_presentation(plan, race=...)`
+is the surface now, cached by the daemon next to the plan and
+served on `GET /v1/trading` as `agreement_presentation`:
+
+- `headline` — one sentence: the race, how many items, and the
+  first `max_shown` (default 3) item names, then "+N more". A
+  warning says how many and leads the sentence. With no plan the
+  headline says "no plan yet" and why it is honest to say so.
+- `options` — named choices with their cost, in the order the
+  agent should weigh them: `drop_warned_items` (only when there
+  are warnings), `accept_plan`, `request_fewer`,
+  `skip_agreement`; or `surface_without_plan` when the buy list
+  is not computed.
+- `recommendation` — the first option. It is a recommendation
+  for the meeting, not a decision: the agent picks.
+- `summary` — the headline and the options in one line, for the
+  journal and the snapshot.
+
+A malformed plan (a request with no item, a non-list request
+list) is a `ValueError`; a presentation built on made-up numbers
+would be worse than none. The liaison journal line now records
+that headline and those option names instead of a comma-joined
+request list. The Trade snapshot gains a fourth line only when
+an agreement is present: `Agreement: <headline>. Options:
+<names>.`
 UNVERIFIED: the exact DFHack route for reading the current agreement
 from the game and for entering the agreement negotiation. The plan
 assumes the agreement is read from the game state the same way other
@@ -913,6 +966,10 @@ What is in it, and what is not:
   nothing is ready, the line says "0 trade goods ready" and
   names the cheapest fix from §6 (for example, "2 mugs queued
   at the craftsdwarf's workshop").
+- **An optional fourth line, the agreement.** When an agreement
+  plan exists, the section ends with one line: `Agreement:
+  <headline>. Options: <option names>.` It is absent when no
+  plan exists, so the ordinary three-line section is unchanged.
 - **Diffs, not repeats.** When nothing in the section changed
   since the last tick, the assembler prints the short form
   ("trade: unchanged"), the same way the Buildings section

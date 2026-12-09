@@ -449,6 +449,9 @@ def plan_depot_from_probe(client: DFHackClient,
                           stockpile_pos: Any = None,
                           corridor: Any = None,
                           max_steps: Any = None,
+                          radius: Any = None,
+                          radius_honored: Any = True,
+                          radius_clipped: Any = None,
                           timeout: float = 30.0) -> dict[str, Any]:
     """Probe, rank, and feed the candidates to ``plan_depot``.
 
@@ -464,7 +467,9 @@ def plan_depot_from_probe(client: DFHackClient,
     probed = probe_depot_sites(
         client, rects, stockpile_pos=stockpile_pos,
         corridor=corridor, max_steps=max_steps, timeout=timeout)
-    plan = trading.plan_depot(state, probed["candidates"])
+    plan = trading.plan_depot(
+        state, probed["candidates"], radius=radius,
+        radius_honored=radius_honored, radius_clipped=radius_clipped)
     return {"plan": plan,
             "candidates": probed["candidates"],
             "sites_checked": probed["sites_checked"],

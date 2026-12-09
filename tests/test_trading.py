@@ -30,6 +30,7 @@ from dfagent_harness.trading import (
     caravan_days_remaining,
     depot_material_available,
     depot_site_ok,
+    agreement_presentation,
     describe_liaison_meeting,
     next_caravan,
     plan_agreement,
@@ -976,3 +977,139 @@ def test_snapshot_lines_depot_plan_malformed_site_is_refused():
     lines = trade_snapshot_lines(_state(), buy=[], sell=[],
                                  depot_plan=plan)
     assert "Plan refused: buildable at (40, 40, 100)" in lines[0]
+
+
+# -- depot radius refusal -------------------------------------------------
+# The depot derivation passes its search radius to the finder. A
+# radius the finder could not honour (the map edge cut it) is a
+# refusal with the radius named, never a plan built on a smaller
+# search than the caller asked for.
+
+
+def test_plan_depot_refuses_a_radius_the_finder_could_not_honour():
+    plan = plan_depot(_state(), [_site()], radius=20,
+                      radius_honored=False,
+                      radius_clipped={"west": 15, "north": 15})
+    assert plan["buildable"] is False
+    assert plan["site"] is None
+    assert any("cannot be honoured" in r and "west 15" in r
+               for r in plan["refusals"])
+    assert plan["radius"] == 20
+    assert plan["radius_honored"] is False
+    assert plan["radius_used"] == 5
+
+
+def test_plan_depot_unhonoured_radius_picks_no_site_even_when_legal():
+    plan = plan_depot(_state(), [_site()], radius=20,
+                      radius_honored=False)
+    assert plan["site"] is None
+    assert plan["buildable"] is False
+
+
+def test_plan_depot_carries_the_radius_on_success():
+    plan = plan_depot(_state(), [_site()], radius=20,
+                      radius_honored=True, radius_clipped={})
+    assert plan["buildable"] is True
+    assert plan["radius"] == 20
+    assert plan["radius_honored"] is True
+    assert plan["radius_clipped"] == {}
+    assert plan["radius_used"] == 20
+
+
+def test_plan_depot_radius_fields_absent_when_no_radius_given():
+    plan = plan_depot(_state(), [_site()])
+    assert "radius" not in plan
+    assert "radius_honored" not in plan
+
+
+def test_plan_depot_rejects_a_bad_radius():
+    with pytest.raises(ValueError):
+        plan_depot(_state(), [_site()], radius=-1)
+    with pytest.raises(ValueError):
+        plan_depot(_state(), [_site()], radius_honored="yes")
+
+
+# -- agreement presentation ----------------------------------------------
+# plan_agreement is pure and was never presented. agreement_presentation
+# is what the agent sees in the liaison meeting: a headline naming the
+# requests, and the named options with their cost.
+
+
+def _agreement_plan(**over):
+    plan = {"requests": [
+        {"item": "steel bars", "want": 20, "reason": "unblocking"},
+        {"item": "flux stone", "want": 20, "reason": "unblocking"},
+        {"item": "books", "want": 5, "reason": "value_density"},
+    ], "warnings": [], "summary": "agreement requests 3 items"}
+    plan.update(over)
+    return plan
+
+
+def test_agreement_presentation_names_the_plan_and_its_options():
+    out = agreement_presentation(_agreement_plan(), race="dwarf")
+    assert out["ready"] is True
+    assert out["race"] == "dwarf"
+    assert len(out["requests"]) == 3
+    assert "steel bars" in out["headline"]
+    assert "3 item(s)" in out["headline"]
+    names = [o["option"] for o in out["options"]]
+    assert names == ["accept_plan", "request_fewer", "skip_agreement"]
+    assert out["recommendation"] == "accept_plan"
+    assert "accept_plan" in out["summary"]
+
+
+def test_agreement_presentation_warning_comes_first():
+    out = agreement_presentation(_agreement_plan(
+        warnings=["food: a survival item"]), race="elf")
+    assert out["warnings"] == ["food: a survival item"]
+    assert "1 warning(s)" in out["headline"]
+    assert out["options"][0]["option"] == "drop_warned_items"
+    assert "survival item" in out["options"][0]["reason"]
+    assert out["recommendation"] == "drop_warned_items"
+
+
+def test_agreement_presentation_empty_plan_asks_for_nothing():
+    out = agreement_presentation({"requests": [], "warnings": [],
+                                 "summary": "nothing"}, race="dwarf")
+    assert out["ready"] is True
+    assert out["requests"] == []
+    assert "request nothing" in out["headline"]
+    assert [o["option"] for o in out["options"]] == ["accept_plan"]
+
+
+def test_agreement_presentation_without_a_plan_is_honest():
+    out = agreement_presentation(None)
+    assert out["ready"] is False
+    assert "no plan yet" in out["headline"]
+    assert [o["option"] for o in out["options"]] == [
+        "surface_without_plan"]
+    assert out["recommendation"] == "surface_without_plan"
+
+
+def test_agreement_presentation_caps_the_headline():
+    out = agreement_presentation(_agreement_plan(), max_shown=1)
+    assert "steel bars" in out["headline"]
+    assert "flux stone" not in out["headline"]
+    assert "+2 more" in out["headline"]
+
+
+def test_agreement_presentation_refuses_a_malformed_plan():
+    bad = {"requests": [{"want": 3, "reason": "x"}], "warnings": []}
+    with pytest.raises(ValueError):
+        agreement_presentation(bad)
+    with pytest.raises(ValueError):
+        agreement_presentation({"requests": "steel", "warnings": []})
+    with pytest.raises(ValueError):
+        agreement_presentation(_agreement_plan(), max_shown=0)
+
+
+def test_snapshot_trade_section_presents_the_agreement():
+    pres = agreement_presentation(_agreement_plan())
+    lines = trade_snapshot_lines(_state(), buy=[], sell=[],
+                                 agreement=pres)
+    assert len(lines) == 4
+    assert lines[3].startswith("Agreement: trade agreement with the")
+    assert "accept_plan" in lines[3]
+    assert "skip_agreement" in lines[3]
+    # Without an agreement the section stays three lines.
+    assert len(trade_snapshot_lines(_state(), buy=[], sell=[])) == 3

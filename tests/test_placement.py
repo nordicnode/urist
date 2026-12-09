@@ -771,3 +771,78 @@ def test_find_sites_deadline_mid_search_keeps_verified_sites():
     assert out["deadline_hit"] is True
     assert out["sites"], "sites verified before the deadline stay"
     assert all(s["reachable"] is True for s in out["sites"])
+
+
+# -- search radius honesty (depot-plan radius refusal) --------------------
+# The site finder promises to search every tile within the radius.
+# A radius it cannot honour is refused, never clamped: a silent
+# clamp is how a caller comes to say "no site exists" about ground
+# nobody looked at (depot-plan radius-20 refusal on the clean base).
+
+
+def test_find_sites_refuses_a_radius_below_the_minimum():
+    client = _FakeClient()
+    with pytest.raises(ValueError) as caught:
+        placement.find_sites(
+            client, "workshop", 3, 3, centre=(97, 97, 175),
+            surface_z=175, from_pos=(97, 97, 175), search_radius=2)
+    assert "outside 3..30" in str(caught.value)
+    assert "will not clamp" in str(caught.value)
+
+
+def test_find_sites_refuses_a_radius_above_the_maximum():
+    client = _FakeClient()
+    with pytest.raises(ValueError) as caught:
+        placement.find_sites(
+            client, "workshop", 3, 3, centre=(97, 97, 175),
+            surface_z=175, from_pos=(97, 97, 175), search_radius=40)
+    assert "outside 3..30" in str(caught.value)
+
+
+def test_find_sites_refuses_a_non_int_radius():
+    client = _FakeClient()
+    for bad in ("20", 20.0, True, None):
+        with pytest.raises(ValueError):
+            placement.find_sites(
+                client, "workshop", 3, 3, centre=(97, 97, 175),
+                surface_z=175, from_pos=(97, 97, 175),
+                search_radius=bad)
+
+
+def test_find_sites_reports_the_radius_it_searched():
+    client = _FakeClient()
+    client.slices[(90, 90, 175, 104, 104)] = _free_rect_slice(
+        90, 90, 104, 104)
+    out = placement.find_sites(
+        client, "workshop", 3, 3, centre=(97, 97, 175),
+        surface_z=175, from_pos=(97, 97, 175), limit=3)
+    assert out["radius"] == placement.MIN_SEARCH_RADIUS or \
+        out["radius"] == 20
+    assert out["radius_honored"] is True
+    assert out["radius_clipped"] == {}
+    assert out["radius_used"] == out["radius"]
+
+
+def test_find_sites_names_the_map_edge_that_cuts_the_radius():
+    # Centre (5, 5): a radius-20 request can only reach 5 tiles
+    # west and north. The result says so instead of pretending.
+    client = _FakeClient()
+    out = placement.find_sites(
+        client, "workshop", 3, 3, centre=(5, 5, 175),
+        surface_z=175, from_pos=(5, 5, 175), search_radius=20)
+    assert out["radius"] == 20
+    assert out["radius_honored"] is False
+    assert out["radius_clipped"] == {"west": 15, "north": 15}
+    assert out["radius_used"] == 5
+
+
+def test_find_sites_clip_is_reported_with_sites_too():
+    client = _FakeClient()
+    client.slices[(0, 0, 175, 14, 14)] = _free_rect_slice(0, 0, 14, 14)
+    out = placement.find_sites(
+        client, "workshop", 3, 3, centre=(5, 5, 175),
+        surface_z=175, from_pos=(5, 5, 175), search_radius=20,
+        z_levels=(175,))
+    assert out["radius_honored"] is False
+    assert out["radius_used"] == 5
+    assert out["sites"], "a clipped search still returns what it found"

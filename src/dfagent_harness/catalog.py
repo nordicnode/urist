@@ -826,6 +826,25 @@ NOTES: dict[str, dict[str, Any]] = {
                     "buy": [{"item_id": 9001}],
                     "offer_approved": True},
     },
+    "appoint_noble": {
+        "params": {
+            "noble": "Position: manager, broker, bookkeeper, "
+                     "expedition_leader, militia_commander, sheriff, "
+                     "hammerer or chief_medical_dwarf.",
+            "unit": "The citizen's unit_<n> id.",
+            "display": "X display of the game window; defaults "
+                       "to DF_AGENT_DISPLAY.",
+        },
+        "constraints": [
+            "Drives the nobles screen with keys (the only path "
+            "that registers), so it needs the game window: no "
+            "display is a refusal, never a guess at :99.",
+            "Verified from the nobles screen read-back, including "
+            "a replace; an insane candidate is refused before the "
+            "screen opens.",
+        ],
+        "example": {"noble": "manager", "unit": "unit_5407"},
+    },
 }
 
 

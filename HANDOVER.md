@@ -92,6 +92,19 @@ and live-unproven. Nothing here is deployed.
   code answers are settled and pinned by
   `tests/test_documented_routes.py`; the rest stay open with their
   reasons in `proof/unverified-audit/PROOF.md`.
+- **Live trade rehearsal entry point** (this commit): `scripts/rehearse_trade.py`
+  + `src/dfagent_harness/trade_rehearsal.py` — one command starts Xvfb, launches
+  DF 0.47.05 + DFHack, loads the save, waits for RPC/fort/PAUSED, then walks the
+  ten trade steps through the real actions, one JSONL row per step with the
+  game read-back. Fails loudly per gate (display, binary, xdotool, port, RPC,
+  fort, depot, caravan, screen); `--dry-run` lists the steps and touches
+  nothing; lock file with stale-lock recovery; kills only what it started. The
+  known ~8-minute crash window is survived once (`crash_restart` row, resume at
+  `trade_enter`, summary says "one restart survived"); a second crash is a
+  loud fail. Proven offline only (37 tests in `tests/test_trade_rehearsal.py`:
+  answering fake, each gate refusal, each step refusal, one and two deaths,
+  dry run, lock, cleanup); route in `docs/LIVE_TRADE_REHEARSAL.md`, command in
+  `proof/trade-caravan-leg/PROOF.md`. Not run against a game — no display here.
 - Still open on this branch (not done): merging to main, deploying, and
   every live proof listed above. Suite 7888 passed / 5 skipped / 13
   deselected / 1770 subtests before this scoring change, ruff clean.

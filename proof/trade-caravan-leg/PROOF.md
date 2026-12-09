@@ -180,7 +180,54 @@ never writes to the game (the tests assert the helper call count).
 6. **The move-goods recipe** (`autotrade.cpp`) is copied from 0.47
    source; no live depot job has come from it.
 
+## The live route: one command
+
+`docs/LIVE_TRADE_REHEARSAL.md` has the full page; this is the route.
+On a Linux machine with a display, a DF 0.47.05 + DFHack tree, and a
+save with a fort, a built depot and a caravan at it:
+
+```
+.venv/bin/python scripts/rehearse_trade.py --own-display :121 \
+    --df-dir third_party/df_47_05 --save <fort-save> \
+    --sell-items <ids> --buy-items <ids>
+```
+
+It sets up the display and the game, loads the save, waits until the
+game really answers (RPC, then fort, then PAUSED), and walks the ten
+steps named in the rehearsal (the table below) through the real
+actions. Each step passes only on a game read-back. Every gate — no
+display, no `./dfhack`, no `xdotool`, busy port, no RPC, no fort, no
+depot, no caravan, screen will not open — stops the run with one line
+naming the stage and the fix. Nothing is skipped silently and nothing
+is "assumed ok".
+
+It writes `proof/trade-caravan-leg/live-proof.jsonl` (override with
+`--out`): one JSON row per gate and step with `step`, `action`,
+`evidence` (the read-back), `status` and `ts`, a `crash_restart` row if
+it needed one, and a `summary` row. Rows are written as they happen, so
+a crash leaves the run so far. `--dry-run` checks the gates and lists
+the ten steps without touching the game. The lock file holds the
+runner's PID; a stale one is removed, a live one refuses. On every exit
+path the run stops the game and display it started (game killed by cwd,
+never a bare `pkill`) and removes the lock.
+
+**The crash window.** The owner's machine has a known ~8-minute DF
+crash window (SIGABRT; the supervisor reloads). The rehearsal survives
+one restart: it records a `crash_restart` row, relaunches and reloads
+the save, resumes at `trade_enter`, and the summary says "one restart
+survived". A second crash is a loud failure with the budget named.
+`--max-restarts 0` turns it off.
+
+Exit codes: 0 pass, 1 a step failed, 2 a gate failed, 3 the lock is
+held. The script is proven offline only (fake games that answer, that
+refuse each gate, and that die once and twice); there is no display in
+this VM, so it has not been run against a real game.
+
 ## Live steps owed (a person with the game must run these)
+
+These are the same ten steps the rehearsal scripts; the numbers here
+follow the rehearsal's order (an earlier version of this list skipped
+6, which is why the old numbering ran 5 then 7).
 
 Base: a scratch fort with a built depot, a pickable unlocked door-free
 path, a caravan that reaches `AtDepot`, and the harness's daemon up.
@@ -212,25 +259,26 @@ Read the depot/caravan section before each step.
    `ok=false` with the game's real reply string named (record it: the
    `Refused*` spelling check happens here), and the screen still up, and
    no goods moved.
-7. **Leave.** `trade_leave` with the screen up. Expect `ok=true` and
+6. **Leave.** `trade_leave` with the screen up. Expect `ok=true` and
    `feeds` 1..3; then confirm the focus and that the game's input works
    again (open and close the `q` menu). With no screen up, `trade_leave`
    must succeed as "nothing to close".
-8. **Accepted offer.** A small fair trade the broker's appraisal shows
+7. **Accepted offer.** A small fair trade the broker's appraisal shows
    green. Expect `ok=true`, `trade_reply` read as `TradeAccepted`, and
    the sold ids gone from the depot. Record the exact reply string and
    the depot read-back. Then `trade_enter` again or leave; check the
    screen does not linger and the clock runs.
-9. **No-caravan path.** Before any caravan (or after it leaves):
+8. **No-caravan path.** Before any caravan (or after it leaves):
    `trade_enter` must refuse "no caravan at the depot" and never open a
    screen.
-10. **No-trader path.** With a caravan at the depot but no trader:
+9. **No-trader path.** With a caravan at the depot but no trader:
    `trade_enter` must refuse "no trader is at depot" and name
    `trade_request_trader`.
 
-Record each step's raw reads in `live-proof.jsonl` beside this file and
-replace the verdict line above with the result. Until then this leg is
-offline-only.
+Record each step's raw reads: the rehearsal writes them to
+`live-proof.jsonl` beside this file (one row per step, with the
+read-back). Replace the verdict line above with the result. Until then
+this leg is offline-only.
 
 ## Offline items added after the live attempt closed (2026-12-09)
 

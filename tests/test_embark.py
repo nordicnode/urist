@@ -1014,14 +1014,14 @@ def _load_embark_script():
 def test_embark_script_launch_env_pins_x11_despite_wayland(monkeypatch):
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
     monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
-    env = _load_embark_script()._launch_env(":123")
+    env = _load_embark_script()._launch_env(":123", 5033)
     assert env["DISPLAY"] == ":123"
     assert env["SDL_VIDEODRIVER"] == "x11"
 
 
 def test_embark_script_launch_env_respects_explicit_driver(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
-    env = _load_embark_script()._launch_env(":123")
+    env = _load_embark_script()._launch_env(":123", 5033)
     assert env["SDL_VIDEODRIVER"] == "dummy"
 
 
@@ -1065,3 +1065,29 @@ def test_move_rect_to_converges_after_flaky_keys(monkeypatch):
     res = embark.move_rect_to(object(), "1", ":133", 12, 11)
     assert res["ok"] is True
     assert res["rect_min"] == {"x": 12, "y": 11}
+def test_embark_script_launch_sets_rpc_port_env(monkeypatch, tmp_path):
+    # Clean-machine rehearsal: a fresh DF install listens on RPC
+    # 5000, so scripts/embark.py --full --port N must launch DF with
+    # DFHACK_PORT=N or it waits forever on a port nothing answers.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "embark_script",
+        Path(__file__).resolve().parent.parent / "scripts" / "embark.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            captured["argv"] = argv
+            captured.update(kwargs)
+
+    monkeypatch.setattr(script.subprocess, "Popen", FakePopen)
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+    script._launch_df(tmp_path, ":134", 5033)
+    assert captured["argv"] == ["./dfhack"]
+    assert captured["cwd"] == tmp_path
+    assert captured["env"]["DISPLAY"] == ":134"
+    assert captured["env"]["DFHACK_PORT"] == "5033"
+    assert captured["env"]["SDL_VIDEODRIVER"] == "x11"

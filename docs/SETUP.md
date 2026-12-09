@@ -1,6 +1,9 @@
 # DF Agent Harness — Environment Setup (DF 0.47.05 + DFHack)
 
-Verified end-to-end on this VM 2026-11-25. DF 0.47.05 is pinned — never
+First verified end-to-end 2026-11-25; the clean-machine rehearsal
+(fresh clone, only these steps) was re-run 2026-12-08. All paths
+below are relative to the clone root (the directory containing
+`README.md`), wherever you cloned it. DF 0.47.05 is pinned — never
 upgrade to 50.x for this project.
 
 ## Versions
@@ -16,10 +19,25 @@ upgrade to 50.x for this project.
 | File | URL | Size | SHA-256 |
 |---|---|---|---|
 | `df_47_05_linux.tar.bz2` | https://www.bay12games.com/dwarves/df_47_05_linux.tar.bz2 | 12,725,420 | `ac74a6dbb7d7d9621f430405080322ab50c35f6632352ff2ea923f6dc5affca3` |
-| `dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2` | GitHub release `DFHack/dfhack`, tag `0.47.05-r8` (asset `...-Linux-64bit-gcc-7.tar.bz2`) | 18,139,358 | `2eab7ca38a25eb15e6b2f1005a44968d58fae53f618ea9e4a31e1cd74d31926f` |
+| `dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2` | https://github.com/DFHack/dfhack/releases/download/0.47.05-r8/dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2 | 18,139,358 | `2eab7ca38a25eb15e6b2f1005a44968d58fae53f618ea9e4a31e1cd74d31926f` |
 
-Downloaded copies are kept in `third_party/downloads/` (not gitignored —
-keep them so a rebuild never re-downloads).
+**You normally do not download these at all.** Both tarballs are
+tracked in git under `third_party/downloads/`, so a fresh clone
+already has them (about 30 MB of the clone). The URLs above are the
+fallback if they are ever missing; plain `curl` works for both —
+the GitHub CLI (`gh release download`) also works but needs `gh`
+installed and authenticated, so it is not the documented route.
+
+Verify whichever copies you use before extracting:
+
+```sh
+cd third_party/downloads
+sha256sum -c <<'EOF'
+ac74a6dbb7d7d9621f430405080322ab50c35f6632352ff2ea923f6dc5affca3  df_47_05_linux.tar.bz2
+2eab7ca38a25eb15e6b2f1005a44968d58fae53f618ea9e4a31e1cd74d31926f  dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2
+EOF
+cd ../..
+```
 
 Why the gcc-7 64-bit build: the DF Linux binary (`libs/Dwarf_Fortress`) is a
 64-bit ELF, so the 64-bit DFHack build is the match; gcc-7 is the build for
@@ -28,12 +46,20 @@ modern distros (gcc-4.8 is the legacy alternative in the same release).
 ## System packages (apt)
 
 ```sh
+# The harness itself: git, Python 3.12 with venv, and Xvfb for the
+# headless display. Without python3-venv, `python3 -m venv .venv`
+# fails; without xvfb there is no display for the game.
+sudo apt-get install -y git python3 python3-venv xvfb curl
+# The libraries DF actually needs at launch:
 sudo apt-get install -y libsdl1.2debian libsdl-image1.2 libsdl-ttf2.0-0 libgtk2.0-0t64
-# plus two more that DF actually needs at launch:
 sudo apt-get install -y libglu1-mesa libgl1          # libGLU.so.1 missing without this
-# screenshot / input tools used for verification (optional for later phases):
+# screenshot / input tools used for verification (optional):
 sudo apt-get install -y x11-apps imagemagick xdotool
 ```
+
+Package names above are Ubuntu 24.04. On older Ubuntu/Debian the
+GTK package is `libgtk2.0-0` (no `t64` suffix); everything else is
+the same. Python must be 3.12 (`python3 --version`).
 
 Installed versions observed: libsdl1.2debian 1.2.68-2, libsdl-image1.2
 1.2.12-13build4, libsdl-ttf2.0-0 2.0.11-6, libgtk2.0-0t64 2.24.33-4ubuntu1.1,
@@ -41,21 +67,25 @@ libglu1-mesa 9.0.2-1.1build1.
 
 ## Install from scratch
 
-```sh
-DF=~/workspace/df-agent-harness/third_party/df_47_05
-DL=~/workspace/df-agent-harness/third_party/downloads
-mkdir -p "$DL"
-cd "$DL"
-curl -fL -o df_47_05_linux.tar.bz2 https://www.bay12games.com/dwarves/df_47_05_linux.tar.bz2
-gh release download 0.47.05-r8 --repo DFHack/dfhack \
-  --pattern 'dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2'
+From the clone root. The tarballs are already in
+`third_party/downloads/` (see above); only download if they are
+missing:
 
-cd ~/workspace/df-agent-harness/third_party
+```sh
+# Only if third_party/downloads/ is empty:
+mkdir -p third_party/downloads
+curl -fL -o third_party/downloads/df_47_05_linux.tar.bz2 \
+  https://www.bay12games.com/dwarves/df_47_05_linux.tar.bz2
+curl -fL -o third_party/downloads/dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2 \
+  https://github.com/DFHack/dfhack/releases/download/0.47.05-r8/dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2
+# then run the sha256sum -c check above
+
+cd third_party
 # NOTE: use --no-same-owner — the tarball stores uid/gid 1000 and plain tar
 # fails with "Cannot change ownership" errors otherwise (files still extract).
-tar --no-same-owner -xjf "$DL/df_47_05_linux.tar.bz2"
+tar --no-same-owner -xjf downloads/df_47_05_linux.tar.bz2
 mv df_linux df_47_05
-tar --no-same-owner -xjf "$DL/dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2" -C df_47_05
+tar --no-same-owner -xjf downloads/dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2 -C df_47_05
 
 # Known fix (also done automatically by the ./dfhack launcher, which renames
 # the file to libstdc++.so.6.backup — deleting outright is equivalent here):
@@ -63,9 +93,24 @@ rm df_47_05/libs/libstdc++.so.6 df_47_05/libs/libgcc_s.so.1
 
 # Silence sound for headless runs (avoids audio-device errors):
 sed -i 's/^\[SOUND:YES\]/[SOUND:NO]/' df_47_05/data/init/init.txt
+cd ..
 ```
 
-`third_party/df_47_05/` is gitignored (see `.gitignore`).
+`third_party/df_47_05/` is gitignored (see `.gitignore`);
+`third_party/downloads/` is tracked on purpose.
+
+Python side, from the clone root:
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+`requirements.txt` mixes one runtime dependency (`protobuf`, the
+only thing the harness itself needs) with dev tools (`pytest`,
+`ruff`, `grpcio-tools` for regenerating the protobuf stubs).
+Installing all of it is the documented route; a runtime-only
+install needs just the `protobuf` line.
 
 ## Launching headless (Xvfb)
 
@@ -77,7 +122,7 @@ Xvfb :99 -screen 0 1024x768x24 >/tmp/xvfb99.log 2>&1 &
 # ./df runs vanilla DF; ./dfhack sets LD_PRELOAD=./hack/libdfhack.so,
 # which is what loads DFHack. (First attempt with ./df ran fine but
 # dfhack-run could not connect — no DFHack loaded.)
-cd ~/workspace/df-agent-harness/third_party/df_47_05
+cd third_party/df_47_05
 DISPLAY=:99 ./dfhack
 ```
 
@@ -85,8 +130,16 @@ DF plays an intro movie (~30 s) before the main menu. `stderr.log` in the
 DF dir shows `DFHack is ready. Have a nice day!` and
 `DFHack version 0.47.05-r8 (release) on x86_64`.
 
-Stopping: DF ignores SIGTERM — `pkill -x Dwarf_Fortress` does not kill it.
-Use `pkill -9 -x Dwarf_Fortress` (safe at the main menu; nothing unsaved).
+Stopping: DF ignores SIGTERM, so it needs SIGKILL — but kill it
+**by PID, never by process name**. `pkill -9 -x Dwarf_Fortress`
+matches every DF on the machine and will kill a fort you meant to
+keep (it has done exactly that here). Find the PID, confirm its
+working directory is the install you mean to stop, then kill it:
+
+```sh
+ls -l /proc/<pid>/cwd    # must point at your third_party/df_47_05
+kill -9 <pid>
+```
 `export TERM=xterm` before launching avoids a harmless `tput: No value for
 $TERM` warning from the launcher script.
 
@@ -106,7 +159,7 @@ Docs: `hack/docs/docs/dev/Remote.txt`.
 Verify while the game is running (at the main menu is fine):
 
 ```sh
-cd ~/workspace/df-agent-harness/third_party/df_47_05
+cd third_party/df_47_05
 ./dfhack-run ls                       # lists all DFHack commands
 ./dfhack-run lua 'print("PROBE-OK df="..dfhack.getDFVersion().." dfhack="..dfhack.getDFHackVersion())'
 # => PROBE-OK df=v0.47.05 linux64 dfhack=0.47.05-r8
@@ -122,7 +175,29 @@ code. So pass the Lua snippet as a **separate quoted argument**
 
 Port check observed: TCP port 5000 in state `0A` (LISTEN) while DF runs.
 
-## World generation (small world)
+## First fort (generate + embark)
+
+The documented route to a playable fort is the embark driver. It
+generates a seeded world, launches the game on your Xvfb display,
+navigates to the embark screen, picks a site matching the built-in
+profile, embarks, and leaves the fort paused and quicksaved:
+
+```sh
+Xvfb :99 -screen 0 1024x768x24 &
+.venv/bin/python scripts/embark.py --df-dir third_party/df_47_05 \
+    --display :99 --port 5000 --region 1 --full
+```
+
+Defaults: seed 20261128, preset `SMALL REGION` (65x65, full
+1050-year history — that seed is known to give the profile plenty
+of matching sites). World generation is the slow step: over an hour
+on a slow CPU (`--gen-timeout` defaults to 7200 s). `--port` is the
+DFHack RPC port the game will listen on; the driver passes it to
+the game, so any free port works. See `docs/EMBARK.md` for how it
+works. The manual route below is kept for generating a world
+without embarking.
+
+## World generation (small world, manual)
 
 The stock `SMALL REGION` preset (`data/init/world_gen.txt`, 65x65) has
 `END_YEAR:1050` — on this VM (~1.5 CPU share) history advances at roughly
@@ -130,7 +205,7 @@ The stock `SMALL REGION` preset (`data/init/world_gen.txt`, 65x65) has
 `-gen` and finish the history early:
 
 ```sh
-cd ~/workspace/df-agent-harness/third_party/df_47_05
+cd third_party/df_47_05
 DISPLAY=:99 ./dfhack -gen 1 20261125 "SMALL REGION"
 # While history is running the screen says "Enter or ESC to pause/finish".
 # There is no window manager under Xvfb, so xdotool windowactivate fails;
@@ -145,7 +220,7 @@ Observed run: paused at **Year 306** (38,725 historical figures, 400,017
 events), then "Save World / Offloading units..." and the process exited
 cleanly. Total wall time ~15 minutes (mostly history sim).
 
-### Generated world (saved, ready for later phases)
+### Generated world (the 2026-11-25 verification run — historical)
 
 - Save dir: `third_party/df_47_05/data/save/region1/` (42 MB;
   `world.dat` 27 MB, sha256 prefix `3f366a1f6b37b79f`)
@@ -164,9 +239,10 @@ cleanly. Total wall time ~15 minutes (mostly history sim).
   (depends on when you press Return), which is fine — any year ≥ ~100 is
   plenty of history for harness work.
 
-**Not yet done:** no embark has been made in this world. Picking a starter
-embark site is phase-1 work (interactive site selection or DFHack
-embark-assistant); the world is ready for it.
+That world was a setup-verification artefact, not a fort to play.
+For a playable fort, generate and embark in one step with
+`scripts/embark.py --full` (see "First fort" below) — embarking has
+been automated since 2026-11-27.
 
 ### Scenario generation (benchmark worlds)
 
@@ -175,7 +251,6 @@ generated by `scripts/generate_scenario.py` on a disposable copy of
 the DF install, so a gen never touches the main fort. Set it up:
 
 ```sh
-cd ~/workspace/df-agent-harness
 mkdir -p scratch && cp -r third_party/df_47_05 scratch/scenario-gen-df
 mkdir -p scratch/scenario-gen-df/data/save
 ```
@@ -217,6 +292,42 @@ accepted only after a full-history gen 1 + gen 2 agree.
    -out /tmp/x.xwd && convert /tmp/x.xwd out.png`; keystrokes via
    `xdotool key --window <wid> <key>` (no WM, so `windowactivate` fails).
 
+## Daemon, health, and first snapshot
+
+The daemon needs the game already running (fort loaded, DFHack RPC
+reachable); `dfh.py start` fails fast and says so if it is not.
+
+```sh
+.venv/bin/python scripts/dfh-observe.py --port 5000 --format text
+.venv/bin/python scripts/dfh.py start          # HTTP on 127.0.0.1:8765
+curl http://127.0.0.1:8765/v1/health           # no auth needed
+.venv/bin/python scripts/dfh.py status
+curl -H "Authorization: Bearer $(cat ~/.config/df-agent-harness/token)" \
+    http://127.0.0.1:8765/v1/snapshot
+.venv/bin/python scripts/dfh.py stop
+```
+
+State (config.json, token at mode 0600, journal, daemon log, pid
+file) lives in `~/.config/df-agent-harness/` by default; pass
+`--state-dir DIR` (and `--port` / `--df-port` / `--display`) to run
+a second, independent stack. Every route except `/v1/health`
+requires the bearer token from `<state-dir>/token`.
+
+## Tests
+
+Offline suite (no game needed) — use this exact invocation; the
+`-k` list deselects the live classes that live in non-live files,
+and a looser filter silently drops real tests:
+
+```sh
+.venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py' \
+  -k "not TestBriefingsLive and not TestCatalogLive and not TestDiagnoseLive and not TestSitesLive and not TestTasksLive and not TestWikiLive"
+.venv/bin/ruff check .
+```
+
+The `*_live.py` tests need a running fort and daemon and fail
+without them; that is expected, not a regression.
+
 ## Wiki export (optional external dependency)
 
 Wiki lookup (`GET /v1/wiki`, the MCP `wiki_search` tool, and the
@@ -241,12 +352,11 @@ not need the export — it runs against the repo-local fixture in
 
 ```
 third_party/
-  downloads/            # original tarballs (kept, re-download not needed)
+  downloads/            # original tarballs (tracked in git)
   df_47_05/             # DF + DFHack install (gitignored)
     df / dfhack         # launchers — ALWAYS use ./dfhack
     dfhack-run          # remote CLI client
-    data/save/region1/  # generated small world
-    region1-00306-*     # -gen exports (map, history, sites)
+    data/save/region<N>/  # generated worlds / forts
 docs/
   SETUP.md              # this file
   main-menu.png         # main-menu screenshot (verification evidence)

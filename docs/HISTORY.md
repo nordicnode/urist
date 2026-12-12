@@ -217,8 +217,8 @@ recorded season's start to the latest recorded season's end (null
 where that evidence is null, never backfilled or zero), event
 counts by kind, buildings and jobs summed across the year, each
 season's own summary line, and a derived one-line year summary.
-This is the yearly half of the step-4 remainder (R2-27); full
-causal linking remains open.
+This is the yearly half of the step-4 remainder (R2-27);
+causal linking is below.
 
 ### General question retrieval (`?q=`)
 
@@ -240,9 +240,56 @@ matched), and the `events`/`buildings` that matched. A question
 nothing matches returns zero hits, never a near-miss. A question
 with no searchable terms, and `q` combined with `kind`/`dwarf`/
 `summary` (which would narrow a second, ambiguous way), are 400s.
-This is the retrieval half of the R2-27 remainder; full causal
-linking (why one event led to another) remains open — retrieval
-shows the evidence, it does not invent the link.
+This is the retrieval half of the R2-27 remainder; causal
+linking is the section below.
+
+### Causal linking (`?causal=1`)
+
+`GET /v1/history?causal=1` returns links between recorded
+events (`history.causal_links`), derived at query time across
+every season record — never persisted, so a rewind that voids
+records voids their links too. Events are flattened onto one
+absolute timeline (year plus year_tick), so a Winter distress
+can link to a Spring death. Each effect links to the **nearest**
+preceding cause satisfying a rule, never to every candidate:
+
+- `distress_preceded_death`: same unit, distress within one
+  season before the death.
+- `need_relieved`: same unit, a distress naming a need
+  (thirst/hunger/sleepiness) followed within seven days by the
+  matching completion (`Drink2`/`Eat`/`Sleep`). A thirsty dwarf
+  finishing a bed is not relief and is not linked.
+- `mood_outcome`: same unit, a mood followed within one season
+  by a completion or cancellation.
+- `caravan_visit_outcome`: a caravan followed within one season
+  by a trade or departure — the same `caravan_id` when both
+  events carry one, otherwise plain sequence.
+- `death_during_siege_window`: a death within fourteen days
+  after a siege. Temporal only: a candidate, not an asserted
+  cause.
+- `same_unit_later`: an arrival/birth followed within one year
+  by that unit's distress, death, or departure. A precondition
+  chain, not an explanation.
+
+Every link carries `relation`, `strength` (`same_unit`,
+`same_caravan`, `sequence`, `precondition`, or `temporal_only`),
+`basis`, `tick_gap`, and the full cause/effect event refs with
+their year/season, so a reader can discount a weak link instead
+of mistaking it for a verdict. Identity must be recorded: a
+named cause and an id-only effect do not link, because the
+record cannot prove they are the same unit. To make that
+identity exist, the daemon's season-event mapping preserves it:
+a completion's `worker_id` becomes `unit_id`, a caravan's id
+becomes `caravan_id`, `citizen_new` (a migrant joining) maps to
+`arrival` alongside non-citizen arrivals, and a bus event
+stamped with another year never lands in this year's record.
+Filters narrow the effect (`year`/`season`/`kind`, `dwarf` on
+either endpoint, `limit` last N); `causal` combined with `q` or
+`summary` is a 400. This is the first causal slice of R2-27;
+what remains is producers for the kinds no bus event feeds yet
+(`birth`, `mood`, `siege`, `trade`, `liaison` events are
+linkable when recorded, but nothing records them) and any
+cause the record itself does not show — that stays uninvented.
 
 The endpoint is wired: `GET /v1/history` is in the server's route
 table (`server/handler.py`) and served by

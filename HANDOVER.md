@@ -24,6 +24,36 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/r2-27-causal` (R2-27 causal linking first slice, UNMERGED; coordinator gates merge/deploy)
+
+Causal slice of R2-27 built + live-proved; row stays OPEN
+(remainder: producers for birth/mood/siege/trade/liaison
+history events — linkable when recorded, nothing records them
+yet). `history.causal_links` + `GET /v1/history?causal=1`
+derive links across season records at query time (never
+persisted, rewind-consistent), absolute (year, year_tick)
+timeline, nearest satisfying predecessor per rule:
+distress→death, need-relieved (thirst/hunger/sleepiness →
+Drink2/Eat/Sleep completion), mood→completion/cancellation,
+caravan→trade/departure (caravan_id else sequence),
+siege-window death (temporal_only candidate), arrival/birth→
+same-unit later (precondition). Strength/basis/tick_gap on
+every link; unprovable identity never links. Root-cause
+identity fixes in `_season_bus_events`: completion worker_id →
+unit_id, caravan id → caravan_id, citizen_new → arrival,
+wrong-year bus events excluded. Live VM scratch
+:98/5001/8770: clean base 125-04-01 citizens 7 drink 38,
+causal empty before any record, two loop windows (rule, 0
+actions), run-end partial Summer 125 tick_end 102691 (32
+arrivals, 5 completions with unit_id+dwarf live, 2 deaths, 2
+wound distress correctly not need-relieved), restarted daemon
+causal=1 count 2 same_unit_later arrival→death (units
+5488/5492, gaps 203/612, endpoints verbatim in record),
+filters narrow, bad combos 400. Suite 8498 passed + 8 known
+worktree install-supervisor failures (10 passed in main),
+ruff clean. Proof: `proof/r2-27-causal/PROOF.md`. Scratch
+torn down verified DOWN; main Zokunthob untouched.
+
 ## 2026-12-12 — branch `track/next-step3` (R2-27 general question retrieval, UNMERGED; coordinator gates merge/deploy)
 
 Retrieval half of R2-27 built + live-proved; row stays OPEN

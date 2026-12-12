@@ -189,7 +189,8 @@ def _validate_event(event: Any, tick_start: int,
     if not isinstance(event, dict):
         raise TypeError(
             f"event must be a dict, got {type(event).__name__}")
-    allowed = {"kind", "tick", "dwarf", "unit_id", "detail"}
+    allowed = {"kind", "tick", "dwarf", "unit_id", "caravan_id",
+               "detail"}
     unknown = set(event) - allowed
     if unknown:
         raise ValueError(f"event has unknown keys: {sorted(unknown)}")
@@ -204,6 +205,9 @@ def _validate_event(event: Any, tick_start: int,
     if "unit_id" in event:
         out["unit_id"] = _require_int("event unit_id",
                                       event["unit_id"], 0, None)
+    if "caravan_id" in event:
+        out["caravan_id"] = _require_int(
+            "event caravan_id", event["caravan_id"], 0, None)
     if "detail" in event:
         out["detail"] = _require_str("event detail", event["detail"])
     return out
@@ -1063,3 +1067,219 @@ def search_history(state_dir: str | Path, question: Any, *,
     if limit is not None:
         hits = hits[-limit:]
     return hits
+
+
+# ----------------------------------------------------------------------
+# Causal linking (R2-27 remainder, causal half -- first slice)
+# ----------------------------------------------------------------------
+
+#: Link rules: (relation, cause kinds, effect kinds, identity,
+#: window in ticks, strength). Identity is "unit" (same unit_id,
+#: or same dwarf name when neither event carries an id),
+#: "caravan" (same caravan_id when both carry one, else plain
+#: sequence), or "temporal" (order + window only). Strength says
+#: how much the record itself supports: "same_unit"/"same_caravan"
+#: links rest on a recorded identity, "precondition" on a recorded
+#: identity plus a life-course ordering (an arrival precedes that
+#: unit's later distress/death; it does not explain it), and
+#: "temporal_only" is a candidate the record cannot confirm (a
+#: death inside a siege window may have another cause entirely).
+#: No rule invents a cause the record does not show, and every
+#: link carries its basis so a reader can discount it.
+_CAUSAL_RULES = (
+    ("distress_preceded_death", ("distress",), ("death",),
+     "unit", TICKS_PER_SEASON, "same_unit"),
+    ("need_relieved", ("distress",), ("completion",),
+     "unit", 7 * TICKS_PER_DAY, "same_unit"),
+    ("mood_outcome", ("mood",), ("completion", "cancellation"),
+     "unit", TICKS_PER_SEASON, "same_unit"),
+    ("caravan_visit_outcome", ("caravan",), ("trade", "departure"),
+     "caravan", TICKS_PER_SEASON, "same_caravan"),
+    ("death_during_siege_window", ("siege",), ("death",),
+     "temporal", 14 * TICKS_PER_DAY, "temporal_only"),
+    ("same_unit_later", ("arrival", "birth"),
+     ("distress", "death", "departure"),
+     "unit", TICKS_PER_YEAR, "precondition"),
+)
+
+#: Need-relief detail pairs: a distress detail naming the need
+#: ("thirst timer ...", the live _distress_for shape) relieved by
+#: a completion whose detail is the matching job type ("Drink2",
+#: the live job_completed shape). A distress/completion pair for
+#: the same unit whose details do not line up is NOT linked: a
+#: thirsty dwarf finishing a bed is not relief.
+_NEED_RELIEF = (
+    ("thirst", "drink"),
+    ("hunger", "eat"),
+    ("sleepiness", "sleep"),
+)
+
+
+def _event_ref(record: dict[str, Any],
+               event: dict[str, Any]) -> dict[str, Any]:
+    ref: dict[str, Any] = {"year": record["year"],
+                           "season": record["season"],
+                           "kind": event["kind"],
+                           "tick": event["tick"]}
+    for key in ("dwarf", "unit_id", "caravan_id", "detail"):
+        if key in event:
+            ref[key] = event[key]
+    return ref
+
+
+def _same_unit(cause: dict[str, Any], effect: dict[str, Any]) -> bool:
+    if "unit_id" in cause and "unit_id" in effect:
+        return cause["unit_id"] == effect["unit_id"]
+    if "unit_id" in cause or "unit_id" in effect:
+        # One side identified, the other only named: the record
+        # cannot prove they are the same unit.
+        return False
+    return ("dwarf" in cause and "dwarf" in effect
+            and cause["dwarf"] == effect["dwarf"])
+
+
+def _need_relieved(cause: dict[str, Any],
+                   effect: dict[str, Any]) -> bool:
+    need = str(cause.get("detail") or "").casefold()
+    job = str(effect.get("detail") or "").casefold()
+    return any(n in need and job.startswith(j)
+               for n, j in _NEED_RELIEF)
+
+
+def causal_links(state_dir: str | Path, *,
+                 year: Optional[int] = None,
+                 season: Optional[str] = None,
+                 kind: Optional[str] = None,
+                 dwarf: Optional[Any] = None,
+                 limit: Optional[int] = None
+                 ) -> list[dict[str, Any]]:
+    """Causal links between recorded events, across seasons.
+
+    Derived at query time from the season records (never
+    persisted, so a rewind that voids records voids their links
+    too). Events from every record are flattened onto one
+    absolute timeline -- (year, year_tick), so a Winter distress
+    can link to a Spring death -- and each rule in
+    ``_CAUSAL_RULES`` links an effect to the NEAREST preceding
+    cause that satisfies it (identity + window), never to every
+    earlier candidate: repeated distress for one dwarf links the
+    death to the latest distress, not to all of them. A link is
+    evidence, not a verdict: ``strength`` and ``basis`` say what
+    the record supports, and a ``temporal_only`` link (death in a
+    siege window) is a candidate, not an asserted cause. Events
+    with no rule-satisfying predecessor get no link; nothing is
+    invented to complete a chain.
+
+    Filters narrow the EFFECT: ``year``/``season`` its record,
+    ``kind`` its event kind, ``dwarf`` (name or unit id) either
+    endpoint. ``limit`` keeps the last N links, chronological by
+    effect. Malformed filters raise TypeError/ValueError.
+    """
+    if year is not None:
+        _require_int("year", year, 1, None)
+    if season is not None and season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    if kind is not None and kind not in EVENT_KINDS:
+        raise ValueError(f"unknown event kind: {kind!r}")
+    if dwarf is not None:
+        if isinstance(dwarf, bool) \
+                or not isinstance(dwarf, (str, int)):
+            raise TypeError(
+                "dwarf must be a name (str) or a unit id (int), "
+                f"got {type(dwarf).__name__}")
+        if isinstance(dwarf, str) and not dwarf.strip():
+            raise ValueError("dwarf must not be empty")
+        if isinstance(dwarf, int) and dwarf < 0:
+            raise ValueError(
+                f"dwarf unit id must be >= 0, got {dwarf}")
+    if limit is not None:
+        _require_int("limit", limit, 1, None)
+    # Flatten onto one absolute timeline. The absolute tick is
+    # year * TICKS_PER_YEAR + year_tick: monotone across the year
+    # rollover, which a bare year_tick comparison is not.
+    flat: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for record in list_season_records(state_dir):
+        for event in record["events"]:
+            absolute = record["year"] * TICKS_PER_YEAR \
+                + event["tick"]
+            flat.append((absolute, record, event))
+    flat.sort(key=lambda item: item[0])
+    links: list[dict[str, Any]] = []
+    for relation, cause_kinds, effect_kinds, identity, window, \
+            strength in _CAUSAL_RULES:
+        causes = [item for item in flat
+                  if item[2]["kind"] in cause_kinds]
+        if not causes:
+            continue
+        for absolute, record, effect in flat:
+            if effect["kind"] not in effect_kinds:
+                continue
+            # Nearest preceding cause: scan causes newest-first
+            # and stop at the first that satisfies the rule (or
+            # when the window closes). Records can hold thousands
+            # of routine completions, so an all-pairs scan would
+            # grow quadratically with fort age.
+            best: Optional[tuple[int, dict[str, Any],
+                                 dict[str, Any]]] = None
+            for cand in reversed(causes):
+                gap = absolute - cand[0]
+                if gap > window:
+                    break
+                if gap <= 0:
+                    continue
+                if identity == "unit" and not _same_unit(
+                        cand[2], effect):
+                    continue
+                if relation == "need_relieved" and not \
+                        _need_relieved(cand[2], effect):
+                    continue
+                if identity == "caravan" \
+                        and "caravan_id" in cand[2] \
+                        and "caravan_id" in effect \
+                        and cand[2]["caravan_id"] \
+                        != effect["caravan_id"]:
+                    continue
+                best = cand
+                break
+            if best is None:
+                continue
+            link_strength = strength
+            if identity == "caravan" and not (
+                    "caravan_id" in best[2]
+                    and "caravan_id" in effect):
+                # Sequence only: the nearest caravan before a
+                # departure/trade, with no recorded identity
+                # proving it is the same caravan.
+                link_strength = "sequence"
+            links.append({
+                "relation": relation,
+                "strength": link_strength,
+                "basis": identity,
+                "tick_gap": absolute - best[0],
+                "cause": _event_ref(best[1], best[2]),
+                "effect": _event_ref(record, effect),
+                "_effect_absolute": absolute,
+            })
+    links.sort(key=lambda link: (link["_effect_absolute"],
+                                 link["relation"]))
+    out: list[dict[str, Any]] = []
+    for link in links:
+        effect = link["effect"]
+        if year is not None and effect["year"] != year:
+            continue
+        if season is not None and effect["season"] != season:
+            continue
+        if kind is not None and effect["kind"] != kind:
+            continue
+        if dwarf is not None:
+            def _names(ref: dict[str, Any]) -> bool:
+                if isinstance(dwarf, str):
+                    return ref.get("dwarf") == dwarf
+                return ref.get("unit_id") == dwarf
+            if not (_names(link["cause"]) or _names(effect)):
+                continue
+        out.append({k: v for k, v in link.items()
+                    if not k.startswith("_")})
+    if limit is not None:
+        out = out[-limit:]
+    return out

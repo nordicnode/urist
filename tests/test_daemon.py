@@ -3982,11 +3982,25 @@ class HistoryWiringTests(unittest.TestCase):
                  "data": {"unit_id": 42, "name": "Migrant Name",
                           "race": "Human"}},
                 {"type": "caravan", "tick": 80000, "year": 125,
-                 "data": {"summary": "Human caravan at the depot"}},
+                 "data": {"caravan": {"id": 3},
+                          "summary": "Human caravan at the depot"}},
                 {"type": "new_arrival", "tick": 150000, "year": 125,
                  "data": {"unit_id": 43, "name": "Summer Migrant"}},
                 {"type": "unit_death", "tick": 60000, "year": 125,
                  "data": {"unit_id": 7, "name": "Urist McDwarf"}},
+                # Causal-linking identity (R2-27): a citizen
+                # migrant is an arrival, a completion's worker_id
+                # is its unit, and a same-tick event from another
+                # year is not this record's event.
+                {"type": "citizen_new", "tick": 71000, "year": 125,
+                 "data": {"unit_id": 44, "name": "Citizen Migrant",
+                          "profession": "Miner"}},
+                {"type": "job_completed", "tick": 72000,
+                 "year": 125,
+                 "data": {"job_id": 85, "job_type": "Drink2",
+                          "worker_id": 44}},
+                {"type": "new_arrival", "tick": 73000, "year": 124,
+                 "data": {"unit_id": 45, "name": "Last Year"}},
             ]
             with open(Path(tmp) / "events.jsonl", "w") as fh:
                 for ev in events:
@@ -3997,7 +4011,8 @@ class HistoryWiringTests(unittest.TestCase):
                                                       64, 93, 86, 10))
             record = read_season_record(Path(tmp), 125, "Spring")
             kinds = [e["kind"] for e in record["events"]]
-            self.assertEqual(kinds, ["death", "arrival", "caravan"])
+            self.assertEqual(kinds, ["death", "arrival", "arrival",
+                                     "completion", "caravan"])
             death = record["events"][0]
             self.assertEqual(death["dwarf"], "Urist McDwarf")
             self.assertEqual(death["detail"], "drowned")
@@ -4005,8 +4020,15 @@ class HistoryWiringTests(unittest.TestCase):
             arrival = record["events"][1]
             self.assertEqual(arrival["dwarf"], "Migrant Name")
             self.assertEqual(arrival["unit_id"], 42)
-            self.assertEqual(record["events"][2]["detail"],
+            citizen = record["events"][2]
+            self.assertEqual(citizen["dwarf"], "Citizen Migrant")
+            self.assertEqual(citizen["unit_id"], 44)
+            completion = record["events"][3]
+            self.assertEqual(completion["unit_id"], 44)
+            self.assertEqual(completion["detail"], "Drink2")
+            self.assertEqual(record["events"][4]["detail"],
                              "Human caravan at the depot")
+            self.assertEqual(record["events"][4]["caravan_id"], 3)
             self._close(daemon)
 
     def test_jobs_and_buildings_from_journal(self):

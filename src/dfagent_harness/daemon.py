@@ -6382,8 +6382,17 @@ class Daemon:
                     if not isinstance(_ev, dict) \
                             or _ev.get("type") != "report":
                         continue
+                    _data = _ev.get("data")
+                    if not isinstance(_data, dict):
+                        # Corrupt line (data is a string/list/
+                        # number): skip it like a bad-JSON line.
+                        # ``(data or {}).get`` raised
+                        # AttributeError here, aborting the
+                        # whole seed with a daemon_error and
+                        # losing every later ghost (G2 audit).
+                        continue
                     _name = parse_ghost_announcement(
-                        (_ev.get("data") or {}).get("text"))
+                        _data.get("text"))
                     if _name:
                         self._ghost_names.add(_name)
         except FileNotFoundError:

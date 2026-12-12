@@ -7166,6 +7166,96 @@ class TestGhostSeedFreshDir(unittest.TestCase):
                              [])
             self._close(daemon)
 
+    _GHOST_LINE = json.dumps({"type": "report", "data": {"text":
+        "Lòr Mebzuthkin, Ghostly Carpenter has risen "
+        "and is haunting the fortress!"}})
+
+    def _seed_bytes(self, blob):
+        """Seed from a journal holding exactly ``blob``; return
+        (ghost_names, daemon_error details, ghosts_seeded
+        details)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp)
+            (tmp / "state" / "events.jsonl").write_bytes(blob)
+            daemon._seed_ghost_names()
+            result = (set(daemon._ghost_names),
+                      self._events(daemon, "daemon_error"),
+                      self._events(daemon, "ghosts_seeded"))
+            self._close(daemon)
+            return result
+
+    def test_empty_and_blank_journal_seed_nothing_no_error(self):
+        # A journal the bus created but never wrote (or wrote
+        # only blank lines to) is the same "no ghosts yet" as a
+        # missing one: no names, no error, no seeded row.
+        for blob in (b"", b"\n", b"\n\n   \n\t\n", b"   "):
+            with self.subTest(blob=blob):
+                self.assertEqual(self._seed_bytes(blob),
+                                 (set(), [], []))
+
+    def test_dangling_symlink_journal_is_no_ghosts_yet(self):
+        # events.jsonl as a symlink to a missing target raises
+        # FileNotFoundError on open — same fresh-dir shape, must
+        # stay silent.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            daemon = self._daemon(tmp)
+            (tmp / "state" / "events.jsonl").symlink_to(
+                tmp / "state" / "gone.jsonl")
+            daemon._seed_ghost_names()
+            self.assertEqual(daemon._ghost_names, set())
+            self.assertEqual(self._events(daemon, "daemon_error"),
+                             [])
+            self.assertEqual(self._events(daemon, "ghosts_seeded"),
+                             [])
+            self._close(daemon)
+
+    def test_malformed_lines_never_abort_the_seed(self):
+        # Every corrupt shape is skipped per line: a valid ghost
+        # report AFTER the bad line still seeds, with no
+        # daemon_error. The non-dict ``data`` shapes are the
+        # regression: ``(data or {}).get(...)`` raised
+        # AttributeError, aborting the whole seed, logging
+        # 'ghost seed failed', and losing every later ghost.
+        ghost = (self._GHOST_LINE + "\n").encode("utf-8")
+        bad_lines = [
+            b"this line is not json\n",
+            b'{"type": "report", "data": {"text": "trunc\n',
+            b"[]\n", b'"a string"\n', b"123\n", b"null\n",
+            b"true\n",
+            b'{"type": "report", "data": "oops"}\n',
+            b'{"type": "report", "data": [1, 2]}\n',
+            b'{"type": "report", "data": 7}\n',
+            b'{"type": "report", "data": true}\n',
+            b'{"type": "report", "data": null}\n',
+            b'{"type": "report"}\n',
+            b'{"type": ["report"], "data": {"text": "x"}}\n',
+            b'{"type": "report", "data": {"text": ["x"]}}\n',
+            b'{"type": "report", "data": {"text": 42}}\n',
+            b"\xff\xfe not utf-8 \x80\x81\n",
+        ]
+        for bad in bad_lines:
+            with self.subTest(bad=bad):
+                names, errors, seeded = self._seed_bytes(bad + ghost)
+                self.assertEqual(names, {"Lòr Mebzuthkin"})
+                self.assertEqual(errors, [])
+                self.assertEqual(len(seeded), 1, seeded)
+
+    def test_malformed_line_after_ghost_keeps_seeded_row(self):
+        # The mirror ordering: the ghost seeds first, then the
+        # corrupt line must not turn the run into a
+        # daemon_error or suppress the ghosts_seeded row.
+        blob = (self._GHOST_LINE + "\n").encode("utf-8") \
+            + b'{"type": "report", "data": "oops"}\n' \
+            + (self._GHOST_LINE + "\n").encode("utf-8")
+        names, errors, seeded = self._seed_bytes(blob)
+        self.assertEqual(names, {"Lòr Mebzuthkin"})
+        self.assertEqual(errors, [])
+        # Duplicate announcements seed the name once.
+        self.assertEqual(len(seeded), 1, seeded)
+        self.assertIn("1 ghost name(s)", seeded[0])
+
     def test_unreadable_journal_still_logs_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

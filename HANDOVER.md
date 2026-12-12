@@ -93,6 +93,28 @@ deploy; one deferred-tick snapshot read then closes THR-E
 1/2 and THR-B 2/5. Full numbers: proof/thr-measure/PROOF.md.
 No scratch stack started, live fort untouched.
 
+## 2026-12-12 — branch `track/register-audit2` (stale-row audit flips, UNMERGED; coordinator flips register)
+
+Register at audit: 168 rows = 130 CLOSED / 25 OPEN / 3 IN
+PROGRESS / 10 DEFERRED (its Refresh section counts are stale).
+Flagged five verified vs HANDOVER/proof/git ancestry: **none
+closable today** — all merged, each owes a named remainder.
+R3-P1-4 (`55d8af4`+`8bcca61`): exhaustive bar unmet, judgement
+classes named in proof SELF-REVIEW; closable only on a
+coordinator bar-reframe to mechanical subset + R2-24 deferral.
+LP-8 both rows (`32287a0`, `1c5f969`): content live bar owed,
+diary off. LP-18 (`11db7e7` async): live cutover leg owed,
+diary off; tick-stall watchdog unbuilt. VG-35 (`7d7752c`):
+attempts 1–4 never met reframed bar, no attempt 5; `ec880ec`
+design now runnable (G3 material blocker stale) — tractable.
+VG-12 (`2c93a9c`, deployed): live proof needs a fall during
+1800 s backoff, opportunistic. Remaining 28 OPEN/IN PROGRESS
+grouped tractable 9 / blocked 11 / design-scale 8 in
+proof/register-audit2/PROOF.md; no other closable-unflipped row
+found (R2-23 note stale, live bar unmet; THR-B/D/E still
+unclosable after thr-measure). No DF/scratch started; register
+not edited; main fort + clean-machine clone untouched.
+
 ## RESUMED ON VM — 2026-12-11 ~17:29 PT (Mikey: development completely on HAL's VM, never stops; do not use his computer for developing Urist)
 
 Supersedes the Dec 8 wrap-up and every local-machine arrangement. His stack stopped+disabled by HAL; files pulled to `~/workspace/urist-pull-2026-12-11/` + `refs/mikey/*` (trade @ `1412ef8`). No SSH to his machine without his say-so. Live fort now on VM: save `gen2-region7-00332-0-00341-04-05` loaded paused (341-04-05, citizens=1 Zuglar dying thirst/hunger, drink 72, food 2-3), pulled S2 state installed (config host/df_dir fixed to VM, loop_paused, decider external, diary off), daemon 8766 health ok, DF RPC 5000 PROBE-OK. Manual stack (Xvfb :99 + DF + daemon); supervisor NOT installed — units pin stale save `gen2-region7-00332-01-15`, vm-stack-recovery track fixing pin + recover.sh apt-proxy hang. Decider: FreeInference qwen4-35b-a3b replaces Free Pi fallback (track qwen4-decider `d67a55e`, live call verified; both legs share one $2/day FreeInference quota — a quota 429 takes out both, do not reintroduce Free Pi).

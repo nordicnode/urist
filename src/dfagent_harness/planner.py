@@ -6117,13 +6117,14 @@ class Planner:
                  # ModelAttempt — decisions, or None for a rule
                  # fallback. The daemon owns it and passes it in.
                  model_decider: Any = None,
-                 # The flood drain (R2-14): the daemon's composed
-                 # task runner, or None. Appended last like the
-                 # decider. drain_flood is a live-loop action but
-                 # not an act() name — the execute loop routes it
-                 # here, to daemon.run_task, instead of act().
-                 # None (tests, standalone use) means a drain
-                 # decision fails loud, never silently.
+                 # Composed tasks (R2-14 drain, G6 task:*): the
+                 # daemon's task runner, or None. Appended last
+                 # like the decider. drain_flood and task:<name>
+                 # are live-loop actions but not act() names —
+                 # the execute loop routes them here, to
+                 # daemon.run_task, instead of act(). None
+                 # (tests, standalone use) means a task decision
+                 # fails loud, never silently.
                  task_runner: Any = None,
                  ) -> None:
         self.client = client
@@ -7506,22 +7507,24 @@ class Planner:
             _rpc = (self._lock if self._lock is not None
                     else nullcontext())
             with _rpc:
-                if d.action == "drain_flood":
-                    # The flood drain is a live-loop action but not
-                    # an act() name: it runs the daemon's composed
-                    # drain task (the cached detection + planned
-                    # channel, re-checked by drain_check, dug by
-                    # designate_dig + dig_to_completion, verified by
-                    # a re-scan) through the task runner the daemon
-                    # passed in. The task's dict becomes an
-                    # ActionResult so the shared tail below
-                    # (batching, verification, journal, backoff,
-                    # loop detector) treats it exactly like an
-                    # act() result. A refused drain — no flood, no
-                    # executable drain step, no safe path — comes
-                    # back ok=False with the reason + fix, never
-                    # silent and never dug.
-                    result = self._run_drain_flood_action(d)
+                if d.action == "drain_flood" \
+                        or d.action.startswith("task:"):
+                    # A composed task is a live-loop action but
+                    # not an act() name: it runs through the task
+                    # runner the daemon passed in (daemon.run_task
+                    # — the drain's cached detection + planned
+                    # channel, a brew's still/barrel/plant chain,
+                    # each verified by the task itself). The
+                    # task's dict becomes an ActionResult so the
+                    # shared tail below (batching, verification,
+                    # journal, backoff, loop detector) treats it
+                    # exactly like an act() result. A refused
+                    # task — no flood, no still, a material
+                    # shortage — comes back ok=False with the
+                    # have/need reason + fix, journaled, never
+                    # silent and never a whole-tick rule fallback
+                    # for the proposal itself (G6).
+                    result = self._run_task_action(d)
                 else:
                     result = act(self.client, d.action, state=state,
                                  placement=placement, from_pos=from_pos,
@@ -9028,41 +9031,78 @@ class Planner:
             return False, f"ui action {name} failed: {exc}"
         return False, f"no UI handler for {name}"
 
-    def _run_drain_flood_action(self, d: Decision) -> ActionResult:
-        """One drain_flood decision as an ActionResult.
+    def _run_task_action(self, d: Decision) -> ActionResult:
+        """One composed-task decision as an ActionResult.
 
-        Runs the daemon's composed drain task through the task
-        runner (daemon.run_task) and adapts its dict to the
+        ``drain_flood`` (the rule/model flood action) and
+        ``task:<name>`` (G6: a catalog composed task the model
+        proposed) both run the daemon's task through the task
+        runner (daemon.run_task) and adapt its dict to the
         ActionResult the execute loop works with — same shape
         as an act() result, so the shared tail (batching,
         verification, journal, backoff, loop detector) needs no
-        special case. The runner's ``"action"`` is
-        ``"task:drain_flood"``; the result carries the live
-        action name instead, so the journal row names what the
-        model proposed. A task that raises, or returns a
-        non-dict, is a failed action with the cause named —
-        never a dead tick and never a silent pass.
+        special case. The result carries the proposed action
+        name, so the journal row names what was proposed; the
+        reason is the runner's own (a shortage names have/need).
+        A task that raises, or returns a non-dict, is a failed
+        action with the cause named — never a dead tick and
+        never a silent pass. Malformed Decision kwargs (the
+        validator normalises model kwargs, but a Decision can
+        also be built internally) fail loud here instead of
+        reaching run_task: a non-dict kwargs, or a count that
+        is not an int in 1..20, never runs. Reserved runner
+        keys (wait/_depth) in kwargs are dropped, never
+        forwarded — the tick does not let a proposal widen its
+        own wait or nesting depth.
         """
+        label = d.action
+        task = (label[len("task:"):]
+                if label.startswith("task:") else label)
         if self._task_runner is None:
             return ActionResult(
-                ok=False, action="drain_flood",
-                reason=("drain_flood has no task runner — the "
-                        "daemon must pass one (Planner "
-                        "task_runner)"),
-                fix=("run the drain from the daemon, not from a "
-                     "standalone Planner"),
+                ok=False, action=label,
+                reason=(f"{label} has no task runner — the "
+                        f"daemon must pass one (Planner "
+                        f"task_runner)"),
+                fix=(f"run {label} from the daemon, not from a "
+                     f"standalone Planner"),
+                took_ms=0)
+        kwargs = d.kwargs if isinstance(d.kwargs, dict) else None
+        if kwargs is None:
+            return ActionResult(
+                ok=False, action=label,
+                reason=(f"{label} kwargs is not an object: "
+                        f"{d.kwargs!r:.120}"),
                 took_ms=0)
         try:
-            out = self._task_runner("drain_flood")
+            if label == "drain_flood":
+                # The drain takes no model kwargs (validator
+                # drops them; an internal Decision's are
+                # ignored the same way) — it runs on the
+                # daemon's detected flood.
+                out = self._task_runner(task)
+            else:
+                rest = {k: v for k, v in kwargs.items()
+                        if k not in ("count", "wait", "_depth")}
+                count = kwargs.get("count", 1)
+                if (not isinstance(count, int)
+                        or isinstance(count, bool)
+                        or not 1 <= count <= 20):
+                    return ActionResult(
+                        ok=False, action=label,
+                        reason=(f"{label} count {count!r} invalid "
+                                f"(want int 1-20)"),
+                        took_ms=0)
+                out = self._task_runner(task, count=count, **rest)
         except Exception as exc:  # noqa: BLE001 - named failure
             return ActionResult(
-                ok=False, action="drain_flood",
-                reason=f"drain_flood task raised: {exc}",
+                ok=False, action=label,
+                reason=f"{label} task raised: {exc}",
                 took_ms=0)
         if not isinstance(out, dict):
             return ActionResult(
-                ok=False, action="drain_flood",
-                reason=("drain_flood task returned a non-dict "
+                ok=False, action=label,
+                reason=(f"{label} task returned a non-dict "
                         f"result: {type(out).__name__}"),
                 took_ms=0)
         detail = out.get("evidence")
@@ -9070,11 +9110,12 @@ class Planner:
         took = out.get("took_ms")
         return ActionResult(
             ok=bool(out.get("ok")),
-            action="drain_flood",
+            action=label,
             reason=str(out.get("reason") or out.get("detail") or ""),
             detail=detail if isinstance(detail, dict) else {},
             fix=fix if isinstance(fix, str) else None,
-            took_ms=took if isinstance(took, int) else 0)
+            took_ms=took if isinstance(took, int)
+            and not isinstance(took, bool) else 0)
 
     # -- status ----------------------------------------------------------
     def status(self) -> dict[str, Any]:

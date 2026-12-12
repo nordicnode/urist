@@ -743,6 +743,33 @@ class TestTaskGoalValidation(_HttpCase):
                 status, raw = self._req("POST", "/v1/tasks/brew", body)
                 self.assertEqual(status, 400, raw)
 
+    def test_task_kwargs_forwarded_and_validated(self):
+        # G6 audit: the catalog lists ore_token/product/
+        # mat_token/item_subtype for smelt/weapon — the route
+        # must forward them (typed) or those tasks can never
+        # run over HTTP. Malformed values are 400, never 502.
+        seen = {}
+        self.daemon._run_task = (
+            lambda name, **kw: seen.update(name=name, kw=kw)
+            or {"ok": True})
+        status, raw = self._req(
+            "POST", "/v1/tasks/smelt_ore",
+            {"count": 2, "ore_token": "GOLD", "product": "GOLD"})
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(seen["name"], "smelt_ore")
+        self.assertEqual(seen["kw"]["count"], 2)
+        self.assertEqual(seen["kw"]["ore_token"], "GOLD")
+        self.assertEqual(seen["kw"]["product"], "GOLD")
+        for body in ({"ore_token": 7}, {"ore_token": "  "},
+                     {"product": ["GOLD"]},
+                     {"item_subtype": "sword"},
+                     {"item_subtype": -1},
+                     {"item_subtype": True}):
+            with self.subTest(body=body):
+                status, raw = self._req(
+                    "POST", "/v1/tasks/make_weapon", body)
+                self.assertEqual(status, 400, raw)
+
     def test_brew_ok_still_works(self):
         status, raw = self._req("POST", "/v1/tasks/brew", {"wait": 5})
         self.assertEqual(status, 200, raw)

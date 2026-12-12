@@ -351,9 +351,12 @@ def _act(client: DaemonClient, arguments: Any) -> dict[str, Any]:
         return _err(_daemon_error_text(exc))
     try:
         if action.startswith("task:"):
+            # Task parameters ride along (count, smelt/weapon
+            # tokens) — posting {} dropped them and those tasks
+            # refused for a missing kwarg (G6 audit).
             result = client.post(
                 "/v1/tasks/" + urllib.parse.quote(action[len("task:"):],
-                                                 safe=""), {})
+                                                 safe=""), params)
         else:
             result = client.post(
                 "/v1/actions/" + urllib.parse.quote(action, safe=""),

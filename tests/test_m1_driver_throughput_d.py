@@ -312,7 +312,7 @@ class _ScriptDaemon(_StubDaemon):
     def pause_daemon_loop(self):
         return {"ok": True}
 
-    def run_task(self, name):
+    def run_task(self, name, kwargs=None):
         self.tasks_run.append(name)
         return {"ok": True, "reason": f"task {name} ok"}
 

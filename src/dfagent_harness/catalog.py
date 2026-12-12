@@ -888,7 +888,7 @@ def catalog() -> dict[str, Any]:
             "took_ms}. A failed action carries 'fix': the "
             "corrective action + what it needs. A composed task "
             "is called the same way, with the action name "
-            "'task:<name>' and no parameters: the harness runs "
+            "'task:<name>': the harness runs "
             "the whole chain and reports the outcome."),
         "note": (
             "This catalog is built from the harness code itself. "
@@ -901,7 +901,8 @@ def catalog() -> dict[str, Any]:
 
 
 # The composed tasks (daemon.TASK_DEFS), as the model sees them.
-# A task is one action name, 'task:<name>', with no parameters:
+# A task is one action name, 'task:<name>' (params: count, plus
+# TASK_PARAMS where a task consumes more):
 # the harness picks the workshop or plot and runs the whole chain.
 # The 'about' line and the precondition come from the task's own
 # implementation (daemon.run_task), not from the game's wiki — a
@@ -915,27 +916,20 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "barrel or pot per brew (5 drink + 1 seed back)"),
     },
     "cook": {
-        "about": ("Cook a meal at a Kitchen: find the kitchen, "
-                  "create a PrepareMeal manager order, wait for "
-                  "the meals to land in stock."),
+        "about": "Cook meals via PrepareMeal manager order.",
         "needs": ("a Kitchen workshop; an appointed manager "
                   "(manager orders are never worked without "
                   "one); 1 raw food stack per meal"),
     },
     "smelt_ore": {
-        "about": ("Smelt ore at a Smelter: create a "
-                  "material-specific SmeltOre manager order naming "
-                  "the ore, wait for the bars to land (1 boulder + "
-                  "1 fuel yields 4 bars)."),
+        "about": "Smelt ore via SmeltOre manager order (4 bars).",
         "needs": ("a Smelter furnace; an appointed manager WITH "
                   "an office (orders sit unvalidated without one "
                   "on 20+ dwarf forts); 1 ore boulder + 1 fuel "
                   "per smelt"),
     },
     "make_weapon": {
-        "about": ("Forge a weapon: create a NAMED MakeWeapon "
-                  "manager order (item_subtype 3 = short sword; "
-                  "metal named); wait for it (1 bar + 1 fuel)."),
+        "about": "Forge a weapon via named MakeWeapon order.",
         "needs": ("a forge (anvil consumed); a manager WITH an "
                   "office; 1 bar + 1 fuel; a forge labor "
                   "(FORGE_WEAPON) on some dwarf"),
@@ -966,29 +960,21 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "+ HAUL_BODY labor"),
     },
     "gather": {
-        "about": ("Gather plants on the surface: find shrubs, "
-                  "designate the gathering box, wait for the "
-                  "gathering jobs to finish."),
+        "about": "Gather surface plants (shrubs found for you).",
         "needs": "shrubs on the surface (the harness finds them)",
     },
     "farm": {
-        "about": ("Plant a farm plot: pick a crop for the plot's "
-                  "light, biome and season, set it, wait for "
-                  "PlantSeeds jobs to appear and finish."),
+        "about": "Plant a farm plot (crop picked for light/season).",
         "needs": ("a built farm plot; seeds on hand for a crop "
                   "that grows there"),
     },
     "stock_drink": {
-        "about": ("Stock drink, two steps: make a barrel at the "
-                  "Carpenter's, then brew at the Still. Each step "
-                  "is verified; a failed step stops the recipe."),
+        "about": "Make a barrel, then brew (verified steps).",
         "needs": ("a Carpenters workshop; 1 wood; a Still "
                   "workshop; 1 brewable plant + 1 empty barrel"),
     },
     "drain_flood": {
-        "about": ("Drain the fort's current flood: dig a drainage "
-                  "tunnel along the planned drain path to a safe "
-                  "outlet and verify the water drops on a re-scan."),
+        "about": "Drain the current flood via planned tunnel.",
         "needs": ("a flood the daemon has detected (slow-cadence "
                   "water scan); an executable drain step in the "
                   "flood response plan"),
@@ -1030,30 +1016,42 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "needs": "a WoodFurnace furnace; 1 wood",
     },
     "make_shoes_from_thread": {
-        "about": ("Make shoes from raw thread, two steps: weave "
-                  "cloth at the Loom, then cut shoes at the "
-                  "Clothier's. Each step is verified; a failed "
-                  "step stops the recipe."),
+        "about": "Weave cloth, then make shoes (verified steps).",
         "needs": ("a Loom workshop; 1 thread; a Clothiers "
                   "workshop; 1 cloth"),
     },
     "construct_quern": {
-        "about": ("Make a quern at a Carpenter's workshop. "
-                  "The quern is what a quern workshop build "
-                  "consumes."),
+        "about": "Make a quern at a Carpenter's.",
         "needs": "a Carpenters workshop; 1 wood",
     },
     "construct_millstone": {
-        "about": ("Make a millstone at a Carpenter's workshop. "
-                  "The millstone is what a millstone "
-                  "workshop build consumes."),
+        "about": "Make a millstone at a Carpenter's.",
         "needs": "a Carpenters workshop; 1 wood",
     },
     "construct_mechanisms": {
-        "about": ("Make a mechanism at a Mechanic's workshop. "
-                  "A millstone workshop build also needs "
-                  "one in stock."),
+        "about": "Make a mechanism at a Mechanic's.",
         "needs": "a Mechanics workshop; 1 wood",
+    },
+}
+
+
+#: Kwargs a composed task actually consumes, beyond the optional
+#: ``count`` every task takes. smelt_ore / make_weapon fail fast
+#: without these (daemon._run_smelt_task /
+#: _run_make_weapon_task) — the catalog used to claim params {}
+#: for every task, so a model following the catalog could only
+#: ever propose a smelt/weapon that refused for a missing kwarg
+#: it was never told about (G6 audit). decision_llm's validator
+#: allowlist must agree with this table; a test pins the two.
+TASK_PARAMS: dict[str, dict[str, str]] = {
+    "smelt_ore": {
+        "ore_token": "req ore, e.g. GOLD",
+        "product": "req bar, e.g. GOLD",
+    },
+    "make_weapon": {
+        "mat_token": "req bar metal",
+        "product": "req material",
+        "item_subtype": "req int, 3=short sword",
     },
 }
 
@@ -1069,7 +1067,8 @@ def describe_task(name: str) -> dict[str, Any] | None:
     return {
         "name": f"task:{name}",
         "about": notes.get("about", f"Run the {name} task."),
-        "params": {},
+        "params": {"count": "int 1-20, def 1",
+                   **TASK_PARAMS.get(name, {})},
         "constraints": ([f"needs {notes['needs']}"]
                         if "needs" in notes else []),
     }

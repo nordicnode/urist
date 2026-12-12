@@ -24,7 +24,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## 2026-12-12 — branch `track/r2-28-reflection` (R2-28 reflection/dreaming, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/r2-28-reflection` (R2-28 reflection/dreaming, MERGED)
 
 Reflection/dreaming slice built + live-proved; R2-28 stays OPEN
 (remainder: automatic deviation detection, model-written

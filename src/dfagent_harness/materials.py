@@ -268,11 +268,12 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # LP-13: memorial slabs at the mason's.
     "make_slab": [_STONE_1],
     "engrave_slab": [_SLAB_1],
-    # G1/VG-37: a coffin is 1 stone (mason) OR 1 wood
-    # (carpenter casket) — OR in JOB_MATERIAL_ALTERNATIVES,
-    # stone primary here for the drift test. Manager-order
-    # only (actions.JOB_SPECS make_coffin).
+    # G1/VG-37: stone coffin 1 stone at the mason, wood
+    # casket 1 wood at the carpenter — two specs, because the
+    # workshop decides the material (manager orders for
+    # ConstructCoffin complete vacuously, live 2026-12-12).
     "make_coffin": [_STONE_1],
+    "make_casket": [_WOOD_1],
     # LP-26: a stone craft at the craftsdwarf's workshop — 1
     # stone, same shape as a slab. The craft can ALSO be wood
     # (the UI's "Make wood crafts" shares job_type MakeCrafts;
@@ -342,7 +343,6 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
 #: testable instead of refused at the fail-fast.
 JOB_MATERIAL_ALTERNATIVES: dict[str, list[list[dict[str, Any]]]] = {
     "make_craft": [[_STONE_1], [_WOOD_1]],
-    "make_coffin": [[_STONE_1], [_WOOD_1]],
 }
 
 #: Workshop build materials, by WORKSHOP_CATALOG kind. Each entry is

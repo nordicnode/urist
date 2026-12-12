@@ -3,7 +3,9 @@
 Pure functions only — no RPC, no live game. The slab route
 (slab.py) lays a risen ghost to rest; this route is the
 prevention half that was missing: when dead citizens' corpses
-are present, queue coffin production (manager order), place
+are present, queue coffin production (direct workshop job —
+ConstructCoffin manager orders complete vacuously, live
+2026-12-12), place
 the coffin, enable it for citizen burial, and make sure a
 living dwarf holds the burial labor (HAUL_BODY), so the game
 itself hauls the corpse in (PlaceItemInTomb) before a ghost
@@ -23,21 +25,19 @@ Grounded facts:
   item_types[21] = COFFIN, item_types[23] = CORPSE,
   unit_labors carries HAUL_BODY (the burial labor).
 
-UNVERIFIED (no live scratch run for this track — see
-proof/corpse-burial-route/PROOF.md for the exact bar):
-* Whether a bare ConstructCoffin manager order dispatches to
-  a mason (stone) or carpenter (wood) job and completes, the
-  way PrepareMeal/SmeltOre orders do; direct queue_job is
-  refused for it (manager_order_only), following the
-  cook/slab bare-plain-job lesson.
-* The 0.47.05 coffin burial fields act_coffin.lua writes
-  (burial_mode.allow_citizens / is_room): in 47.x burial is a
-  tomb room designated from the placed coffin, not the 50.x
-  tomb zone. The action fails named if the fields are absent
-  and verifies by re-read; it never reports silent success.
-* stocks.lua coffin_units/corpse_units loose counts
-  (not in_building, not in_job for coffins) and buildings.lua
-  burial_citizens/burial_pets/occupant_id read-back.
+Live findings (2026-12-12, burial live proof): a bare
+ConstructCoffin manager order dispatched and completed as
+"Construct unknown material Coffin" with NO coffin item; a
+material-named order (oak) also vanished coffinless. Manager
+orders for this job type are refused in actions.py; production
+is direct queue_job (make_coffin/make_casket, make_slab shape).
+All verified live 2026-12-12 (proof/corpse-burial-route/
+PROOF.md live section): direct job -> loose casket item;
+burial_mode {allow_burial, no_citizens, no_pets} with
+is_room cleared (is_room=true blocks the queue); loose
+corpse/coffin counts fall/rise on burial/placement;
+occupant_id from the contained corpse item. Full 3-month
+ghost window observed, ghosts 0.
 
 Need accounting (the anti-loop rule): units.dead never falls
 when a citizen is buried — the unit stays dead — so need is
@@ -192,6 +192,20 @@ def _labor_step(summary: dict[str, Any], counts: dict[str, Any],
         "goal_key": "burial:labor"}
 
 
+def _workshop(summary: dict[str, Any],
+              subtype: str) -> Optional[dict[str, Any]]:
+    buildings = summary.get("buildings")
+    if not isinstance(buildings, list):
+        return None
+    for b in buildings:
+        if isinstance(b, dict) and b.get("type") == "Workshop" \
+                and b.get("subtype") == subtype \
+                and isinstance(b.get("id"), int) \
+                and not isinstance(b.get("id"), bool):
+            return b
+    return None
+
+
 def _valid_site(site: Any) -> Optional[list[int]]:
     if isinstance(site, (list, tuple)) and len(site) == 3 \
             and all(isinstance(v, int)
@@ -209,11 +223,12 @@ def next_burial_step(summary: Any, place_site: Any = None,
 
     Order: enable a built coffin for citizen burial -> burial
     labor -> place a loose coffin at a verified 1x1 site ->
-    manager-order the shortfall -> named diagnosis when no
-    material/manager can carry the order. One step per tick,
-    same shape as slab.next_slab_step. ``manager`` is the
-    tri-state noble read: False holds the order behind a named
-    log (the appoint rule owns the fix); None/True orders.
+    make the shortfall at a mason/carpenter -> named held log
+    when no workshop/material route exists. One step per
+    tick, same shape as slab.next_slab_step. ``manager`` is
+    accepted for call-site compatibility; production no
+    longer needs a manager (direct workshop job, live
+    2026-12-12).
     """
     if not isinstance(summary, dict):
         return None
@@ -227,6 +242,14 @@ def next_burial_step(summary: Any, place_site: Any = None,
         cl = summary.get("citizen_list")
         living = len(cl) if isinstance(cl, list) else None
     if living == 0:
+        return None
+    # No SANE living citizen = nobody can work the chain (an
+    # insane dwarf takes no jobs — VG-15 1d2 owns that fort;
+    # queueing caskets there is futile). Only on positive
+    # evidence: a citizen list where every entry is insane.
+    cl = summary.get("citizen_list")
+    if isinstance(cl, list) and cl and all(
+            isinstance(c, dict) and _is_insane(c) for c in cl):
         return None
     counts = burial_counts(summary)
     need = counts["need"]
@@ -289,56 +312,69 @@ def next_burial_step(summary: Any, place_site: Any = None,
             "action": "build_furniture",
             "kwargs": {"kind": "Coffin", "pos": site},
             "goal_key": "burial:place"}
-    # 4. Produce the shortfall via manager order.
+    # 4. Produce the shortfall at a workshop (direct job).
     if counts["shortfall"] > 0:
         stone = _count(summary.get("stone"))
         wood = _count(summary.get("wood"))
-        if stone is not None and wood is not None \
-                and stone < 1 and wood < 1:
+        # Production is a direct workshop job, never a manager
+        # order: ConstructCoffin orders complete vacuously
+        # ("unknown material Coffin", no item — live
+        # 2026-12-12, bare and material-named). The workshop
+        # decides the material: mason+stone -> make_coffin,
+        # carpenter+wood -> make_casket.
+        mason = _workshop(summary, "Masons")
+        carpenter = _workshop(summary, "Carpenters")
+        routes = []
+        if mason is not None and (stone is None or stone >= 1):
+            routes.append((mason, "make_coffin", "stone coffin",
+                           stone))
+        if carpenter is not None and (wood is None or wood >= 1):
+            routes.append((carpenter, "make_casket",
+                           "wooden casket", wood))
+        if not routes:
+            if stone is not None and wood is not None \
+                    and stone < 1 and wood < 1:
+                why = "stone and wood are both 0"
+            elif mason is None and carpenter is None:
+                why = ("no mason's or carpenter's workshop "
+                       "stands")
+            else:
+                why = ("the standing workshop has no material "
+                       f"(stone {stone}, wood {wood})")
             return {
                 "priority": 3, "domain": "needs",
-                "decision": "burial held: no stone or wood "
-                            "for a coffin",
+                "decision": "burial held: no coffin route "
+                            f"({why})",
                 "reason": (f"{need} dead citizen(s) await "
                            f"burial and coffin supply is "
-                           f"{counts['supply']}, but stone "
-                           f"and wood are both 0 — a coffin "
-                           f"needs 1 stone (mason) or 1 wood "
-                           f"(carpenter)"),
+                           f"{counts['supply']}, but {why} — a "
+                           f"coffin needs a mason + 1 stone or "
+                           f"a carpenter + 1 wood (manager "
+                           f"orders for ConstructCoffin "
+                           f"complete vacuously, live "
+                           f"2026-12-12)"),
                 "action": "log",
-                "kwargs": {"message": "burial held: no stone "
-                                      "or wood for a coffin"},
+                "kwargs": {"message": "burial held: no coffin "
+                                      f"route ({why})"},
                 "goal_key": "burial:order:held"}
-        if manager is False:
-            return {
-                "priority": 3, "domain": "needs",
-                "decision": "burial held: no manager for the "
-                            "coffin order",
-                "reason": (f"{need} dead citizen(s) await "
-                           f"burial; coffins are produced by "
-                           f"manager order and no manager is "
-                           f"appointed — the appoint rule "
-                           f"owns that fix"),
-                "action": "log",
-                "kwargs": {"message": "burial held: no manager "
-                                      "for coffin order"},
-                "goal_key": "burial:order:held"}
+        shop, job, label, stock = routes[0]
         amount = min(counts["shortfall"], MAX_ORDER)
+        if stock is not None:
+            amount = min(amount, stock)
         return {
             "priority": 3, "domain": "needs",
-            "decision": f"order {amount} coffin(s) for burial",
+            "decision": f"make {amount} {label}(s) for burial",
             "reason": (f"{need} dead citizen(s) await burial "
                        f"({counts['corpses']} loose corpse(s) "
                        f"in stock count); coffin supply "
                        f"{counts['supply']} (loose "
                        f"{counts['loose_coffins']}, built "
                        f"{counts['built_coffins']}, queued "
-                       f"{counts['queued_coffins']}, ordered "
-                       f"{counts['ordered_coffins']}) — "
+                       f"{counts['queued_coffins']}) — "
                        f"unburied citizens rise as ghosts"),
-            "action": "manager_order_create",
-            "kwargs": {"job_type": "ConstructCoffin",
-                       "amount": amount},
+            "action": "queue_job",
+            "kwargs": {"building_id": shop["id"], "job": job,
+                       "count": amount},
             "goal_key": "burial:order"}
     # Supply covers need but nothing above fired: the game is
     # hauling (or a coffin is in flight). Labor was checked.
@@ -364,7 +400,7 @@ def burial_attention_item(summary: Any) -> Optional[dict[str, Any]]:
                  f"{counts['enabled_coffins']} burial-enabled, "
                  f"{counts['ordered_coffins']} ordered). "
                  f"Unburied citizens rise as ghosts; the "
-                 f"burial rule orders/places/enables coffins "
+                 f"burial rule makes/places/enables coffins "
                  f"and the {BURIAL_LABOR} labor hauls the "
                  f"corpse in."),
         "unit_id": None, "pos": None, "at_baseline": False,

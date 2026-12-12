@@ -154,6 +154,7 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     "engrave_slab": (213, None),
     # G1/VG-37: ConstructCoffin 73 (fixture; re-probe live).
     "make_coffin": (73, None),
+    "make_casket": (73, None),
     "make_craft": (83, None),
     # R2-12: ConstructBlocks 81 / MakeChain 121 (fixture;
     # re-probe live, wells PROOF bar).
@@ -1894,10 +1895,9 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "make_chest": ((("wood_units", 1, "wood"),),),
     "make_cabinet": ((("wood_units", 1, "wood"),),),
     "make_slab": ((("stone_units", 1, "stone"),),),
-    # G1/VG-37: coffin 1 stone OR 1 wood (materials
-    # JOB_MATERIAL_ALTERNATIVES), stone primary first.
-    "make_coffin": ((("stone_units", 1, "stone"),),
-                    (("wood_units", 1, "wood"),)),
+    # G1/VG-37: stone coffin / wood casket (materials rows).
+    "make_coffin": ((("stone_units", 1, "stone"),),),
+    "make_casket": ((("wood_units", 1, "wood"),),),
     # LP-26: a craft is 1 stone OR 1 wood (see
     # materials.JOB_MATERIAL_ALTERNATIVES). The primary (stone)
     # row is listed first; either alternative covering the ask

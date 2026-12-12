@@ -336,7 +336,7 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                     "ordered coffins, and whether a living dwarf "
                     "holds the HAUL_BODY burial labor."),
         "options": ("The burial rule runs one step per tick: "
-                    "manager-order coffins (ConstructCoffin), "
+                    "make coffins/caskets at a mason/carpenter, "
                     "place a loose coffin, enable it for citizen "
                     "burial (set_coffin_burial), enable HAUL_BODY. "
                     "Memorial slabs remain the route for citizens "

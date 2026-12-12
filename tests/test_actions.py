@@ -3061,6 +3061,20 @@ class TestManagerOrderSmelt(unittest.TestCase):
         self.assertEqual(self.game.orders[0]["item_subtype"], 3)
         self.assertEqual(self.game.orders[0]["mat_index"], 1)
 
+    def test_coffin_order_is_refused(self):
+        # A ConstructCoffin manager order completes vacuously
+        # ("unknown material Coffin", no item), bare and
+        # material-named alike (live 2026-12-12) — refused;
+        # make_coffin/make_casket queue_job is the route.
+        for kw in ({}, {"mat_type": 420, "mat_index": 197}):
+            r = actions.act(self.client, "manager_order_create",
+                            job_type="ConstructCoffin", amount=1,
+                            **kw)
+            self.assertFalse(r.ok)
+            self.assertEqual(r.error_kind, "precondition")
+            self.assertIn("vacuously", r.reason)
+        self.assertEqual(self.game.orders, [])
+
     def test_bare_weapon_order_is_refused(self):
         # A bare MakeWeapon order names no weapon (item_subtype
         # -1), so the game cannot dispatch a specific weapon job

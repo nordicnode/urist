@@ -46,8 +46,12 @@ class TestPins(unittest.TestCase):
                          "ConstructCoffin")
         self.assertEqual(d["job_types"][36], "PlaceItemInTomb")
         self.assertIn(BURIAL_LABOR, d["unit_labors"])
+        # Direct workshop jobs (manager orders complete
+        # vacuously, live 2026-12-12).
         self.assertEqual(actions.JOB_SPECS["make_coffin"]
-                         ["manager_order_only"], "ConstructCoffin")
+                         ["job_items"][0]["item_type"], "BOULDER")
+        self.assertEqual(actions.JOB_SPECS["make_casket"]
+                         ["job_items"][0]["item_type"], "WOOD")
         self.assertIn("set_coffin_burial", actions.ACTIONS)
 
 
@@ -79,29 +83,46 @@ class TestCounts(unittest.TestCase):
 
 
 class TestSteps(unittest.TestCase):
-    def test_orders_shortfall_via_manager(self):
-        step = next_burial_step(_summary(), manager=True)
-        self.assertEqual(step["action"], "manager_order_create")
+    def test_makes_shortfall_at_mason(self):
+        s = _summary(buildings=[{"id": 7, "type": "Workshop",
+                                 "subtype": "Masons"}])
+        step = next_burial_step(s)
+        self.assertEqual(step["action"], "queue_job")
         self.assertEqual(step["kwargs"],
-                         {"job_type": "ConstructCoffin",
-                          "amount": 2})
+                         {"building_id": 7, "job": "make_coffin",
+                          "count": 2})
         self.assertEqual(step["goal_key"], "burial:order")
 
-    def test_order_capped(self):
-        step = next_burial_step(
-            _summary(dead_count=99, corpse_units=99), manager=True)
-        self.assertEqual(step["kwargs"]["amount"], 10)
+    def test_casket_at_carpenter_when_no_stone(self):
+        s = _summary(stone=0, buildings=[
+            {"id": 7, "type": "Workshop", "subtype": "Masons"},
+            {"id": 9, "type": "Workshop",
+             "subtype": "Carpenters"}])
+        step = next_burial_step(s)
+        self.assertEqual(step["kwargs"],
+                         {"building_id": 9, "job": "make_casket",
+                          "count": 2})
 
-    def test_no_manager_named_hold(self):
-        step = next_burial_step(_summary(), manager=False)
+    def test_order_capped(self):
+        s = _summary(dead_count=99, corpse_units=99, stone=99,
+                     buildings=[{"id": 7, "type": "Workshop",
+                                 "subtype": "Masons"}])
+        step = next_burial_step(s)
+        self.assertEqual(step["kwargs"]["count"], 10)
+
+    def test_no_workshop_named_hold(self):
+        step = next_burial_step(_summary())
         self.assertEqual(step["action"], "log")
-        self.assertIn("no manager", step["decision"])
+        self.assertIn("no coffin route", step["decision"])
+        self.assertIn("workshop", step["decision"])
 
     def test_no_material_named_hold(self):
-        step = next_burial_step(_summary(stone=0, wood=0),
-                                manager=True)
+        s = _summary(stone=0, wood=0, buildings=[
+            {"id": 9, "type": "Workshop",
+             "subtype": "Carpenters"}])
+        step = next_burial_step(s)
         self.assertEqual(step["action"], "log")
-        self.assertIn("no stone or wood", step["decision"])
+        self.assertIn("no coffin route", step["decision"])
 
     def test_place_loose_coffin(self):
         s = _summary(coffin_units=1, dead_count=1, corpse_units=1)
@@ -137,6 +158,16 @@ class TestSteps(unittest.TestCase):
             buildings=[{"id": 41, "type": "Coffin",
                         "burial_citizens": True}],
             citizen_list=[{"id": 10, "labors": ["HAUL_BODY"]}])
+        self.assertIsNone(next_burial_step(s))
+
+    def test_insane_sole_citizen_decides_nothing(self):
+        # VG-15 1d2: an insane dwarf takes no jobs; queueing
+        # caskets there is futile (full-suite catch 2026-12-12).
+        s = _summary(citizen_list=[
+            {"id": 10, "name": "Logem", "profession": "Miner",
+             "labors": [], "mood_name": "Melancholy"}],
+            buildings=[{"id": 9, "type": "Workshop",
+                        "subtype": "Carpenters"}])
         self.assertIsNone(next_burial_step(s))
 
     def test_child_never_takes_burial_labor(self):
@@ -231,17 +262,49 @@ class TestPlannerWiring(unittest.TestCase):
         state["stocks"]["corpse_units"] = 1
         state["stocks"]["coffin_units"] = 0
         state["stocks"]["stone_units"] = 10
+        state["buildings"]["list"].append(
+            {"id": 777, "type": "Workshop",
+             "subtype": "Carpenters", "x1": 0, "y1": 0,
+             "x2": 2, "y2": 2, "z": 175})
         decisions = planner.decide(state, manager=True)
         burial = [d for d in decisions
                   if d.goal_key.startswith("burial:")]
         self.assertEqual(len(burial), 1)
-        self.assertEqual(burial[0].action, "manager_order_create")
-        self.assertEqual(burial[0].kwargs["job_type"],
-                         "ConstructCoffin")
+        self.assertEqual(burial[0].action, "queue_job")
+        self.assertEqual(burial[0].kwargs["job"], "make_casket")
         net = planner._safety_net_decisions(
             state, None, {}, [], manager=True)
         self.assertIn("burial:order",
                       [d.goal_key for d in net])
+
+
+class TestStocksLuaCorpseCount(unittest.TestCase):
+    """Live-grounded 2026-12-12 (burial live proof): 0.47.05
+    item_flags has no in_container field — reading it errors,
+    and stocks.lua evaluated it for every CORPSE item, so the
+    stocks collect crashed on any fort holding a corpse.
+    Containment is dfhack.items.getContainer."""
+
+    def test_no_invented_in_container_flag(self):
+        lua = (Path(__file__).resolve().parent.parent / "src"
+               / "dfagent_harness" / "lua" / "stocks.lua")
+        text = lua.read_text()
+        self.assertNotIn("flags.in_container", text)
+        self.assertIn("dfhack.items.getContainer(it)", text)
+
+    def test_coffin_lua_live_field_shape(self):
+        # Live dump 2026-12-12: burial_mode is allow_burial /
+        # no_citizens / no_pets; no building unit_id occupant.
+        lua_dir = (Path(__file__).resolve().parent.parent
+                   / "src" / "dfagent_harness" / "lua")
+        act = (lua_dir / "act_coffin.lua").read_text()
+        self.assertIn("mode.allow_burial", act)
+        self.assertIn("mode.no_citizens", act)
+        self.assertNotIn("mode.allow_citizens", act)
+        bld = (lua_dir / "buildings.lua").read_text()
+        self.assertIn("b.burial_mode.allow_burial", bld)
+        self.assertNotIn("b.burial_mode.allow_citizens", bld)
+        self.assertIn("ci.item.unit_id", bld)
 
 
 if __name__ == "__main__":

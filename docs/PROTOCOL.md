@@ -1,9 +1,16 @@
 # DF Agent Harness — Protocol Design
 
-**Status:** design (phase 0). Nothing here is verified against a live game yet;
-see [§8 Open questions](#8-open-questions--to-verify-in-phase-1).
+**Status:** reconciled against the code on main (R2-25, 2026-12-12).
+This document began as the phase-0 design; the daemon, HTTP API, and
+event channel it describes are built and have run against a live game.
+Where this document and the code disagree, the code
+(`src/dfagent_harness/server/`, `scripts/dfh.py`) is the truth and
+this document is the bug. Sections that are still design intent
+rather than built behaviour are marked UNVERIFIED. See
+[§8 Open questions](#8-open-questions--to-verify-in-phase-1) for the
+phase-1 verification record.
 
-**Scope:** Dwarf Fortress **0.47.05** + DFHack **0.47.05-r5**, fortress mode.
+**Scope:** Dwarf Fortress **0.47.05** + DFHack **0.47.05-r8**, fortress mode.
 This harness is a separate, from-scratch implementation. Mikey's `dfkit`
 (`github.com/nordicnode/dfkit`) was read only to understand the transport
 approach; no code is copied from it and it is not modified.
@@ -323,7 +330,7 @@ What our client needs (all verified above):
 push. One daemon process owns the DFHack connection and serves all agents.**
 
 ```
-  ┌─────────────┐   DFHack RPC (protobuf/TCP 127.0.0.1:5001)   ┌──────────────┐
+  ┌─────────────┐   DFHack RPC (protobuf/TCP 127.0.0.1:5000)   ┌──────────────┐
   │  DF 0.47.05 │ ◄──────────────────────────────────────────► │  dfh daemon  │
   │  + DFHack   │   eventful Lua → JSONL file (drained)        │  (Python)    │
   └─────────────┘                                              └──────┬───────┘
@@ -394,30 +401,38 @@ request/response fits plain HTTP.
 
 ### 3.4 Daemon lifecycle (start / stop)
 
-- `dfh start [--port N] [--df-port N] [--ascii]`
-  - Launches DF if the RPC port does not answer (sets `DFHACK_PORT`,
-    waits up to 90 s for the port, same pattern dfkit uses).
-  - Starts the harness daemon (or attaches to an already-running one and
-    reports `{"started": false, "reason": "already running"}`).
-  - Writes a PID file + port file under
-    `~/.config/df-agent-harness/` (or `$XDG_RUNTIME_DIR` if set).
-  - `--ascii` swaps `data/init/init.txt` for a plain-curses profile for
-    readable `screen` output (dfkit's `init-agent.txt` pattern; our own
-    profile file, written from scratch), restoring the original on stop.
-- `dfh stop` — stops the daemon (drain + flush journal first), then tells DF
-  to quit via RPC `RunCommand("die")`; restores the graphics profile if one
-  was swapped. Never `kill -9` DF while a save is in flight.
-- `dfh status` — daemon state + DF reachability + game version, as JSON.
-- `dfh daemon` — run the daemon in the foreground (for `systemd --user`,
-  tmux, or debugging). A user systemd unit is a later convenience, not
-  phase 1.
-- Ports: DFHack RPC default **5001** (`DFHACK_PORT`; dfkit precedent — 5000
-  is commonly taken), agent HTTP default **127.0.0.1:8765**. Both
-  overridable by flag/env. Verify 8765 is free on Mikey's machine in phase 1.
-- The daemon is the **only** process that opens the DFHack RPC connection.
-  The CLI and any agent talk to the daemon over HTTP; they never touch the
-  RPC port directly. This is what makes the single-connection assumption
-  safe.
+As built (`scripts/dfh.py`); this replaces the phase-0 design, which
+had `dfh start` launching DF itself. It does not: DF is launched
+separately (the supervisor units in `systemd/`, or by hand), and the
+daemon connects to its RPC port.
+
+- `dfh start [--port N] [--df-port N] [--display D] [--state-dir DIR]
+  [--no-auth] [--allow-raw]` — launches the daemon in the background
+  (logs to `<state-dir>/daemon.log`), writes a PID file, and waits
+  for `/v1/health` to answer with this state dir's daemon identity.
+  It refuses before spawning when the HTTP port already answers as a
+  dfh daemon. There is no `--ascii` flag and no graphics-profile swap.
+- `dfh stop [--state-dir DIR]` — SIGTERM to the daemon named by the
+  state dir's PID file (never a daemon whose `--state-dir` differs).
+  The daemon drains, flushes the journal, and pauses the game before
+  exiting. It does **not** tell DF to quit; DF keeps running, paused.
+- `dfh status [--state-dir DIR]` — daemon state + DF reachability, as
+  JSON; a foreign daemon or a non-daemon process on the port is
+  reported as such with `ok: false`, never as this daemon's health.
+- `dfh daemon [...]` — run the daemon in the foreground (debugging,
+  tmux, or systemd). The shipped supervisor units are in `systemd/`.
+- State dir: `~/.config/df-agent-harness/` by default (or
+  `$XDG_CONFIG_HOME/df-agent-harness`), holding `config.json`, the
+  bearer token file, the PID file, and the daemon log.
+- Ports: DFHack RPC default **5000**, agent HTTP default
+  **127.0.0.1:8765** (`DEFAULT_DF_PORT` / `DEFAULT_HTTP_PORT` in
+  `daemon.py`). Both overridable by flag. (The phase-0 design said
+  RPC 5001; the built default is 5000, and scratch stacks use other
+  ports explicitly.)
+- The daemon is the **only** process that opens the DFHack RPC
+  connection in normal operation. The CLI and any agent talk to the
+  daemon over HTTP; they never touch the RPC port directly. This is
+  what makes the single-connection assumption safe.
 
 ---
 
@@ -449,19 +464,18 @@ Base: `http://127.0.0.1:8765/v1`. All bodies JSON. All responses JSON.
 | Method | Endpoint | Returns |
 |---|---|---|
 | GET | `/v1/health` | `{"ok": true, "daemon": "…", "df_reachable": bool, "version": {…}, "busy": bool}` — no auth required (liveness only). `busy` is true while another RPC call holds the lock (health never blocks on it); `df_reachable` is then the poller's last-known state, or false when there is none. |
+| GET | `/v1/snapshot` | The model-facing snapshot: assembled sections (status, stocks, attention, suggestion, opportunities) as text plus structured fields. This is the read the decision loop consumes. |
+| GET | `/v1/catalog` | The action/query catalog: every action and query route with parameters and legal values. |
 | GET | `/v1/state` | Full snapshot: versions, mode/viewscreen, pause, date, population, food/drink/wood, threats, jobs, buildings summary, recent reports. The "one call to orient" endpoint. |
 | GET | `/v1/status` | Compact status (same fields as the Lua `status` probe: viewscreen, game_mode, paused, year, year_tick, population, dwarves, idlers, animals, threats, food, drink, wood, jobs, wounded, dead, citizens[], threat_list[]) |
 | GET | `/v1/units?limit=&citizens_only=` | Unit list (id, name, race, profession, pos, job, health flags, mood/stress where available) |
 | GET | `/v1/units?kind=citizens&fresh=1` | Same list, but from a fresh FULL units collect instead of the poller's lite cache. The lite records omit needs, the wounds list, relations, labors, skills, sex, age, and goals — not enough for a per-dwarf sample. The M1 driver fetches this at run start and run end for the diary feed. A fresh collect is a paused read, so it is safe while the game is paused; it costs ~1 s. |
 | GET | `/v1/unit/{id}` | One unit, full detail |
 | GET | `/v1/map` | Map size, world/save names, embark info |
-| GET | `/v1/blocks?x0=&…&z1=` | Raw block tiles for a region (tile shapes, water/magma, designations) |
-| GET | `/v1/scan?shape=wall&x0=&…` | Tiles of a given shape in a box |
 | GET | `/v1/buildings` | Workshops/furnaces/beds/farms, manager flag, manager orders |
 | GET | `/v1/jobs?limit=` | Queued jobs (type, pos, worker, wait timer) |
 | GET | `/v1/items?name=` | Item/material counts (supports the `status` food/drink accounting) |
 | GET | `/v1/reports?limit=` | Announcements + combat reports (text, pos, announcement flag, repeat count) |
-| GET | `/v1/screen` | Current screen as text rows (only meaningful with the ASCII profile) |
 | GET | `/v1/cursor` | Current map cursor `[x, y, z]` |
 | GET | `/v1/journal?limit=&kind=` | Daemon journal decisions (kind = decision domain) with per-domain counts. `?event_kind=<kind>` (or `?events=1` for all kinds) returns daemon_events rows instead — the proposal rejection audit trail (`model_action_rejected`, `model_failure`, `hal_decision_*`), newest first, kind filtered in SQL; blank event_kind is a 400 |
 | GET | `/v1/decisions?tick_start=&tick_end=&domain=&ok=&limit=&before_id=` | Filtered decisions, newest first (cap 1000); `domain` is one of threat/needs/nobles/production/expansion, `ok` is true/false, `before_id` pages older than a row id. Malformed filters are 400s. The read API for the decisions window. |
@@ -470,11 +484,20 @@ Base: `http://127.0.0.1:8765/v1`. All bodies JSON. All responses JSON.
 | GET | `/v1/goals` | Goal list + satisfaction state |
 | GET | `/v1/tasks` | Task registry (name, description, preconditions, dry-run plan) |
 
+Spatial reads are served by `/v1/slice`, `/v1/column`, `/v1/area/{...}`,
+`/v1/areas`, `/v1/path`, `/v1/survey`, and `/v1/sites` (see
+`src/dfagent_harness/server/routes_spatial.py`); the phase-0
+`/v1/blocks`, `/v1/scan`, and `/v1/screen` routes were never built
+and are not part of the API. The full route set is the one in
+`src/dfagent_harness/server/` — this table lists the core reads, not
+every route (diary, wiki, memory, decider, and spectator routes also
+exist).
+
 **`GET /v1/state` response schema (v1):**
 
 ```json
 {
-  "version": {"df": "0.47.05", "dfhack": "0.47.05-r5", "rfr": "…"},
+  "version": {"df": "0.47.05", "dfhack": "0.47.05-r8", "rfr": "…"},
   "mode": "fortress",
   "viewscreen": "dwarfmode",
   "paused": true,
@@ -675,7 +698,7 @@ fort. Do not invent thresholds in phase 1.
 HTTP status + JSON body, always:
 
 ```json
-{"error": {"code": "GAME_NOT_RUNNING", "message": "DFHack RPC is not reachable on 127.0.0.1:5001", "detail": {"port": 5001}}}
+{"error": {"code": "GAME_NOT_RUNNING", "message": "DFHack RPC is not reachable on 127.0.0.1:5000", "detail": {"port": 5000}}}
 ```
 
 | HTTP | Code | Meaning |

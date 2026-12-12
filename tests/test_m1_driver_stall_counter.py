@@ -4,7 +4,8 @@ The stall counter counts consecutive turns in which nothing was
 executed and resets only when something actually executed — or
 when the suggestion fallback genuinely ran. The reset after the
 fallback attempt sat outside the try/except, so a fallback that
-RAISED reset the counter even though nothing ran: the stall was
+RAISED — or that returned ok: False / a malformed result —
+reset the counter even though nothing was achieved: the stall was
 hidden, the escalation prompt vanished for three turns, and the
 fallback was not retried for six more idle ticks.
 
@@ -89,7 +90,8 @@ class _ScriptDaemon(_StubDaemon):
     run_task can be made to raise, to model a fallback that
     errors instead of running."""
 
-    def __init__(self, script, *, run_task_error=None, **kw):
+    def __init__(self, script, *, run_task_error=None,
+                 run_task_result=None, query_result=None, **kw):
         super().__init__(**kw)
         self._script = list(script)
         self._calls = 0
@@ -97,6 +99,9 @@ class _ScriptDaemon(_StubDaemon):
         self.task_attempts = []
         self.actions_run = []
         self.run_task_error = run_task_error
+        self.run_task_result = run_task_result
+        self.query_result = query_result
+        self.queries_run = []
 
     def snapshot(self):
         entry = self._script[min(self._calls, len(self._script) - 1)]
@@ -113,7 +118,15 @@ class _ScriptDaemon(_StubDaemon):
         if self.run_task_error is not None:
             raise self.run_task_error
         self.tasks_run.append(name)
+        if self.run_task_result is not None:
+            return self.run_task_result
         return {"ok": True, "reason": f"task {name} ok"}
+
+    def query(self, route):
+        self.queries_run.append(route)
+        if self.query_result is not None:
+            return self.query_result
+        return {"id": 7, "name": "Urist"}
 
     def do_action(self, name, kwargs):
         self.actions_run.append((name, kwargs))
@@ -162,14 +175,18 @@ class TestStallCounterReset(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        self._run_no = 0
 
     def _driver(self, replies, daemon, max_ticks):
+        # One log file per driver: subTests drive several runs in
+        # one test, and a shared log would accumulate records.
+        self._run_no += 1
         drv = m1_driver.M1Driver.__new__(m1_driver.M1Driver)
         drv.args = SimpleNamespace(mock=False, days=1, window=150,
                                    max_ticks=max_ticks, model="x",
                                    guidance_off=None,
                                    out=str(Path(self._tmp.name)
-                                           / "log.jsonl"))
+                                           / f"log{self._run_no}.jsonl"))
         drv.out = Path(drv.args.out)
         drv.daemon = daemon
         drv.model = _ScriptedModel(replies)
@@ -268,6 +285,89 @@ class TestStallCounterReset(unittest.TestCase):
         self.assertEqual(daemon.task_attempts, [])
         last_user = drv.model.calls[-1][1]["content"]
         self.assertIn("--- ESCALATION ---", last_user)
+
+    def test_failed_fallback_does_not_reset(self):
+        # R2-25 remainder: the fallback task completes but its
+        # verification fails (ok: False). Nothing was achieved, so
+        # the counter must keep counting and the fallback must be
+        # retried on the next idle turn — resetting here hid the
+        # stall exactly as an errored fallback did.
+        drv, daemon, recs = self._idle_run(
+            _RUNNABLE,
+            run_task_result={"ok": False,
+                             "reason": "no brewable plants"})
+        idle = [r for r in recs if r.get("kind") == "idle_tick"]
+        self.assertEqual([r["stall_ticks"] for r in idle],
+                         [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(drv.stall_ticks, 8)
+        self.assertEqual(daemon.task_attempts, ["brew"] * 3)
+        self.assertEqual(drv.actions_taken, 0)
+        last_user = drv.model.calls[-1][1]["content"]
+        self.assertIn("--- ESCALATION ---", last_user)
+        self.assertIn("7 turns in a row", last_user)
+
+    def test_malformed_fallback_result_does_not_reset(self):
+        # A malformed daemon result is not evidence of progress:
+        # missing ok, a non-boolean ok, and a non-dict result all
+        # keep the counter counting (and must not crash the tick).
+        for result in ({"reason": "no ok field"},
+                       {"ok": 1, "reason": "truthy is not True"},
+                       {"ok": "true"},
+                       ["ok"],
+                       "ok"):
+            with self.subTest(result=result):
+                drv, daemon, recs = self._idle_run(
+                    _RUNNABLE, run_task_result=result)
+                idle = [r for r in recs
+                        if r.get("kind") == "idle_tick"]
+                self.assertEqual(
+                    [r["stall_ticks"] for r in idle],
+                    [1, 2, 3, 4, 5, 6, 7, 8])
+                self.assertEqual(drv.actions_taken, 0)
+                self.assertEqual(daemon.task_attempts,
+                                 ["brew"] * 3)
+
+    def test_query_fallback_success_still_resets(self):
+        # A query fallback's result is the queried record and
+        # carries no ok field: a completed dict result is success.
+        drv, daemon, recs = self._idle_run(
+            "Suggested action: query unit 7")
+        idle = [r for r in recs if r.get("kind") == "idle_tick"]
+        self.assertEqual([r["stall_ticks"] for r in idle],
+                         [1, 2, 3, 4, 5, 6, 1, 2])
+        self.assertEqual(daemon.queries_run, ["/v1/unit/7"])
+        self.assertEqual(drv.actions_taken, 1)
+
+    def test_query_fallback_malformed_does_not_reset(self):
+        drv, daemon, recs = self._idle_run(
+            "Suggested action: query unit 7",
+            query_result="not a record")
+        idle = [r for r in recs if r.get("kind") == "idle_tick"]
+        self.assertEqual([r["stall_ticks"] for r in idle],
+                         [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(drv.actions_taken, 0)
+        self.assertEqual(len(daemon.queries_run), 3)
+
+    def test_fallback_succeeded_table(self):
+        cases = [
+            ("task", {"ok": True}, True),
+            ("task", {"ok": False}, False),
+            ("task", {"ok": 1}, False),
+            ("task", {"ok": "true"}, False),
+            ("task", {}, False),
+            ("task", None, False),
+            ("task", [], False),
+            ("query", {"id": 7}, True),
+            ("query", {}, True),
+            ("query", None, False),
+            ("query", "x", False),
+            ("bogus", {"ok": True}, False),
+        ]
+        for kind, res, expected in cases:
+            with self.subTest(kind=kind, res=res):
+                self.assertIs(
+                    m1_driver.fallback_succeeded(kind, res),
+                    expected)
 
     def test_returned_actions_still_reset(self):
         # The model returning real actions resets the counter:

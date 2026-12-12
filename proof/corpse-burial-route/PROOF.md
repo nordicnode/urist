@@ -160,3 +160,82 @@ first. Do NOT use the live fort.
 
 No scratch stack was started for this track. Nothing to
 tear down.
+
+### Ready-to-run sequence (live-proofs-prep, 2026-12-12, main 37abcae)
+
+Status: merged 99d331c (branch bc3db2d); HANDOVER 2026-12-11
+"live scratch proof owed for burial"; gap G1/VG-37 OPEN.
+Nothing since has landed the proof. Owed exactly: UNVERIFIED
+1-4 above (ConstructCoffin dispatch+completion, tomb fields +
+assignment/haul, corpse/coffin loose counts falling/rising,
+occupant_id), ghost bar, idempotence.
+
+Common stack (all four live-proofs-prep items; run ONE at a time —
+the scratch slot is serial). From the MAIN checkout (scratch DF
+tree is gitignored there), free display/ports substituted
+consistently if :98/5001/8770 are busy; never :99/5000/8766:
+
+```sh
+cd ~/workspace/df-agent-harness
+STATE=~/.config/df-agent-harness-scratch-burial-$(date +%Y%m%d%H%M%S)
+DFDIR=$PWD/scratch/m2-embark/df
+Xvfb :98 -screen 0 1024x768x24 >/tmp/xvfb98-burial.log 2>&1 &
+.venv/bin/python scripts/reload_fort.py <save-with-corpses> --exact \
+    --df-dir "$DFDIR" --df-port 5001 --display :98
+(cd "$DFDIR" && ./dfhack-run lua \
+  'print("PROBE-OK df="..dfhack.getDFVersion().." dfhack="..dfhack.getDFHackVersion())')
+# expect PROBE-OK df=v0.47.05 linux64 dfhack=0.47.05-r8, fort paused
+.venv/bin/python scripts/scratch_daemon.py --state-dir "$STATE" \
+    --df-dir "$DFDIR" --http-port 8770 --df-port 5001 --display :98 init
+env -u DFH_AGENT_TOKEN .venv/bin/python scripts/scratch_daemon.py \
+    --state-dir "$STATE" --df-dir "$DFDIR" \
+    --http-port 8770 --df-port 5001 --display :98 start
+until curl -s http://127.0.0.1:8770/v1/health | grep -q '"ready": true'; do sleep 2; done
+.venv/bin/python scripts/teardown_scratch.py record --track burial \
+    --df-dir "$DFDIR" --state-dir "$STATE" --display :98 \
+    --http-port 8770 --df-port 5001 \
+    --daemon-pid "$(cat "$STATE/daemon.pid")" \
+    --df-pid <df-pid> --xvfb-pid <xvfb-pid> --out "$STATE/stack.json"
+TOKEN=$(cat "$STATE/token")
+snap() { curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/v1/snapshot; }
+```
+
+Teardown (always, pass or fail): `scratch_daemon.py ... stop`,
+then `teardown_scratch.py teardown --stack "$STATE/stack.json"`;
+record PIDs gone + ports/display free in this file with the
+before/after numbers and decision/job ids. A run that cannot
+meet a precondition stops and records that — it does not
+manufacture state on the live fort.
+
+1. Baseline: `snap` shows Burial line + `unburied_dead`
+   attention; record dead/ghosts/corpse_units/coffin_units/
+   built Coffins+burial_citizens/stone/wood/manager. Assert
+   corpse_units>=1 and dead>=1 or stop (wrong save).
+2. Enum probe via dfhack-run lua: ConstructCoffin=73,
+   PlaceItemInTomb=36, COFFIN=21, CORPSE=23. Mismatch = fix
+   pins first, do not proceed.
+3. Resume loop (POST /v1/control/daemon/resume with $TOKEN;
+   re-pause via /v1/control/daemon/pause) or drive planner ticks; assert journal
+   sequence burial:order -> manager_order_create
+   ConstructCoffin xN (N=shortfall<=10), order in
+   jobs.manager_orders, dispatched job dumped
+   (job_items/workshop/labor), coffin_units +N, stone/wood -N,
+   no duplicate order while supply covers need.
+4. burial:labor toggles HAUL_BODY if unheld; burial:place
+   builds Coffin (coffin_units -1); burial:enable:<id>
+   set_coffin_burial ok + buildings re-read
+   burial_citizens=true. Named field-absent failure: dump
+   coffin struct live, fix act_coffin.lua/buildings.lua,
+   re-run from here — never weaken the re-read.
+5. Unpause bounded: PlaceItemInTomb/haul job completes;
+   corpse_units falls by buried count, occupant_id/
+   contained_items shows corpse, Burial need falls.
+6. Ghost bar: ghosts do not rise from buried dead over
+   >=1 in-game month (record window; full bar 3 months or
+   pre-risen ghost dismissed with "put to rest"); no new
+   SawDeadBody emotion for the buried dwarf.
+7. Idempotence: need=0 ticks emit no burial decision.
+8. Record all numbers/ids here; flip G1/VG-37 only on 3+5
+   (+6 window stated honestly).
+
+Precondition save: a save with corpse_units>=1, dead>=1, >=1 sane living citizen, stone or wood, manager appointed (region5-dead-* saves are candidates — verify counts first, do not assume).

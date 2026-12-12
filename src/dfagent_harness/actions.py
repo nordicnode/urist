@@ -1154,6 +1154,8 @@ def _helper_or_fail(client: DFHackClient, name: str,
         if kind not in ("precondition", "verification"):
             kind = "verification"
         error = out.get("error") or f"{name} failed: {out!r:.200}"
+        if not isinstance(error, str):
+            error = f"{name} failed: {error!r:.200}"
         # The helpers refuse unknown input names before writing anything;
         # those are preconditions, not failed effects.
         if kind == "verification" and error.startswith("unknown "):
@@ -3138,9 +3140,28 @@ def manager_order_create(client: DFHackClient, job_type: str,
     so it is refused rather than created.)
     """
     started = time.monotonic()
-    if amount < 1:
-        raise _Fail("precondition", f"amount must be >= 1, got {amount}")
-    if job_type == "SmeltOre" and mat_index is None \
+    # Malformed-input gate (2026-12-12 live-proofs-prep audit):
+    # amount="2" crashed on the comparison, amount=True/1.5 and
+    # mat_index="x"/True reached Lua, job_type=["MakeShield"]
+    # crashed unhashable on the itemdef lookup, and
+    # SmeltOre mat_index=-1 slipped past the bare-order guard
+    # below (it checked `is None`; -1 IS the bare shape).
+    if not isinstance(job_type, str) or not job_type:
+        raise _Fail("precondition",
+                    f"job_type must be a df.job_type name, "
+                    f"got {job_type!r}")
+    if not isinstance(amount, int) or isinstance(amount, bool) \
+            or amount < 1:
+        raise _Fail("precondition",
+                    f"amount must be an int >= 1, got {amount!r}")
+    for _name, _v in (("mat_type", mat_type),
+                      ("mat_index", mat_index)):
+        if _v is not None and (not isinstance(_v, int)
+                               or isinstance(_v, bool) or _v < -1):
+            raise _Fail("precondition",
+                        f"{_name} must be an int >= -1, got {_v!r}")
+    if job_type == "SmeltOre" and (mat_index is None
+                                   or mat_index < 0) \
             and ore_token is None:
         raise _Fail(
             "precondition",
@@ -3200,7 +3221,14 @@ def manager_order_create(client: DFHackClient, job_type: str,
                         f"cannot resolve ore token {ore_token!r}: "
                         f"{resolved.get('error')}")
         resolved_type = 0
-        resolved_index = resolved["index"]
+        resolved_index = resolved.get("index")
+        if not isinstance(resolved_index, int) \
+                or isinstance(resolved_index, bool) \
+                or resolved_index < 0:
+            raise _Fail("precondition",
+                        f"ore_index.lua returned a malformed "
+                        f"index for {ore_token!r}: "
+                        f"{resolved_index!r}")
     before = _read_section(client, "jobs", timeout=timeout)
     params: dict[str, Any] = {"mode": "create", "job_type": job_type,
                               "amount": amount}
@@ -3216,8 +3244,15 @@ def manager_order_create(client: DFHackClient, job_type: str,
                           timeout=timeout)
     after = _read_section(client, "jobs", timeout=timeout)
     took_ms = round((time.monotonic() - started) * 1000)
-    order = next((o for o in after.get("manager_orders") or []
-                  if o.get("id") == out["id"]), None)
+    if not isinstance(out.get("id"), int) \
+            or isinstance(out.get("id"), bool):
+        raise _Fail("verification",
+                    f"act_order.lua returned a malformed id: "
+                    f"{out.get('id')!r}")
+    _orders = after.get("manager_orders")
+    order = next((o for o in _orders if isinstance(o, dict)
+                  and o.get("id") == out["id"]), None) \
+        if isinstance(_orders, list) else None
     base = {"job_type": job_type, "amount": amount,
             "order_id": out["id"]}
     if resolved_index is not None:

@@ -2073,6 +2073,11 @@ def _resolve_hospital_step(step: dict[str, Any],
     return out
 
 
+class _StartupAborted(Exception):
+    """Stop requested during daemon startup; init aborted at a
+    checkpoint before poller/planner started (VG-1)."""
+
+
 class Daemon:
     """Owns the RPC connection, the poller, the planner, the journal
     and the HTTP server. One instance per process."""
@@ -2127,6 +2132,22 @@ class Daemon:
         self._ghost_names: set[str] = set()
         self._ghosts_cache: list[dict[str, Any]] = []
         self.server = None
+        # VG-1 early HTTP bind: startup phase for /v1/health.
+        # "not_started" until start() runs; then binding_http ->
+        # connecting -> seeding -> starting_planner -> ready (or
+        # failed / stopping). Health answers from the bind, long
+        # before the startup collect/backfill finishes, and says
+        # starting honestly; non-health routes 503 until ready so
+        # nothing stale serves as fresh. _startup_done lets a
+        # stop() from another thread wait for init to abort at a
+        # checkpoint instead of tearing down under it.
+        self._startup_phase = "not_started"
+        self._startup_error: Optional[str] = None
+        self._startup_started_at: Optional[float] = None
+        self._startup_done = threading.Event()
+        self._startup_done.set()
+        self._startup_thread_id: Optional[int] = None
+        self._server_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         # Task-active depth (R2-14): how many run_task calls are
         # currently executing on this daemon (recipes nest, so a
@@ -2425,7 +2446,16 @@ class Daemon:
         # list itself is rebuilt every tick from these goods.
         # None until the first probe.
         self._item_values_goods: Optional[list[dict[str, Any]]] = None
+        # VG-5: _item_values_at stamps the last probe ATTEMPT
+        # (success or failure), so a failing probe retries at
+        # ITEM_VALUES_REPROBE_S, not every tick. _item_values_error
+        # carries the last failure while backing off: the sell
+        # list stays None with that status (cached goods from an
+        # earlier success are NOT served as fresh after a failed
+        # re-probe) and no further trading_error is journaled
+        # until the next attempt.
         self._item_values_at: float = 0.0
+        self._item_values_error: Optional[str] = None
         # The nobles probe (probe_nobles.lua), cached per planner
         # tick: _manager_present and _compute_trading both read it
         # (manager, broker, expedition leader), and one probe per
@@ -2584,40 +2614,171 @@ class Daemon:
         self._last_full_state: Optional[dict[str, Any]] = None
 
     # -- lifecycle -------------------------------------------------------
+    #: Phases in which HTTP is bound but init has not finished:
+    #: health reports starting and every other route 503s.
+    _STARTING_PHASES = frozenset({
+        "binding_http", "connecting", "seeding",
+        "starting_planner", "stopping", "failed"})
+
+    def startup_status(self) -> dict[str, Any]:
+        """Startup state for /v1/health (VG-1). Read-only, no RPC,
+        no lock: health must answer while startup holds the RPC
+        lock for minutes. ``ready`` only once init finished and
+        the planner thread started; ``starting`` while bound but
+        not ready (incl. failed/stopping, where routes stay
+        gated). A never-started daemon reports not_started —
+        a manually created server around one is the caller's
+        explicit choice and is not gated (see handler)."""
+        phase = self._startup_phase
+        elapsed = None
+        if self._startup_started_at is not None:
+            elapsed = round(
+                max(0.0, time.monotonic()
+                    - self._startup_started_at), 1)
+        return {
+            "ready": phase == "ready",
+            "starting": phase in self._STARTING_PHASES,
+            "phase": phase,
+            "error": self._startup_error,
+            "elapsed_s": elapsed,
+        }
+
+    def _set_startup_phase(self, phase: str) -> None:
+        self._startup_phase = phase
+
+    def _check_startup_abort(self) -> None:
+        """Abort init at a phase boundary when a stop was
+        requested during startup (SIGTERM handler sets _stop).
+        Without this the daemon finished the whole backfill,
+        started the planner, then served forever despite the
+        stop — the Dec 11 stop-timeout shape. A single long
+        call (the backfill itself) still runs to its end; the
+        abort lands at the next checkpoint, before the poller
+        or planner ever start."""
+        if self._stop.is_set():
+            raise _StartupAborted()
+
+    def _close_http_server(self) -> None:
+        """Shut the early-bound HTTP server down and free the
+        port (startup failure/abort must not leave a squatter
+        answering health for a dead daemon). Safe to call when
+        the signal handler already kicked shutdown."""
+        server, self.server = self.server, None
+        if server is None:
+            return
+        try:
+            server.shutdown()
+        except Exception:  # noqa: BLE001 - teardown continues
+            pass
+        try:
+            server.server_close()
+        except Exception:  # noqa: BLE001 - teardown continues
+            pass
+        thread = self._server_thread
+        if thread is not None \
+                and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+
     def start(self) -> None:
-        """Connect, install the watcher, start poller + planner + HTTP.
-        Blocks only for the HTTP server (call :meth:`serve_forever`)."""
+        """Bind HTTP first, then connect + seed + start planner.
+
+        VG-1: the startup collect/backfill takes ~80-150 s on a
+        mature fort; HTTP used to bind only after it, so health
+        was empty for minutes and stops timed out blind. Now
+        the server binds and serves (on its own thread) before
+        any DF contact: /v1/health reports the starting phase
+        honestly and every other route 503s DAEMON_STARTING
+        until init completes — no route serves pre-init state
+        as fresh. The planner thread starts only after init,
+        exactly as before. A startup failure closes the port
+        again (no zombie squatter) and re-raises; a stop
+        requested during startup aborts at the next checkpoint
+        and returns, leaving serve_forever/stop to clean up.
+        """
         if self.config.display is None:
-            # Fail loud before touching the journal, the DF, or the
-            # planner: a daemon with no display configured must
-            # never run its loop and risk keying another fort's
-            # game on a guessed display.
+            # Fail loud before binding or touching the journal,
+            # the DF, or the planner: a daemon with no display
+            # configured must never run its loop and risk keying
+            # another fort's game on a guessed display.
             raise ValueError(
                 "daemon: no display configured — add "
                 '"display": ":99" (live) or the scratch display '
                 f"(:98/:97) to {self.state_dir}/config.json, or "
                 "start with dfh.py --display <display>")
-        # SIGUSR1 dumps every thread's stack to stderr (daemon.log)
-        # without killing the daemon — the diagnostic for a wedged
-        # planner/poller loop (a stall leaves no other trace).
+        if not self._startup_done.is_set():
+            raise RuntimeError("daemon start already in progress")
+        if self._startup_phase == "ready":
+            raise RuntimeError("daemon already started")
+        self._startup_done.clear()
+        self._startup_thread_id = threading.get_ident()
+        self._startup_started_at = time.monotonic()
+        self._startup_error = None
+        self._set_startup_phase("binding_http")
+        bound_server = None
         try:
-            faulthandler.register(signal.SIGUSR1)
-        except Exception:  # noqa: BLE001 - best-effort diagnostics
-            pass
-        # H8: read data/init/d_init.txt once at daemon start and
-        # journal AUTOSAVE/AUTOBACKUP, so a config mismatch is
-        # visible in the first minute of every daemon log instead
-        # of discovered after a crash (the 2026-11-30 migration
-        # left AUTOBACKUP:NO, so quicksave reported success while
-        # writing no dated backup). Warning only. This lives in
-        # start(), not __init__: construction must stay journal-clean
-        # (existing tests assert a freshly constructed Daemon has an
-        # empty journal), and start() is where the other start-time
-        # journal events already live.
-        self._log_d_init_settings()
+            # SIGUSR1 dumps every thread's stack to stderr
+            # (daemon.log) without killing the daemon — the
+            # diagnostic for a wedged planner/poller loop.
+            try:
+                faulthandler.register(signal.SIGUSR1)
+            except Exception:  # noqa: BLE001 - best-effort
+                pass
+            # H8: journal AUTOSAVE/AUTOBACKUP from d_init.txt so
+            # a config mismatch is visible in the first minute.
+            # In start(), not __init__: construction stays
+            # journal-clean for the offline tests.
+            self._log_d_init_settings()
+            # The bus exists before the bind so the server ctx
+            # never needs swapping; client/poller are filled in
+            # as init creates them (routes are gated until
+            # ready, health reads them opportunistically).
+            self.bus = EventBus(
+                maxlen=1000,
+                journal_path=self.state_dir / "events.jsonl")
+            self.bus.subscribe(self._remember_event)
+            self.server = create_server(
+                self.bus, host=self.config.http_host,
+                port=self.config.http_port, client=None,
+                poller=None, started_at=self.started_at,
+                token=self.token,
+                allow_raw_actions=self.config.allow_raw_actions,
+                lock=self.lock, daemon=self)
+            bound_server = self.server
+            self._server_thread = threading.Thread(
+                target=self.server.serve_forever, daemon=True,
+                name="dfh-http")
+            self._server_thread.start()
+            self._start_after_http_bind()
+        except _StartupAborted:
+            self._set_startup_phase("stopping")
+            if self.server is bound_server:
+                self._close_http_server()
+            return
+        except BaseException as exc:
+            self._startup_error = f"{type(exc).__name__}: {exc}"
+            self._set_startup_phase("failed")
+            # Only this attempt's server: a bind failure must
+            # not close some other server already referenced.
+            if bound_server is not None \
+                    and self.server is bound_server:
+                self._close_http_server()
+            raise
+        finally:
+            self._startup_thread_id = None
+            self._startup_done.set()
+
+    def _start_after_http_bind(self) -> None:
+        """Init proper, with HTTP already answering health.
+        Ends ready with poller + planner + tick-watch running.
+        Display/faulthandler/d_init/bus/bind happened in start()."""
+        self._set_startup_phase("connecting")
+        self._check_startup_abort()
         self.client = DFHackClient(self.config.df_host,
                                    self.config.df_port, timeout=30.0)
         self.client.connect()
+        if self.server is not None:
+            self.server.ctx.client = self.client
+        self._check_startup_abort()
         try:
             install_watcher(self.client, self.watch_log)
         except Exception as exc:  # noqa: BLE001 - watcher is best-effort
@@ -2635,10 +2796,8 @@ class Daemon:
         # for the tick-end gate.
         self._itemdef_repair_pending = True
         self._repair_itemdef_jobs()
-        self.bus = EventBus(
-            maxlen=1000,
-            journal_path=self.state_dir / "events.jsonl")
-        self.bus.subscribe(self._remember_event)
+        self._set_startup_phase("seeding")
+        self._check_startup_abort()
         # Events-journal parked-poller fix: a fresh state dir starts
         # the drain at the watch log's current end (see
         # drain_start_offset) instead of replaying a copied DF
@@ -2704,6 +2863,7 @@ class Daemon:
         # Cog 1778). Best-effort: a corrupt journal line must not
         # kill daemon start — the per-snapshot sweep still covers
         # new deaths.
+        self._check_startup_abort()
         try:
             refuted: list = []
             skipped: list = []
@@ -2769,8 +2929,11 @@ class Daemon:
         # accounting + fort-change reset across the restart (see
         # _accounting_restart_seed). The poller's per-collect
         # fort check is the backstop for a change mid-run.
+        self._check_startup_abort()
         fort_name, known_live, known_done = \
             self._accounting_restart_seed()
+        self._set_startup_phase("starting_planner")
+        self._check_startup_abort()
         self.poller = EventPoller(
             self.client, self.bus, drainer=drainer,
             fast_interval=self.config.fast_interval,
@@ -2788,6 +2951,8 @@ class Daemon:
             known_completed_jobs=known_done,
             fort_name=fort_name,
             on_fort_change=self._on_fort_change)
+        if self.server is not None:
+            self.server.ctx.poller = self.poller
         self.planner = Planner(
             self.client, self.journal,
             backoff_s=self.config.backoff_s,
@@ -2807,6 +2972,7 @@ class Daemon:
             # can run the drain it proposes instead of answering
             # "unknown action".
             task_runner=self.run_task)
+        self._check_startup_abort()
         self.poller.start()
         self.bus.publish(make_event(
             "daemon_started", "info",
@@ -2824,18 +2990,15 @@ class Daemon:
             "suppression registry reset on daemon start "
             "(per-run record): any job a previous run "
             "suspended re-ages from the stuck gate.")
-        self.server = create_server(
-            self.bus, host=self.config.http_host,
-            port=self.config.http_port, client=self.client,
-            poller=self.poller, started_at=self.started_at,
-            token=self.token,
-            allow_raw_actions=self.config.allow_raw_actions,
-            lock=self.lock, daemon=self)
+        # HTTP bound at start() (VG-1); ctx client/poller were
+        # filled in above. Routes stay gated until ready below.
+        self._check_startup_abort()
         # LP-21: warm the areas once at start, before the planner
         # thread starts, so the first tick is never blind (see
         # _warm_areas). A failed warm journals and the tick-time
         # warm still runs — start itself never fails on it.
         self._warm_areas()
+        self._check_startup_abort()
         self._planner_thread = threading.Thread(
             target=self._planner_loop, daemon=True,
             name="dfh-planner")
@@ -2847,13 +3010,35 @@ class Daemon:
             target=self._tick_watch_loop, daemon=True,
             name="dfh-tick-watch")
         self._tick_watch_thread.start()
+        self._set_startup_phase("ready")
 
     def serve_forever(self) -> None:
-        """Serve HTTP until SIGTERM/SIGINT (foreground mode)."""
+        """Serve HTTP until SIGTERM/SIGINT (foreground mode).
+
+        HTTP already serves on its own thread since start()
+        bound it early (VG-1); this waits for that thread. The
+        signal handler sets _stop and kicks server.shutdown()
+        from a helper; the poll loop here also honours a bare
+        _stop set. A startup aborted by a stop request closed
+        the server already — that is a clean return + stop(),
+        not "daemon not started"."""
         if self.server is None:
+            if self._startup_phase in ("stopping", "stopped"):
+                self.stop()
+                return
             raise RuntimeError("daemon not started")
         try:
-            self.server.serve_forever()
+            thread = self._server_thread
+            if thread is not None and thread.is_alive():
+                while thread.is_alive():
+                    thread.join(timeout=0.5)
+                    if self._stop.is_set() and thread.is_alive() \
+                            and self.server is not None:
+                        self.server.shutdown()
+            elif thread is None:
+                # Server assigned without start() (manual wiring):
+                # serve on this thread, as before.
+                self.server.serve_forever()
         finally:
             self.stop()
 
@@ -2877,6 +3062,17 @@ class Daemon:
             return
         self._stopped = True
         self._stop.set()
+        # VG-1: a stop from another thread while startup init
+        # is still running must not tear down journal/store/
+        # client under it. _stop is set above, so init aborts
+        # at its next checkpoint (before poller/planner start)
+        # and closes HTTP itself; wait for that, then proceed.
+        # Never wait on ourselves (stop from the startup
+        # thread) — that would deadlock.
+        if not self._startup_done.is_set() \
+                and self._startup_thread_id \
+                != threading.get_ident():
+            self._startup_done.wait()
         # Stop-phase timings (2026-12-03: four stops were
         # SIGKILLed at TimeoutStopSec=120 with no quicksave
         # outcome logged, so the overrun could only be inferred
@@ -2950,7 +3146,13 @@ class Daemon:
                 self.journal.log_event(
                     "history_error",
                     f"run-end partial record failed: {exc}")
-        if self.planner is not None and not quicksave_busy:
+        # A stop that aborted startup (phase stopping/failed)
+        # never ran a planner tick: no stop-time quicksave —
+        # it would burn the stop budget saving a fort this
+        # daemon never touched. Manual wiring (not_started)
+        # keeps the old behaviour.
+        if self.planner is not None and not quicksave_busy \
+                and self._startup_phase in ("ready", "not_started"):
             # VG-43/LP-16: skip the stop-time quicksave when no
             # fort is loaded (menu-state game). Fall 17 hung ~2
             # min here: the flag-set + poll against a
@@ -10015,27 +10217,53 @@ class Daemon:
         from .valuation import to_sell_list_goods
         now = time.monotonic()
         goods = self._item_values_goods
-        if goods is None or now - self._item_values_at >= \
-                ITEM_VALUES_REPROBE_S:
+        # VG-5: due is keyed on the last ATTEMPT stamp alone.
+        # The old `goods is None or ...` retried a failing
+        # probe every tick (goods stayed None, the stamp was
+        # set only on success) and journaled a trading_error
+        # per tick. _item_values_at starts 0.0, so the first
+        # probe is immediate.
+        if now - self._item_values_at >= ITEM_VALUES_REPROBE_S:
             if self.client is None:
+                # No probe attempted: do not stamp, so the
+                # probe runs as soon as a client exists.
                 return None, "no DFHack client (sell list waits for DF)"
             from .observe import run_item_values_dump
+            # Stamp the attempt BEFORE probing: success or
+            # failure, the next attempt is one reprobe interval
+            # out, and exactly one trading_error is journaled
+            # per interval under a persistent failure.
+            self._item_values_at = now
             try:
                 dump = run_item_values_dump(self.client)
-                if not dump.get("ok"):
+                if not isinstance(dump, dict) or not dump.get("ok"):
+                    error = (dump.get("error", "unknown error")
+                             if isinstance(dump, dict)
+                             else f"malformed probe reply {dump!r}")
                     raise ValueError(
-                        f"item-values probe failed: "
-                        f"{dump.get('error', 'unknown error')}")
+                        f"item-values probe failed: {error}")
                 goods = to_sell_list_goods(
                     dump["records"],
                     banned_tokens=ELF_BANNED_TOKENS)
             except Exception as exc:  # noqa: BLE001 - a failed
                 # probe is a status, never a dead tick
+                self._item_values_error = str(exc)
                 self.journal.log_event(
                     "trading_error", f"sell list probe failed: {exc}")
                 return None, f"sell list probe failed: {exc}"
             self._item_values_goods = goods
-            self._item_values_at = now
+            self._item_values_error = None
+        elif self._item_values_error is not None:
+            # Backing off after a failed attempt: report the
+            # failure, journal nothing, and do NOT rebuild from
+            # goods cached before the failure — that would
+            # serve stale values as fresh.
+            retry_s = max(0.0, ITEM_VALUES_REPROBE_S
+                          - (now - self._item_values_at))
+            return None, (
+                f"sell list probe failed: "
+                f"{self._item_values_error} "
+                f"(retry in {retry_s:.0f}s)")
         sellable_goods = [g for g in (goods or [])
                           if g.get("can_trade") is not False]
         try:
@@ -13256,6 +13484,7 @@ class Daemon:
             # resolve; None until the first successful read.
             "save_dir": self._vg36c_save_dir,
             "journal_decisions": self.journal.decision_counts(),
+            "startup": self.startup_status(),
         }
 
     def set_loop_paused(self, paused: bool) -> None:

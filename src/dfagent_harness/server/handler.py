@@ -93,6 +93,39 @@ ROUTES: list[tuple[str, Callable[[str], bool],
 ]
 
 
+def _startup_gate(ctx: Any) -> Optional[dict[str, Any]]:
+    """The startup status dict when non-health routes must
+    503, else None (VG-1 early bind).
+
+    HTTP binds before daemon init (connect/collect/backfill)
+    finishes so /v1/health can report starting; until ready,
+    every other route would serve pre-init state (empty
+    poller, unseeded journal/store, no planner) as if fresh,
+    so it answers 503 DAEMON_STARTING instead. No daemon, a
+    fake without startup_status, or a never-started daemon
+    behind a manually created server is not gated — that
+    wiring is the caller's explicit choice. A startup_status
+    that raises or returns garbage fails closed."""
+    daemon = getattr(ctx, "daemon", None)
+    status_fn = getattr(daemon, "startup_status", None) \
+        if daemon is not None else None
+    if not callable(status_fn):
+        return None
+    try:
+        status = status_fn()
+    except Exception:  # noqa: BLE001 - fail closed
+        return {"ready": False, "starting": True,
+                "phase": "unknown", "error": None,
+                "elapsed_s": None}
+    if not isinstance(status, dict):
+        return {"ready": False, "starting": True,
+                "phase": "unknown", "error": None,
+                "elapsed_s": None}
+    if status.get("starting") is True:
+        return status
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     """Thin HTTP plumbing: auth, JSON reading, dispatch.
 
@@ -136,6 +169,17 @@ class Handler(BaseHTTPRequestHandler):
                 matched (the caller answers 404)."""
                 for route_method, match, fn in ROUTES:
                     if route_method == method and match(path):
+                        if path != HEALTH_PATH:
+                            gate = _startup_gate(self.server.ctx)
+                            if gate is not None:
+                                _error(
+                                    self, 503, "DAEMON_STARTING",
+                                    "daemon is still starting "
+                                    f"({gate.get('phase')}); "
+                                    "retry once /v1/health "
+                                    "reports ready",
+                                    {"startup": gate})
+                                return True
                         fn(self.server.ctx, self, query, path, body)
                         return True
                 return False

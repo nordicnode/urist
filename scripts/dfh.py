@@ -409,7 +409,13 @@ def _wait_healthy(config: DaemonConfig, token: str | None,
     while time.time() < deadline:
         if poll is not None and poll() is not None:
             return False
-        if _is_daemon_health(_http_get(_health_url(config), token)):
+        resp = _http_get(_health_url(config), token)
+        # VG-1: health answers from the early bind while the
+        # daemon is still starting (ready: false). "Healthy"
+        # for dfh start means ready to serve, so keep waiting
+        # through the starting phase; a pre-VG-1 daemon has no
+        # ready field and counts as ready, as before.
+        if _is_daemon_health(resp) and resp.get("ready") is not False:
             return poll is None or poll() is None
         time.sleep(2)
     return False

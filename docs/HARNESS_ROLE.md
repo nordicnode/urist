@@ -274,8 +274,10 @@ gain in the ablation or go.
   first slice built (docs/SKILLS.md): candidate capture with
   mechanical evidence, promotion only after a second live
   verified success, failed candidates dropped, on-demand
-  offering at GET /v1/skills. Automatic deviation detection
-  and event pre-fetch are not built.
+  offering at GET /v1/skills, and event pre-fetch of promoted
+  skills declared relevant to a briefing kind
+  (GET /v1/skills?event=<kind>). Automatic deviation detection
+  and folding pre-fetched skills into briefings are not built.
 - **Reflection / dreaming** (GOAL.md step 6): periodic synthesis
   over the causal journal, triggered by an importance sum. Not
   built.

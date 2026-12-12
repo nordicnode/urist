@@ -278,9 +278,11 @@ gain in the ablation or go.
   skills declared relevant to a briefing kind
   (GET /v1/skills?event=<kind>). Automatic deviation detection
   and folding pre-fetched skills into briefings are not built.
-- **Reflection / dreaming** (GOAL.md step 6): periodic synthesis
-  over the causal journal, triggered by an importance sum. Not
-  built.
+- **Reflection / dreaming** (GOAL.md step 6): first slice built
+  (docs/SKILLS.md): deterministic, importance-triggered synthesis
+  over the journal + history + skill library on the daemon's own
+  thread, lessons offered at GET /v1/reflection. Model-written
+  synthesis and folding lessons into briefings are not built.
 - **Seasonal/yearly rolling summaries, general question
   retrieval, full causal linking** (GOAL.md step 4 remainder):
   not built. The diary carries the daily story; the longer arcs
@@ -372,7 +374,8 @@ reasons that are the harness's fault, not the agent's.
 - The snapshot has no opportunities section (§2.3).
 - Briefing drift: the caravan briefing names trading the agent
   cannot do (§2.8).
-- The skill library and reflection do not exist (§2.8).
+- Automatic deviation detection and briefing folding for the
+  skill library/reflection do not exist (§2.8).
 - The suggestion covers survival only; the top bar is unmet
   outside survival (§2.2).
 

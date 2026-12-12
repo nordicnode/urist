@@ -56,15 +56,52 @@ with one success) fails loudly by name.
   (evidence that does not improve); a candidate is dropped and
   the response says so.
 
+## Reflection/dreaming (outside the tick loop)
+
+Deterministic, no model call (`reflection.py`). The daemon's own
+thread runs a pass every `reflection_interval_s` (default 60);
+a pass distils only when the journal importance since the last
+watermark reaches `reflection_threshold` (default 20; a failed
+decision weighs 3, a success 1, fort-ending/loop/postcondition
+events most, daemon chatter and the startup arrival baseline nothing). It never runs on the
+planner tick and never touches the game.
+
+Lessons are upserted by pattern key into
+`<state_dir>/reflection.json` (atomic; corrupt fails loudly),
+each with evidence pointers, recomputed from the whole record
+so re-runs are idempotent:
+
+- `repeated_failure` — one (action, goal_key) failed >= 2 times.
+- `shared_cause` — >= 3 failures across >= 2 actions share the
+  exact recorded result text.
+- `skill_proposal` — one catalog action with identical params
+  succeeded at >= 2 distinct ticks and is not in the library.
+  A proposal, not a candidate: the journal holds no before/after
+  metric read, so reflection cannot mint capture evidence
+  (`needs_evidence: true`).
+- `skill_reinforced` — that repeated success already matches a
+  library record; referenced by name, not duplicated.
+- `history_pattern` — a notable event kind (death/siege/mood/
+  distress) recorded in >= 2 season records.
+
+- `GET /v1/reflection` — assessment (due/importance/threshold),
+  lessons, runs; `?threshold=<int>` overrides the assessment.
+- `POST /v1/reflection/run` — one pass in the HTTP thread;
+  body `{}` (threshold-gated), `{"force": true}`, and/or
+  `{"threshold": <int>}`. Malformed bodies/filters are 400.
+
+Lessons are offered on demand only; nothing is injected into
+the snapshot or briefings.
+
 ## Not built (the R2-28 remainder)
 
 - Automatic detection: noticing a deviation that worked
   (suggestion not followed + action ok + measurable improvement)
-  without the caller recording it. Today capture is explicit.
-- Reflection/dreaming outside the tick loop (importance-triggered
-  synthesis over the journal). The history summaries are the
-  seasonal/yearly half of that; the trigger and synthesis are not
-  built.
-- Folding pre-fetched skills into attention briefings
-  automatically. The pre-fetch route exists; nothing attaches
-  its result to a briefing or snapshot yet.
+  without the caller recording it. Today capture is explicit;
+  reflection proposes repeated successes but cannot capture
+  them without a metric read.
+- Model-written synthesis over the lessons (the dreaming half
+  beyond deterministic distillation).
+- Folding pre-fetched skills (or lessons) into attention
+  briefings automatically. The routes exist; nothing attaches
+  their results to a briefing or snapshot yet.

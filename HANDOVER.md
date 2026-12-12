@@ -24,6 +24,29 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/r2-28-reflection` (R2-28 reflection/dreaming, UNMERGED; coordinator gates merge/deploy)
+
+Reflection/dreaming slice built + live-proved; R2-28 stays OPEN
+(remainder: automatic deviation detection, model-written
+synthesis, folding pre-fetched skills/lessons into attention
+briefings). Deterministic, no model call: daemon's own
+dfh-reflection thread (reflection_interval_s/threshold config)
+runs importance-triggered passes over journal+history+skill
+library outside the planner tick; lessons (repeated_failure,
+shared_cause, skill_proposal with needs_evidence — never a
+minted candidate, skill_reinforced, history_pattern) upserted
+into <state_dir>/reflection.json, offered at GET /v1/reflection,
+POST /v1/reflection/run forces. Only named important daemon
+events weigh (startup arrival flood/chatter zero — first live
+run proved counting them fires empty passes). Live VM scratch
+:98/5001/8770, loop running: planner played tick 101323→108171,
+reflection thread ran 3 passes on importance alone, distilled
+repeated_failure ui:appoint_noble x2 (decisions 4+14), forced
+re-run idempotent, malformed 400. Suite 8534 passed + 8 known worktree install-supervisor failures (10 passed in main), ruff clean. Proof:
+`proof/r2-28-reflection/PROOF.md`. Scratch torn down verified
+DOWN (teardown+check rc 0); main Zokunthob untouched
+(5000/8766 still listening).
+
 ## 2026-12-12 — branch `track/next-step5` (R2-28 skill event pre-fetch, UNMERGED; coordinator gates merge/deploy)
 
 Event pre-fetch half of R2-28 offering built + live-proved;

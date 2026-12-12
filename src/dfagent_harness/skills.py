@@ -47,9 +47,11 @@ What the store cannot do is check that the caller really read
 those values from the game -- that honesty is the capture
 caller's, the same trust boundary as every other journal write.
 Automatic deviation detection (noticing the tactic worked without
-being told), reflection/dreaming, and folding pre-fetched skills
-into attention briefings are the remaining R2-28 halves and are
-NOT built here.
+being told) and folding pre-fetched skills into attention
+briefings are the remaining R2-28 halves and are NOT built here.
+Reflection/dreaming lives in reflection.py: it proposes repeated
+successes as lessons but cannot capture them, because the journal
+holds no before/after metric read to mint evidence from.
 
 Persistence: ``<state_dir>/skills.json``, written atomically
 (temp sibling + rename). A missing file is an empty library; a

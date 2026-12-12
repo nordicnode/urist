@@ -286,10 +286,24 @@ stamped with another year never lands in this year's record.
 Filters narrow the effect (`year`/`season`/`kind`, `dwarf` on
 either endpoint, `limit` last N); `causal` combined with `q` or
 `summary` is a 400. This is the first causal slice of R2-27;
-what remains is producers for the kinds no bus event feeds yet
-(`birth`, `mood`, `siege`, `trade`, `liaison` events are
-linkable when recorded, but nothing records them) and any
-cause the record itself does not show — that stays uninvented.
+The producers for every kind are wired in the daemon's
+season-event mapping (`_season_bus_events` /
+`_season_journal_events`): `strange_mood` → `mood` (the
+`dwarf_id`/`dwarf_name` identity preserved), a baby
+`citizen_new` (profession "Dwarven Baby") → `birth` with the
+baby as the unit, the eventful `invasion` → `siege`, typed
+report announcements (`BIRTH_CITIZEN`, `LIAISON_ARRIVAL` and
+the diplomat arrivals) → `birth`/`liaison` with the live
+phrasings as the untyped fallback (a citizen birth names a
+girl/boy; an animal birth is never a citizen birth), and a
+journaled ok `trade_confirm` decision → `trade` (a refused
+offer is not a trade; no caravan id is journaled, so a trade
+links to its caravan by sequence). One happening, one event:
+a birth announcement within two days of a recorded baby
+birth, and a siege report within a day of an `invasion`, are
+the same happening's prose and are dropped. What remains is
+any cause the record itself does not show — that stays
+uninvented.
 
 The endpoint is wired: `GET /v1/history` is in the server's route
 table (`server/handler.py`) and served by

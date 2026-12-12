@@ -6104,6 +6104,48 @@ class Daemon:
             pass
         return None
 
+    # Announcement types (the game's own df.announcement_type
+    # names, carried on bus report events) that produce a history
+    # event of their own kind. Everything else a report says is
+    # either already produced by a typed bus event (caravan,
+    # mood start, death, migrant arrival) or is not a history
+    # kind -- mapping it again would double-record one happening.
+    _SEASON_REPORT_KINDS = {
+        "BIRTH_CITIZEN": "birth",
+        "LIAISON_ARRIVAL": "liaison",
+        "TRADE_DIPLOMAT_ARRIVAL": "liaison",
+        "DIPLOMAT_ARRIVAL": "liaison",
+    }
+
+    @classmethod
+    def _season_report_kind(cls, data: dict[str, Any]
+                            ) -> Optional[str]:
+        """The history kind a bus ``report`` event produces, or
+        None. Type-first: a recognised announcement_type decides
+        (BIRTH_ANIMAL is an animal birth, never a citizen birth;
+        CARAVAN_ARRIVAL is the caravan event's own news). An
+        untyped report (old journals) falls back to the live
+        phrasings only: a citizen birth names a girl/boy (an
+        animal birth names the animal), the liaison arrival
+        names the outpost liaison, and a siege has no game type
+        at all (enum 0-338 dumped live 2026-12-03), so its prose
+        is the only report signal."""
+        atype = data.get("announcement_type")
+        if isinstance(atype, str) and atype.strip():
+            return cls._SEASON_REPORT_KINDS.get(atype.strip())
+        text = data.get("text")
+        if not isinstance(text, str):
+            return None
+        lowered = text.lower()
+        if "has given birth to a girl" in lowered \
+                or "has given birth to a boy" in lowered:
+            return "birth"
+        if "outpost liaison" in lowered and "has arrived" in lowered:
+            return "liaison"
+        if "siege" in lowered:
+            return "siege"
+        return None
+
     def _season_bus_events(self, tick_start: int,
                            tick_end: int,
                            year: Optional[int] = None
@@ -6126,6 +6168,23 @@ class Daemon:
         same year_tick in another year is another season's event,
         not this record's (an unstamped event is kept -- old
         journals predate the stamp).
+
+        Producers for the kinds the first causal slice left
+        unrecorded (R2-27): ``strange_mood`` -> ``mood`` (its
+        ``dwarf_id``/``dwarf_name`` are the identity), a
+        ``citizen_new`` baby (profession "Dwarven Baby") ->
+        ``birth`` instead of ``arrival`` (the baby is the unit;
+        the birth announcement names only the mother), the
+        eventful ``invasion`` -> ``siege``, and typed ``report``
+        announcements -> ``birth``/``liaison`` (see
+        _season_report_kind). One happening, one event: a birth
+        announcement within two days of a recorded baby birth is
+        that same birth's announcement and is dropped (the baby
+        event carries the identity the announcement lacks), and
+        a siege report within a day of an ``invasion`` event is
+        that invasion's prose. Trade is produced from the
+        journal instead (_season_journal_events): no bus event
+        says a trade completed.
         """
         path = self.state_dir / "events.jsonl"
         if not path.exists():
@@ -6138,6 +6197,8 @@ class Daemon:
             "dwarf_distress": "distress",
             "job_cancelled": "cancellation",
             "job_completed": "completion",
+            "strange_mood": "mood",
+            "invasion": "siege",
         }
         out: list[dict[str, Any]] = []
         try:
@@ -6151,7 +6212,19 @@ class Daemon:
                 continue
             if not isinstance(event, dict):
                 continue
-            kind = mapping.get(event.get("type"))
+            data = event.get("data") or {}
+            if not isinstance(data, dict):
+                data = {}
+            etype = event.get("type")
+            if etype == "report":
+                kind = self._season_report_kind(data)
+            else:
+                kind = mapping.get(etype)
+                if etype == "citizen_new":
+                    prof = data.get("profession")
+                    if isinstance(prof, str) \
+                            and prof.strip().endswith(" Baby"):
+                        kind = "birth"
             if kind is None:
                 continue
             tick = event.get("tick")
@@ -6164,9 +6237,6 @@ class Daemon:
                         and not isinstance(event_year, bool) \
                         and event_year != year:
                     continue
-            data = event.get("data") or {}
-            if not isinstance(data, dict):
-                data = {}
             ev: dict[str, Any] = {"kind": kind, "tick": tick}
             caravan = data.get("caravan")
             if isinstance(caravan, dict):
@@ -6177,9 +6247,13 @@ class Daemon:
             uid = data.get("unit_id")
             if not isinstance(uid, int) or isinstance(uid, bool):
                 # job_completed carries the worker as worker_id
-                # (live shape); without it a completion could
-                # never link to that dwarf's distress or mood.
+                # and strange_mood the dwarf as dwarf_id (live
+                # shapes); without them a completion could never
+                # link to that dwarf's distress or mood, and a
+                # mood could never link to its outcome.
                 uid = data.get("worker_id")
+            if not isinstance(uid, int) or isinstance(uid, bool):
+                uid = data.get("dwarf_id")
             if isinstance(uid, int) and not isinstance(uid, bool) \
                     and uid >= 0:
                 ev["unit_id"] = uid
@@ -6187,14 +6261,103 @@ class Daemon:
                 if name:
                     ev["dwarf"] = name
             if "dwarf" not in ev:
-                dname = data.get("name")
-                if isinstance(dname, str) and dname:
-                    ev["dwarf"] = dname
+                for field in ("name", "dwarf_name"):
+                    dname = data.get(field)
+                    if isinstance(dname, str) and dname:
+                        ev["dwarf"] = dname
+                        break
             for field in ("detail", "summary", "text", "job_type"):
                 val = data.get(field)
                 if isinstance(val, str) and val:
                     ev["detail"] = val
                     break
+            if "detail" not in ev and kind == "mood":
+                bits = [data.get("mood_type"), data.get("stage"),
+                        data.get("note")]
+                detail = " ".join(
+                    b for b in bits
+                    if isinstance(b, str) and b)
+                if detail:
+                    ev["detail"] = detail
+            if "detail" not in ev and kind == "siege":
+                args = data.get("args")
+                races = [a for a in args
+                         if isinstance(a, str) and a] \
+                    if isinstance(args, list) else []
+                ev["detail"] = ("invasion: " + ", ".join(races)
+                                if races else "invasion")
+            out.append(ev)
+        # One happening, one event (see docstring): drop a birth
+        # announcement that a recorded baby birth already covers
+        # (within two days either way -- the announcement and the
+        # citizen diff land in the same poll window in practice,
+        # the window only absorbs poll lag), and a siege report
+        # an invasion event already covers (within a day). The
+        # typed/identity-carrying event wins in both cases.
+        baby_ticks = [e["tick"] for e in out
+                      if e["kind"] == "birth"
+                      and "unit_id" in e]
+        siege_ticks = [e["tick"] for e in out
+                       if e["kind"] == "siege"
+                       and str(e.get("detail") or "")
+                       .startswith("invasion")]
+        if baby_ticks or siege_ticks:
+            kept: list[dict[str, Any]] = []
+            for e in out:
+                if e["kind"] == "birth" and "unit_id" not in e \
+                        and any(abs(e["tick"] - t) <= 2400
+                                for t in baby_ticks):
+                    continue
+                if e["kind"] == "siege" \
+                        and not str(e.get("detail") or "") \
+                        .startswith("invasion") \
+                        and any(abs(e["tick"] - t) <= 1200
+                                for t in siege_ticks):
+                    continue
+                kept.append(e)
+            out = kept
+        return out
+
+    def _season_journal_events(self, tick_start: int,
+                               tick_end: int,
+                               year: Optional[int] = None
+                               ) -> list[dict[str, Any]]:
+        """History events from the planner journal: a completed
+        trade. No bus event says a trade completed -- the
+        journaled ``trade_confirm`` decision does, and its ok
+        flag is the game's own read-back (ok=False is a refused
+        offer, never a trade). The caravan id is not journaled,
+        so a trade links to its caravan by sequence (the causal
+        rule's fallback), never by an invented identity. A
+        decision stamped with another year is another season's
+        trade; an unstamped one is kept, like the bus events."""
+        try:
+            decisions = self.journal.decisions_in_range(
+                tick_start, tick_end)
+        except Exception:  # noqa: BLE001 - no journal, no events
+            return []
+        out: list[dict[str, Any]] = []
+        for d in decisions:
+            if not isinstance(d, dict) \
+                    or d.get("action") != "trade_confirm" \
+                    or d.get("ok") != 1:
+                continue
+            tick = d.get("tick")
+            if not isinstance(tick, int) \
+                    or isinstance(tick, bool) \
+                    or not (tick_start <= tick <= tick_end):
+                continue
+            if year is not None:
+                dyear = d.get("year")
+                if isinstance(dyear, int) \
+                        and not isinstance(dyear, bool) \
+                        and dyear != year:
+                    continue
+            ev: dict[str, Any] = {"kind": "trade", "tick": tick,
+                                  "detail": "trade confirmed"}
+            result = d.get("result")
+            if isinstance(result, str) and result:
+                ev["detail"] = result
             out.append(ev)
         return out
 
@@ -6373,6 +6536,8 @@ class Daemon:
                     ev["detail"] = cause
                 events.append(ev)
             events.extend(self._season_bus_events(
+                tick_start, tick_end, year=year))
+            events.extend(self._season_journal_events(
                 tick_start, tick_end, year=year))
             jobs, buildings = self._season_jobs_buildings(
                 tick_start, tick_end)

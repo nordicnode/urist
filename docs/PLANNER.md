@@ -659,11 +659,12 @@ routes it to `daemon.run_task` like `drain_flood`, and the outcome
 journals under the model's decider credit — executed, or failed
 with the runner's have/need reason. It never rejects the whole
 tick to rule fallback; only an unknown task name rejects. The live
-catalog lists the tasks (no query routes). UNVERIFIED live: stub-
-model/stub-runner tests only so far; the scratch proof (stub model
-proposing `task:brew` on a real fort, drink delta or have/need
-failure in the journal, no rule row) is owed before this is proven
-— see `proof/task-actions-live-loop/PROOF.md`.
+catalog lists the tasks (no query routes). VERIFIED live
+2026-12-12 (G6, `proof/task-actions-live-loop/PROOF.md`): qwen4
+proposed `task:brew {count:2}` on a scratch fort, executed under
+llm credit, drink 42->92, no rule fallback; broken-precondition
+twin failed fast naming have/need. smelt_ore/make_weapon token
+kwargs not yet live-run (manager appoint fails headless scratch).
 
 A recipe is a task whose spec carries `steps`: an ordered list run
 in sequence, each step verified, a failed step stopping the recipe

@@ -929,7 +929,7 @@ def describe(name: str) -> dict[str, Any] | None:
         # the compact catalog sits 30 chars under its cap at
         # baseline, so even the ~90-char entry drops an action
         # (live: unlock_door, 2026-12-06).
-        if pname == "known_jobs":
+        if pname in ("known_jobs", "known_unit_jobs"):
             continue
         notes = NOTES.get(name, {}).get("params", {})
         params[pname] = {

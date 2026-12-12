@@ -5767,9 +5767,58 @@ def _was_seen_job(job_id: int,
             and job_id in known_jobs)
 
 
+def _tick_start_unit_jobs(state: Any) -> Optional[frozenset]:
+    """The (unit_id, job_id) pairs in a tick-start observe state:
+    every citizen the collect showed ON a job (units.citizens[]
+    .job.id — the same field the eat/construction suspend rules
+    derive their decision from). The evidence for the VG-32
+    stale-race exemption: a suspend naming a pair in this set was
+    aimed at a dwarf who really was on that job when the tick
+    began, so a fresh read showing him idle or on a different
+    job means the job ended in the decision->action gap — a
+    race, not a goal failure. A missing / malformed units
+    section degrades to None (no evidence), never to an empty
+    set, mirroring _tick_start_job_ids. Only int ids count; a
+    malformed citizen/job entry is skipped, never poisons."""
+    if not isinstance(state, dict):
+        return None
+    units = state.get("units")
+    if not isinstance(units, dict):
+        return None
+    citizens = units.get("citizens")
+    if not isinstance(citizens, list):
+        return None
+    pairs = set()
+    for c in citizens:
+        if not isinstance(c, dict):
+            continue
+        uid = c.get("id")
+        job = c.get("job")
+        if not isinstance(job, dict):
+            continue
+        jid = job.get("id")
+        if (isinstance(uid, int) and not isinstance(uid, bool)
+                and isinstance(jid, int)
+                and not isinstance(jid, bool)):
+            pairs.add((uid, jid))
+    return frozenset(pairs) if pairs else None
+
+
+def _was_on_job(unit: int, job_id: int,
+                known_unit_jobs: Optional[frozenset]) -> bool:
+    """Positive-evidence check for the VG-32 stale-race
+    exemption: True only when ``known_unit_jobs`` is a real set
+    of tick-start (unit, job) pairs containing this pair. Any
+    other shape reads as no evidence — fail closed."""
+    return (isinstance(known_unit_jobs, (set, frozenset))
+            and (unit, job_id) in known_unit_jobs)
+
+
 def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
                               unit: int,
-                              timeout: float = 30.0) -> None:
+                              timeout: float = 30.0,
+                              known_unit_jobs: Optional[frozenset]
+                              = None) -> None:
     """VG-26 re-verification, run immediately before a suspend
     writes the flag: one fresh read of the units section (never
     the decision's snapshot) must show the citizen still on this
@@ -5784,6 +5833,13 @@ def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
     units = _read_section(client, "units", timeout=timeout)
     citizens = units.get("citizens") if isinstance(units, dict) else None
     detail: Optional[str] = None
+    # VG-32: the moved-on shapes (citizen present, idle or on a
+    # different int job) are a proven race ONLY with tick-start
+    # evidence the dwarf was on this job at collect. The gone /
+    # malformed shapes never carry the flag: unreadable state is
+    # not a race, it fails closed as a plain precondition.
+    current_job_id: Optional[int] = None
+    moved_on = False
     if not isinstance(citizens, list):
         detail = "the units section has no citizen list to check"
     else:
@@ -5799,6 +5855,7 @@ def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
         else:
             current = citizen.get("job")
             if not isinstance(current, dict):
+                moved_on = True
                 detail = (f"unit #{unit} is idle (no current job)")
             else:
                 current_id = current.get("id")
@@ -5807,6 +5864,8 @@ def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
                     detail = (f"unit #{unit} has a malformed "
                               f"current job (no int id)")
                 elif current_id != job_id:
+                    moved_on = True
+                    current_job_id = current_id
                     current_type = current.get("type")
                     current_type = (current_type
                                     if isinstance(current_type, str)
@@ -5815,20 +5874,34 @@ def _verify_unit_still_on_job(client: DFHackClient, job_id: int,
                               f"{current_type} job #{current_id}, "
                               f"not job #{job_id}")
     if detail is not None:
+        evidence: dict[str, Any] = {}
+        if moved_on and _was_on_job(unit, job_id, known_unit_jobs):
+            # VG-32: proven decision->action race. The suspend
+            # still fails (nothing was suspended; the dwarf may
+            # be on a new long job), but the planner must not
+            # poison the goal with backoff / a loop-detector
+            # failure for it — the rule re-fires next tick on
+            # the dwarf's current job. act() carries this
+            # evidence into result.detail["stale_race"].
+            evidence = {"stale_race": True, "job_id": job_id,
+                        "unit": unit,
+                        "current_job_id": current_job_id}
         raise _Fail(
             "precondition",
             f"stale suspend (VG-26 race): {detail} — the job "
             f"finished, was cancelled, or the dwarf moved on "
             f"between the decision and the action; flag NOT "
             f"written for job #{job_id}; decide again next tick "
-            f"from a fresh state")
+            f"from a fresh state",
+            evidence=evidence)
 
 
 def _set_job_suspended(client: DFHackClient, job_id: int,
                        suspend: bool,
                        unit: Optional[int | str] = None,
                        timeout: float = 30.0,
-                       known_jobs: Optional[frozenset] = None
+                       known_jobs: Optional[frozenset] = None,
+                       known_unit_jobs: Optional[frozenset] = None
                        ) -> ActionResult:
     """Set a job's suspend flag (``job.flags.suspend``) and verify
     it on re-read — the shared body of :func:`suspend_job` and
@@ -5962,8 +6035,9 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
             f"between the decision and the action) — flag NOT "
             f"written; decide again next tick from a fresh state")
     if suspend and unit is not None:
-        _verify_unit_still_on_job(client, job_id, unit,
-                                  timeout=timeout)
+        _verify_unit_still_on_job(
+            client, job_id, unit, timeout=timeout,
+            known_unit_jobs=known_unit_jobs)
     before = (target_before.get("suspend") is True
               or target_before.get("suspended") is True)
     if not suspend and not before:
@@ -6049,7 +6123,8 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
 def suspend_job(client: DFHackClient, job_id: int,
                 unit: Optional[int | str] = None,
                 timeout: float = 30.0,
-                known_jobs: Optional[frozenset] = None
+                known_jobs: Optional[frozenset] = None,
+                known_unit_jobs: Optional[frozenset] = None
                 ) -> ActionResult:
     """Suspend a job by id (set ``job.flags.suspend``).
 
@@ -6074,7 +6149,8 @@ def suspend_job(client: DFHackClient, job_id: int,
     """
     return _set_job_suspended(client, job_id, True, unit=unit,
                               timeout=timeout,
-                              known_jobs=known_jobs)
+                              known_jobs=known_jobs,
+                              known_unit_jobs=known_unit_jobs)
 
 
 def resume_job(client: DFHackClient, job_id: int,
@@ -8319,6 +8395,7 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
     # validator strips it too (_DAEMON_KWARGS) — and only the
     # state-derived set ever reaches the action.
     kwargs.pop("known_jobs", None)
+    kwargs.pop("known_unit_jobs", None)
     # Placement context (the daemon's verified-site cache + the
     # walkable origin): forwarded only to the actions that accept
     # them (the placement-aware builds). The build actions name a
@@ -8359,6 +8436,11 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
         # the tick-start job ids, or None when the state carries
         # no usable jobs list — no evidence, fail closed.
         _extra["known_jobs"] = _tick_start_job_ids(state)
+    if "known_unit_jobs" in _sig.parameters:
+        # Only suspend_job takes it: the tick-start (unit, job)
+        # pairs for the VG-32 stale-race exemption, or None when
+        # the state carries no usable units section.
+        _extra["known_unit_jobs"] = _tick_start_unit_jobs(state)
     started = time.monotonic()
     # Harness-side memory (verified-sites-and-gather): the
     # daemon's BlockedSites / PickedOutAreas, popped like
@@ -8481,9 +8563,14 @@ def act(client: DFHackClient, name: str, **kwargs: Any) -> ActionResult:
                 error_kind="transport",
                 took_ms=round((time.monotonic() - started) * 1000))
         except _Fail as exc:
+            # The failure's evidence (the game read-back that
+            # made the refusal — VG-32's stale_race flag, the
+            # trade reply) rides in detail, where the planner
+            # and journal already read structured outcomes.
             result = ActionResult(
                 ok=False, action=name, reason=exc.reason,
                 error_kind=exc.kind,
+                detail=dict(exc.evidence),
                 took_ms=round((time.monotonic() - started) * 1000))
         except (DFHackError, ValueError, OSError,
                 KeyError, TypeError, IndexError) as exc:

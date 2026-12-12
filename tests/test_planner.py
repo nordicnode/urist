@@ -7700,6 +7700,88 @@ class PlannerEatSuspensionTests(unittest.TestCase):
             self.assertIn("already gone", susp[0]["result"])
             planner.journal.close()
 
+    def test_stale_race_suspend_no_backoff_refires_next_tick(self):
+        # VG-32 (live 1610/1863): a proven stale-race suspend
+        # failure must not poison needs:eat-suspend with the
+        # 180 s backoff — the rule re-fires next tick on the
+        # dwarf's current job. The row stays an honest failure
+        # and no map entry is recorded.
+        hungry = _eat_state(
+            job={"type": "GatherPlants", "id": 5776,
+                 "pos": [150, 30, 175]},
+            jobs=[{"id": 5776, "type": "GatherPlants",
+                   "pos": [150, 30, 175], "suspend": False}],
+            sole=True)
+        calls = []
+
+        def _act(client, name, **kwargs):
+            calls.append(name)
+            if name == "suspend_job":
+                return ActionResult(
+                    ok=False, action=name,
+                    reason=("stale suspend (VG-26 race): unit "
+                            "is now on GatherPlants job #5784, "
+                            "not job #5776 — flag NOT written"),
+                    error_kind="precondition",
+                    detail={"stale_race": True, "job_id": 5776,
+                            "current_job_id": 5784})
+            return ActionResult(ok=True, action=name, reason="ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            side_effect=_act):
+                records = planner.tick(hungry, manager=True,
+                                       sites=_sites())
+                self.assertEqual(planner.blocked_goals(), [])
+                self.assertEqual(planner._eat_suspended, {})
+                susp = [r for r in records
+                        if r["action"] == "suspend_job"]
+                self.assertEqual(len(susp), 1)
+                self.assertFalse(susp[0]["ok"])
+                # Next tick immediately: re-fires, not backoff.
+                records2 = planner.tick(hungry, manager=True,
+                                        sites=_sites())
+            susp2 = [r for r in records2
+                     if r["action"] == "suspend_job"]
+            self.assertEqual(len(susp2), 1)
+            self.assertEqual(susp2[0]["status"], "failed")
+            self.assertNotIn("backoff", susp2[0]["result"]
+                             if "result" in susp2[0] else "")
+            self.assertEqual(calls.count("suspend_job"), 2)
+            planner.journal.close()
+
+    def test_plain_precondition_suspend_still_backs_off(self):
+        # Control: same failure WITHOUT the stale_race proof
+        # still records the backoff (blocked goal, next tick
+        # does not re-execute the suspend).
+        hungry = _eat_state(
+            job={"type": "GatherPlants", "id": 5776,
+                 "pos": [150, 30, 175]},
+            jobs=[{"id": 5776, "type": "GatherPlants",
+                   "pos": [150, 30, 175], "suspend": False}],
+            sole=True)
+        calls = []
+
+        def _act(client, name, **kwargs):
+            calls.append(name)
+            if name == "suspend_job":
+                return ActionResult(
+                    ok=False, action=name,
+                    reason="stale suspend (VG-26 race): no proof",
+                    error_kind="precondition", detail={})
+            return ActionResult(ok=True, action=name, reason="ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = self._planner(tmp)
+            with mock.patch("dfagent_harness.planner.act",
+                            side_effect=_act):
+                planner.tick(hungry, manager=True, sites=_sites())
+                self.assertNotEqual(planner.blocked_goals(), [])
+                planner.tick(hungry, manager=True, sites=_sites())
+            self.assertEqual(calls.count("suspend_job"), 1)
+            planner.journal.close()
+
     def test_plain_ok_suspend_still_records_map_entry(self):
         # The control: a normal landed suspend (no already_gone
         # marker) still records the map entry, as before.

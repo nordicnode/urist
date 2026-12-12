@@ -784,7 +784,7 @@ DIG_ACTIONS = ("dig_to_completion", "designate_dig")
 #: already-gone reclassification, so it is stripped here and
 #: dropped again in act().
 _DAEMON_KWARGS = ("state", "placement", "from_pos",
-                  "known_jobs")
+                  "known_jobs", "known_unit_jobs")
 
 #: The fallback_reason for a tick the rule engine decided because
 #: the decider flag is rule (the model was never attempted). The

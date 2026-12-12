@@ -995,3 +995,73 @@ def test_generate_world_reuse_skips_preset_check(monkeypatch, tmp_path):
                             AssertionError("must not run -gen")))
     res = embark.generate_world(tmp_path, 6, 20261127, reuse_world=True)
     assert res["ok"] is True and res["reused"] is True
+
+
+# --- scripts/embark.py launch env (SDL x11 pin, 2026-12-06 root
+# cause: WAYLAND_DISPLAY makes SDL2 ignore DISPLAY, DF never maps
+# an X window, df_window_id() returns None) ---
+
+def _load_embark_script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "embark_script",
+        Path(__file__).resolve().parent.parent / "scripts" / "embark.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_embark_script_launch_env_pins_x11_despite_wayland(monkeypatch):
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+    env = _load_embark_script()._launch_env(":123")
+    assert env["DISPLAY"] == ":123"
+    assert env["SDL_VIDEODRIVER"] == "x11"
+
+
+def test_embark_script_launch_env_respects_explicit_driver(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    env = _load_embark_script()._launch_env(":123")
+    assert env["SDL_VIDEODRIVER"] == "dummy"
+
+
+def test_move_rect_to_fails_fast_when_rect_stuck(monkeypatch):
+    # Live-grounded (R2-33, 2026-12-12): rect at (12,12), rect_max
+    # (15,15) — the key-movement cap. m/k never moved it in 40
+    # rounds; u/h and the return trip worked. The helper must call
+    # that stuck (naming overlay/cap) instead of burning 40 rounds.
+    state = {"ok": True, "rect_min": {"x": 12, "y": 12},
+             "rect_max": {"x": 15, "y": 15}}
+    sent = []
+    monkeypatch.setattr(embark, "probe_embark",
+                        lambda client, timeout=30.0: dict(state))
+    monkeypatch.setattr(embark, "_keys_fast",
+                        lambda wid, display, *keys: sent.extend(keys))
+    monkeypatch.setattr(embark.time, "sleep", lambda s: None)
+    with pytest.raises(embark.EmbarkError, match="rect stuck at \\(12,12\\)"):
+        embark.move_rect_to(object(), "1", ":133", 12, 13)
+    assert 0 < len(sent) <= embark.RECT_STALL_ROUNDS + 1
+    assert set(sent) == {"m"}
+
+
+def test_move_rect_to_converges_after_flaky_keys(monkeypatch):
+    # Rect moves only on the third key batch (flaky registration):
+    # no stall error, converges and reports the target.
+    pos = {"x": 12, "y": 12}
+    batches = {"n": 0}
+
+    def fake_probe(client, timeout=30.0):
+        return {"ok": True, "rect_min": dict(pos),
+                "rect_max": {"x": pos["x"] + 3, "y": pos["y"] + 3}}
+
+    def fake_keys(wid, display, *keys):
+        batches["n"] += 1
+        if batches["n"] >= 3:
+            pos["y"] = 11
+
+    monkeypatch.setattr(embark, "probe_embark", fake_probe)
+    monkeypatch.setattr(embark, "_keys_fast", fake_keys)
+    monkeypatch.setattr(embark.time, "sleep", lambda s: None)
+    res = embark.move_rect_to(object(), "1", ":133", 12, 11)
+    assert res["ok"] is True
+    assert res["rect_min"] == {"x": 12, "y": 11}

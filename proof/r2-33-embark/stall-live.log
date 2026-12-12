@@ -1,0 +1,3 @@
+before {'rect_max': {'y': 15, 'x': 15}, 'rect_h': 4, 'rect_w': 4, 'biome_idx': 0, 'cursor': {'y': 40, 'x': 40}, 'rect_min': {'y': 12, 'x': 12}, 'ok': True, 'screen': 'viewscreen_choose_start_sitest'}
+stall error after 7.3s: move_rect_to: rect stuck at (12,12) for 12 rounds, wanted (12,13) — overlay intercepting the rect keys, or the target is past the key-movement cap (rect_max 15); quit the overlay (q) or use set_rect
+after {'rect_max': {'y': 15, 'x': 15}, 'rect_h': 4, 'rect_w': 4, 'biome_idx': 0, 'cursor': {'y': 40, 'x': 40}, 'rect_min': {'y': 12, 'x': 12}, 'ok': True, 'screen': 'viewscreen_choose_start_sitest'}

@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/hatch/workspace/df-agent-harness/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/hatch/workspace/df-agent-harness-worktrees/r2-33-embark
+collecting ... collected 4 items
+
+tests/test_embark_live.py::test_probe_embark_live PASSED                 [ 25%]
+tests/test_embark_live.py::test_fileresult_live PASSED                   [ 50%]
+tests/test_embark_live.py::test_match_grid_live PASSED                   [ 75%]
+tests/test_embark_live.py::test_cursor_and_rect_move_and_return_live PASSED [100%]
+
+============================== 4 passed in 19.79s ==============================

@@ -1,0 +1,3 @@
+embark: DF window 4194312 on :133
+embark: navigating to the embark screen ...
+embark: {'ok': True, 'screen': 'viewscreen_choose_start_sitest'}

@@ -1,0 +1,80 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/hatch/workspace/df-agent-harness/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/hatch/workspace/df-agent-harness-worktrees/r2-33-embark
+collecting ... collected 4 items
+
+tests/test_embark_live.py::test_probe_embark_live PASSED                 [ 25%]
+tests/test_embark_live.py::test_fileresult_live PASSED                   [ 50%]
+tests/test_embark_live.py::test_match_grid_live PASSED                   [ 75%]
+tests/test_embark_live.py::test_cursor_and_rect_move_and_return_live FAILED [100%]
+
+=================================== FAILURES ===================================
+__________________ test_cursor_and_rect_move_and_return_live ___________________
+
+client = <dfhack_rpc.client.DFHackClient object at 0x73f0ff434b90>
+
+    def test_cursor_and_rect_move_and_return_live(client):
+        wid = ui.df_window_id(DISPLAY)
+        assert wid is not None
+        start = embark.probe_embark(client)
+        assert start["ok"], start
+        cx, cy = start["cursor"]["x"], start["cursor"]["y"]
+        rx, ry = start["rect_min"]["x"], start["rect_min"]["y"]
+        # Move the cursor one tile right and back (arrow keys are exact).
+        embark.move_cursor_to(client, wid, DISPLAY, cx + 1, cy)
+        mid = embark.probe_embark(client)
+        assert mid["cursor"]["x"] == cx + 1
+        embark.move_cursor_to(client, wid, DISPLAY, cx, cy)
+        back = embark.probe_embark(client)
+        assert (back["cursor"]["x"], back["cursor"]["y"]) == (cx, cy)
+        # Move the rect one tile down and back (u/m keys, flaky — the
+        # helper re-reads and retries until it converges).
+>       embark.move_rect_to(client, wid, DISPLAY, rx, ry + 1)
+
+tests/test_embark_live.py:132: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+client = <dfhack_rpc.client.DFHackClient object at 0x73f0ff434b90>
+wid = '4194312', display = ':133', tx = 12, ty = 13, timeout = 30.0
+
+    def move_rect_to(client: DFHackClient, wid: str, display: str,
+                     tx: int, ty: int,
+                     timeout: float = 30.0) -> dict[str, Any]:
+        """Move the embark rectangle's top-left to (tx, ty) by keys.
+    
+        Uses u (up), m (down), h (left), k (right) — one tile per key.
+        Registration is flaky (~30-50% at 7 FPS), so this sends at most
+        RECT_BATCH keys, re-reads the rect, and sends only the remaining
+        delta, until the rect is at the target (max 40 rounds). Raises
+        EmbarkError if it does not converge. The rect size is unchanged
+        (X/Y Dimension from the profile, normally 4x4).
+        """
+        for _round in range(40):
+            state = probe_embark(client, timeout=timeout)
+            if not state.get("ok"):
+                raise EmbarkError(
+                    f"move_rect_to: {state.get('error', state)}")
+            mn = state["rect_min"]
+            dx = tx - int(mn["x"])
+            dy = ty - int(mn["y"])
+            if dx == 0 and dy == 0:
+                return {"ok": True,
+                        "rect_min": {"x": tx, "y": ty},
+                        "rect_max": state["rect_max"]}
+            keys: list[str] = []
+            keys += ["k"] * dx if dx > 0 else ["h"] * (-dx)
+            keys += ["m"] * dy if dy > 0 else ["u"] * (-dy)
+            _keys_fast(wid, display, *keys[:RECT_BATCH])
+            time.sleep(0.5)
+        state = probe_embark(client, timeout=timeout)
+        mn = state.get("rect_min", {})
+>       raise EmbarkError(
+            f"move_rect_to: rect at ({mn.get('x')},{mn.get('y')}) after "
+            f"40 rounds, wanted ({tx},{ty})")
+E       dfagent_harness.embark.EmbarkError: move_rect_to: rect at (12,12) after 40 rounds, wanted (12,13)
+
+src/dfagent_harness/embark.py:685: EmbarkError
+=========================== short test summary info ============================
+FAILED tests/test_embark_live.py::test_cursor_and_rect_move_and_return_live
+========================= 1 failed, 3 passed in 43.38s =========================

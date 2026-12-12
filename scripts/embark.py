@@ -55,17 +55,30 @@ def _wait_rpc(host: str, port: int, timeout: float = 120.0) -> None:
     raise SystemExit(f"embark: RPC port {port} never came up")
 
 
-def _launch_df(df_dir: Path, display: str) -> subprocess.Popen:
-    """Launch ./dfhack on the display (deblibs LD_LIBRARY_PATH)."""
+def _launch_env(display: str) -> dict[str, str]:
+    """Environment for the launched DF: DISPLAY, the x11 SDL pin,
+    and the deblibs LD_LIBRARY_PATH."""
     env = dict(os.environ)
     env["DISPLAY"] = display
+    # Wayland (2026-12-06, reload_fort.launch_env): SDL2 via
+    # sdl12-compat picks the Wayland driver whenever WAYLAND_DISPLAY
+    # is set, ignoring DISPLAY — DF never maps an X window on the
+    # Xvfb display and df_window_id() returns None. Pin x11
+    # (setdefault: an explicitly chosen driver is respected).
+    env.setdefault("SDL_VIDEODRIVER", "x11")
     # Deblibs path built from the package list in
     # dfagent_harness.deblibs (single source of truth) — never from
     # a hand-written ldpath file, which went stale (2026-12-04).
     ld = deblibs_ld_library_path()
     if ld:
         env["LD_LIBRARY_PATH"] = ld
-    proc = subprocess.Popen(["./dfhack"], cwd=df_dir, env=env,
+    return env
+
+
+def _launch_df(df_dir: Path, display: str) -> subprocess.Popen:
+    """Launch ./dfhack on the display (see _launch_env)."""
+    proc = subprocess.Popen(["./dfhack"], cwd=df_dir,
+                            env=_launch_env(display),
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
     return proc

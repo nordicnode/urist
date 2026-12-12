@@ -220,6 +220,14 @@ def next_burial_step(summary: Any, place_site: Any = None,
     if summary.get("has_units") is False \
             or summary.get("has_buildings") is False:
         return None  # unknown is never "no dead / no coffins"
+    # No living citizen = nobody to haul/build/order: a
+    # dead-only fort decides nothing (VG-15).
+    living = _count(summary.get("citizens"))
+    if living is None:
+        cl = summary.get("citizen_list")
+        living = len(cl) if isinstance(cl, list) else None
+    if living == 0:
+        return None
     counts = burial_counts(summary)
     need = counts["need"]
     if need <= 0:

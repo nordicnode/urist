@@ -219,6 +219,7 @@ class FakeGame:
         # tuples. Tests set this per case.
         self.gather_plants = set()
         self.suspend_noop = False  # True: act_job_suspend reports ok
+        self.stockpile_no_populate = False
         # without flipping the flag (read-back verification test).
         # VG-35b: items for set_item_forbidden — (id, type, forbid,
         # in_play, pos). Tests set this per case; the default fort
@@ -792,6 +793,28 @@ class FakeGame:
                     "x1": params["x"], "y1": params["y"],
                     "x2": params["x"], "y2": params["y"],
                     "z": params["z"], "construction_stage": 0}
+        if name == "act_stockpile.lua":
+            # Mirrors the real helper (VG-35 attempt 5): flag +
+            # populated sub-vectors, or the stockpile accepts
+            # nothing. stockpile_no_populate models the old
+            # flag-only helper.
+            bid = self.next_building_id
+            self.next_building_id += 1
+            self.buildings.append(
+                {"id": bid, "type": "Stockpile",
+                 "subtype": params["category"],
+                 "center": [params["x"], params["y"],
+                            params["z"]]})
+            populated = ([] if self.stockpile_no_populate
+                         else [f"{params['category']}.mats"])
+            return {"ok": True, "building_id": bid,
+                    "category": params["category"],
+                    "flag_set": True,
+                    "settings_populated": populated,
+                    "vector_size": 922,
+                    "pos": [params["x"], params["y"], params["z"]],
+                    "width": params["width"],
+                    "height": params["height"]}
         if name == "act_job_suspend.lua":
             # Mirrors the real helper: find the job by id in the
             # world jobs list and set job.flags.suspend. A missing
@@ -805,12 +828,20 @@ class FakeGame:
                         "error": "no job #"
                         f"{params['job_id']}"}
             was = target.get("suspend") is True
+            worker_removed = None
             if not self.suspend_noop:
                 target["suspend"] = params["suspend"]
+                # VG-35 attempt 5: suspend also detaches the
+                # worker (flag alone does not interrupt him).
+                if params["suspend"] \
+                        and target.get("worker") is not None:
+                    worker_removed = target["worker"]
+                    target["worker"] = None
             return {"ok": True, "action": "job-suspend",
                     "job_id": target["id"],
                     "job_type": target["type"],
-                    "suspend": params["suspend"], "was": was}
+                    "suspend": params["suspend"], "was": was,
+                    "worker_removed": worker_removed}
         if name == "act_item_forbid.lua":
             # Mirrors the real helper: find the item by id, refuse
             # a missing item or one outside the in-play set, set
@@ -1069,7 +1100,8 @@ class FakeClient:
                      "act_order.lua", "act_build.lua", "act_labor.lua",
                      "act_furniture.lua", "act_job.lua",
                      "resolve_material.lua",
-                     "act_job_suspend.lua", "act_link_lever.lua",
+                     "act_job_suspend.lua", "act_stockpile.lua",
+                     "act_link_lever.lua",
                      "act_item_forbid.lua", "act_burrow.lua",
                      "act_alert.lua", "ore_index.lua", "rooms.lua",
                      "assign_office.lua", "probe_nobles.lua"):
@@ -5459,6 +5491,38 @@ class TestSuspendResumeJob(unittest.TestCase):
         self.assertEqual(r.detail["job_id"], 5754)
         self.assertEqual(r.detail["job_type"], "PickupEquipment")
 
+    def test_suspend_detaches_worker(self):
+        # VG-35 attempt 5 live 2026-12-12: flag-only suspend left
+        # Rakust working haul jobs #88/#114/#135/#140 to
+        # completion; the mechanic construction never claimed.
+        # Suspend must detach the worker and verify it.
+        self.game.jobs[0]["worker"] = 1
+        r = actions.suspend_job(self.client, 5754, unit=1)
+        self.assertTrue(r.ok, r.reason)
+        self.assertTrue(self._job()["suspend"])
+        self.assertIsNone(self._job()["worker"])
+        self.assertEqual(r.detail["worker_removed"], 1)
+
+    def test_suspend_worker_still_attached_is_verification(self):
+        # Helper claimed ok, flag set, but the worker never
+        # detached: that is the VG-35 failure shape and must not
+        # verify as a fired suspend.
+        self.game.jobs[0]["worker"] = 1
+        orig = self.game.run_helper
+
+        def _no_detach(name, params):
+            out = orig(name, params)
+            if name == "act_job_suspend.lua":
+                self.game.jobs[0]["worker"] = 1
+            return out
+
+        with mock.patch.object(self.game, "run_helper",
+                               side_effect=_no_detach):
+            r = actions.suspend_job(self.client, 5754, unit=1)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "verification")
+        self.assertIn("still on", r.reason)
+
     def test_resume_clears_flag(self):
         self.game.jobs[0]["suspend"] = True
         r = actions.resume_job(self.client, 5754)
@@ -6651,3 +6715,36 @@ class _PauseStickyClient:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCreateStockpileSettings(unittest.TestCase):
+    """VG-35 attempt 5: a flag-only stockpile accepts nothing
+    (zero StoreItemInStockpile jobs in 2000+ ticks live
+    2026-12-12); create_stockpile must populate the category
+    sub-vectors and fail verification when it did not."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+
+    def test_populated_settings_verify_ok(self):
+        r = actions.create_stockpile(self.client, "wood",
+                                     (95, 82, 176))
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["settings_populated"],
+                         ["wood.mats"])
+        self.assertEqual(r.detail["vector_size"], 922)
+
+    def test_flag_only_is_verification_failure(self):
+        self.game.stockpile_no_populate = True
+        r = actions.act(self.client, "create_stockpile",
+                        category="wood", pos=[95, 82, 176])
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "verification")
+        self.assertIn("accepts nothing", r.reason)
+
+    def test_unknown_category_is_precondition(self):
+        r = actions.act(self.client, "create_stockpile",
+                        category="bogus", pos=[95, 82, 176])
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")

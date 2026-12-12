@@ -11258,6 +11258,19 @@ class DecideJusticeTests(unittest.TestCase):
                          [d.action for d in decisions
                           if d.goal_key.startswith("justice:")])
 
+    def test_undiscovered_crime_alone_no_sheriff_demand(self):
+        # Live 2026-12-12: discovered False / 0 witnesses is not
+        # a case yet, so it alone must not demand a sheriff.
+        crime = self._crime(
+            flags={"needs_trial": True, "sentenced": False,
+                   "discovered": False},
+            witnesses=[])
+        state = self._justice_state(crimes=[crime])
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "justice:no-sheriff"], [])
+
     def test_sheriff_appointed_no_recommendation(self):
         officers = {"LAW_ENFORCEMENT": [
             {"id": 6, "position_id": 6, "histfig_id": 100,

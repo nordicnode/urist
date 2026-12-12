@@ -56,7 +56,8 @@ from .military import (assess_threat, doors_in_state, locked_doors,
 from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
                     detect_moods, is_insane as _is_mood_insane,
                     plan_mood_response)
-from .justice import (crime_is_open, jail_inventory, mandate_watch,
+from .justice import (crime_discovered, crime_is_open,
+                      jail_inventory, mandate_watch,
                       occupied_from_punishments, parse_justice_probe,
                       punishment_readiness, staffing)
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR
@@ -3631,8 +3632,12 @@ def decide(state: dict[str, Any],
             # OR a mandate is active) (P3). The harness never
             # appoints — a human confirms on the nobles screen.
             try:
+                # Undiscovered crimes are not cases yet (no
+                # witness report, nothing to convict): they do
+                # not by themselves demand a sheriff.
                 _open = [c for c in _jparsed["crimes"]
-                         if crime_is_open(c)]
+                         if crime_is_open(c)
+                         and crime_discovered(c) is not False]
             except (ValueError, TypeError):
                 _open = []
             _officers = _jparsed["officers"]

@@ -1031,11 +1031,10 @@ def crime_mode_name(mode: Any) -> Optional[str]:
     return CRIME_MODE_NAMES.get(mode)
 
 
-def _crime_needs_trial(crime: dict[str, Any]) -> Optional[bool]:
-    """The crime's ``needs_trial`` flag: True when the player must
-    choose whom to convict, False when the struct says otherwise,
-    None when the flags are unknown. A case with needs_trial is a
-    decision owed to the PLAYER, never the model."""
+def _crime_flag(crime: dict[str, Any],
+                name: str) -> Optional[bool]:
+    """One boolean crime flag, or None when unknown. A present
+    non-bool value is malformed, never coerced."""
     flags = crime.get("flags")
     if flags is None:
         return None
@@ -1043,14 +1042,41 @@ def _crime_needs_trial(crime: dict[str, Any]) -> Optional[bool]:
         raise ValueError(
             f"crime {crime.get('id')} flags must be a dict, "
             f"got {flags!r}")
-    value = flags.get("needs_trial")
+    value = flags.get(name)
     if value is None:
         return None
     if not isinstance(value, bool):
         raise ValueError(
-            f"crime {crime.get('id')} needs_trial must be a bool, "
+            f"crime {crime.get('id')} {name} must be a bool, "
             f"got {value!r}")
     return value
+
+
+def _crime_needs_trial(crime: dict[str, Any]) -> Optional[bool]:
+    """The crime's ``needs_trial`` flag: True when the player must
+    choose whom to convict, False when the struct says otherwise,
+    None when the flags are unknown. A case with needs_trial is a
+    decision owed to the PLAYER, never the model — but only once
+    the crime is discovered (see crime_discovered)."""
+    return _crime_flag(crime, "needs_trial")
+
+
+def crime_discovered(crime: dict[str, Any]) -> Optional[bool]:
+    """The crime's ``discovered`` flag. Live 2026-12-12 (scratch):
+    a tantrum crime against a cat sat in crimes.all with
+    discovered False, 0 witnesses and discovered_time -1 for
+    ~18k ticks — recorded by the game, never reported, so there
+    is no case on the justice screen to convict. Surfacing it as
+    "awaiting player conviction" was wrong; the flag rides every
+    record/summary so callers can say so. None = unknown."""
+    return _crime_flag(crime, "discovered")
+
+
+def crime_sentenced(crime: dict[str, Any]) -> Optional[bool]:
+    """The crime's ``sentenced`` flag (None = unknown). The
+    punishment struct carries a prospective sentence before
+    sentencing; only this flag makes "sentenced to ..." true."""
+    return _crime_flag(crime, "sentenced")
 
 
 def crime_is_open(crime: dict[str, Any]) -> bool:
@@ -1095,6 +1121,8 @@ def detect_new_crimes(prev_crimes: Any,
             "accused": crime["accused"],
             "victim": crime["victim"],
             "needs_trial": _crime_needs_trial(crime),
+            "discovered": crime_discovered(crime),
+            "sentenced": crime_sentenced(crime),
             "open": crime_is_open(crime),
             "discovered_year": crime["discovered_year"],
             "discovered_time": crime["discovered_time"],
@@ -1219,6 +1247,34 @@ def summarize_case(crime: Any, incidents: Any,
             and linked["witness_count"] > len(
                 linked.get("witnesses") or []):
         witnesses_truncated = True
+    discovered = crime_discovered(crime)
+    sentenced = crime_sentenced(crime)
+    # The punishment struct carries the prospective sentence
+    # from creation (live mode-5 crimes carry prison_time 1
+    # while needs_trial and unsentenced): "sentenced to" is
+    # only true once the sentenced flag flips.
+    sentence_bits = []
+    if sentence and sentence.get("hammerstrikes"):
+        sentence_bits.append(
+            f"{sentence['hammerstrikes']} hammerstrikes")
+    if sentence and sentence.get("prison_time"):
+        sentence_bits.append(
+            f"{sentence['prison_time']} month(s) in prison")
+    sentence_text = ""
+    if sentence_bits:
+        label = "sentenced to" if sentenced \
+            else "prospective sentence:"
+        sentence_text = f"; {label} " + " and ".join(sentence_bits)
+    if discovered is False:
+        # Recorded but never reported (live 2026-12-12): no
+        # justice-screen case exists yet, so neither a player
+        # conviction nor a sentence can be acted on.
+        status_text = ("; not yet discovered/reported — no case "
+                       "to convict until a witness reports it")
+    elif _crime_needs_trial(crime) and not sentenced:
+        status_text = "; needs the player's conviction"
+    else:
+        status_text = ""
     summary = (
         f"Case {crime['id']}: {what} — accused "
         f"{accused_name or ('unit ' + str(accused_id) if accused_id is not None else 'unknown')}"
@@ -1226,12 +1282,8 @@ def summarize_case(crime: Any, incidents: Any,
         f"{victim_name or ('unit ' + str(victim_id) if victim_id is not None else 'unknown')}"
         f", {witness_floor}{'+' if witnesses_truncated else ''} "
         f"witness(es)"
-        + ("; needs the player's conviction"
-           if _crime_needs_trial(crime) else "")
-        + (f"; sentenced to {sentence['hammerstrikes']} hammerstrikes"
-           if sentence and sentence.get("hammerstrikes") else "")
-        + (f"; sentenced to {sentence['prison_time']} month(s) in prison"
-           if sentence and sentence.get("prison_time") else ""))
+        + status_text
+        + sentence_text)
     return {
         "id": crime["id"],
         "mode": mode,
@@ -1246,6 +1298,8 @@ def summarize_case(crime: Any, incidents: Any,
         "witness_count": witness_floor,
         "witnesses_truncated": witnesses_truncated,
         "needs_trial": _crime_needs_trial(crime),
+        "discovered": discovered,
+        "sentenced": sentenced,
         "open": crime_is_open(crime),
         "punishment": sentence,
         "incident_id": crime["incident_id"],

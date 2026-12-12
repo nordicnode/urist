@@ -813,6 +813,28 @@ class TestDetectNewCrimes(unittest.TestCase):
         self.assertTrue(found[0]["open"])
         self.assertIsNone(found[0]["needs_trial"])
 
+    def test_undiscovered_live_crime_carries_flag(self):
+        # Live 2026-12-12 scratch: Olon's tantrum crime (mode 5,
+        # victim cat unit 5416 on the linked incident) recorded
+        # with discovered False, 0 witnesses, discovered_time -1,
+        # still undiscovered ~18k ticks later.
+        crime = _live_crime(
+            criminal=5409, victim_hf=-1,
+            flags={"needs_trial": True, "sentenced": False,
+                   "discovered": False},
+            event_time=102483, discovered_year=-1,
+            discovered_time=-1, witnesses=[], witness_count=0)
+        found = detect_new_crimes([], [crime])
+        self.assertIs(found[0]["discovered"], False)
+        self.assertIs(found[0]["sentenced"], False)
+        self.assertTrue(found[0]["needs_trial"])
+        self.assertEqual(found[0]["witnesses"], 0)
+
+    def test_malformed_discovered_flag_raises(self):
+        crime = _probe_crime(flags={"discovered": "yes"})
+        with self.assertRaises(ValueError):
+            detect_new_crimes([], [crime])
+
 
 class TestSummarizeCase(unittest.TestCase):
     def test_plain_words_with_names(self):
@@ -856,6 +878,47 @@ class TestSummarizeCase(unittest.TestCase):
         self.assertEqual(out["victim_id"], 1714)
         self.assertEqual(out["victim_name"], "Zasit Bistoklòr")
         self.assertIn("Zasit Bistoklòr", out["summary"])
+
+    def test_undiscovered_case_is_not_awaiting_conviction(self):
+        # Live shape above: summary must not claim a player
+        # conviction is owed or a sentence imposed for a crime
+        # nobody reported.
+        crime = _live_crime(
+            criminal=5409, victim_hf=-1,
+            flags={"needs_trial": True, "sentenced": False,
+                   "discovered": False},
+            event_time=102483, discovered_year=-1,
+            discovered_time=-1, witnesses=[], witness_count=0)
+        incident = _live_incident(victim=5416, criminal=5409,
+                                  witnesses=[], witness_count=0)
+        out = summarize_case(crime, [incident], [])
+        self.assertIs(out["discovered"], False)
+        self.assertIs(out["sentenced"], False)
+        self.assertEqual(out["victim_id"], 5416)
+        self.assertIn("not yet discovered/reported", out["summary"])
+        self.assertNotIn("needs the player's conviction",
+                         out["summary"])
+        self.assertNotIn("sentenced to", out["summary"])
+        self.assertIn("prospective sentence: 1 month(s) in prison",
+                      out["summary"])
+
+    def test_discovered_unsentenced_prospective_sentence(self):
+        out = summarize_case(_live_crime(), [_live_incident()], [])
+        self.assertIs(out["discovered"], True)
+        self.assertIn("needs the player's conviction",
+                      out["summary"])
+        self.assertNotIn("sentenced to", out["summary"])
+        self.assertIn("prospective sentence:", out["summary"])
+
+    def test_sentenced_case_says_sentenced(self):
+        crime = _live_crime(flags={"needs_trial": True,
+                                   "sentenced": True,
+                                   "discovered": True})
+        out = summarize_case(crime, [_live_incident()], [])
+        self.assertIn("sentenced to 1 month(s) in prison",
+                      out["summary"])
+        self.assertNotIn("needs the player's conviction",
+                         out["summary"])
 
     def test_victim_from_victim_hf(self):
         # No linked incident victim: resolve victim_hf against

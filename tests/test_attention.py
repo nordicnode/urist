@@ -1059,6 +1059,23 @@ class TestBuildAttentionJustice(unittest.TestCase):
         self.assertIn("Awaiting player conviction", crimes[0]["text"])
         self.assertEqual(crimes[0]["briefing"]["kind"], "crime")
 
+    def test_undiscovered_crime_not_awaiting_conviction(self):
+        # Live 2026-12-12: discovered False, 0 witnesses — the
+        # item surfaces the crime but must not claim a player
+        # conviction is awaited for an unreported case.
+        crime = self._crime(
+            flags={"needs_trial": True, "sentenced": False,
+                   "discovered": False},
+            witnesses=[])
+        state = self._justice_state(crimes=[crime])
+        items = at.build_attention(state, StubDetector([]))
+        crimes = [i for i in items if i["kind"] == "crime"]
+        self.assertEqual(len(crimes), 1)
+        self.assertIn("not yet discovered/reported",
+                      crimes[0]["text"])
+        self.assertNotIn("Awaiting player conviction",
+                         crimes[0]["text"])
+
     def test_sentenced_crime_is_not_open(self):
         crime = self._crime(flags={"sentenced": True})
         state = self._justice_state(crimes=[crime])

@@ -65,7 +65,15 @@ fundamental block is named, not the most recent one):
     is the problem, not the wait. A construction suspended with
     "Could not find path" is the common shape (probe_site.lua notes
     it); a suspended job never runs until it is resumed or
-    re-queued.
+    re-queued. VG-49 residual: when every dwarf who could take
+    the job is blocked from work (breaking/insane/patient-
+    resting), the verdict keeps this cause — the flag is real —
+    but names the dwarf-side block too, and a construction does
+    NOT get the usual path assertion on that evidence: resuming
+    alone will not get it worked, and blaming the path repeats
+    the original VG-49 misattribution (archived S2 journal:
+    3,565 of 4,168 job_stuck rows are this cause, 3,048 of them
+    GatherPlants).
 ``worker_gone``
     A worker is known for the job (workers map, or a citizen whose
     current job is this job — no, that means the worker is present;
@@ -743,6 +751,33 @@ def _dwarf_side_cause(reasons: list[str]) -> str:
     return "breaking_point"
 
 
+def _all_blocked(job: dict[str, Any], state: dict[str, Any]
+                 ) -> Optional[list[tuple[dict[str, Any], str]]]:
+    """[(citizen, blocked reason)] when EVERY citizen who could
+    take this job is blocked from work (breaking/insane/
+    patient-resting, idle or on a self-care job), else None.
+
+    The pool is the holders of the job's labor when the job has
+    an attributable labor and somebody holds it; otherwise every
+    citizen (a labor-less job, or nobody holds the labor — in
+    both shapes any able citizen could be given the work, so
+    only an all-blocked fort is dwarf-side). Positive evidence
+    only, same rule as the breaking_point branch: a citizen
+    with no stress record, sane mood and no Rest job is unknown,
+    never blocked, and one such citizen in the pool returns
+    None. An empty pool returns None (no citizens is not
+    evidence about dwarves)."""
+    labor = _labor_for(job, state)
+    holders = _labor_holders(labor, state) if labor else []
+    pool = holders if holders else _citizens(state)
+    if not pool:
+        return None
+    blocked = [(c, _blocked_reason(c)) for c in pool]
+    if all(r is not None for _c, r in blocked):
+        return [(c, r) for c, r in blocked if r is not None]
+    return None
+
+
 def _id_set(value: Any, what: str) -> set[int]:
     """A caller-supplied job-id collection as a set of ints, or
     the empty set when the caller supplied nothing. A
@@ -1145,6 +1180,32 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     suspended = job.get("suspend") or job.get("suspended")
     checks.append(f"suspend flag: {'set' if suspended else 'clear'}")
     if suspended:
+        # VG-49 residual: the flag is real, so the cause stays
+        # ``suspended`` — but when every dwarf who could take
+        # the job is blocked from work (breaking/insane/
+        # patient-resting), "resume it" alone is a futile fix
+        # and, for a construction, "usually 'Could not find
+        # path'" repeats the original VG-49 misattribution
+        # (live: Logem category 0, canWalkBetween to workshop
+        # #25 TRUE, construction jobs sat unclaimed). Name the
+        # dwarf-side block alongside the flag. Positive
+        # evidence only (_all_blocked): an able or unknown
+        # citizen in the pool keeps the plain wording.
+        _blocked = _all_blocked(job, state)
+        _blocked_txt = ""
+        if _blocked:
+            _who = "; ".join(
+                f"{c.get('name') or c.get('id')} ({r})"
+                for c, r in _blocked[:3])
+            _blocked_txt = (
+                f" No dwarf who could take it as things stand "
+                f"is able to work — {_who} — so resuming alone "
+                "will not get "
+                "it worked until stress recovers, the patient "
+                "recovers, or migrants arrive.")
+            for c, r in _blocked:
+                checks.append(
+                    f"citizen {c.get('name') or c.get('id')}: {r}")
         if job_type == "ConstructBuilding":
             _building = _building_for_construction(job, state)
             _building_id = _building.get("id") \
@@ -1164,9 +1225,25 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                     f"{job.get('pos')} ({_building_txt}) is "
                     "suspended, but a path to the site was probed "
                     "reachable — the suspension is not a path "
-                    "problem now.",
+                    f"problem now.{_blocked_txt}",
                     f"Resume the job (action resume_job, job "
-                    f"{job_id} — unsuspend it).")
+                    f"{job_id} — unsuspend it)."
+                    + (" It will still sit unworked while no dwarf "
+                       "is able to work." if _blocked else ""))
+            elif _blocked:
+                # No probe, but positive dwarf-side evidence:
+                # do not assert the usual path cause — that is
+                # the VG-49 misattribution with a flag on it.
+                _out = verdict(
+                    "suspended",
+                    f"Construction job {job_id} ({job_type}) at "
+                    f"{job.get('pos')} ({_building_txt}) is "
+                    f"suspended.{_blocked_txt}",
+                    f"Leave the job where it is — resuming it "
+                    f"(action resume_job, job {job_id}) will not "
+                    "get it built while no dwarf is able to work; "
+                    "do not re-site it for lack of a path on this "
+                    "evidence.")
             else:
                 _out = verdict(
                     "suspended",
@@ -1189,9 +1266,11 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
             f"Job {job_id} ({job_type}"
             f"{' / ' + reaction if reaction else ''}) is suspended "
             f"after {pending_ticks} ticks — a suspended job never "
-            "runs until it is resumed.",
+            f"runs until it is resumed.{_blocked_txt}",
             f"Resume the job (action resume_job, job {job_id} — "
-            f"unsuspend it), or cancel it and re-queue it.")
+            f"unsuspend it), or cancel it and re-queue it."
+            + (" It will still sit unworked while no dwarf is "
+               "able to work." if _blocked else ""))
 
     # Worker gone: a known worker id with no citizen carrying it.
     if worker_id is not None:

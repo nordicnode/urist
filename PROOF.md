@@ -1,116 +1,179 @@
-# PROOF — df-clean-exit-classification
+# PROOF — scratch-teardown-reliability
 
-Branch: `track/df-clean-exit` from main `932b83e`. Worktree:
-`~/workspace/df-agent-harness-worktrees/df-clean-exit`.
-Diagnosis: `~/workspace/df-agent-harness-worktrees/df-exit-diagnosis-PROOF.md`
-(fort falls Withered → DF exits cleanly → run_df exit 1 → systemd
-reloads the doomed save forever, bypassing fort_watch).
+Branch: `track/scratch-teardown-reliability`, base `origin/main`
+(c29a7d8). Worktree:
+`/home/mikey/urist-worktrees/scratch-teardown-reliability`.
+Do NOT merge — coordinator gates and merges.
 
-## Fix
+## What was built
 
-- `scripts/supervisor/run_df.py`: `classify_df_death(stderr_tail,
-  dfhack_tail)` — shell signal notice (line-anchored Killed→9,
-  Aborted→6, Segmentation fault→11, Bus error→7) wins; else
-  `onMapUnload` in stderr tail → `clean_exit`, signal 0; else
-  `unknown`, signal None. Malformed tails (None/bytes/non-str)
-  never raise.
-- Watch loop snapshots log byte offsets at watch start
-  (`snapshot_log_offsets`) so a previous launch's notice in the
-  append-mode `logs/dfhack.log` never classifies this death;
-  dfhack tail window is 12 lines (preserved 2026-12-12 logs are
-  25–49 lines with the stale `Killed` at line 8 — a 60-line
-  window misclassified them; found and fixed during this track).
-  1 s settle after pid death so the shell notice lands first.
-- Clean exit → wrapper exit 4 (`EXIT_CLEAN_DF`); signal/unknown
-  → exit 1 (systemd restart as before); `replaced` unchanged.
-- `systemd/urist-df-main.service` + `urist-df-scratch.service`:
-  `RestartPreventExitStatus=2 4`. Resurrection of a fallen fort
-  is fort_watch's guarded path.
-- `record_df_crash`: coredump signal first (overrides log class);
-  when coredumpctl is missing/unhelpful (absent on VM), falls
-  back to log-tail classification. Record gains `exit_class`,
-  `signal_source` (`coredump`/`log_tail`/None), `evidence`.
-  `replaced` gets no log fallback (logs belong to the new DF).
+- `scripts/teardown_scratch.py` — the shared teardown helper
+  (stdlib-only). Three subcommands:
+  - `record` — writes the stack file (JSON: track, df_dir,
+    state_dir, display, http_port, df_port, pids). Refuses live
+    markers (:99, ports 5000/8766, the main DF tree, the live
+    state dir) at record time.
+  - `teardown` — verifies every recorded PID (cwd / cmdline /
+    display / ports / cgroup), refuses the WHOLE run and kills
+    nothing when any PID is live, supervised, or not this
+    stack's process; then stops daemon (SIGTERM, grace, then
+    SIGKILL), DF (SIGKILL — it ignores SIGTERM), Xvfb (SIGTERM,
+    then SIGKILL), re-verifying identity immediately before
+    each signal; then verifies all PIDs gone and the ports /
+    display socket free. Never bare `pkill -x Dwarf_Fortress`
+    / `pkill -x Xvfb`. Stops processes only — deletes nothing.
+  - `check` — the coordinator gate: kills nothing, exit 0 only
+    when the whole stack is down (PIDs gone AND ports free AND
+    X11 socket gone), 1 still up, 2 bad stack file, 3 refused.
+  - Exit codes: 0 ok, 1 incomplete / still up, 2 bad input /
+    malformed stack, 3 refused.
+- `tests/test_teardown_scratch.py` — 29 tests (27 subtests):
+  malformed-stack table, per-PID verification against a fake
+  /proc tree (live cwd / live display / live ports / wrong
+  cwd / wrong state dir / supervised / zombie / stale),
+  port-free check, stack round-trip, and an end-to-end
+  teardown of fake processes (python binaries copied under
+  the DF / Xvfb names so comm matches, temp dfh.py daemon)
+  plus a refusal run that proves nothing is killed.
+- `AGENTS.md` — teardown as definition-of-done (new "Scratch
+  stacks — record the stack, tear it down" section under How
+  to run things) and the merge gate (`check` command, exit-code
+  meaning) in Push rules.
 
-## Live proof (scratch, VM only)
+## Live proof: helper on a scratch stack I started myself
 
-Scratch stack recorded (`scratch/df-clean-exit/stack.json`):
-own DF copy `scratch/df-clean-exit/df`, Xvfb :141, RPC 5019,
-no daemon. Main fort untouched (stack stayed stopped; the other
-DF on :137 was another track's, left alone).
+Stack (all free at start, verified by inventory): Xvfb :112,
+DF RPC 5013, daemon HTTP 8798, DF dir
+`<worktree>/scratch/teardown-proof/df` (copy of m2-embark/df
+with only the region5 save), daemon state dir
+`~/.config/df-agent-harness-scratch-teardown`. DF loaded
+region5 and was left PAUSED; daemon started with loop_paused
+so it never decided anything.
 
-1. Clean-exit leg (real fort fall): run_df loaded region5
-   (245-06-25, paused, citizens=1, DF pid 284545). Sole citizen
-   killed via Lua `body.blood_count=0`, unpaused → citizens 0 →
-   game-over `viewscreen_textviewerst` → Enter (export-region) →
-   Esc (title; `onMapUnload` already in stderr.log) → Quit.
-   run_df: `died (clean_exit: stderr.log: onMapUnload, no signal
-   notice); exiting 4`, `run_df exit=4`. Record:
-   `exit_class=clean_exit, signal=0, signal_source=log_tail,
-   coredump_error=FileNotFoundError: 'coredumpctl'`.
-2. Signal leg: region5 restored, relaunched under run_df
-   (pid 289960, loaded paused), SIGKILL by PID after cwd check.
-   run_df: `died (signal: dfhack.log: 'Killed'); exiting 1 for
-   restart`, `run_df exit=1`, record `signal=9,
-   signal_source=log_tail`.
-3. Preserved-log leg: classifier over the four preserved
-   2026-12-12 fort-falls log pairs
-   (`logs/df-crashes/{stderr,dfhack}-20261212-04{1105,2156,3120,3728}.log`
-   in the main checkout) → all `clean_exit`.
+- Started 2026-12-06 ~12:45 PT: Xvfb pid 3025830, DF pid
+  3025861 (region5 loaded, focus dwarfmode/Default, date
+  243-12-18, paused=True, citizens=6, drink=18), daemon pid
+  3026966 (`dfh: healthy`, HTTP 8798). Stack file recorded at
+  `scratch/teardown-proof/stack.json` (gitignored scratch/).
+- `check` before teardown: exit 1 — daemon/df/xvfb all "ok"
+  (verified identities printed), http 8798 + RPC 5013 still
+  listening, X11 socket :112 still present.
+- `teardown`: exit 0 in 13.78 s — daemon SIGTERM exited
+  gracefully, DF SIGKILLed, Xvfb SIGTERM exited, "stack
+  'scratch-teardown-reliability' is DOWN (all pids gone, ports
+  free)".
+- `check` after teardown: exit 0 — all three PIDs down.
+  Ports 5013/8798 free, X112 socket gone (verified by
+  inventory + `ss`).
 
-Honest limits: systemd itself was not exercised (no unit
-install on the live stack — coordinator deploy step); exit 4 +
-`RestartPreventExitStatus=2 4` in both unit templates is
-unit-tested, and the wrapper exit codes are live-proven above.
-The fall was induced (blood_count=0), not organic; the
-game-over/unload/exit path after the death was the game's own.
+## Refusal proofs (all live-resolved, nothing killed)
 
-## Tests / suite / ruff
+Ran `/home/mikey/teardown-refusal-proof.py` 2026-12-06 ~12:52 PT
+(all OK):
 
-- New tests in `tests/test_supervisor.py`: classifier table
-  (clean/Killed/Aborted/segfault/bus, signal-beats-onMapUnload,
-  line-anchor, malformed tails), offset exclusion of stale
-  notice, preserved-log shape, record fallback (clean/Killed/
-  coredump-override/replaced), exit-code helper, both units
-  `RestartPreventExitStatus=2 4`. File: 41 passed.
-- Offline suite (exact AGENTS.md invocation): **8126 passed,
-  8 failed, 2 skipped, 13 deselected, 1843 subtests** (353 s).
-  All 8 failures are `test_install_supervisor.py`
-  TestInstallSupervisorStep2 — proven pre-existing
-  worktree-environment failures: they fail identically on clean
-  `932b83e` in this worktree (install preflight refuses exit 7:
-  live-save pointer exists but the worktree save dir lacks the
-  pointer save), pass in the main checkout (10 passed), and
-  pass in this worktree once the pointer/fallback saves are
-  symlinked in (10 passed). Not caused by this change.
-- Ruff: clean on `scripts/supervisor/run_df.py`,
-  `tests/test_supervisor.py`.
+- Live DF as the stack's DF (pid 2994885, resolved live):
+  teardown exit 3, refused, live DF untouched. Note: the
+  refusal fired on the supervised-cgroup check (the live DF
+  runs under a urist-*.service unit); the cwd/port live
+  refusals are proven by the offline fake-/proc tests.
+- Live daemon as the stack's daemon (pid 3024653, resolved
+  live — it had restarted since the brief's 2943352 and since
+  my own 12:30 PT sighting of 2998898, which is why PIDs are
+  never hardcoded): teardown exit 3, refused, untouched.
+- Another track's DF as the stack's DF (year-run-save-strategy
+  DF 2971394, resolved live): teardown exit 3, refused on cwd
+  mismatch, untouched (verified alive afterwards).
+- Fully stale stack file (pids 999991/999992/999993): teardown
+  exit 0 — stale PIDs are "already gone", not an error. (The
+  brief says "refuses an unknown/stale PID": a *running* PID
+  that is not the stack's is refused; a *dead* PID is already
+  down. Treating a stale pidfile as a refusal would block
+  teardown after a crash, which is when it is needed most.)
+- `check` on the real (now dead) stack file: exit 0.
 
-## Pre-push self-review
+## Suite + ruff
 
-Re-read full diff as critic. Untrusted-input parsers
-(classify_df_death, read_log_tail, classify_from_logs,
-record classification) validate types and never raise —
-malformed-input tests cover None/bytes/int/list/dict tails,
-binary log bytes, junk offsets, missing files. Error paths:
-record append failure → exit code from classification alone;
-coredump signal overrides clean logs; unknown → exit 1
-(restart, the safe default — only a proven clean exit stops
-the reload). No duplicated blocks; stale comments updated
-(module docstring step 4, crash-log comment, both unit
-comments). No new endpoints. One finding fixed during review:
-dfhack tail window 60 → 12 lines (stale-Killed trap above).
-Known residual: standalone `record_df_crash` without offsets
-can still misclassify if a stale notice sits inside the last
-12 dfhack lines; the live watch path always passes
-offset-scoped classification.
+Exact AGENTS.md offline invocation, 2026-12-06 ~12:36 PT:
+`.venv/bin/python -m pytest tests/ -q
+--ignore-glob='tests/*_live.py' -k "not TestBriefingsLive and not
+TestCatalogLive and not TestDiagnoseLive and not TestSitesLive
+and not TestTasksLive and not TestWikiLive"`:
+**7152 passed, 2 skipped, 13 deselected, 1559 subtests passed
+in 256.12s.** `ruff check src scripts tests`: **All checks
+passed!** New tests alone: 29 passed, 27 subtests, 0.97s.
+Note: the worktree has no real `.venv` (none of the track
+worktrees do); `.venv` here is a symlink to
+`/home/mikey/urist/.venv`, which is how the running tracks
+invoke the daemon too. The symlink is NOT committed (see
+SELF-REVIEW.md — `.gitignore`'s `.venv/` pattern does not
+cover a symlink).
 
-## Teardown
+## Deviation from the brief (flagged, not hidden)
 
-`teardown_scratch.py teardown --stack
-scratch/df-clean-exit/stack.json` → exit 0, "stack
-'df-clean-exit' is DOWN (all pids gone, ports free)": DF pids
-284545/289960 already gone (clean exit / SIGKILL legs), Xvfb
-283291 SIGTERM-exited, :141 socket gone, RPC 5019 free.
-Coordinator merge gate: `teardown_scratch.py check --stack
-~/workspace/df-agent-harness-worktrees/df-clean-exit/scratch/df-clean-exit/stack.json`.
+The brief says the daemon "needs ~30 s to exit; wait 40 s
+before SIGKILL". The repo's own evidence says otherwise:
+`dfh.py` `STOP_WAIT_TIMEOUT_S` is 180 s and the daemon unit's
+TimeoutStopSec is 180 s, with observed graceful stops of
+53–130 s (forced quicksave + lock drain). A 40 s grace would
+SIGKILL a healthy daemon mid-quicksave. The helper defaults
+to 180 s (`--daemon-grace-seconds` overrides it). The proof
+run's daemon exited gracefully in ~13 s (freshly loaded,
+paused fort), so the 180 s is a ceiling, not a cost.
+Coordinator: lower the default only if you disagree with the
+180 s evidence.
+
+## Final inventory (2026-12-06 ~12:55 PT, after teardown)
+
+Live stack intact, never touched: Xvfb :99 pid 15920, live DF
+2994885 (cwd `third_party/df_47_05`, :99, RPC 5000), live
+daemon 3024653 (HTTP 8766, state
+`df-agent-harness-scratch-s2`). Running tracks' stacks left
+alone — daemons/Xvfbs all present with unchanged PIDs:
+hal-diary-writer daemon 2967153 (:110, 8796), Xvfb 2964640;
+year-run-save-strategy daemon 2971764 (:111, 8797), Xvfb
+2971371, DF 2971394; live-df-crash-cluster daemon 2980160
+(:107, 8795), Xvfb 2978718. My proof PIDs (3025830 / 3025861 /
+3026966) are all gone; ports 5013/8798 free; X112 socket gone.
+
+Three DF identity changes happened during my run that were
+NOT mine — my only kills were the three proof PIDs, and every
+refusal run verified its target alive afterwards:
+- hal-diary-writer DF 2964653 (5010) is GONE with no
+  replacement yet (it was up at 12:0x PT). I never signalled
+  it. Flagging to the coordinator: that track may be stuck
+  without a DF, or it restarted it itself after my inventory.
+- live-df-crash-cluster DF restarted 2978750 → 3027207 (same
+  cwd, :107, RPC 5012) — that track is about crashes, so a
+  restart is its own business.
+- m2-embark DF restarted 3003007 → 3025658 (:98, RPC 5001).
+
+Left on disk by design (teardown deletes nothing): the proof
+DF copy at `scratch/teardown-proof/df`, the proof daemon state
+dir `~/.config/df-agent-harness-scratch-teardown`, the stack
+file, and my one-shot scripts `/home/mikey/teardown-*.py`
+(inventory / launcher / refusal proof — re-runnable).
+
+## Honest gaps
+
+- Enforcement is unproven until the next track actually uses
+  it: the mechanism exists and is proven on my own stack, but
+  no track has yet recorded a stack file and torn down with
+  it. The gate check only works when the track's PROOF.md
+  names its stack.json path.
+- `record` is a manual step at startup: a track that forgets
+  to record has nothing to tear down with. There is no
+  auto-discovery of "which stack belongs to track X" — that
+  would need a registry, which this track deliberately did
+  not build (it would have to guess ownership, which is
+  exactly the failure mode).
+- A stale X11 socket (Xvfb killed -9 or crashed without
+  removing it, e.g. the leftover `/tmp/.X11-unix/X103` from
+  the designate-dig orphan) makes `check` report the stack
+  still up even when every PID is gone. The helper does not
+  remove sockets itself (removing another process's socket
+  would be guessing). A stale socket needs one manual `rm`.
+- The helper verifies the three recorded PIDs only: a track
+  that starts extra processes outside the stack file (a
+  second daemon, a stray `dfh.py start` launcher) is not
+  covered. The stack file is the contract; anything outside
+  it is invisible.

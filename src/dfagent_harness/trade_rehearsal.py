@@ -24,14 +24,24 @@ this module splits it and keeps the doc's order:
 
 1. no-trader refusal (before any trader request)
 2. request trader
-3. wait for the trader to reach the depot
-4. move goods to the depot
+3. wait for the trader to reach the depot (clock running)
+4. move goods to the depot and wait for them to arrive (clock
+   running — haulers do not move behind a paused clock)
 5. enter the trade screen
-6. select fort goods for sale
-7. select caravan goods to take
-8. refused offer (a bad offer is refused and the screen stays up)
+6. select ALL caravan goods to take
+7. refused offer (nothing for something: the selection matches
+   the named offer, so the GAME refuses it, and the screen
+   stays up)
+8. select ALL fort goods for sale
 9. leave the screen
-10. accepted offer (the real trade, sold ids gone from the depot)
+10. accepted offer (re-enter, re-select everything — leaving
+    discarded the selection — then the real trade, proven by
+    the reply and the moved quantities)
+
+The order is load-bearing: the refused offer must come before
+the sell selection (with fort goods selected, an empty-sell
+confirm is a harness selection mismatch, never a game refusal),
+and the accepted offer must re-enter after the leave.
 """
 
 from __future__ import annotations
@@ -58,6 +68,10 @@ TRADER_WAIT_S = 60.0
 
 #: Poll interval for the trader wait.
 TRADER_POLL_S = 2.0
+
+#: How long step 4 waits for the haulers to bring the goods to
+#: the depot. Hauling is real game work at the game's pace.
+GOODS_WAIT_S = 180.0
 
 
 class RehearsalError(RuntimeError):
@@ -249,6 +263,11 @@ class Ctx:
     actions: Any
     probe: Any
     config: dict[str, Any] = field(default_factory=dict)
+    #: set_paused(bool) for the waits that need the clock running
+    #: (the trader walking, the haulers hauling). None in fakes
+    #: that model arrival directly; the real game always supplies
+    #: it — a paused fort never delivers a trader or a good.
+    clock: Optional[Callable[[bool], None]] = None
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], float] = time.monotonic
     echo: Callable[[str], None] = print
@@ -297,12 +316,6 @@ class Step:
     title: str
     action: str
     run: Callable[[Ctx], dict[str, Any]]
-    #: Where to resume after a restart: steps that need the screen open
-    #: restart at ``trade_enter``, because a crash closes it.
-    resume_at: str = ""
-
-    def resume_key(self) -> str:
-        return self.resume_at or self.key
 
 
 def _demand_ok(res: Any, what: str) -> dict[str, Any]:
@@ -328,6 +341,7 @@ def depot_view(result: Any) -> dict[str, Any]:
     if isinstance(rec.get("depot"), dict):
         depot = rec["depot"]
         return {"depot": depot,
+                "items": _depot_item_ids(depot.get("items")),
                 "traders_at_depot": (rec.get("traders_at_depot")
                                      or depot.get("traders_at_depot")
                                      or [])}
@@ -341,7 +355,39 @@ def depot_view(result: Any) -> dict[str, Any]:
             "anyone_can_trade": bool(depot.get("anyone_can_trade")),
         }
     return {"depot": depot,
+            "items": _depot_item_ids((depot or {}).get("items")),
             "traders_at_depot": rec.get("traders_at_depot") or []}
+
+
+def _depot_item_ids(items: Any) -> list[int]:
+    """Item ids at the depot, from either probe shape."""
+    out = []
+    for row in items or []:
+        if isinstance(row, dict):
+            value = row.get("id", row.get("item_id"))
+        else:
+            value = row
+        if isinstance(value, int) and not isinstance(value, bool):
+            out.append(value)
+    return out
+
+
+def _with_clock_running(ctx: Ctx, fn: Callable[[], Any]) -> Any:
+    """Run a wait with the game clock running, then re-pause.
+
+    The fort loads PAUSED and every screen step wants it paused,
+    but a trader and haulers only move while the clock runs: a
+    wait behind the pause can only ever time out. The re-pause
+    is in a finally, so a failed wait still leaves the fort
+    paused for whatever reads it next.
+    """
+    if ctx.clock is None:
+        return fn()
+    ctx.clock(False)
+    try:
+        return fn()
+    finally:
+        ctx.clock(True)
 
 
 def screen_open(screen: Any) -> bool:
@@ -436,25 +482,31 @@ def _step_request_trader(ctx: Ctx) -> dict[str, Any]:
 
 
 def _step_wait_for_trader(ctx: Ctx) -> dict[str, Any]:
-    waited = 0.0
-    deadline = ctx.config.get("trader_wait_s", TRADER_WAIT_S)
-    step = ctx.config.get("trader_poll_s", TRADER_POLL_S)
-    while waited <= deadline:
-        traders = depot_view(ctx.probe.depot()).get(
-            "traders_at_depot") or []
-        if traders:
-            return {"traders_at_depot": traders,
-                    "waited_s": round(waited, 1)}
-        ctx.sleep(step)
-        waited += step
-    raise StepFail(
-        f"no trader reached the depot within {deadline:.0f}s of the "
-        "request; the broker may be unreachable or asleep")
+    def wait() -> dict[str, Any]:
+        waited = 0.0
+        deadline = ctx.config.get("trader_wait_s", TRADER_WAIT_S)
+        step = ctx.config.get("trader_poll_s", TRADER_POLL_S)
+        while waited <= deadline:
+            traders = depot_view(ctx.probe.depot()).get(
+                "traders_at_depot") or []
+            if traders:
+                return {"traders_at_depot": traders,
+                        "waited_s": round(waited, 1)}
+            ctx.sleep(step)
+            waited += step
+        raise StepFail(
+            f"no trader reached the depot within {deadline:.0f}s "
+            "of the request; the broker may be unreachable or "
+            "asleep")
+    return _with_clock_running(ctx, wait)
 
 
 def _step_move_goods(ctx: Ctx) -> dict[str, Any]:
     items = ctx.items("sell_items")
-    res = ctx.call("trade_move_goods", ctx.client, items)
+    # Moving hauls whole stacks; a count is for the confirm, and
+    # the move action refuses one.
+    move_items = [{"item_id": i["item_id"]} for i in items]
+    res = ctx.call("trade_move_goods", ctx.client, move_items)
     evidence = _demand_ok(res, "trade_move_goods")
     ids = job_ids(res)
     evidence["job_ids"] = ids
@@ -462,6 +514,28 @@ def _step_move_goods(ctx: Ctx) -> dict[str, Any]:
         raise StepFail(
             "the move returned ok with no hauling job ids in its "
             f"result: {getattr(res, 'detail', None)!r}", evidence)
+    # Marked is not arrived: the sell selection needs the goods
+    # AT the depot, so wait (clock running) until the depot
+    # read-back lists every one of them.
+    wanted = [i["item_id"] for i in items]
+
+    def wait() -> dict[str, Any]:
+        waited = 0.0
+        deadline = ctx.config.get("goods_wait_s", GOODS_WAIT_S)
+        step = ctx.config.get("trader_poll_s", TRADER_POLL_S)
+        while waited <= deadline:
+            at = depot_view(ctx.probe.depot()).get("items") or []
+            if all(i in at for i in wanted):
+                return {"arrived": wanted,
+                        "waited_s": round(waited, 1)}
+            ctx.sleep(step)
+            waited += step
+        at = depot_view(ctx.probe.depot()).get("items") or []
+        raise StepFail(
+            f"goods {wanted} did not reach the depot within "
+            f"{deadline:.0f}s (depot holds {at}); the haulers may "
+            "be unreachable or the jobs unclaimed", evidence)
+    evidence.update(_with_clock_running(ctx, wait))
     return evidence
 
 
@@ -481,36 +555,52 @@ def _step_enter(ctx: Ctx) -> dict[str, Any]:
     return evidence
 
 
-def _step_select_sell(ctx: Ctx) -> dict[str, Any]:
-    first = ctx.items("sell_items")[0]
-    res = ctx.call("trade_sell", ctx.client, [first])
-    evidence = _demand_ok(res, "trade_sell")
+def _selected_ids(rows: list[Any]) -> list[int]:
+    out = []
+    for row in rows:
+        if isinstance(row, dict):
+            value = row.get("id", row.get("item_id"))
+        else:
+            value = row
+        if isinstance(value, int) and not isinstance(value, bool):
+            out.append(value)
+    return out
+
+
+def _step_select(ctx: Ctx, action: str, key: str, side: str,
+                 evidence_key: str) -> dict[str, Any]:
+    # ALL the named goods, not the first: the confirm approves
+    # the whole list, and a first-item-only selection can never
+    # match it.
+    items = ctx.items(key)
+    res = ctx.call(action, ctx.client, items)
+    evidence = _demand_ok(res, action)
     screen = ctx.probe.screen()
-    chosen = selected_rows(screen, "sell")
-    evidence["broker_selected"] = chosen
-    if not chosen:
-        raise StepFail("trade_sell returned ok but the screen's broker "
-                       "selection does not read back", evidence)
+    chosen = selected_rows(screen, side)
+    evidence[evidence_key] = chosen
+    wanted = sorted(i["item_id"] for i in items)
+    if sorted(_selected_ids(chosen)) != wanted:
+        raise StepFail(
+            f"{action} returned ok but the screen's {side} "
+            f"selection {_selected_ids(chosen)} does not read back "
+            f"as {wanted}", evidence)
     return evidence
+
+
+def _step_select_sell(ctx: Ctx) -> dict[str, Any]:
+    return _step_select(ctx, "trade_sell", "sell_items", "sell",
+                        "broker_selected")
 
 
 def _step_select_buy(ctx: Ctx) -> dict[str, Any]:
-    first = ctx.items("buy_items")[0]
-    res = ctx.call("trade_buy", ctx.client, [first])
-    evidence = _demand_ok(res, "trade_buy")
-    screen = ctx.probe.screen()
-    chosen = selected_rows(screen, "buy")
-    evidence["trader_selected"] = chosen
-    if not chosen:
-        raise StepFail("trade_buy returned ok but the screen's trader "
-                       "selection does not read back", evidence)
-    return evidence
+    return _step_select(ctx, "trade_buy", "buy_items", "buy",
+                        "trader_selected")
 
 
 def _step_refused_offer(ctx: Ctx) -> dict[str, Any]:
     """A bad offer (nothing for something) must be refused by the game."""
-    buy = ctx.items("buy_items")[0]
-    res = ctx.call("trade_confirm", ctx.client, sell=[], buy=[buy],
+    buy = ctx.items("buy_items")
+    res = ctx.call("trade_confirm", ctx.client, sell=[], buy=buy,
                    offer_approved=True)
     detail = getattr(res, "detail", None) or {}
     evidence = {
@@ -545,9 +635,16 @@ def _step_leave(ctx: Ctx) -> dict[str, Any]:
 
 
 def _step_accepted_offer(ctx: Ctx) -> dict[str, Any]:
-    """The real trade, proven by the reply AND the moved quantities."""
+    """The real trade, proven by the reply AND the moved quantities.
+
+    Step 9 left the screen, discarding the selection, so this
+    step re-enters and re-selects everything before confirming.
+    """
     sell = ctx.items("sell_items")
     buy = ctx.items("buy_items")
+    _demand_ok(ctx.call("trade_enter", ctx.client), "trade_enter")
+    _step_select_sell(ctx)
+    _step_select_buy(ctx)
     res = ctx.call("trade_confirm", ctx.client, sell=sell, buy=buy,
                    offer_approved=True)
     detail = getattr(res, "detail", None) or {}
@@ -556,6 +653,7 @@ def _step_accepted_offer(ctx: Ctx) -> dict[str, Any]:
                   or (getattr(res, "after", None) or {}).get("reply")),
         "reason": getattr(res, "reason", ""),
         "effect": detail.get("effect") or {},
+        "reentered": True,
     }
     if not getattr(res, "ok", False):
         raise StepFail(
@@ -589,20 +687,25 @@ STEPS: list[Step] = [
     Step("request_trader", 2, "request a trader at the depot",
          "trade_request_trader", _step_request_trader),
     Step("wait_for_trader", 3, "wait for the trader to reach the depot",
-         "probe_depot (read until a trader is there)",
+         "probe_depot (clock running until a trader is there)",
          _step_wait_for_trader),
-    Step("move_goods", 4, "move the goods to the depot",
-         "trade_move_goods", _step_move_goods),
+    Step("move_goods", 4,
+         "move the goods to the depot and wait for arrival",
+         "trade_move_goods + probe_depot (clock running)",
+         _step_move_goods),
     Step("enter", 5, "open the trade screen", "trade_enter", _step_enter),
-    Step("select_sell", 6, "select fort goods for sale", "trade_sell",
-         _step_select_sell, resume_at="enter"),
-    Step("select_buy", 7, "select caravan goods to take", "trade_buy",
-         _step_select_buy, resume_at="enter"),
-    Step("refused_offer", 8, "a bad offer is refused, screen stays up",
-         "trade_confirm (expect a refusal)", _step_refused_offer,
-         resume_at="enter"),
+    Step("select_buy", 6, "select caravan goods to take", "trade_buy",
+         _step_select_buy),
+    Step("refused_offer", 7,
+         "a bad offer is refused by the game, screen stays up",
+         "trade_confirm (expect a game refusal)",
+         _step_refused_offer),
+    Step("select_sell", 8, "select fort goods for sale", "trade_sell",
+         _step_select_sell),
     Step("leave", 9, "close the trade screen", "trade_leave", _step_leave),
-    Step("accepted_offer", 10, "the real trade completes",
+    Step("accepted_offer", 10,
+         "re-enter, re-select, and the real trade completes",
+         "trade_enter + trade_sell + trade_buy + "
          "trade_confirm (accepted)", _step_accepted_offer),
 ]
 
@@ -666,9 +769,14 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
     - A step that fails its read-back writes a ``fail`` row, and the
       run stops: the next step's read-back depends on this one.
     - A ``GameDead`` with restart budget left restarts the game
-      (``game.restart()``), writes a ``crash_restart`` row naming the
-      step, and resumes at the step's ``resume_key`` — a crash closes
-      the trade screen, so the screen steps resume at ``enter``.
+      (``game.restart()`` + reload) and only THEN writes a passing
+      ``crash_restart`` row, resuming from step 1: the reload
+      restores the save, so every earlier step's state (trader
+      requested, goods hauled, screen open) is gone and resuming
+      mid-sequence would run against a fort that never did them.
+      The interrupted step's row is ``interrupted``, not ``fail``.
+    - The summary passes only when every step passed, no row
+      failed, and cleanup succeeded; it is always the last row.
     - ``game.stop()`` runs on every exit path, including failures, so
       nothing the rehearsal started is left behind.
     """
@@ -695,6 +803,8 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
         ctx.client = getattr(game, "client", None)
         ctx.actions = getattr(game, "actions", None)
         ctx.probe = getattr(game, "probe", None)
+        clock = getattr(game, "set_paused", None)
+        ctx.clock = clock if callable(clock) else None
 
     checks = env_checks if env_checks is not None else []
     for check in checks:
@@ -733,6 +843,8 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
         return result
 
     restarts_left = max(0, int(max_restarts))
+    pending: Optional[RehearsalError] = None
+    cleanup_failed = False
     try:
         game.start()
         # The run loads the fort itself: the script's RealGame owns the
@@ -762,42 +874,59 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
                         f"{exc}")
                     break
                 restarts_left -= 1
-                result.restarts += 1
-                resume = step.resume_key()
-                record(_row("crash_restart", status="pass", now=now,
-                            step=step.key, number=step.number,
-                            restarts=result.restarts,
-                            resume_at=resume,
-                            detail="the game stopped answering mid-run "
-                                   "(the owner's machine has a known "
-                                   "~8-minute crash window); restarting "
-                                   "it once and resuming"))
+                resume = steps[0].key
                 echo(f"  game died at step {step.number}: restarting "
-                     f"(restart {result.restarts}) and resuming at "
-                     f"{resume}")
+                     f"and resuming from {resume}")
                 try:
                     game.restart()
                     game.load_save()
                     bind()
-                except RehearsalError:
+                except RehearsalError as restart_exc:
+                    record(_row(
+                        "crash_restart", status="fail", now=now,
+                        step=step.key, number=step.number,
+                        restarts=result.restarts,
+                        resume_at=resume,
+                        detail="the game stopped answering mid-run "
+                               f"({exc}) and the restart failed: "
+                               f"{restart_exc.detail}"))
                     raise
-                except Exception as exc:  # noqa: BLE001 - restart failed
+                except Exception as restart_exc:  # noqa: BLE001
                     result.failed_step = step.key
                     result.detail = (f"the game died at step "
-                                     f"{step.number} ({step.key}) and the "
-                                     f"restart failed: {exc}")
+                                     f"{step.number} ({step.key}) and "
+                                     f"the restart failed: "
+                                     f"{restart_exc}")
+                    record(_row(
+                        "crash_restart", status="fail", now=now,
+                        step=step.key, number=step.number,
+                        restarts=result.restarts,
+                        resume_at=resume, detail=result.detail))
                     record(_row("step", status="fail", now=now,
                                 step=step.key, number=step.number,
                                 title=step.title, action=step.action,
                                 evidence={}, detail=result.detail))
                     break
-                record(_row("step", status="fail", now=now,
+                # The pass row is written only once the restart and
+                # reload have actually happened.
+                result.restarts += 1
+                record(_row("crash_restart", status="pass", now=now,
+                            step=step.key, number=step.number,
+                            restarts=result.restarts,
+                            resume_at=resume,
+                            detail="the game stopped answering "
+                                   "mid-run (the owner's machine "
+                                   "has a known ~8-minute crash "
+                                   "window); restarted, save "
+                                   "reloaded, resuming from step 1"))
+                record(_row("step", status="interrupted", now=now,
                             step=step.key, number=step.number,
                             title=step.title, action=step.action,
                             evidence={},
-                            detail=f"interrupted by the game's death: "
-                                   f"{exc}; resumed at {resume}"))
-                index = step_index(resume, steps)
+                            detail=f"interrupted by the game's "
+                                   f"death: {exc}; resumed from "
+                                   f"{resume} after the reload"))
+                index = 0
                 continue
             except StepFail as exc:
                 record(_row("step", status="fail", now=now,
@@ -834,36 +963,42 @@ def run_rehearsal(game: Any, *, out_path: Path = DEFAULT_OUT,
                    for r in result.rows):
             record(_row("gate", status="fail", now=now, name=exc.stage,
                         detail=exc.detail, hint=exc.hint))
-        record(_row("summary", status="fail", now=now,
-                    restarts=result.restarts,
-                    steps_run=sum(1 for r in result.rows
-                                  if r["kind"] == "step"
-                                  and r["status"] == "pass"),
-                    detail=result.detail))
-        raise
+        pending = exc
     finally:
         try:
             game.stop()
         except Exception as exc:  # noqa: BLE001 - cleanup never masks
+            cleanup_failed = True
             record(_row("cleanup", status="fail", now=now,
                         detail=f"stop failed: {exc}"))
 
-    if result.ok:
-        record(_row("summary", status="pass", now=now,
-                    restarts=result.restarts,
-                    steps_run=sum(1 for r in result.rows
-                                  if r["kind"] == "step"
-                                  and r["status"] == "pass"),
-                    detail=("live trade rehearsal passed"
-                            + (" (one restart survived)"
-                               if result.restarts else ""))))
-    else:
-        record(_row("summary", status="fail", now=now,
-                    restarts=result.restarts,
-                    steps_run=sum(1 for r in result.rows
-                                  if r["kind"] == "step"
-                                  and r["status"] == "pass"),
-                    detail=result.detail))
+    # The summary is the last row and passes only on a clean sheet:
+    # every step passed (unique keys — a restart re-runs them), no
+    # failed row of any kind, and cleanup succeeded. A summary
+    # "pass" above a fail row would be a lie in the proof file.
+    passed_steps = {r["step"] for r in result.rows
+                    if r["kind"] == "step" and r["status"] == "pass"}
+    any_fail = any(r["status"] == "fail" for r in result.rows)
+    if cleanup_failed:
+        result.ok = False
+        result.detail = (result.detail + "; " if result.detail
+                         else "") + "cleanup stop failed"
+    if result.ok and (any_fail or len(passed_steps) != len(steps)):
+        result.ok = False
+        result.detail = (
+            "the run finished with failed rows or unpassed steps "
+            f"({sorted(passed_steps)} of "
+            f"{[s.key for s in steps]})")
+    record(_row("summary",
+                status="pass" if result.ok else "fail", now=now,
+                restarts=result.restarts,
+                steps_run=len(passed_steps),
+                detail=("live trade rehearsal passed"
+                        + (" (one restart survived)"
+                           if result.restarts else ""))
+                if result.ok else result.detail))
+    if pending is not None:
+        raise pending
     return result
 
 
@@ -941,6 +1076,11 @@ def parse_items(text: str) -> list[dict[str, Any]]:
             raise RehearsalError(
                 "config", f"bad item id {item_id!r} in {text!r}",
                 "write ids as 4717 or 4717:2")
+        if any(i["item_id"] == int(item_id) for i in items):
+            raise RehearsalError(
+                "config", f"item {item_id} is listed twice in "
+                          f"{text!r}",
+                "name each stack once")
         item: dict[str, Any] = {"item_id": int(item_id)}
         if count.strip():
             if not count.strip().isdigit() or int(count) < 1:

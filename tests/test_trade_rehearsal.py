@@ -46,6 +46,7 @@ class FakeState:
         self.screen_open = False
         self.broker_selected = []
         self.trader_selected = []
+        self.depot_items = []
 
 
 class FakeActions:
@@ -76,6 +77,7 @@ class FakeActions:
             return Res(detail={"trader_requested": True})
         if name == "trade_move_goods":
             items = a[1] if len(a) > 1 else kw.get("items") or []
+            self.state.depot_items = [i["item_id"] for i in items]
             return Res(after={"jobs": [11, 12]}, detail={
                 "jobs": [{"item_id": i["item_id"], "job_id": jid}
                          for i, jid in zip(items, (11, 12))]})
@@ -127,6 +129,7 @@ class FakeProbe:
         return {"depot": {
             "id": 12, "pos": [97, 108, 175],
             "trade_flags": dict(self.state.flags),
+            "items": [{"id": i} for i in self.state.depot_items],
             "traders_at_depot": list(self.state.traders),
         }}
 
@@ -149,6 +152,7 @@ class FakeGame:
         self.restarts = 0
         self.loads = 0
         self._sleeps = []
+        self.clock_calls = []
 
     def start(self):
         self.started += 1
@@ -158,12 +162,17 @@ class FakeGame:
     def load_save(self):
         self.loads += 1
 
+    def set_paused(self, paused):
+        self.clock_calls.append(paused)
+
     def restart(self):
+        # A restart reloads the save: every step's state is gone.
         self.restarts += 1
         self.stopped += 1
-        self.state.screen_open = False
-        self.state.broker_selected = []
-        self.state.trader_selected = []
+        arrives = self.state.arrives
+        self.state = FakeState(arrives=arrives)
+        self.probe.state = self.state
+        self.actions.state = self.state
         self.started += 1
 
     def stop(self):
@@ -173,7 +182,8 @@ class FakeGame:
 def _config(wait=3.0, poll=1.0):
     return {"sell_items": [{"item_id": 4717}],
             "buy_items": [{"item_id": 9001, "count": 2}],
-            "trader_wait_s": wait, "trader_poll_s": poll}
+            "trader_wait_s": wait, "trader_poll_s": poll,
+            "goods_wait_s": wait}
 
 
 def _rows(path):
@@ -226,6 +236,16 @@ class TestHappyPath(unittest.TestCase):
         self.assertEqual(game.started, 1)
         self.assertEqual(game.stopped, 1)
         self.assertEqual(game.loads, 1)  # the fort is loaded once, first
+        # The trader and goods waits ran with the clock running,
+        # re-paused after each.
+        self.assertEqual(game.clock_calls,
+                         [False, True, False, True])
+        self.assertEqual(
+            [r["step"] for r in steps],
+            ["no_trader_refusal", "request_trader",
+             "wait_for_trader", "move_goods", "enter",
+             "select_buy", "refused_offer", "select_sell",
+             "leave", "accepted_offer"])
 
     def test_the_run_loads_the_fort_and_binds_after_start(self):
         # The real game fills client/actions/probe in start() and loads
@@ -404,7 +424,7 @@ class TestStepRefusals(unittest.TestCase):
         result, rows = _run(game)
         self.assertFalse(result.ok)
         self.assertEqual(result.failed_step, "select_sell")
-        self.assertIn("broker selection does not read back",
+        self.assertIn("sell selection [] does not read back",
                       [r for r in rows if r["kind"] == "step"][-1]["detail"])
 
     def test_buy_selection_that_does_not_read_back_fails(self):
@@ -490,6 +510,55 @@ class TestStepRefusals(unittest.TestCase):
         self.assertEqual(result.failed_step, "accepted_offer")
 
 
+
+class TestSequenceRepairs(unittest.TestCase):
+    """Critic round: arrival wait, cleanup honesty, select-all."""
+
+    def test_goods_that_never_arrive_fail_step_four(self):
+        game = FakeGame()
+        game.actions.overrides["trade_move_goods"] = Res(
+            after={"jobs": [11]})
+        result, rows = _run(game, config=_config(wait=1.0, poll=0.5))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failed_step, "move_goods")
+        step = [r for r in rows if r["kind"] == "step"][-1]
+        self.assertIn("did not reach the depot", step["detail"])
+        # The clock was re-paused even though the wait failed.
+        self.assertEqual(game.clock_calls[-1], True)
+
+    def test_cleanup_failure_fails_the_summary(self):
+        game = FakeGame()
+
+        def stop_fails():
+            raise RuntimeError("DF would not die")
+        game.stop = stop_fails
+        result, rows = _run(game)
+        self.assertFalse(result.ok)
+        self.assertEqual(rows[-1]["kind"], "summary")
+        self.assertEqual(rows[-1]["status"], "fail")
+        self.assertIn("cleanup", rows[-1]["detail"])
+        self.assertTrue(any(r["kind"] == "cleanup"
+                            and r["status"] == "fail" for r in rows))
+
+    def test_select_steps_select_every_named_item(self):
+        game = FakeGame()
+        game.state.traders = ["merchant"]
+        game.state.screen_open = True
+        ctx = tr.Ctx(client=object(), actions=game.actions,
+                     probe=game.probe,
+                     config={"sell_items": [{"item_id": 4717},
+                                            {"item_id": 4718}],
+                             "buy_items": [{"item_id": 9001},
+                                           {"item_id": 9002}]})
+        tr._step_select_sell(ctx)  # noqa: SLF001
+        tr._step_select_buy(ctx)  # noqa: SLF001
+        self.assertEqual(
+            [r["item_id"] for r in game.state.broker_selected],
+            [4717, 4718])
+        self.assertEqual(
+            [r["item_id"] for r in game.state.trader_selected],
+            [9001, 9002])
+
 class TestCrashRestart(unittest.TestCase):
     def _die_once(self, game, action="trade_buy"):
         fired = {"done": False}
@@ -517,11 +586,13 @@ class TestCrashRestart(unittest.TestCase):
         self.assertEqual(game.loads, 2)
         crash = [r for r in rows if r["kind"] == "crash_restart"]
         self.assertEqual(len(crash), 1)
-        self.assertEqual(crash[0]["resume_at"], "enter")
+        self.assertEqual(crash[0]["resume_at"], "no_trader_refusal")
         self.assertIn("8-minute", crash[0]["detail"])
-        self.assertTrue(any(r["kind"] == "step" and r["status"] == "fail"
-                            and "interrupted" in r["detail"]
-                            for r in rows))
+        self.assertTrue(any(
+            r["kind"] == "step" and r["status"] == "interrupted"
+            for r in rows))
+        # No fail row hides under the passing summary.
+        self.assertFalse(any(r["status"] == "fail" for r in rows))
         summary = [r for r in rows if r["kind"] == "summary"][-1]
         self.assertEqual(summary["status"], "pass")
         self.assertEqual(summary["restarts"], 1)
@@ -569,9 +640,15 @@ class TestCrashRestart(unittest.TestCase):
         with self.assertRaises(tr.RehearsalError):
             tr.run_rehearsal(game, out_path=out, config=_config(),
                              echo=lambda _m: None)
-        summary = [r for r in _rows(out) if r["kind"] == "summary"][-1]
+        rows = _rows(out)
+        summary = [r for r in rows if r["kind"] == "summary"][-1]
         self.assertEqual(summary["status"], "fail")
         self.assertIn("restart", summary["detail"])
+        # The crash row is a fail, written after the restart
+        # attempt — never a pass recorded before it.
+        crash = [r for r in rows if r["kind"] == "crash_restart"]
+        self.assertEqual([r["status"] for r in crash], ["fail"])
+        self.assertEqual(rows[-1]["kind"], "summary")
 
 
 class TestDryRun(unittest.TestCase):
@@ -802,7 +879,9 @@ class StaticProbe:
         return self.dump
 
     def screen(self):
-        return {"is_trade_screen": self.open, "has_traders": True}
+        if not self.open:
+            return {"is_trade_screen": False, "has_traders": False}
+        return _screen()
 
 
 class TestRealActionContract(unittest.TestCase):
@@ -833,7 +912,8 @@ class TestRealActionContract(unittest.TestCase):
     def test_step_two_accepts_the_real_depot_dump_shape(self):
         client = ScriptedClient(
             _depot_dump(traders=()),
-            {"ok": True, "trader_requested": True,
+            {"ok": True, "depot_id": 10,
+             "trader_requested": True,
              "anyone_can_trade": False},
         )
         dump = _depot_dump(traders=(), requested=True)
@@ -856,13 +936,16 @@ class TestRealActionContract(unittest.TestCase):
                          {"id": 12, "type": "BringItemToDepot"}]}
         with mock.patch.object(real_actions, "_read_section",
                                return_value=jobs):
-            ctx = self._ctx(client, _depot_dump(), config={
-                "sell_items": [{"item_id": 4717},
-                               {"item_id": 4718}]})
+            ctx = self._ctx(
+                client,
+                _depot_dump(items=[{"id": 4717, "count": 1},
+                                   {"id": 4718, "count": 1}]),
+                config={"sell_items": [{"item_id": 4717},
+                                       {"item_id": 4718}]})
             ev = tr._step_move_goods(ctx)  # noqa: SLF001
         self.assertEqual(ev["job_ids"], [11, 12])
 
-    def test_step_eight_reads_the_game_refusal_reply(self):
+    def test_step_seven_reads_the_game_refusal_reply(self):
         screen = _screen(broker=[{"id": 4717, "count": 3,
                                   "selected": False}])
         client = ScriptedClient(
@@ -881,7 +964,11 @@ class TestRealActionContract(unittest.TestCase):
         self.assertTrue(ev["screen_open"])
 
     def test_step_ten_requires_the_moved_quantities(self):
+        # Re-enter, re-select both sides, then confirm.
         client = ScriptedClient(
+            _depot_dump(), {"ok": True, "screen": _screen()},
+            _screen(), {"ok": True, "screen": _screen()},
+            _screen(), {"ok": True, "screen": _screen()},
             _screen(),
             _depot_dump(items=[{"id": 4717, "count": 3}]),
             {"ok": True, "screen": _screen(trade_reply="TradeAccepted")},
@@ -898,6 +985,9 @@ class TestRealActionContract(unittest.TestCase):
 
     def test_step_ten_fails_when_the_bought_count_is_short(self):
         client = ScriptedClient(
+            _depot_dump(), {"ok": True, "screen": _screen()},
+            _screen(), {"ok": True, "screen": _screen()},
+            _screen(), {"ok": True, "screen": _screen()},
             _screen(),
             _depot_dump(items=[{"id": 4717, "count": 3}]),
             {"ok": True, "screen": _screen(trade_reply="TradeAccepted")},
@@ -909,7 +999,7 @@ class TestRealActionContract(unittest.TestCase):
                     "buy_items": [{"item_id": 9001, "count": 5}]})
         with self.assertRaises(tr.StepFail) as caught:
             tr._step_accepted_offer(ctx)  # noqa: SLF001
-        self.assertIn("gained 2, less than the approved 5",
+        self.assertIn("gained 2, not the approved 5",
                       caught.exception.detail)
 
 

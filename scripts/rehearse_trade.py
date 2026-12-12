@@ -26,10 +26,13 @@ What it does, in order, and where it stops:
    ``AtDepot`` caravan. No caravan is a loud failure — but the
    no-caravan refusal row is written first, because it is a fact.
 5. **The ten steps**, each through the real action, each passing only
-   on a game read-back. A crash (the owner's machine has a known
+   on a game read-back. The trader wait and the goods-arrival wait
+   run with the clock UNPAUSED (a paused fort delivers neither),
+   re-pausing afterwards. A crash (the owner's machine has a known
    ~8-minute DF crash window) is survived once: the game restarts,
-   the save reloads, and the run resumes at ``trade_enter``, with a
-   ``crash_restart`` row in the result file.
+   the save reloads, and the run resumes from step 1 (the reload
+   undid every earlier step), with a ``crash_restart`` row in the
+   result file written only once the restart has happened.
 6. **Cleanup on every exit path**: the game this run started is
    killed (by cwd, never a bare pkill), the Xvfb it started is
    stopped, and the lock file is removed. Only what it started.
@@ -308,6 +311,25 @@ class RealGame:
                 "run this when a caravan is AT the depot; the row above "
                 "records the refusal, which is itself a live fact")
 
+    def set_paused(self, paused: bool) -> None:
+        """The rehearsal's clock: unpause for the waits, re-pause
+        after. Verified by read-back; a dead RPC is GameDead."""
+        assert self.client is not None
+        try:
+            from dfagent_harness.actions import get_paused, set_paused
+            set_paused(self.client, paused)
+            actual = get_paused(self.client)
+        except Exception as exc:  # noqa: BLE001 - RPC death
+            raise TransportDead(
+                f"set_paused({paused}) failed: {exc}") from exc
+        if actual is not paused:
+            raise trade_rehearsal.RehearsalError(
+                "clock",
+                f"the pause flag did not stick at {paused} "
+                f"(read back {actual})",
+                "the waits need the clock running and the screen "
+                "steps need it paused; fix the pause path first")
+
     def alive(self) -> bool:
         if self.client is None:
             return False
@@ -421,6 +443,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                     default=trade_rehearsal.TRADER_WAIT_S,
                     help="how long step 3 waits for the trader "
                          f"(default {trade_rehearsal.TRADER_WAIT_S:.0f}s)")
+    ap.add_argument("--goods-wait-s", type=float,
+                    default=trade_rehearsal.GOODS_WAIT_S,
+                    help="how long step 4 waits for the goods to "
+                         "reach the depot "
+                         f"(default {trade_rehearsal.GOODS_WAIT_S:.0f}s)")
     ap.add_argument("--max-restarts", type=int, default=1,
                     help="restarts allowed after a crash (default 1)")
     ap.add_argument("--dry-run", action="store_true",
@@ -444,7 +471,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     config = {"sell_items": args.sell_items,
               "buy_items": args.buy_items,
-              "trader_wait_s": args.trader_wait_s}
+              "trader_wait_s": args.trader_wait_s,
+              "goods_wait_s": args.goods_wait_s}
     checks = _env_checks(args)
     if args.save is None and not args.dry_run:
         checks.append(trade_rehearsal.EnvCheck(

@@ -222,6 +222,91 @@ class TestParseModelReplyMoved(unittest.TestCase):
         self.assertNotIn("domain", actions[0])
         self.assertNotIn("goal_key", actions[0])
 
+    def test_envelope_keys_inside_kwargs_promoted(self):
+        # Live 2026-12-11, first qwen4-35b-a3b primary tick: the
+        # model nested domain/goal_key/priority inside kwargs,
+        # the validator rejected every action as unknown
+        # parameters, and the tick fell back to the rule engine.
+        # The parse path lifts them to the envelope and kwargs
+        # keeps only the action's own parameters.
+        _reasoning, actions = parse_model_reply(_reply(_action(
+            "labor_toggle",
+            kwargs={"unit": "unit_1", "labor": "BREWER",
+                    "on": True, "domain": "needs",
+                    "goal_key": "labor:brewer", "priority": 2})))
+        self.assertEqual(actions[0]["kwargs"],
+                         {"unit": "unit_1", "labor": "BREWER",
+                          "on": True})
+        self.assertEqual(actions[0]["priority"], 2)
+        self.assertEqual(actions[0]["domain"], "needs")
+        self.assertEqual(actions[0]["goal_key"], "labor:brewer")
+
+    def test_envelope_wins_over_kwargs_copy(self):
+        # Both places carry the keys: the envelope (the
+        # documented home) wins, the kwargs copies are discarded
+        # — never merged, never the kwargs value.
+        _reasoning, actions = parse_model_reply(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": "bldg_3", "job": "brew",
+                    "priority": 1, "domain": "threat",
+                    "goal_key": "kwargs:copy"},
+            priority=4, domain="production",
+            goal_key="envelope:wins")))
+        self.assertEqual(actions[0]["kwargs"],
+                         {"building_id": "bldg_3", "job": "brew"})
+        self.assertEqual(
+            (actions[0]["priority"], actions[0]["domain"],
+             actions[0]["goal_key"]),
+            (4, "production", "envelope:wins"))
+
+    def test_partial_envelope_promotes_only_missing(self):
+        # Envelope carries priority only: it wins for priority,
+        # domain/goal_key still promote from kwargs.
+        _reasoning, actions = parse_model_reply(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": "bldg_3", "job": "brew",
+                    "priority": 1, "domain": "needs",
+                    "goal_key": "drink:brew"},
+            priority=3)))
+        self.assertEqual(
+            (actions[0]["priority"], actions[0]["domain"],
+             actions[0]["goal_key"]),
+            (3, "needs", "drink:brew"))
+        self.assertEqual(actions[0]["kwargs"],
+                         {"building_id": "bldg_3", "job": "brew"})
+
+    def test_wrong_typed_promoted_values_ride_raw(self):
+        # Promotion does not pre-validate: wrong types reach the
+        # envelope raw, where _validate derives + journals them
+        # (pinned in TestModelDeciderValidation below).
+        _reasoning, actions = parse_model_reply(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": "bldg_3", "job": "brew",
+                    "priority": "high", "domain": 7,
+                    "goal_key": ["drink:brew"]})))
+        self.assertEqual(actions[0]["priority"], "high")
+        self.assertEqual(actions[0]["domain"], 7)
+        self.assertEqual(actions[0]["goal_key"], ["drink:brew"])
+        self.assertEqual(actions[0]["kwargs"],
+                         {"building_id": "bldg_3", "job": "brew"})
+
+    def test_legitimate_priority_param_stays_in_kwargs(self):
+        # pull_lever's priority is a real catalog parameter
+        # (bool: pull at high priority), not decision metadata —
+        # stripping it would silently change the pull. Its
+        # domain/goal_key are not parameters and still promote.
+        _reasoning, actions = parse_model_reply(_reply(_action(
+            "pull_lever",
+            kwargs={"lever_id": "bldg_12", "priority": True,
+                    "domain": "threat",
+                    "goal_key": "lever:pull"})))
+        self.assertEqual(actions[0]["kwargs"],
+                         {"lever_id": "bldg_12",
+                          "priority": True})
+        self.assertNotIn("priority", actions[0])
+        self.assertEqual(actions[0]["domain"], "threat")
+        self.assertEqual(actions[0]["goal_key"], "lever:pull")
+
 
 class TestCompactCatalogCompleteness(unittest.TestCase):
     """P3, live path: the compact catalog the live decider sends
@@ -357,6 +442,99 @@ class TestModelDeciderValidation(unittest.TestCase):
         d = attempt.decisions[0]
         self.assertEqual((d.priority, d.domain), (5, "expansion"))
         self.assertEqual(journal.kinds("model_validation"), [])
+
+    def test_envelope_keys_in_kwargs_validate_as_decision(self):
+        # The exact live qwen shape (2026-12-11): labor_toggle
+        # with domain/goal_key/priority inside kwargs must
+        # validate — promoted metadata on the Decision, clean
+        # kwargs, no rejection, no all_actions_invalid fallback.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "labor_toggle",
+            kwargs={"unit": "unit_1", "labor": "BREWER",
+                    "on": True, "domain": "needs",
+                    "goal_key": "labor:brewer", "priority": 2})),
+            journal=journal)
+        self.assertIsNone(attempt.fallback_reason)
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        self.assertEqual((d.priority, d.domain, d.goal_key),
+                         (2, "needs", "labor:brewer"))
+        self.assertEqual(d.kwargs, {"unit": 1, "labor": "BREWER",
+                                    "on": True})
+        self.assertEqual(journal.kinds("model_action_rejected"),
+                         [])
+
+    def test_wrong_typed_promoted_values_derived_with_notes(self):
+        # Wrong types promoted out of kwargs take the same path
+        # as wrong-typed envelope values: derived in code, each
+        # journaled as a model_validation note, action kept.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "queue_job",
+            kwargs={"building_id": "bldg_3", "job": "brew",
+                    "priority": "high", "domain": 7,
+                    "goal_key": ["drink:brew"]})),
+            journal=journal)
+        self.assertEqual(len(attempt.decisions), 1)
+        d = attempt.decisions[0]
+        # queue_job brew derives needs/2; goal_key derives from
+        # the cleaned kwargs.
+        self.assertEqual((d.priority, d.domain), (2, "needs"))
+        self.assertTrue(d.goal_key.startswith("queue_job:"))
+        self.assertEqual(d.kwargs,
+                         {"building_id": 3, "job": "brew"})
+        notes = journal.kinds("model_validation")
+        self.assertEqual(len(notes), 3)
+        details = " ".join(n["detail"] for n in notes)
+        for field in ("priority", "domain", "goal_key"):
+            self.assertIn(field, details)
+        self.assertEqual(journal.kinds("model_action_rejected"),
+                         [])
+
+    def test_unknown_param_still_rejected_beside_envelope_keys(
+            self):
+        # Tolerance is for the three envelope keys only: a
+        # genuinely unknown kwargs key still rejects the action,
+        # and the rejection names only that key.
+        journal = FakeJournal()
+        attempt, _j, _t = self._decide(_reply(_action(
+            "labor_toggle",
+            kwargs={"unit": "unit_1", "labor": "BREWER",
+                    "on": True, "domain": "needs",
+                    "goal_key": "labor:brewer", "priority": 2,
+                    "frobnicate": True})),
+            journal=journal)
+        self.assertEqual(attempt.fallback_reason,
+                         "all_actions_invalid")
+        rejected = journal.kinds("model_action_rejected")
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("unknown parameter(s): frobnicate",
+                      rejected[0]["detail"])
+        self.assertNotIn("domain", rejected[0]["detail"])
+
+    def test_validate_promotes_without_parse(self):
+        # The external/HAL decider's inbox actions reach
+        # _validate without parse_model_reply — the same nesting
+        # must promote there, not fail unknown-parameter.
+        journal = FakeJournal()
+        decider = _decider(journal, FakeTransport(""),
+                           FakeClock())
+        decisions = decider._validate(
+            [{"action": "labor_toggle",
+              "kwargs": {"unit": "unit_1", "labor": "BREWER",
+                         "on": True, "domain": "needs",
+                         "goal_key": "labor:brewer",
+                         "priority": 2},
+              "reason": "test"}],
+            tick=1000, dig_site=None, buildings=None)
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(
+            (decisions[0].priority, decisions[0].domain,
+             decisions[0].goal_key),
+            (2, "needs", "labor:brewer"))
+        self.assertEqual(journal.kinds("model_action_rejected"),
+                         [])
 
     def test_missing_goal_key_derived_from_action_and_kwargs(self):
         attempt, _j, _t = self._decide(_reply(_action(
@@ -1090,6 +1268,11 @@ class TestLiveSystemPrompt(unittest.TestCase):
         self.assertNotIn('Every action needs "priority"', prompt)
         self.assertIn("If you omit them the harness derives them",
                       prompt)
+        # Beside-vs-inside is spelled out (qwen nested the keys
+        # inside kwargs live 2026-12-11 and lost the tick).
+        self.assertIn('BESIDE "kwargs", never inside it', prompt)
+        self.assertIn('"kwargs" holds only the catalog '
+                      'parameters', prompt)
         self.assertIn("Build ONLY on a site listed in the "
                       "Placement section", prompt)
         self.assertIn("NEVER guess a building id", prompt)

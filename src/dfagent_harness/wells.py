@@ -25,20 +25,19 @@ Grounded facts:
   MakeBucket 128 / ConstructMechanisms 141. TRAPPARTS is the
   mechanism item type (proven live, build_trap).
 
-UNVERIFIED (no live scratch run for this track — see
-proof/wells-water-security/PROOF.md for the exact bar):
-* constructBuilding for type Well with the block's material
-  filter, and whether the ConstructBuilding job then demands
-  exactly block+bucket+chain+mechanism and completes.
-* ConstructBlocks direct queue shape (1 BOULDER job_item,
-  slab precedent) and MakeChain manager-order dispatch
-  (forge, metal bar + fuel).
-* probe_well_site.lua shape names (EMPTY / RAMP_TOP open
-  space), column obstruction reads, and stocks.lua loose
-  component counts (bucket emptiness via contained items).
-* Whether a built well reads active/dry anywhere in the
-  buildings section; the route claims only "built over
-  verified water", never "active".
+Live-verified 2026-12-12 (scratch, proof/wells-water-
+security/PROOF.md): constructBuilding Well with the block's
+material filter; the ConstructBuilding job demands exactly
+TRAPPARTS+CHAIN+BUCKET+BLOCKS (block material bound) and
+completes; ConstructBlocks direct queue (1 boulder -> 4
+blocks); MakeChain dispatch ONLY material-named (bare order
+completes vacuously "unknown material Chain"); RAMP_TOP /
+EMPTY site shapes, column obstruction, loose counts incl.
+empty-bucket and forbidden exclusion; a dwarf Drink job
+with BUILDING_WELL_TAG at the well. Still UNVERIFIED:
+active/dry read-back (route claims only "built over
+verified water"), rope as chain substitute, GiveWater to a
+wounded dwarf, pumps/reservoirs breadth (open).
 """
 
 from __future__ import annotations
@@ -168,6 +167,35 @@ def _valid_site(site: Any) -> Optional[list[int]]:
     return None
 
 
+def _metal_bar_token(summary: dict[str, Any]) -> Optional[str]:
+    """The most numerous inorganic BAR material token (e.g.
+    "IRON") from the summary's by_material rows, or None.
+
+    Live shape (2026-12-12): {"material": "INORGANIC:IRON",
+    "units": 2, "type": "BAR"}; fuel reads "COAL:CHARCOAL"
+    and is not a chain metal. Malformed rows are skipped,
+    never guessed."""
+    rows = summary.get("by_material")
+    if not isinstance(rows, list):
+        return None
+    best: Optional[str] = None
+    best_units = 0
+    for row in rows:
+        if not isinstance(row, dict) \
+                or row.get("type") != "BAR":
+            continue
+        mat = row.get("material")
+        units = _count(row.get("units"))
+        if not isinstance(mat, str) \
+                or not mat.startswith("INORGANIC:") \
+                or units is None or units <= best_units:
+            continue
+        token = mat[len("INORGANIC:"):]
+        if token:
+            best, best_units = token, units
+    return best
+
+
 def _why(counts: dict[str, Any]) -> str:
     if counts["wounded"]:
         return (f"{counts['wounded']} wounded citizen(s) drink "
@@ -262,15 +290,27 @@ def next_well_step(summary: Any, well_site: Any = None,
                     "chain is forged from a metal bar + fuel; "
                     "the appoint rule owns the manager fix)",
                     "well:chain:held")
+            metal = _metal_bar_token(summary)
+            if metal is None:
+                return _held(
+                    counts,
+                    "no metal bar in stock for the chain "
+                    "(MakeChain must name its metal — a bare "
+                    "order completes vacuously as \"unknown "
+                    "material Chain\", live 2026-12-12; smelt "
+                    "or trade for a metal bar first)",
+                    "well:chain:held")
             return _step(
                 counts, "order a chain for the well",
                 f"{_why(counts)}; components "
                 f"{counts['components']} — the chain is the "
                 f"missing piece, forged via manager order "
-                f"MakeChain (1 metal bar + fuel, UNVERIFIED "
-                f"dispatch); rope is not promised",
+                f"MakeChain naming {metal} (1 metal bar + "
+                f"fuel; bare orders complete vacuously, live "
+                f"2026-12-12); rope is not promised",
                 "manager_order_create",
-                {"job_type": "MakeChain", "amount": 1},
+                {"job_type": "MakeChain", "amount": 1,
+                 "ore_token": metal},
                 "well:chain")
         kind, job, raw_key, raw_label = queue_routes[name]
         shop_id = shops.get(kind)

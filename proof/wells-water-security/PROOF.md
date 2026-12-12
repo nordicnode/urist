@@ -181,3 +181,116 @@ manufacture state on the live fort.
    pumps/reservoirs regardless — note that in the register.
 
 Precondition save: a fort with water >=3/7 below an open/channel tile, drink low or wounded>0, mason/carpenter/mechanic or sites for them, stone+wood+metal bar+fuel+manager for the chain.
+
+## Live proof — run 2026-12-12 (track/wells-live-proof, main 8ca47ef)
+
+**PASS for the well route; R2-12 stays OPEN for
+pumps/reservoirs breadth regardless.** Scratch stack Xvfb
+:98 / RPC 5001 / HTTP 8770, state
+`~/.config/df-agent-harness-scratch-wells-20261212-r2`,
+stack.json recorded there (daemon 9049, DF 4868, Xvfb
+2223). Main fort never touched (it was down after a VM
+replacement mid-run; coordinator recovery, not this track).
+Fort: clean base 125-04-01 copied to `wells-clean-20261212`
+in the scratch DF tree. Setup (DFHack, scratch only):
+4 tiles channelled by the miner via designate_dig
+(99,109 / 101,109 / 99,111 / 101,111 at z175 -> RAMP_TOP
+over RAMP z174), pit water set 7/7, 2/7, magma 7/7, 7/7;
+6 granite boulders, iron anvil, 3 iron bars, 3 charcoal
+spawned (no stone/metal on the clean base). Everything
+after setup went through the harness (planner decisions,
+action API, advance-clock).
+
+### Evidence
+
+- Enums live: ConstructBlocks 81, MakeChain 121,
+  MakeBucket 128, ConstructMechanisms 141,
+  ConstructBuilding 68, Well 18, BLOCKS 2 / BUCKET 18 /
+  CHAIN 10 / TRAPPARTS 66, Drink 17, GiveWater 178.
+  PROBE-OK df=v0.47.05 dfhack=0.47.05-r8.
+- Baseline tick 101323: P2 `no_well` (4 wounded),
+  components block 0 / bucket 3 / mechanism 0 / chain 3 —
+  loose counts match raw IN_PLAY items exactly.
+- Site probe: RAMP_TOP channel tile (99,109,175) free,
+  water 7/7 z174, adjacent floor (98,109,175); scan
+  radius 20 returns both water pits sorted by distance;
+  natural murky-pool RAMP_TOP (74,167,179) also verifies.
+- Planner chain (journal decisions): 9 build mason
+  workshop #10 for the well; 10 queue construct_blocks
+  job 100 (blocks_units 0 -> 4, 1 boulder consumed);
+  13 build mechanic workshop #12; 17 queue
+  construct_mechanisms job 116 (wood mechanism, loose
+  mechanism 0 -> 1); 22 build_well: Well #17 built at
+  (99,109,175) over water 7/7 z174. Bucket/chain were
+  embark stock (3 each).
+- Job dump (second well #20 at 101,111,175, job 151
+  ConstructBuilding): exactly 4 job_items — TRAPPARTS,
+  CHAIN, BUCKET, BLOCKS with mat 0:172 (granite, the
+  block filter binds the block). Completed stage 1;
+  contained_items = the 4 components (well #17: TRAPPARTS
+  1475, CHAIN 663, BUCKET 659, BLOCKS 1450).
+- MakeChain dispatch: bare manager order completed
+  vacuously "Make unknown material Chain (1)" t157403,
+  no chain, bars untouched (the SmeltOre trap). Iron-named
+  order (mat 0:0) dispatched at forge #21, worker 5545,
+  "Forge iron Chain (1) has been completed" t169203,
+  iron chain item 1788, 1 iron bar + 1 charcoal consumed,
+  chain_units 1 -> 2.
+- Drink use: alcohol forbidden, citizen 5410 burrowed to
+  the well, thirst forced; Drink job 190 at (99,108,175)
+  with BUILDING_WELL_TAG ref, thirst 10129 -> 30, well
+  bucket holds water. GiveWater to a wounded dwarf NOT
+  attempted.
+- Final snapshot tick 179683: no `no_well` attention, no
+  Water line, section_errors [].
+
+### Negatives (each refused named, nothing placed)
+
+1. Shallow 2/7 pit: refused; message now names the
+   shallow water (was only "column blocked WALL").
+2. Floored column (93,105,176): "no adjacent floor tile;
+   column blocked at z=175 (FLOOR...)".
+3. Magma below: "magma below at z=174 (depth 7/7)".
+4. Missing chain (only loose chain forbidden): pre-fix
+   probe_material read accessible=2 and build_well PLACED
+   an unbuildable well; post-fix accessible=0, refused
+   "no accessible CHAIN", stocks chain_units 0.
+5. Lye bucket only: pre-fix probe read accessible=1 while
+   bucket_units read 0; post-fix accessible=0, refused
+   "no accessible BUCKET".
+
+### Root causes fixed (each with tests)
+
+1. probe_material.lua counted forbidden items and
+   non-empty buckets as accessible. Now excludes forbid;
+   BUCKET counts only empty (contained-items read).
+2. stocks.lua well counts (blocks/chain/bucket/mechanism)
+   excluded in_job but not forbidden; now both, agreeing
+   with probe_material.
+3. Bare MakeChain manager orders complete vacuously.
+   manager_order_create refuses unnamed MakeChain;
+   wells route names the most numerous inorganic bar
+   metal from by_material (ore_token) and holds named
+   when no metal bar exists.
+4. probe_well_site shallow-water refusal hid the cause
+   behind the blocking tile under the water; the refusal
+   now appends "water below is only N/7".
+
+### Gate
+
+- Focused: test_wells 26 passed; wells+garment-crash+
+  burial 69 passed. Ruff clean on touched Python.
+- Full offline suite (exact AGENTS.md invocation): 8354
+  passed, 2 skipped, 8 failed — all 8
+  test_install_supervisor Step2 exit-7 (known worktree
+  artifact: live-save pointer vs no third_party tree in
+  worktree; same 8 as burial-live-proof). Coordinator
+  merged-tree run is authoritative.
+- Teardown: daemon 9049 stopped, DF 4868 SIGKILLed,
+  Xvfb 2223 SIGTERM/exited; teardown rc 0, check rc 0,
+  ports 5001/8770 free, display :98 gone. Stack file:
+  `~/.config/df-agent-harness-scratch-wells-20261212-r2/stack.json`.
+
+R2-12 well half closable on this evidence; pumps/
+reservoirs remain open breadth. Register flip is the
+coordinator's.

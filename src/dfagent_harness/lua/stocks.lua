@@ -374,9 +374,10 @@ local ok, err = pcall(function()
   -- counts: a block built into a building is not stock).
   local blocks_units, blocks_stacks = 0, 0
   -- R2-12 wells: loose well components (bed rule: not
-  -- in_building, not in_job). Bucket must be EMPTY (wiki:
-  -- lye/milk-free) via the contained-items read; mechanism
-  -- is TRAPPARTS. UNVERIFIED live (wells PROOF bar).
+  -- in_building, not in_job, not forbidden). Bucket must be
+  -- EMPTY (wiki: lye/milk-free) via the contained-items
+  -- read; mechanism is TRAPPARTS. Live-verified 2026-12-12
+  -- against raw item counts at every production step.
   local chain_units, bucket_units, mechanism_units = 0, 0, 0
   -- R2-19 clothing garment accumulators (see the ARMOR split
   -- in the loop below).
@@ -413,8 +414,12 @@ local ok, err = pcall(function()
         stone_stacks = stone_stacks + 1
       end
       -- R2-20 industries: blocks separately (the ashery's build
-      -- material) — same usable rule as stone above.
-      if t == df.item_type.BLOCKS then
+      -- material) — same usable rule as stone above, plus not
+      -- forbidden: blocks_units is also the well route's block
+      -- count, and a forbidden block cannot be fetched by the
+      -- ConstructBuilding job (wells live proof 2026-12-12;
+      -- probe_material.lua applies the same forbid rule).
+      if t == df.item_type.BLOCKS and not it.flags.forbid then
         blocks_units = blocks_units + qty
         blocks_stacks = blocks_stacks + 1
       end
@@ -432,7 +437,11 @@ local ok, err = pcall(function()
         and dfhack.items.getContainer(it) == nil then
         corpse_units = corpse_units + qty
       end
-      if not it.flags.in_job then
+      -- Well components: not in_job and not forbidden (a
+      -- forbidden chain/bucket/mechanism cannot be fetched by
+      -- the well's ConstructBuilding job; wells live proof
+      -- 2026-12-12 — probe_material.lua agrees).
+      if not it.flags.in_job and not it.flags.forbid then
         if t == df.item_type.CHAIN then
           chain_units = chain_units + qty
         elseif t == df.item_type.TRAPPARTS then

@@ -806,23 +806,23 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                             "quantity": 1,
                                             "mat_type": -1,
                                             "mat_index": -1}]},
-    # R2-12 wells: ConstructBlocks 81 (fixture job_types,
-    # live-derived 2026-12-04; re-probe live — slab lesson).
-    # 1 BOULDER -> 4 blocks at the mason (materials.py ashery
-    # note). Direct shape UNVERIFIED: a bare plain job
-    # vanishes (make_slab proof), so the BOULDER job_item
-    # rides along, same shape as make_slab.
+    # R2-12 wells: ConstructBlocks 81 (re-probed live
+    # 2026-12-12). 1 BOULDER -> 4 blocks at the mason,
+    # direct queue_job shape live-proved same run (job 100,
+    # blocks_units 0 -> 4); the BOULDER job_item rides along,
+    # same shape as make_slab.
     "construct_blocks": {"job_type": 81, "reaction_name": None,
                          "skill": "MASONRY",
                          "job_items": [{"item_type": "BOULDER",
                                         "quantity": 1,
                                         "mat_type": -1,
                                         "mat_index": -1}]},
-    # R2-12 wells: MakeChain 121 (fixture). Manager-order
-    # ONLY like make_coffin/smelt_ore: the product is
-    # material-derived (1 metal bar + fuel at the forge) and
-    # the direct bare shape is unproven; the order dispatch
-    # itself is UNVERIFIED live (wells PROOF bar).
+    # R2-12 wells: MakeChain 121 (re-probed live 2026-12-12).
+    # Manager-order ONLY: a bare order completes vacuously
+    # ("unknown material Chain", live 2026-12-12), so
+    # manager_order_create refuses it unnamed; the
+    # iron-named order dispatched at the forge and forged a
+    # real chain from 1 iron bar + 1 charcoal.
     "make_chain": {"job_type": 121, "reaction_name": None,
                    "skill": "METALCRAFT",
                    "manager_order_only": "MakeChain"},
@@ -3184,6 +3184,17 @@ def manager_order_create(client: DFHackClient, job_type: str,
             "(ore_token or mat_index): a bare order smelts "
             "\"unknown material\" and produces no bar "
             "(live 2026-12-04)")
+    if job_type == "MakeChain" and (mat_index is None
+                                    or mat_index < 0) \
+            and ore_token is None:
+        raise _Fail(
+            "precondition",
+            "a MakeChain manager order needs its metal named "
+            "(ore_token, e.g. \"IRON\", or mat_index): a bare "
+            "order completes vacuously as \"Make unknown "
+            "material Chain\" and produces no chain (live "
+            "2026-12-12, wells proof; the iron-named order "
+            "forged a real iron chain from 1 bar + 1 fuel)")
     # Itemdef-rendered job types: the order (and the job it
     # dispatches) renders its name from
     # raws.itemdefs.<type>[item_subtype]; a bare pair (-1) reads
@@ -7648,12 +7659,14 @@ def build_well(client: DFHackClient, pos: tuple[int, int, int],
     with adjacent floor and a clear column to water >=3/7
     (probe_well_site.lua), and one accessible block, empty
     bucket, chain and mechanism exist (probe_material.lua;
-    accessible = not in a building, not reserved — a placed
-    chain restraint or a lye bucket must not count, and the
-    bucket emptiness is stocks.lua's read, UNVERIFIED).
+    accessible = not in a building, not reserved, not
+    forbidden, bucket empty — live 2026-12-12: forbidden
+    chains and a lye bucket both counted before the
+    probe_material fix and placed an unbuildable well).
     Placement is constructBuilding type Well with the
-    block's material filter (act_well.lua, UNVERIFIED: the
-    job's component demands and completion). Verification:
+    block's material filter (act_well.lua; live job dump:
+    TRAPPARTS+CHAIN+BUCKET+BLOCKS, block material bound,
+    construction completes). Verification:
     the Well appears in buildings, then its construction job
     clears while it remains. Active/dry is NOT claimed — no
     read-back for it exists yet.

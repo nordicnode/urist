@@ -3149,6 +3149,38 @@ class TestSampleDailyCatchUp(unittest.TestCase):
         self.assertTrue(sample_daily(
             self._at(62 * TICKS_PER_DAY + 100), self.store))
 
+    def test_newcomer_not_backstamped_onto_missed_day(self):
+        # LP-8: a citizen first seen after the gap (migrant/baby
+        # arriving during it) must not be stamped onto the
+        # missed day — that listed them alive before they
+        # arrived, and carried today's population backwards.
+        sample_daily_days(self._at(60 * TICKS_PER_DAY), self.store)
+        state = self._at(62 * TICKS_PER_DAY + 100)
+        state["units"] = dict(state["units"])
+        state["units"]["citizens"] = (
+            list(state["units"]["citizens"])
+            + [_citizen(99, name="New Baby",
+                        profession="Dwarven Baby")])
+        state["status"] = dict(state["status"])
+        state["status"]["population"] = {"citizens": 11}
+        days = sample_daily_days(state, self.store)
+        self.assertEqual(len(days), 2)
+        missed_end = absolute_tick(125, 62 * TICKS_PER_DAY - 1)
+        rows = self.store.unit_history(199)
+        self.assertEqual(
+            [r["tick"] for r in rows],
+            [absolute_tick(125, 62 * TICKS_PER_DAY + 100)])
+        pop = dict(self.store.trend_samples("population"))
+        self.assertEqual(pop[missed_end], 10)
+        self.assertEqual(
+            pop[absolute_tick(125, 62 * TICKS_PER_DAY + 100)], 11)
+        # Buildings likewise: no first-seen on the missed day.
+        in_missed = self.store.buildings_in_range(
+            absolute_tick(125, 61 * TICKS_PER_DAY), missed_end)
+        self.assertEqual(
+            [b for b in in_missed
+             if b["first_seen_tick"] == missed_end], [])
+
     def test_missed_day_feed_is_fresh(self):
         # The point of the catch-up: the missed day's feed is
         # fresh (an in-day full sample exists), so the daemon's

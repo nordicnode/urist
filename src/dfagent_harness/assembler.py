@@ -743,7 +743,8 @@ def _status(state: dict[str, Any]) -> tuple[str, str]:
     ghosts = ghosts if isinstance(ghosts, list) else []
     dead = units.get("dead")
     dead = dead if isinstance(dead, list) else []
-    pop = status.get("population") or {}
+    pop = status.get("population")
+    pop = pop if isinstance(pop, dict) else {}
     idle = sum(1 for c in citizens if c.get("idle"))
     # The count uses wound_count — the same field describe_unit
     # renders ("wounded (N wound(s))") — so the Population count and
@@ -5371,7 +5372,8 @@ MAX_CATCHUP_DAYS = 7
 
 
 def _sample_state_at(state: dict[str, Any], store: Store,
-                     tick: int) -> None:
+                     tick: int,
+                     known_uids: set[int] | None = None) -> None:
     """Sample the state's trends + unit history at ``tick``: the
     metrics (drink, food, wood, stone, population) and one row
     per citizen (dwarves.record_citizens is the single mapping
@@ -5383,17 +5385,42 @@ def _sample_state_at(state: dict[str, Any], store: Store,
     tick, trends grow unbounded, and the per-day diary write
     fires every tick. Any metric landing proves a sample was
     taken that day."""
-    status = state.get("status") or {}
-    stocks = state.get("stocks") or {}
-    units = state.get("units") or {}
-    citizens = units.get("citizens") or []
+    # Malformed sections read as empty, never raise: the state
+    # is Lua JSON, and a str status/stocks/units or a non-list
+    # citizens must sample nothing for that section.
+    status = state.get("status")
+    status = status if isinstance(status, dict) else {}
+    stocks = state.get("stocks")
+    stocks = stocks if isinstance(stocks, dict) else {}
+    units = state.get("units")
+    units = units if isinstance(units, dict) else {}
+    citizens = units.get("citizens")
+    citizens = citizens if isinstance(citizens, list) else []
+    if known_uids is not None:
+        # LP-8 catch-up back-stamp: a missed day is stamped with
+        # the state first observed after it ended, but a citizen
+        # first seen in that observation (a migrant/baby who
+        # arrived during the gap) was not necessarily alive on
+        # the missed day — stamping them there listed them in
+        # the fort before they arrived. Only citizens already
+        # sampled before the gap are back-stamped; a newcomer
+        # first appears on the current day's real sample (their
+        # arrival still reaches the missed day via the events
+        # feed). Malformed ids never match the known set.
+        citizens = [c for c in citizens
+                    if isinstance(c, dict)
+                    and type(c.get("id")) is int
+                    and c["id"] in known_uids]
     pop = status.get("population") or {}
     metrics = {
         "drink": stocks.get("drink_units"),
         "food": stocks.get("food_units"),
         "wood": stocks.get("wood_units"),
         "stone": stocks.get("stone_units"),
-        "population": len(citizens) or pop.get("citizens"),
+        # A back-stamped day's population is the back-stamped
+        # citizens, never today's headcount carried backwards.
+        "population": (len(citizens) if known_uids is not None
+                       else len(citizens) or pop.get("citizens")),
     }
     for metric, val in metrics.items():
         if isinstance(val, (int, float)):
@@ -5412,7 +5439,9 @@ def _sample_state_at(state: dict[str, Any], store: Store,
     # live buildings demolished. Malformed entries fail open
     # inside record_buildings, never crash the sample.
     buildings = state.get("buildings")
-    if isinstance(buildings, dict):
+    # Same back-stamp rule: a building first observed after the
+    # gap must not gain a first-seen tick on a missed day.
+    if known_uids is None and isinstance(buildings, dict):
         store.record_buildings(tick, buildings.get("list") or [])
 
 
@@ -5485,10 +5514,28 @@ def sample_daily_days(state: dict[str, Any], store: Store
     days = list(range(first_day, now_day + 1))
     if len(days) > MAX_CATCHUP_DAYS:
         days = days[-MAX_CATCHUP_DAYS:]
+    known_uids: set[int] | None = None
+    if len(days) > 1 and last is not None:
+        # Citizens sampled at or before the last sampled tick —
+        # the only ones a missed day may be back-stamped with
+        # (see _sample_state_at). Computed before any catch-up
+        # row lands, so a newcomer's current-day sample cannot
+        # make them "known" for the missed days.
+        known_uids = set()
+        for uid in store.unit_ids():
+            if type(uid) is not int:
+                continue
+            if any(isinstance(s, dict)
+                   and type(s.get("tick")) is int
+                   and s["tick"] <= last
+                   for s in store.unit_history(uid)):
+                known_uids.add(uid)
     for day in days:
         tick = (now if day == now_day
                 else (day + 1) * TICKS_PER_DAY - 1)
-        _sample_state_at(state, store, tick)
+        _sample_state_at(
+            state, store, tick,
+            known_uids=None if day == now_day else known_uids)
     return [day * TICKS_PER_DAY for day in days]
 
 

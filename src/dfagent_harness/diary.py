@@ -1314,7 +1314,10 @@ def _dead_uids(store: Any, abs_day_end: int) -> set[int]:
             continue
         tick = d.get("tick")
         uid = d.get("unit_id")
-        if (isinstance(tick, int) and isinstance(uid, int)
+        # Strict int: a bool tick/uid (True == 1) must never
+        # mark unit 1 dead, and a str/float tick is not a death
+        # time — malformed rows are ignored, never guessed.
+        if (type(tick) is int and type(uid) is int
                 and tick <= abs_day_end):
             dead.add(uid)
     return dead
@@ -1364,7 +1367,7 @@ def _feed_samples(store: Any, uid: int, first: int, last: int,
     prev = None
     for s in samples:
         t = s.get("tick")
-        if not isinstance(t, int):
+        if type(t) is not int:
             continue
         # LP-14 form M: Store ticks are absolute; the day bounds
         # are year-local, so the bound comparisons reduce the tick
@@ -1577,7 +1580,13 @@ def open_threads(store: Any, day_start_tick: int,
         mood = curr.get("mood")
         # LP-8: a minor has no strange mood (see dwarves.is_minor)
         # — the thread is the same bad data as the feed record.
-        if isinstance(mood, int) and mood != -1 and not is_minor(curr):
+        # curr may be a lite sample with no profession; the
+        # latest full sample's profession decides then, so a
+        # baby's mood never rides in through the lite shape.
+        _full = [s for s in samples if _is_full_sample(s)]
+        _minor = is_minor(curr) or bool(
+            _full and is_minor(_full[-1]))
+        if (type(mood) is int and mood != -1 and not _minor):
             since, first_sighting = _since(
                 lambda s: isinstance(s.get("mood"), int)
                 and s.get("mood") != -1)
@@ -1837,6 +1846,13 @@ def _lite_dwarf_feed(store: Any, day_start: int, population: int,
         rec["name"] = name or "an unnamed migrant"
         rec["profession"] = (full[-1].get("profession") or ""
                              if full else "")
+        # LP-8: dwarf_record stripped a minor's mood only when
+        # the LATEST sample carried the profession; a lite
+        # sample without one let a baby's mood through even
+        # though the full sample (just used for name/profession)
+        # says baby/child. Strip on that evidence too.
+        if full and is_minor(full[-1]):
+            rec["mood"] = "none"
         if full:
             # A lite sample carries no social/traits/emotions, so
             # the record takes them from the latest full sample —
@@ -2551,6 +2567,17 @@ def build_diary_feed(store: Any, journal: Any,
         prev, curr = _feed_samples(store, uid, first, last, year)
         if curr is None:
             continue
+        # LP-8: curr is the last full sample at or before the
+        # day end — however old. A dwarf with no sample inside
+        # the day was not observed that day (dead without a
+        # death row yet, departed, or simply unsampled): listing
+        # their old record as today's presented them alive with
+        # today's mood/wounds. They are excluded here and count
+        # toward unnamed_citizens below (pop - len(dwarves));
+        # when NO dwarf has an in-day sample the lite/stale
+        # fallback below still dates the record honestly.
+        if not (first <= year_tick_of(curr["tick"]) <= last):
+            continue
         changes = diff_unit_samples(prev, curr)
         related: dict[int, dict[str, Any]] = {}
         for r in _as_list(curr.get("relations")):
@@ -2574,7 +2601,12 @@ def build_diary_feed(store: Any, journal: Any,
                             and isinstance(s.get("tick"), int)
                             and _tick_in_year(s["tick"], year)
                             and year_tick_of(s["tick"]) <= last]
-                if rsamples:
+                if rsamples and first <= year_tick_of(
+                        rsamples[-1]["tick"]) <= last:
+                    # Day-bounded AND in-day: a relation last
+                    # sampled days ago carries no current mood/
+                    # stress for today (same stale-record rule
+                    # as the dwarf's own curr above).
                     latest = rsamples[-1]
                     prev_r = rsamples[-2] \
                         if len(rsamples) > 1 else None
@@ -2639,9 +2671,16 @@ def build_diary_feed(store: Any, journal: Any,
     for uid in store.unit_ids():
         if uid in dead:
             continue
+        # In-day and in-year only: any sample at or before the
+        # day end (the old rule, year-blind) counted every
+        # citizen ever sampled — departed and long-gone dwarves
+        # inflated the population and fabricated unnamed
+        # citizens. A citizen observed inside the day is the
+        # only sampled evidence for that day's headcount.
         if any(isinstance(s, dict)
-               and isinstance(s.get("tick"), int)
-               and year_tick_of(s["tick"]) <= last
+               and type(s.get("tick")) is int
+               and _tick_in_year(s["tick"], year)
+               and first <= year_tick_of(s["tick"]) <= last
                for s in store.unit_history(uid)):
             sampled_uids += 1
     pop = max(pop, sampled_uids)

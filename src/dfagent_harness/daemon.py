@@ -7208,7 +7208,12 @@ class Daemon:
         status = state.get("status") or {}
         year = status.get("year")
         tick = status.get("year_tick")
-        if not isinstance(year, int) or not isinstance(tick, int):
+        # Strict int + range: a bool year_tick passed the old
+        # isinstance check and observe() raised TypeError out of
+        # _record_snapshot, killing the tick (and the diary
+        # block after it). Malformed clock = no season write.
+        if (type(year) is not int or type(tick) is not int
+                or not 0 <= tick < TICKS_PER_YEAR):
             return
         ended = self._season_tracker.observe(year, tick)
         if ended is None:
@@ -8078,9 +8083,17 @@ class Daemon:
         # — in external mode the daemon makes no diary model
         # call at all, which is what stops the second
         # FreeInference consumer in the HAL-decider trial.
+        # LP-8: no year_tick gate here. ``tick`` is year-LOCAL, so
+        # ``tick >= TICKS_PER_DAY`` silently dropped every ended
+        # day when a planner tick spanned the year boundary and
+        # landed in day 0 of the new year (year_tick < 1200): the
+        # days were sampled, no entry or gap marker was written,
+        # and the next call's ended list no longer contained them.
+        # ``days`` (absolute starts from sample_daily_days, which
+        # already validated the clock) is the only gate needed;
+        # the per-day ``_d <= 0`` guard below covers day zero.
         if (self.config.diary_enabled
-                and self.config.diary_writer == "llm" and days
-                and isinstance(tick, int) and tick >= TICKS_PER_DAY):
+                and self.config.diary_writer == "llm" and days):
             try:
                 from .diary import (TICKS_PER_DAY as _TPD,
                                     build_diary_feed,

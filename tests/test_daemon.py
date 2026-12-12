@@ -6072,7 +6072,7 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
                 "suggestion": "", "cost": {}}
 
     def _drive(self, daemon, days, writable_side=None,
-               write_side=None):
+               write_side=None, year_tick=2400):
         """Run one _record_snapshot with canned sample_daily_days
         output; returns (build, writable, merge, write) mocks."""
         build = mock.Mock(
@@ -6102,7 +6102,7 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
                     "dfagent_harness.freeinference."
                     "FreeInferenceClient",
                     return_value=mock.Mock()):
-            daemon._record_snapshot(self._state())
+            daemon._record_snapshot(self._state(year_tick))
             # LP-18: writes land on the async worker; drain
             # inside the mock context so assertions see them.
             assert daemon._diary_drain(timeout=10)
@@ -6196,6 +6196,46 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
             self.assertEqual(
                 merge.call_args.kwargs["stocks_end"]["drink"], 26)
             self._close(daemon)
+
+    def test_year_boundary_landing_in_day_zero_still_writes(self):
+        # LP-8: a tick spanning the year boundary lands at
+        # year_tick < 1200 (day 0 of the new year). The old
+        # ``tick >= TICKS_PER_DAY`` gate sampled the days but
+        # wrote nothing — no entry, no gap marker — and the
+        # ended days never reappeared. Ended days must write.
+        for year_tick in (0, 100, 1199):
+            with self.subTest(year_tick=year_tick), \
+                    tempfile.TemporaryDirectory() as tmp:
+                daemon = self._daemon(tmp)
+                daemon.server = None
+                daemon.poller = None
+                daemon.planner = None
+                build, _, _, write = self._drive(
+                    daemon, [402000, 403200],
+                    year_tick=year_tick)
+                self.assertEqual(
+                    [c.args[2] for c in build.call_args_list],
+                    [400800, 402000])
+                self.assertEqual(write.call_count, 2)
+                self._close(daemon)
+
+    def test_malformed_year_tick_still_writes_ended_days(self):
+        # days (absolute, clock-validated by sample_daily_days)
+        # is the gate; a malformed year-local tick in the state
+        # must not silently drop the ended days either.
+        for year_tick in (None, "x", True, 1.5):
+            with self.subTest(year_tick=year_tick), \
+                    tempfile.TemporaryDirectory() as tmp:
+                daemon = self._daemon(tmp)
+                daemon.server = None
+                daemon.poller = None
+                daemon.planner = None
+                build, _, _, write = self._drive(
+                    daemon, [402000, 403200],
+                    year_tick=year_tick)
+                self.assertEqual(build.call_count, 2)
+                self.assertEqual(write.call_count, 2)
+                self._close(daemon)
 
     def test_day_zero_start_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

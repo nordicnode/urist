@@ -33,7 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from dfagent_harness import diary  # noqa: E402
+from dfagent_harness import diary, dwarves  # noqa: E402
 
 DAY = 154800  # 129-05-18, year-local day start
 YEAR = 129
@@ -419,6 +419,118 @@ class TestFeedDayBound(unittest.TestCase):
                      if r["name"] == "Atis Baby"]
         self.assertEqual(len(baby_lite), 1)
         self.assertEqual(baby_lite[0]["mood"], "none")
+
+
+class TestFeedFreshnessHoles(unittest.TestCase):
+    """LP-8 residual holes (2026-12-12): stale curr listed as
+    today, population inflated by ever-sampled uids, baby mood
+    through the lite shape, malformed death rows."""
+
+    def test_stale_curr_dwarf_not_listed_as_today(self):
+        # Logem sampled in-day; Stale Dwarf's last full sample is
+        # 3 days before the day (dead without a death row yet /
+        # departed). Old code listed them alive with that mood.
+        store = _logem_store()
+        store.add_unit(106, DAY - 3 * 1200, name="Stale Dwarf",
+                       profession="Miner", mood=0, mood_name="fey",
+                       stress_category=3, needs=[], wounds=[],
+                       job="", relations=[])
+        feed = diary.build_diary_feed(store, FakeJournal(), DAY,
+                                      "E", YEAR)
+        names = [r["name"] for r in feed["dwarves"]]
+        self.assertIn("Logem Uzolònul", names)
+        self.assertNotIn("Stale Dwarf", names)
+        self.assertNotIn("in a fey mood", _prompt_text(feed))
+
+    def test_population_not_inflated_by_ever_sampled(self):
+        # Trend population is 1 (Logem); a dwarf sampled in a
+        # previous year on the same year-day must not inflate it.
+        store = _logem_store()
+        store.add_unit(107, (YEAR - 1) * 403200 + DAY + 10,
+                       name="Last Year", profession="Miner",
+                       mood=-1, mood_name="none", stress_category=3,
+                       needs=[], wounds=[], job="", relations=[])
+        feed = diary.build_diary_feed(store, FakeJournal(), DAY,
+                                      "E", YEAR)
+        self.assertEqual(feed["population"], 1)
+        self.assertNotIn("unnamed_citizens", feed)
+
+    def test_baby_mood_stripped_in_lite_without_profession(self):
+        # Lite latest carries mood but NO profession; the full
+        # sample says Dwarven Baby. Old lite path kept the mood.
+        store = FakeStore()
+        store.add_unit(105, DAY - 5000, name="Atis Baby",
+                       profession="Dwarven Baby", mood=-1,
+                       mood_name="none", stress_category=3, needs=[],
+                       wounds=[], job="", relations=[])
+        store.add_unit(105, DAY + 500, mood=0, mood_name="fey",
+                       stress_category=3, wounds=[], job="",
+                       thirst=0)
+        store.add_unit(101, DAY - 5000, name="Logem Uzolònul",
+                       profession="Miner", mood=-1,
+                       mood_name="none", stress_category=0, needs=[],
+                       wounds=[], job="", relations=[])
+        store.add_unit(101, DAY + 500, mood=-1, mood_name="none",
+                       stress_category=0, wounds=[], job="",
+                       thirst=0)
+        for metric, value in (("drink", 25), ("food", 17),
+                              ("population", 2)):
+            store.add_trend(metric, DAY, value)
+            store.add_trend(metric, DAY + 1199, value)
+        feed = diary.build_diary_feed(store, FakeJournal(), DAY,
+                                      "E", YEAR)
+        baby = [r for r in feed["dwarves"]
+                if r["name"] == "Atis Baby"]
+        self.assertEqual(len(baby), 1)
+        self.assertEqual(baby[0]["mood"], "none")
+        subjects = [t.get("subject") for t in feed["threads"]
+                    if t.get("kind") == "strange_mood"]
+        self.assertNotIn("Atis Baby", subjects)
+
+    def test_dead_uids_malformed_rows(self):
+        store = FakeStore()
+        for tick, uid in ((True, 1), (DAY, True), ("x", 2),
+                          (1.5, 3), (None, 4), (DAY, "5"),
+                          (ABS + DAY, 6), (ABS + DAY + 9999, 7)):
+            store.add_death(tick, uid, "x")
+        store._deaths.append("junk")
+        store._deaths.append(None)
+        self.assertEqual(
+            diary._dead_uids(store, ABS + DAY + 1199), {6})
+
+    def test_is_minor_variants(self):
+        for prof in ("Dwarven Baby", "Dwarven Child", "Baby",
+                     "child", " dwarven  baby ", "Human Child"):
+            self.assertTrue(
+                dwarves.is_minor({"profession": prof}), prof)
+        for prof in ("Miner", "Babyface", "", None, 5, True):
+            self.assertFalse(
+                dwarves.is_minor({"profession": prof}), prof)
+        self.assertFalse(dwarves.is_minor(None))
+        self.assertFalse(dwarves.is_minor({}))
+
+    def test_record_citizens_malformed_identity(self):
+        rows = []
+
+        class _Store:
+            def record_unit_history(self, tick, uid, **fields):
+                rows.append((tick, uid, fields))
+
+        dwarves.record_citizens(_Store(), 100, [
+            {"id": True, "name": "Bool"},
+            {"id": "7", "name": "Str"},
+            {"name": "NoId"},
+            {"id": 8, "name": 5, "profession": ["x"],
+             "mood": True, "mood_name": 9},
+            {"id": 9, "name": "Real", "profession": "Miner",
+             "mood": 0, "mood_name": "fey"},
+        ])
+        self.assertEqual([r[1] for r in rows], [8, 9])
+        self.assertEqual(rows[0][2]["name"], "")
+        self.assertEqual(rows[0][2]["profession"], "")
+        self.assertEqual(rows[0][2]["mood"], -1)
+        self.assertEqual(rows[0][2]["mood_name"], "none")
+        self.assertEqual(rows[1][2]["mood_name"], "fey")
 
 
 class TestGapMarker(unittest.TestCase):

@@ -1,0 +1,13 @@
+{
+  "track": "r2-33-embark",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-33-embark/df",
+  "state_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-33-embark/state",
+  "display": ":133",
+  "http_port": 8833,
+  "df_port": 5033,
+  "pids": {
+    "daemon": null,
+    "df": 29302,
+    "xvfb": 29256
+  }
+}

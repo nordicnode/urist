@@ -24,6 +24,10 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/r2-33-embark` (R2-33 embark live test end to end, UNMERGED; coordinator gates merge)
+
+`test_embark_live.py` run end to end on VM scratch (:133/RPC 5033, pristine S2 seed-110276 `world.dat` backup as sole save, no fresh gen): first run 3/4 — rect move failed, rect stuck (12,12) wanting (12,13). Root cause live-probed: rect key movement caps at rect_max 15 (rect_min 12 for 4x4), finder leaves rect at cap, test unconditionally moved down. Fixes: test moves cursor/rect in a direction with headroom and is env-parameterised (`DFH_TEST_PORT`/`DFH_TEST_DISPLAY`/`DFH_EMBARK_DF_DIR`, live markers :99/5000 refused); `move_rect_to` fails fast after 12 no-movement rounds naming overlay/cap (live-verified 7.3 s at cap); `scripts/embark.py` launch env pins `SDL_VIDEODRIVER=x11` (2026-12-06 Wayland follow-up). Second run 4/4 in 19.79 s from the cap. Suite 8405 passed + 8 known worktree install-supervisor failures (10 passed in main), ruff clean, stack recorded + torn down DOWN (teardown+check rc 0), main Zokunthob untouched. R2-33 closable pending coordinator gate. Proof: `proof/r2-33-embark/PROOF.md`.
+
 ## 2026-12-12 — branch `track/thr-eb` (THR-E/THR-B post-deploy proof, UNMERGED; coordinator gates merge)
 
 Proof-only, live Zokunthob read-only (journal mode=ro + ONE

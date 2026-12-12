@@ -218,6 +218,10 @@ KEY_DELAY = 0.08
 #: Max keys per rect-move batch (registration is flaky; re-read after
 #: each batch and send only the remaining delta).
 RECT_BATCH = 5
+#: Consecutive no-movement rounds before move_rect_to calls the
+#: rect stuck (overlay intercept / key-movement cap) rather than
+#: flaky. At 30-50% registration, 12 silent rounds is not chance.
+RECT_STALL_ROUNDS = 12
 
 
 class EmbarkError(Exception):
@@ -662,19 +666,43 @@ def move_rect_to(client: DFHackClient, wid: str, display: str,
     delta, until the rect is at the target (max 40 rounds). Raises
     EmbarkError if it does not converge. The rect size is unchanged
     (X/Y Dimension from the profile, normally 4x4).
+
+    A rect that does not move at all for RECT_STALL_ROUNDS rounds
+    is not flakiness — it is stuck: the embark-assistant overlay
+    intercepts the rect keys while open, and key movement is
+    capped at rect_max 15 (rect_min 12 for a 4x4 rect; verified
+    live 2026-12-12, R2-33: m/k at (12,12) never moved, u/h/m/k
+    round-trip inside the cap worked). Fail fast naming that,
+    instead of burning all 40 rounds.
     """
+    last_pos: tuple[int, int] | None = None
+    stall_rounds = 0
     for _round in range(40):
         state = probe_embark(client, timeout=timeout)
         if not state.get("ok"):
             raise EmbarkError(
                 f"move_rect_to: {state.get('error', state)}")
         mn = state["rect_min"]
-        dx = tx - int(mn["x"])
-        dy = ty - int(mn["y"])
+        pos = (int(mn["x"]), int(mn["y"]))
+        dx = tx - pos[0]
+        dy = ty - pos[1]
         if dx == 0 and dy == 0:
             return {"ok": True,
                     "rect_min": {"x": tx, "y": ty},
                     "rect_max": state["rect_max"]}
+        if pos == last_pos:
+            stall_rounds += 1
+            if stall_rounds >= RECT_STALL_ROUNDS:
+                raise EmbarkError(
+                    f"move_rect_to: rect stuck at ({pos[0]},{pos[1]}) "
+                    f"for {stall_rounds} rounds, wanted ({tx},{ty}) "
+                    f"— overlay intercepting the rect keys, or the "
+                    f"target is past the key-movement cap "
+                    f"(rect_max 15); quit the overlay (q) or use "
+                    f"set_rect")
+        else:
+            stall_rounds = 0
+            last_pos = pos
         keys: list[str] = []
         keys += ["k"] * dx if dx > 0 else ["h"] * (-dx)
         keys += ["m"] * dy if dy > 0 else ["u"] * (-dy)

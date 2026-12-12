@@ -8,12 +8,17 @@ its start. The live embark itself is proven by the driver run
 fort and cannot be undone by the test.
 
 Run: .venv/bin/python -m pytest tests/test_embark_live.py -q
+Point at another scratch stack with DFH_TEST_PORT / DFH_TEST_DISPLAY /
+DFH_EMBARK_DF_DIR (defaults :98 / 5001 / scratch/m2-embark/df, the
+m2-embark stack). The live fort's markers (:99, RPC 5000) are
+refused outright — these tests send keystrokes.
 Skip: if the scratch DF is not on viewscreen_choose_start_sitest
 (the test prints how to get there: kill the scratch DF by PID,
 relaunch, navigate Title -> Start Playing -> Dwarf Fortress).
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -24,9 +29,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness import embark, ui  # noqa: E402
 from dfhack_rpc import DFHackClient, DFHackError  # noqa: E402
 
-DISPLAY = ":98"
-PORT = 5001
-DF_DIR = Path(__file__).resolve().parent.parent / "scratch" / "m2-embark" / "df"
+DISPLAY = os.environ.get("DFH_TEST_DISPLAY", ":98")
+PORT = int(os.environ.get("DFH_TEST_PORT", "5001"))
+DF_DIR = Path(os.environ.get(
+    "DFH_EMBARK_DF_DIR",
+    str(Path(__file__).resolve().parent.parent
+        / "scratch" / "m2-embark" / "df")))
+
+if DISPLAY == ":99" or PORT == 5000:
+    raise RuntimeError(
+        "test_embark_live refuses the live fort's markers "
+        f"(display {DISPLAY}, RPC {PORT}); point DFH_TEST_DISPLAY / "
+        "DFH_TEST_PORT at a scratch stack")
 
 
 def _client():
@@ -106,18 +120,25 @@ def test_cursor_and_rect_move_and_return_live(client):
     assert start["ok"], start
     cx, cy = start["cursor"]["x"], start["cursor"]["y"]
     rx, ry = start["rect_min"]["x"], start["rect_min"]["y"]
-    # Move the cursor one tile right and back (arrow keys are exact).
-    embark.move_cursor_to(client, wid, DISPLAY, cx + 1, cy)
+    # Move the cursor one tile and back (arrow keys are exact).
+    # Direction needs headroom: the cursor may sit at the world edge.
+    step = 1 if cx < 64 else -1
+    embark.move_cursor_to(client, wid, DISPLAY, cx + step, cy)
     mid = embark.probe_embark(client)
-    assert mid["cursor"]["x"] == cx + 1
+    assert mid["cursor"]["x"] == cx + step
     embark.move_cursor_to(client, wid, DISPLAY, cx, cy)
     back = embark.probe_embark(client)
     assert (back["cursor"]["x"], back["cursor"]["y"]) == (cx, cy)
-    # Move the rect one tile down and back (u/m keys, flaky — the
-    # helper re-reads and retries until it converges).
-    embark.move_rect_to(client, wid, DISPLAY, rx, ry + 1)
+    # Move the rect one tile and back (u/m keys, flaky — the helper
+    # re-reads and retries until it converges). Direction needs
+    # headroom: key movement is capped at rect_max 15 (rect_min 12
+    # for 4x4), and the finder leaves the rect at that cap — moving
+    # down from there can never converge (live 2026-12-12, R2-33:
+    # 40 rounds at (12,12) wanting (12,13); up/left and back worked).
+    step = 1 if start["rect_max"]["y"] < 15 else -1
+    embark.move_rect_to(client, wid, DISPLAY, rx, ry + step)
     mid = embark.probe_embark(client)
-    assert (mid["rect_min"]["x"], mid["rect_min"]["y"]) == (rx, ry + 1)
+    assert (mid["rect_min"]["x"], mid["rect_min"]["y"]) == (rx, ry + step)
     embark.move_rect_to(client, wid, DISPLAY, rx, ry)
     back = embark.probe_embark(client)
     assert (back["rect_min"]["x"], back["rect_min"]["y"]) == (rx, ry)

@@ -782,8 +782,8 @@ exactly — an item not selected, a short count, or an extra selected
 stack is a refusal before `TRADE_TRADE` is fed. **Postcondition:**
 `trade_reply` reads `TradeAccepted` **and** the depot read-back proves
 the approved quantities moved, both ways: every sold stack's count fell
-by at least its approved count (a partly sold stack may stay with
-less), and every bought stack's count rose by at least its approved
+by exactly its approved count (a partly sold stack may stay with
+less), and every bought stack's count rose by exactly its approved
 count. The depot probe carries each item's stack count; a count the
 game omits is a named verification failure, never an assumed zero. A
 counteroffer, a "Refused*" reply or an unattested reply is a named

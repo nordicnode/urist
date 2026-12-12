@@ -708,8 +708,8 @@ Seven actions drive the screen, each verified from the game's read-back
    refuses when the screen's selection is not exactly the approved
    offer. Success requires `trade_reply = TradeAccepted` AND the
    approved quantities moved in the depot read-back: each sold stack's
-   count falls by at least its approved count (a partly sold stack may
-   stay with less) and each bought stack's count rises by at least its
+   count falls by exactly its approved count (a partly sold stack may
+   stay with less) and each bought stack's count rises by exactly its
    approved count. A count the game does not report is a failure, never
    an assumption. A counteroffer is a refusal, not a retry. The harness
    never seizes and never gifts. A refused confirm leaves the screen
@@ -725,8 +725,9 @@ the real game. A phase is not done because the code is written.
 - Depot task in the catalog, built on the generic build action, with
   the 3-material cost, the 5x5 footprint, and the 10-tile edge rule.
 - Site scoring for the depot through the site selection work:
-  wagon-accessible path, 3x4 parking space, inside, near the trade
-  stockpile.
+  wagon-accessible path, 3x4 parking space, near the trade
+  stockpile (inside is preferred, not a gate — a depot may stand
+  outdoors).
 - Live bar: a depot is built on the scratch fort, read back from the
   game as a TradeDepot building, and a caravan path check confirms a
   wagon can reach it from the map edge. The main fort keeps its state;

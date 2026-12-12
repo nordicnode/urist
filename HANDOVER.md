@@ -44,11 +44,31 @@ Supersedes the Dec 8 wrap-up and every local-machine arrangement. His stack stop
 - vg28-loop-paused MERGED 4d3a6fa (offline, live owed at next stack start): explicit config `loop_paused` now survives daemon start on every reproduced reset path — unhonourable config (malformed JSON / bad `decider`/`diary_writer`) fails closed paused instead of defaulting to running and being overwritten false by the startup save; malformed `loop_paused` values normalise to paused (strict bool); dfh start/daemon reload config at save time so an edit during start checks is not clobbered by a stale copy; `save_config` atomic. Pause/resume API unchanged; fort_watch post-resurrection resume untouched (by design). Live proof owed at next stack start: config true while daemon down → start → config + `/v1/control/daemon` still true, no tick; POST resume → ticks. Proof: `proof/vg28-loop-paused/PROOF.md`.
 - df-clean-exit-classification MERGED (proof/df-clean-exit/PROOF.md; proof/df-clean-exit/PROOF.md on branch): fort-falls loop root cause was DF exiting cleanly on Withered game-over while run_df exited 1, so systemd (15 s) reloaded the doomed save forever ahead of fort_watch (60 s). run_df now classifies death from log tails (signal notice Killed/Aborted/Segfault/Bus wins; onMapUnload + no notice = clean_exit signal 0; watch-start byte offsets + 12-line dfhack window keep a previous launch's stale Killed out), clean exit → wrapper exit 4, both DF units `RestartPreventExitStatus=2 4`, resurrection left to fort_watch; record_df_crash falls back to log-tail signal when coredumpctl missing (absent on VM — why signal was null), record gains exit_class/signal_source/evidence. Live scratch proof (:141/RPC 5019, region5 citizens=1): induced fall → game-over → clean exit, run_df exit 4, record clean_exit/0/log_tail; SIGKILL leg → exit 1, signal 9; 4 preserved 2026-12-12 log pairs all classify clean_exit. Suite 8126 passed + 8 pre-existing worktree-env failures (test_install_supervisor step2, fail on clean base in worktree, pass main checkout), ruff clean, scratch torn down verified. Deploy owed after merge: install-supervisor so units pick up exit 4.
 
-## 2026-12-09 — Freebuff branch `track/trade-caravan-leg` (offline only, UNMERGED, UNPUSHED)
+## 2026-12-09 — branch `track/trade-caravan-leg` (offline only, UNMERGED; origin has it through `d764f06`, the 2026-12-11 integration-fix commits on top are local and unpushed)
 
 Work on this branch, not on main. No game was started: the cloud VM has
 no display and cannot make a fort, so every item below is offline-proven
 and live-unproven. Nothing here is deployed.
+
+- **Integration fixes 2026-12-11** (local commits on top of `1412ef8`,
+  offline only, coordinator owns the live rehearsal): depot `inside`
+  is not a gate (Mikey 2026-12-09, the dirty patch); confirm/select
+  require EXACT counts and an empty offer is never ok; `trade_enter`
+  identity-checks depot/caravan and cleans up every failure path;
+  `act_trade.lua` validates modes/counts/ids, rolls back partial
+  select/move-goods writes, and no longer defaults unreadable values
+  (canTrade, depot items, `has_offer`, merchant attribution); the
+  R2-23 rewind drop covers every timeline cache (incl.
+  `_depot_plan_at`/`_farm_plan_at`/`_item_values_at`,
+  `_last_full_state`, `spatial_cache`) on any backward clock; radius
+  and agreement validation is strict and the daemon no longer
+  hardcodes `radius_honored=True`; scoring survives malformed log
+  entries; the rehearsal sequence can actually pass (clock-running
+  trader/goods waits, refused offer before the sell selection,
+  select-all, re-enter at step 10, crash resume from step 1, honest
+  summary). Detail + live-owed list: `proof/trade-caravan-leg/PROOF.md`
+  ("Integration fixes 2026-12-11"). R3-P2-5 and R2-23 stay OPEN
+  pending live proof.
 
 - **Caravan-leg trade actions** `0185c7a`: `trade_request_trader`,
   `trade_move_goods`, `trade_enter`, `trade_leave`, `trade_sell`,
@@ -66,7 +86,7 @@ and live-unproven. Nothing here is deployed.
   options, cached and served on `/v1/trading`), and the `appoint_noble`
   catalog route (no display is a refusal, never `:99`). This closes the
   four trading items the `trade-screen-route` row still owed.
-- **R3-P2-5 CLOSED for farm and trade** `b910f94`: the gap row
+- **R3-P2-5 offline-closed for farm and trade, OPEN pending live proof** `b910f94`: the gap row
   said scoring milestones "farm/trade/mood always False". Mood was
   already the year-tier detector; farm and trade were False only because
   the harness had no farm action and no trade action. Both have landed,
@@ -76,8 +96,9 @@ and live-unproven. Nothing here is deployed.
   failed task, a refused offer, a missing `ok` field, or opening the
   trade screen counts nothing. `year_tier` no longer calls first trade
   undetectable. Not earned on any run yet: no run has farmed or traded.
-- **Diary rejected text** and **R2-23 stale-cache invalidation** are
-  closed in this branch's later commits (see the two Queued rows and
+- **Diary rejected text** is fixed and **R2-23 stale-cache
+  invalidation** is offline-closed but OPEN pending live proof, in
+  this branch's later commits (see the two Queued rows and
   the git log by subject: "diary: keep the rejected entry text in the
   journal", "daemon: drop the old timeline's caches on a rewind").
 - **Phase 4 M3+M4 error-surfacing scoping: SKIPPED, still open.** The
@@ -99,8 +120,8 @@ and live-unproven. Nothing here is deployed.
   game read-back. Fails loudly per gate (display, binary, xdotool, port, RPC,
   fort, depot, caravan, screen); `--dry-run` lists the steps and touches
   nothing; lock file with stale-lock recovery; kills only what it started. The
-  known ~8-minute crash window is survived once (`crash_restart` row, resume at
-  `trade_enter`, summary says "one restart survived"); a second crash is a
+  known ~8-minute crash window is survived once (`crash_restart` row, resume from
+  step 1 after the reload, summary says "one restart survived"); a second crash is a
   loud fail. Proven offline only (37 tests in `tests/test_trade_rehearsal.py`:
   answering fake, each gate refusal, each step refusal, one and two deaths,
   dry run, lock, cleanup); route in `docs/LIVE_TRADE_REHEARSAL.md`, command in
@@ -126,8 +147,8 @@ and live-unproven. Nothing here is deployed.
   `test_trading.py` 104; 17 of them new in this commit); full CI-style
   offline suite (`DFH_WIKI_DIR=/nonexistent`, the exact workflow
   command) 7960 passed / 5 skipped / 13 deselected / 1770 subtests,
-  rc 0, 340 s; ruff clean. Nothing merged, nothing deployed, nothing
-  pushed.
+  rc 0, 340 s; ruff clean. Nothing merged or deployed; nothing was
+  pushed at that commit (origin has since advanced to `d764f06`).
 - Still open on this branch (not done): merging to main, deploying, and
   every live proof listed above. Suite 7888 passed / 5 skipped / 13
   deselected / 1770 subtests before this scoring change, ruff clean.
@@ -1793,8 +1814,9 @@ live machine; out of scope). Both declined by Mikey.
   each against the log before acting): R3-P1-1 (no building
   history in Store), R3-P1-2 (live wiki shells out to an external
   export), R3-P1-4 (diary quality bar has no automated regression
-  protection),   R3-P2-5 (scoring milestones farm/trade always False — CLOSED
-  2026-12-09 on branch `track/trade-caravan-leg` `b910f94`:
+  protection),   R3-P2-5 (scoring milestones farm/trade always False —
+  offline-closed 2026-12-09 on branch `track/trade-caravan-leg`
+  `b910f94`, OPEN pending live proof:
   farm and trade now read their own verified action ok; mood was
   already the year-tier detector), R3-P2-6 (clean base is a single 19 MB gitignored copy),
   R3-P2-7 (plain-reboot survival unproven), R3-P2-10 (reports.lua
@@ -1810,8 +1832,8 @@ live machine; out of scope). Both declined by Mikey.
   wells/pumps, traps, flood, burrows, justice, moods, engraving,
   clothing, industries, farming/animal breadth — several since
   landed in part; check the log),   R2-22..R2-35 (Free Pi JWT expiry,
-  stale-cache invalidation — R2-23 CLOSED 2026-12-09 on
-  `track/trade-caravan-leg`, commit "daemon: drop the old timeline's
+  stale-cache invalidation — R2-23 offline-closed 2026-12-09 on
+  `track/trade-caravan-leg`, OPEN pending live proof, commit "daemon: drop the old timeline's
   caches on a rewind": the snapshot cache already had a 600 s max
   age, and what was still missing was the rewind path, which voided
   the diary and season records but left the placement, sites, moods,

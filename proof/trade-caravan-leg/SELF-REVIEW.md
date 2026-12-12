@@ -25,8 +25,8 @@ here and load it with DFHack's `load-save`).
 3. **`trade_confirm` is the only irreversible action.** Its gate is
    three-fold: `offer_approved is True`, exact selection match, then the
    game's reply AND the depot effect. Check the gate is not bypassable
-   by an empty offer (it is not: an empty selection matches an empty
-   approval and the game answers `EmptyTrade`, which is a refusal).
+   by an empty offer (it is not: since 2026-12-11 an empty offer is
+   refused by `selection_matches` itself, before any key feed).
 4. **The catalog grew.** `CATALOG_MAX_CHARS` 43,600 -> 47,000 and the
    live pin 37,700 -> 41,000, both re-measured (46,902 / 40,947) with a
    comment. This is a real prompt-cost increase for the driver; trimming
@@ -56,3 +56,28 @@ here and load it with DFHack's `load-save`).
   select/confirm ops (the parse layer is tested directly instead).
 - `_read_section` for the move-goods job check is mocked; its real
   section shape is covered by the observe tests elsewhere.
+
+## Integration fixes 2026-12-11 (critic round)
+
+Offline only; no DF/daemon/scratch was started, nothing merged or
+pushed. Reviewer focus, in order:
+
+1. **`act_trade.lua` rollback paths are unproven.** Select restores a
+   selection snapshot and move-goods removes created jobs with
+   `dfhack.job.removeJob`; neither has run against the game, and
+   there is no Lua interpreter in this VM — the tests pin the tokens,
+   not the behaviour. Same for merchant `civ_id` attribution,
+   `has_offer` as a boolean, and the enter cleanup closing any
+   non-`dwarfmode` modal.
+2. **Exact counts cut both ways.** An over-trade now fails
+   verification after the game already traded; that is the honest
+   report (the goods moved), but a live run should confirm the
+   game's own counts move exactly as approved, or every fair trade
+   reads as a failure.
+3. **The rehearsal now unpauses the clock** for the trader/goods
+   waits. On a fort where unpausing is dangerous (siege, mood), the
+   wait is the risk; the re-pause is in a `finally`, and a failed
+   re-pause fails the step loudly.
+4. **R2-23/R3-P2-5 are offline-closed only.** HANDOVER now says so;
+   they close when a live rewind drops the caches and a live run
+   earns first-farm/first-trade.

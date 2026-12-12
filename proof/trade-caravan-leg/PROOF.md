@@ -220,7 +220,8 @@ never a bare `pkill`) and removes the lock.
 **The crash window.** The owner's machine has a known ~8-minute DF
 crash window (SIGABRT; the supervisor reloads). The rehearsal survives
 one restart: it records a `crash_restart` row, relaunches and reloads
-the save, resumes at `trade_enter`, and the summary says "one restart
+the save, resumes from step 1 (the reload undid the earlier steps),
+and the summary says "one restart
 survived". A second crash is a loud failure with the budget named.
 `--max-restarts 0` turns it off.
 
@@ -387,10 +388,11 @@ count), so the contract is pinned against the code the script calls.
   fallback). A count it cannot read stays `nil`.
 - `trade_caravan.effect_verdict(before, after, sell, buy)` compares the
   depot's counts before and after the confirm. For each sold spec the
-  count must fall by at least its approved count; a partly sold stack
+  count must fall by exactly its approved count; a partly sold stack
   may remain with less (the old check wrongly demanded the whole stack
-  vanish). For each bought spec the count must rise by at least its
-  approved count. A count that is `nil` is a refusal naming the item
+  vanish). For each bought spec the count must rise by exactly its
+  approved count. (2026-12-11: "at least" became "exactly" — an
+  over-trade is a verification failure, see below.) A count that is `nil` is a refusal naming the item
   and the side: the quantity is never assumed.
 - `trade_confirm` raises a verification failure with the effect rows in
   the refusal's evidence, and on success returns `after["sold"]`,
@@ -556,3 +558,88 @@ Focused checks after the fixes: **116 passed**
 All ten steps and every item under "What this does NOT prove" above.
 No live trade has been performed on this branch; `TradeAccepted` has
 not been seen.
+
+## Integration fixes 2026-12-11 — critic round, offline only
+
+Base `1412ef8` plus the owner's dirty patch. No DF, daemon or scratch
+stack was started in this pass, so no teardown was needed; nothing was
+merged or pushed. The coordinator owns the live rehearsal serially.
+Every fix below is offline-proven by the named tests; the Lua has no
+interpreter in this VM, so Lua changes are token-pinned only.
+
+- **Depot `inside` is not a gate** (Mikey 2026-12-09): an outdoor
+  depot is legal when the wagon path and the other real gates pass;
+  `inside`/`outside_tiles` are informational/preference only.
+- **Exact counts, no over-trade:** `selection_matches`,
+  `effect_verdict` and `_trade_select` require the approved count
+  exactly (count-less specs are filled with the screen's own selected
+  quantity before the effect check, so the live path is exact
+  end-to-end); an empty offer is never ok; the same item on both
+  sides refuses; duplicate/negative/bool ids and counts refuse in
+  every touched parser (malformed-input tables in the tests).
+- **`trade_enter` cleanup/identity:** every failure path (malformed
+  read-back, no traders, wrong depot/caravan/`trade_state`,
+  already-open wrong-depot screen) leaves no screen up and says so;
+  the Lua checks the cursor move, sends `BUILDJOB_DEPOT_TRADE` only
+  into a buildjob focus, and cleanup closes any non-`dwarfmode` modal
+  the entry feeds raised (never feeding blind on unreadable focus).
+- **Lua hardening:** select/move-goods validate side/mode/ids/counts
+  and roll back partial writes (selection snapshot; created jobs
+  removed via `dfhack.job.removeJob`); `canTrade` failure is
+  "unverified", never tradeable; `depot_items` failure errors instead
+  of an empty depot; merchants are attributed by `civ_id` only;
+  `has_offer`/selected/flags must read as booleans; `translated()`
+  reads names inside `pcall`; `request_trader` restores old flags on
+  a failed read-back; confirm refuses an empty/unreadable selection
+  before feeding the key.
+- **Actions:** one `_trade_raise` sanitiser (Lua `kind` can only be
+  precondition/verification); `broker_only` must be a bool and reads
+  back exactly; move-goods job ids must be unique and match the
+  specs; `trade_leave` requires a boolean `is_trade_screen`;
+  `appoint_noble` rejects float/negative/bool unit ids (no `int()`
+  truncation).
+- **R2-23 rewind drop:** any backward fort clock is a rewind (even
+  with no diary/season voids) and drops every timeline cache,
+  including `_depot_plan_at`/`_farm_plan_at`/`_item_values_at`,
+  `_last_full_state`, `_last_http_snapshot`, `_season_start` and the
+  server `spatial_cache` (in place). OPEN pending live proof.
+- **Radius/agreement:** `plan_depot` radius must be an int 3..30 with
+  a consistent honored/clipped report; the daemon returns the real
+  refusal instead of hardcoding `radius_honored=True`;
+  `agreement_presentation` validates warnings/want/items and is built
+  even without a buy list (`surface_without_plan`).
+- **Scoring/diary:** malformed log entries cannot crash
+  `milestones_from_log` (R3-P2-5 stays OPEN pending live proof: no
+  run has farmed or traded); the diary journal row no longer
+  duplicates the validator error.
+- **Endpoint tests:** `GET /v1/trading` serves
+  `agreement_presentation`; `trade_request_trader`/`trade_enter`/
+  `trade_leave`/`trade_confirm` (unapproved) and `appoint_noble`
+  (float unit) have real in-process HTTP route tests.
+- **Rehearsal sequence:** the trader and goods-arrival waits run with
+  the clock running (re-paused after, `--goods-wait-s`); step 4
+  waits until the depot read-back lists the goods; the refused offer
+  runs before the sell selection with the whole buy list, so the
+  game — not a harness selection mismatch — refuses; select steps
+  select ALL named goods; step 10 re-enters and re-selects; a crash
+  restart resumes from step 1, the `crash_restart` pass row is
+  written only after the restart/reload, the interrupted row is not
+  a fail, and the summary (always last) passes only on a clean sheet
+  including cleanup.
+
+Checks: full offline suite, exact AGENTS invocation with
+`DFH_WIKI_DIR=/nonexistent`: **7997 passed, 2 skipped, 13 deselected,
+1770 subtests, 366.59 s**; `ruff check src scripts tests` clean.
+
+### Live proof still owed (coordinator, serially)
+
+Everything above that touches the game: a real caravan at a depot;
+trader arrival and goods hauling with the clock running; enter
+identity/focus/cursor behaviour; selection counts and rollback;
+the game's own refusal reply; an accepted trade with exact
+quantities both ways; the Lua struct fields (`has_offer`, merchant
+`civ_id`, selected flags), the `removeJob` rollback and the focus
+strings; `appoint_noble` through the catalog route; the rewind cache
+drop and radius/agreement presentation in a live daemon/liaison.
+Until that run passes, this leg is offline-only and R2-23/R3-P2-5
+stay open.

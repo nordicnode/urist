@@ -81,14 +81,14 @@ failure, exit 3 is a lock, 0 is a pass.
 |---|---|---|---|
 | 1 | a trade screen cannot open with no trader | `trade_enter` | the game's refusal naming `trade_request_trader` |
 | 2 | request a trader | `trade_request_trader` | `trade_flags.trader_requested` read back |
-| 3 | wait for the trader | `probe_depot` | `traders_at_depot` non-empty (polls up to `--trader-wait-s`, default 60 s) |
-| 4 | move the goods to the depot | `trade_move_goods` | the created hauling job ids |
-| 5 | open the trade screen | `trade_enter` | `tradegoods` screen up with `has_traders` |
-| 6 | select fort goods | `trade_sell` | `broker_selected` reads back the ids |
-| 7 | select caravan goods | `trade_buy` | `trader_selected` reads back the ids |
-| 8 | a bad offer is refused | `trade_confirm(sell=[])` | a `Refused*` / counteroffer reply, screen still up |
+| 3 | wait for the trader | `probe_depot`, clock running | `traders_at_depot` non-empty (polls up to `--trader-wait-s`, default 60 s; re-paused after) |
+| 4 | move the goods and wait for arrival | `trade_move_goods` + `probe_depot`, clock running | the created hauling job ids **and** every sell id in the depot read-back (polls up to `--goods-wait-s`, default 180 s; re-paused after) |
+| 5 | open the trade screen | `trade_enter` | `tradegoods` screen up with `has_traders`, for this depot/caravan |
+| 6 | select caravan goods | `trade_buy` (all named) | `trader_selected` reads back exactly the ids |
+| 7 | a bad offer is refused by the game | `trade_confirm(sell=[], buy=all)` | a `Refused*` / counteroffer reply, screen still up (before the sell selection, so the selection matches the named offer and the game — not the harness — refuses) |
+| 8 | select fort goods | `trade_sell` (all named) | `broker_selected` reads back exactly the ids |
 | 9 | close the screen | `trade_leave` | the focus left the screen |
-| 10 | the real trade completes | `trade_confirm(sell, buy, offer_approved=True)` | `TradeAccepted` **and** the depot counts show every sold quantity left and every bought quantity arrived (`effect.ok`, with `sold`/`bought` rows in the evidence) |
+| 10 | re-enter, re-select, real trade | `trade_enter` + `trade_sell` + `trade_buy` + `trade_confirm(sell, buy, offer_approved=True)` | `TradeAccepted` **and** the depot counts show exactly every sold quantity left and every bought quantity arrived (`effect.ok`, with `sold`/`bought` rows in the evidence) |
 
 5. **Cleanup on every exit path.** The game this run started is killed
    by cwd (`kill_df`, never a bare `pkill`), the Xvfb it started is
@@ -99,11 +99,12 @@ failure, exit 3 is a lock, 0 is a pass.
 
 The owner's machine has a known **~8-minute DF crash window** (SIGABRT;
 the supervisor reloads the game). The rehearsal survives it once: when a
-probe or action dies with the RPC gone, it writes a `crash_restart` row
-with the step it died at, kills the game it started, launches and loads
-again, and resumes at `trade_enter` (steps 1–4 are depot and job state
-that the loaded save has by then; the screen is closed by the crash).
-The interrupted step is recorded as a fail row with the reason, and the
+probe or action dies with the RPC gone, it kills the game it started,
+launches and loads again, and only then writes the passing
+`crash_restart` row (a restart that fails writes a fail row instead).
+It resumes from step 1: the reload restores the save, so the trader
+request, the hauling and the open screen are all gone. The interrupted
+step is recorded as an `interrupted` row with the reason, and the
 summary says "one restart survived" — the result file states the restart
 in its own row, never hides it. A second crash in the same run is a loud
 failure: the restart budget is spent, the file says so, and nothing more
@@ -123,7 +124,10 @@ after every row so a crash leaves what happened so far:
 ```
 
 `kind` is `gate`, `step`, `crash_restart`, `summary` or `cleanup`.
-`status` is `pass`, `fail` or `planned` (dry run). `evidence` is the
+`status` is `pass`, `fail`, `interrupted` (the step a crash killed,
+re-run after the reload) or `planned` (dry run). The summary is the
+last row and passes only when every step passed, no row failed, and
+cleanup succeeded. `evidence` is the
 game read-back, verbatim enough to check by hand. The final `summary`
 row carries `steps_run`, `restarts` and one line of detail.
 

@@ -413,7 +413,7 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 #: completeness test pins the measurement, so a catalog that
 #: outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 43600
+CATALOG_MAX_CHARS = 44300  # burial action+task 2026-12-11, prose tightened first
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,

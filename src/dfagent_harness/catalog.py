@@ -711,20 +711,14 @@ NOTES: dict[str, dict[str, Any]] = {
     },
     "set_coffin_burial": {
         "params": {
-            "building_id": "The built coffin's id (bldg_<n>).",
-            "allow_citizens": "Enable citizen burial (default "
-                              "true).",
-            "allow_pets": "Enable pet burial (default false).",
+            "building_id": "Built coffin id (bldg_<n>).",
+            "allow_citizens": "Citizen burial (default true).",
+            "allow_pets": "Pet burial (default false).",
         },
         "constraints": [
-            "A built coffin buries nobody until burial is "
-            "enabled; enabling assigns it to the next in the "
-            "burial queue and a HAUL_BODY dwarf hauls the "
-            "corpse in. 0.47.05 tomb fields are UNVERIFIED "
-            "live — failure names the missing field, never "
-            "silent success.",
-            "Both flags false is refused (that would disable "
-            "burial silently).",
+            "Built coffin buries nobody until enabled; "
+            "HAUL_BODY dwarf hauls corpse in. Both flags "
+            "false refused.",
         ],
         "example": {"building_id": "bldg_41",
                     "allow_citizens": True},
@@ -963,11 +957,9 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "needs": ("a Masons workshop; 1 slab in stock"),
     },
     "make_coffin": {
-        "about": ("Make a coffin for burial: manager order "
-                  "ConstructCoffin only (queue_job refuses it, "
-                  "like cook). The burial rule orders, places "
-                  "and enables coffins automatically when dead "
-                  "citizens await burial."),
+        "about": ("Make a coffin: manager order "
+                  "ConstructCoffin only. Burial rule orders/"
+                  "places/enables automatically."),
         "needs": ("an appointed manager; 1 stone (mason) or "
                   "1 wood (carpenter) per coffin; then "
                   "build_furniture Coffin + set_coffin_burial "

@@ -367,7 +367,7 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # 43570 (clothier/forge own-labor gate in the
         # build_workshop constraint, prose tightened twice;
         # live 37615, omitted []).
-        self.assertLess(len(text), 43600)
+        self.assertLess(len(text), 44300)  # burial re-measure 2026-12-11
         self.assertGreater(len(text), 20000)
 
 
@@ -815,7 +815,7 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # build_workshop constraint, its prose tightened twice
         # to stay under the full catalog's cap); the live pin
         # moves one +100 step, 37600 -> 37700.
-        self.assertLess(len(text), 37700)
+        self.assertLess(len(text), 38400)  # burial live 38272
         self.assertGreater(len(text), 20000)
 
     def test_driver_catalog_unchanged(self):

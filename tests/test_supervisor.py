@@ -353,8 +353,218 @@ class TestDfUnitPreflightConfig(unittest.TestCase):
         for unit in ("urist-df-main.service",
                      "urist-df-scratch.service"):
             text = (systemd / unit).read_text()
-            self.assertIn("RestartPreventExitStatus=2", text,
-                          f"{unit} is missing RestartPreventExitStatus=2")
+            self.assertIn("RestartPreventExitStatus=2 4", text,
+                          f"{unit} must prevent restart on exit 2 "
+                          "(missing save) and exit 4 (clean DF exit)")
+
+
+class TestClassifyDfDeath(unittest.TestCase):
+    """Clean-exit classification (2026-12-12 fort-falls loop): a
+    Withered game-over unloads the map and DF exits cleanly; the
+    supervisor must not reload the fallen save. Log shapes are the
+    preserved 2026-12-12 tails: stderr.log ends with the
+    onMapUnload script block, dfhack.log ends with the dfhack
+    script's tput escape and no shell notice."""
+
+    CLEAN_STDERR = (
+        "Loading script: dfhack-config/init/default.onMapUnload.init\n"
+        "Invoking: script hack/init/onMapUnload.default.init\n"
+        "Loading script: hack/init/onMapUnload.default.init\n"
+        "Loading script: dfhack-config/init/onMapUnload.init\n"
+        "In RPC server: could not read handshake header.\n")
+    CLEAN_DFHACK = "Resetting textures\n\x1b(B\x1b[m\n"
+
+    def test_clean_exit(self):
+        c = run_df.classify_df_death(self.CLEAN_STDERR,
+                                     self.CLEAN_DFHACK)
+        self.assertEqual(c["exit_class"], "clean_exit")
+        self.assertEqual(c["signal"], 0)
+
+    def test_signal_notices(self):
+        for notice, sig in (("Killed", 9), ("Aborted", 6),
+                            ("Aborted (core dumped)", 6),
+                            ("Segmentation fault", 11),
+                            ("Segmentation fault (core dumped)", 11),
+                            ("Bus error (core dumped)", 7)):
+            c = run_df.classify_df_death(
+                "some stderr\n", f"Resetting textures\n{notice}\n")
+            self.assertEqual((c["exit_class"], c["signal"]),
+                             ("signal", sig), notice)
+
+    def test_signal_wins_over_onmapunload(self):
+        # A crash during/after unload is still a crash.
+        c = run_df.classify_df_death(self.CLEAN_STDERR, "Killed\n")
+        self.assertEqual((c["exit_class"], c["signal"]),
+                         ("signal", 9))
+
+    def test_signal_notice_in_stderr_tail(self):
+        c = run_df.classify_df_death("Aborted\n", "")
+        self.assertEqual((c["exit_class"], c["signal"]),
+                         ("signal", 6))
+
+    def test_unknown_when_no_evidence(self):
+        c = run_df.classify_df_death("Loading script: x\n",
+                                     "Resetting textures\n")
+        self.assertEqual(c["exit_class"], "unknown")
+        self.assertIsNone(c["signal"])
+
+    def test_notice_must_be_its_own_line(self):
+        # Fort text mentioning a kill is not a shell notice.
+        c = run_df.classify_df_death(
+            "Urist Killed the goblin\n", "the fort was Aborted?\n")
+        self.assertEqual(c["exit_class"], "unknown")
+
+    def test_malformed_tails_never_raise(self):
+        for stderr, dfhack in ((None, None), (123, object()),
+                               (b"\xff\xfe binary", b"Killed\n"),
+                               ("", ""), (["x"], {"y": 1})):
+            c = run_df.classify_df_death(stderr, dfhack)
+            self.assertIn(c["exit_class"],
+                          ("clean_exit", "signal", "unknown"))
+        # Bytes tails still classify.
+        c = run_df.classify_df_death(b"onMapUnload\n", b"")
+        self.assertEqual(c["exit_class"], "clean_exit")
+
+
+class TestClassifyFromLogs(unittest.TestCase):
+    """On-disk tails + watch-start offsets: dfhack.log is
+    append-mode, so a previous launch's Killed must not classify
+    this launch's clean exit (the preserved-log trap)."""
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.df_dir = self.tmp / "df"
+        self.df_dir.mkdir()
+        (self.tmp / "logs").mkdir()
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_offset_excludes_previous_launch_notice(self):
+        dfhack = self.tmp / "logs" / "dfhack.log"
+        dfhack.write_text("Killed\n")  # previous launch's death
+        offsets = run_df.snapshot_log_offsets(self.tmp, self.df_dir)
+        (self.df_dir / "stderr.log").write_text(
+            "Loading script: dfhack-config/init/onMapUnload.init\n")
+        with open(dfhack, "a") as fh:
+            fh.write("Resetting textures\n\x1b(B\x1b[m\n")
+        c = run_df.classify_from_logs(self.tmp, self.df_dir, offsets)
+        self.assertEqual((c["exit_class"], c["signal"]),
+                         ("clean_exit", 0))
+        # Without offsets the stale notice is in the tail window.
+        c = run_df.classify_from_logs(self.tmp, self.df_dir)
+        self.assertEqual((c["exit_class"], c["signal"]),
+                         ("signal", 9))
+
+    def test_preserved_log_shape_classifies_clean(self):
+        # The preserved 2026-12-12 dfhack.log: 25 lines, the
+        # previous launch's Killed at line 8, then two clean
+        # launch blocks. Even without offsets the short dfhack
+        # window must not resurrect the stale notice.
+        block = ("Loading bindings from data/init/interface.txt\n"
+                 "New window size: 640x300\nFont size: 8x12\n"
+                 "Resizing grid to 80x25\nResizing font to 8x12\n"
+                 "\nResetting textures\n\x1b(B\x1b[m\n")
+        (self.tmp / "logs" / "dfhack.log").write_text(
+            "x\n" * 7 + "Killed\n" + block + block)
+        (self.df_dir / "stderr.log").write_text(
+            "Invoking: script hack/init/onMapUnload.default.init\n"
+            "Loading script: dfhack-config/init/onMapUnload.init\n")
+        c = run_df.classify_from_logs(self.tmp, self.df_dir)
+        self.assertEqual((c["exit_class"], c["signal"]),
+                         ("clean_exit", 0))
+
+    def test_missing_and_malformed_logs(self):
+        c = run_df.classify_from_logs(self.tmp, self.df_dir)
+        self.assertEqual(c["exit_class"], "unknown")
+        (self.df_dir / "stderr.log").write_bytes(b"\xff\x00" * 5000)
+        c = run_df.classify_from_logs(self.tmp, self.df_dir,
+                                      {"stderr": "junk"})
+        self.assertEqual(c["exit_class"], "unknown")
+        self.assertEqual(run_df.read_log_tail(
+            self.tmp / "nope.log"), "")
+
+
+class TestRecordLogFallback(unittest.TestCase):
+    """record_df_crash signal fallback when coredumpctl is
+    missing/unhelpful (absent on the VM since 2026-12-12)."""
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.df_dir = self.tmp / "df"
+        self.df_dir.mkdir()
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    @staticmethod
+    def _no_coredumpctl(cmd, **kwargs):
+        raise FileNotFoundError("coredumpctl")
+
+    def test_clean_exit_recorded_without_coredumpctl(self):
+        (self.df_dir / "stderr.log").write_text(
+            "Loading script: dfhack-config/init/onMapUnload.init\n")
+        rec = run_df.record_df_crash(
+            self.tmp, name="main", df_dir=self.df_dir, pid=42,
+            reason="died", runner=self._no_coredumpctl,
+            now=1796580000.0)
+        self.assertEqual(rec["exit_class"], "clean_exit")
+        self.assertEqual(rec["signal"], 0)
+        self.assertEqual(rec["signal_source"], "log_tail")
+        self.assertIn("coredump_error", rec)
+
+    def test_killed_recorded_without_coredumpctl(self):
+        (self.tmp / "logs").mkdir()
+        (self.tmp / "logs" / "dfhack.log").write_text("Killed\n")
+        rec = run_df.record_df_crash(
+            self.tmp, name="main", df_dir=self.df_dir, pid=42,
+            reason="died", runner=self._no_coredumpctl,
+            now=1796580000.0)
+        self.assertEqual((rec["exit_class"], rec["signal"]),
+                         ("signal", 9))
+
+    def test_coredump_signal_overrides_clean_logs(self):
+        (self.df_dir / "stderr.log").write_text("onMapUnload\n")
+
+        class _Proc:
+            stdout = "Signal: 6 (ABRT) si_code: SI_TKILL\n"
+            returncode = 0
+        rec = run_df.record_df_crash(
+            self.tmp, name="main", df_dir=self.df_dir, pid=42,
+            reason="died", runner=lambda cmd, **kw: _Proc(),
+            now=1796580000.0)
+        self.assertEqual((rec["exit_class"], rec["signal"],
+                          rec["signal_source"]),
+                         ("signal", 6, "coredump"))
+
+    def test_replaced_gets_no_log_fallback(self):
+        (self.df_dir / "stderr.log").write_text("onMapUnload\n")
+        rec = run_df.record_df_crash(
+            self.tmp, name="main", df_dir=self.df_dir, pid=42,
+            reason="replaced", runner=self._no_coredumpctl,
+            now=1796580000.0)
+        self.assertEqual(rec["exit_class"], "unknown")
+        self.assertIsNone(rec["signal"])
+
+
+class TestDeathExitCode(unittest.TestCase):
+    def test_clean_exit_is_four_others_one(self):
+        clean = {"exit_class": "clean_exit", "signal": 0}
+        self.assertEqual(run_df.death_exit_code(None, clean),
+                         run_df.EXIT_CLEAN_DF)
+        self.assertEqual(run_df.EXIT_CLEAN_DF, 4)
+        for cls in ("signal", "unknown"):
+            self.assertEqual(
+                run_df.death_exit_code(
+                    None, {"exit_class": cls, "signal": 9}), 1)
+        # A coredump-proven signal record overrides clean logs.
+        self.assertEqual(
+            run_df.death_exit_code({"exit_class": "signal"}, clean),
+            1)
 
 
 if __name__ == "__main__":

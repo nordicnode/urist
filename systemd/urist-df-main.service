@@ -86,7 +86,14 @@ Restart=on-failure
 # of relaunching 22 times against a save that does not exist
 # (2026-11-30). run_df propagates the reload's exit code so the 2
 # reaches systemd.
-RestartPreventExitStatus=2
+# Exit 4 (2026-12-12): DF exited cleanly — the fort fell
+# (Withered game-over, onMapUnload, no signal). Restarting here
+# reloads the fallen fort's save and replays the fall forever,
+# beating fort_watch's resurrection guard (15 s restart vs 60 s
+# poll). run_df classifies the death from the log tails and
+# exits 4; resurrection is fort_watch's guarded job. Signal
+# deaths still exit 1 and restart as before.
+RestartPreventExitStatus=2 4
 RestartSec=15
 TimeoutStartSec=600
 TimeoutStopSec=30

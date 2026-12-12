@@ -17,13 +17,22 @@ This wrapper owns the whole sequence:
      whose cwd is the target dir, then notify systemd ready
      (Type=notify: units ordered After= this one only start once the
      fort is loaded and paused).
-  4. Watch the pid. If DF dies, exit nonzero -> systemd relaunches
-     and reloads the fort from the last save. On SIGTERM/SIGINT
-     (systemctl stop), SIGKILL the DF pid (DF ignores SIGTERM) and
-     exit 0 — a clean stop, not a crash. Every watched death is
-     also recorded in logs/df-crashes.jsonl (see record_df_crash),
-     so the crash count is durable instead of reconstructed from
-     coredumpctl by hand.
+  4. Watch the pid. If DF dies, classify the death from the log
+     tails (classify_df_death): a signal death exits 1 -> systemd
+     relaunches and reloads the fort from the last save; a clean
+     exit (the fort fell / DF quit: onMapUnload in stderr.log, no
+     shell signal notice) exits 4, which RestartPreventExitStatus
+     in the DF units keeps systemd from restarting — reloading a
+     fallen fort's save just replays the fall forever (2026-12-12:
+     Withered game-over, clean exit, 15 s systemd restart beating
+     fort_watch's 60 s resurrection guard every cycle). Resurrecting
+     a fallen fort is fort_watch's guarded job, not the
+     supervisor's. On SIGTERM/SIGINT (systemctl stop), SIGKILL the
+     DF pid (DF ignores SIGTERM) and exit 0 — a clean stop, not a
+     crash. Every watched death is also recorded in
+     logs/df-crashes.jsonl (see record_df_crash), so the crash
+     count is durable instead of reconstructed from coredumpctl
+     by hand.
 
 Live-save pointer (2026-12-11): the main unit no longer pins a
 save folder in its reload command — the pin went stale when the
@@ -205,11 +214,12 @@ def _notify_ready() -> None:
 #: Dec 6 SIGABRTs because counting was manual — the next review
 #: reads the count (and the stack hash, which groups identical
 #: crashes) from this file instead of reconstructing it from
-#: coredumpctl. Time, signal and stack come from
-#: `coredumpctl info <pid>`; when coredumpctl is unavailable the
-#: death is still logged with signal/stack_hash null, so the count
-#: never depends on the coredump store. A clean stop
-#: (SIGTERM/SIGINT) is not a death and is never logged.
+#: coredumpctl. Signal and stack come from
+#: `coredumpctl info <pid>`; when coredumpctl is unavailable or
+#: has no signal, signal/exit_class fall back to the log-tail
+#: classification (classify_df_death), so the count never depends
+#: on the coredump store and signal is not silently null. A clean
+#: stop (SIGTERM/SIGINT) is not a death and is never logged.
 CRASH_LOG_NAME = "df-crashes.jsonl"
 COREDUMPCTL_TIMEOUT_S = 30
 #: Frames of the crashing thread kept for the stack hash: the top
@@ -288,9 +298,160 @@ def crash_stack_hash(frames: list[str]) -> str:
     return digest[:16]
 
 
+#: Wrapper exit code for a clean DF exit (fort fell / DF quit).
+#: Both DF units carry it in RestartPreventExitStatus so systemd
+#: does NOT reload the fallen fort's save; fort_watch's guarded
+#: resurrection path decides what happens next. 2 is the
+#: missing-save refusal, 3 is reload_fort's GUARD 2 refusal.
+EXIT_CLEAN_DF = 4
+
+#: Shell signal notices as they land in logs/dfhack.log (the
+#: dfhack script's inherited stderr) when DF is killed by a
+#: signal: a line holding just the notice, optionally with
+#: "(core dumped)". Line-anchored so fort text mentioning e.g.
+#: "Killed" mid-line never classifies as a signal death.
+_SIGNAL_NOTICES = (
+    (re.compile(r"^Killed(\s|$)"), 9),
+    (re.compile(r"^Aborted(\s|$)"), 6),
+    (re.compile(r"^Segmentation fault(\s|$)"), 11),
+    (re.compile(r"^Bus error(\s|$)"), 7),
+)
+
+#: How much log tail the classifier reads. stderr.log is truncated
+#: per launch and its onMapUnload block sits in the last ~15 lines
+#: of a clean exit; dfhack.log is append-mode across launches, so
+#: the window must stay small (and callers pass byte offsets
+#: snapshotted at watch start, so a previous launch's notice is
+#: never in range at all).
+LOG_TAIL_BYTES = 65536
+#: stderr.log window: the onMapUnload block plus whatever RPC
+#: handshake noise lands after it while DF exits.
+LOG_TAIL_LINES = 60
+#: dfhack.log window: append-mode across launches, and a shell
+#: notice is the last line a dying launch writes — a short window
+#: keeps a previous launch's notice out even without offsets
+#: (the preserved 2026-12-12 dfhack.logs are 25-49 lines with
+#: the stale Killed at line 8; a 60-line window misclassifies
+#: them, and the watch-start offsets exclude it outright on
+#: the live path).
+DFHACK_TAIL_LINES = 12
+
+
+def classify_df_death(stderr_tail, dfhack_tail) -> dict:
+    """Classify a watched DF death from its log tails.
+
+    Returns {"exit_class": ..., "signal": ..., "evidence": ...}:
+    "signal" (shell notice in either tail; signal is its number),
+    "clean_exit" (onMapUnload in the stderr tail and no signal
+    notice; signal 0 — the fort fell or DF quit and unloaded the
+    map orderly), or "unknown" (neither; signal None). A signal
+    notice wins over onMapUnload: a crash during/after unload is
+    still a crash. Malformed input (None, bytes, non-str) never
+    raises — it classifies "unknown" unless the other tail
+    proves a class.
+    """
+    tails = []
+    for tail in (dfhack_tail, stderr_tail):
+        if isinstance(tail, bytes):
+            tail = tail.decode("utf-8", errors="replace")
+        tails.append(tail if isinstance(tail, str) else "")
+    dfhack_tail, stderr_tail = tails
+    # dfhack.log first: its notice is the shell reporting the
+    # process's own death, the authoritative source. Within a
+    # tail the LAST notice wins (an earlier one can only be a
+    # stale line the window still holds).
+    for tail, source in ((dfhack_tail, "dfhack.log"),
+                         (stderr_tail, "stderr.log")):
+        found = None
+        for line in tail.splitlines():
+            stripped = line.strip()
+            for pattern, sig in _SIGNAL_NOTICES:
+                if pattern.match(stripped):
+                    found = (sig, stripped)
+        if found is not None:
+            return {"exit_class": "signal", "signal": found[0],
+                    "evidence": f"{source}: {found[1]!r}"}
+    if "onMapUnload" in stderr_tail:
+        return {"exit_class": "clean_exit", "signal": 0,
+                "evidence": "stderr.log: onMapUnload, no signal "
+                            "notice"}
+    return {"exit_class": "unknown", "signal": None,
+            "evidence": "no signal notice, no onMapUnload"}
+
+
+def read_log_tail(path: Path | str, offset: int = 0,
+                  max_lines: int = LOG_TAIL_LINES) -> str:
+    """Last max_lines lines of a log at/after byte offset.
+
+    "" when the file is missing/unreadable. A file that shrank
+    below offset (truncated by a relaunch) is read from the
+    start. Never raises; undecodable bytes are replaced.
+    """
+    try:
+        size = os.path.getsize(path)
+        start = offset if 0 <= offset <= size else 0
+        start = max(start, size - LOG_TAIL_BYTES)
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            raw = fh.read()
+    except (OSError, TypeError, ValueError):
+        return ""
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    return "\n".join(lines[-max_lines:]) if max_lines > 0 else ""
+
+
+def death_log_paths(repo_root: Path | str,
+                    df_dir: Path | str) -> dict:
+    """The two logs a death is classified from."""
+    return {"stderr": Path(df_dir) / "stderr.log",
+            "dfhack": Path(repo_root) / "logs" / "dfhack.log"}
+
+
+def snapshot_log_offsets(repo_root: Path | str,
+                         df_dir: Path | str) -> dict:
+    """Byte sizes of the death logs, taken when watching starts.
+
+    dfhack.log is append-mode across launches: without the
+    offset, a previous launch's Killed notice inside the tail
+    window would misclassify a clean exit as SIGKILL (the
+    2026-12-12 preserved logs carry exactly that trap).
+    """
+    offsets = {}
+    for key, path in death_log_paths(repo_root, df_dir).items():
+        try:
+            offsets[key] = os.path.getsize(path)
+        except OSError:
+            offsets[key] = 0
+    return offsets
+
+
+def classify_from_logs(repo_root: Path | str, df_dir: Path | str,
+                       offsets: dict | None = None) -> dict:
+    """classify_df_death over the on-disk log tails. Never raises."""
+    offsets = offsets if isinstance(offsets, dict) else {}
+    paths = death_log_paths(repo_root, df_dir)
+    return classify_df_death(
+        read_log_tail(paths["stderr"], offsets.get("stderr", 0)),
+        read_log_tail(paths["dfhack"], offsets.get("dfhack", 0),
+                      DFHACK_TAIL_LINES))
+
+
+def death_exit_code(record: dict | None,
+                    classification: dict) -> int:
+    """Wrapper exit code for a watched death: EXIT_CLEAN_DF for a
+    clean exit (systemd must not reload), 1 otherwise (systemd
+    restarts). The record's final class wins when present — a
+    coredump signal overrides a clean-looking log tail; when the
+    record append failed, the log classification decides."""
+    exit_class = (record or {}).get("exit_class") \
+        or classification.get("exit_class")
+    return EXIT_CLEAN_DF if exit_class == "clean_exit" else 1
+
+
 def record_df_crash(repo_root: Path | str, *, name: str,
                     df_dir: Path | str, pid: int, reason: str,
-                    runner=None, now: float | None = None
+                    runner=None, now: float | None = None,
+                    classification: dict | None = None
                     ) -> dict | None:
     """Append one JSON line for a watched DF death. Never raises.
 
@@ -298,9 +459,20 @@ def record_df_crash(repo_root: Path | str, *, name: str,
     reason: "died" (pid gone) or "replaced" (another DF took the dir).
     runner: a subprocess.run-compatible callable (tests inject a
     fake); defaults to subprocess.run. now: epoch seconds (tests
-    inject); defaults to time.time(). Returns the record dict, or
-    None when even the append failed (the caller still exits for
-    restart — a logging failure must never block the recovery).
+    inject); defaults to time.time(). classification: a
+    classify_df_death result the caller computed with watch-start
+    log offsets; when omitted and reason is "died" it is computed
+    here from the log tails. Returns the record dict, or None
+    when even the append failed (the caller still exits — a
+    logging failure must never block the recovery).
+
+    Signal source: coredumpctl first; when it is missing or has
+    no signal (coredumpctl is absent on the VM since the
+    2026-12-12 replacement, and clean exits dump no core), the
+    log-tail classification supplies signal/exit_class, so signal
+    is never silently null when the logs prove the class. A
+    coredump signal overrides the log class. "replaced" deaths
+    get no log fallback: the logs already belong to the new DF.
     """
     ts = time.time() if now is None else now
     record: dict = {
@@ -312,6 +484,9 @@ def record_df_crash(repo_root: Path | str, *, name: str,
         "pid": pid,
         "reason": reason,
         "signal": None,
+        "signal_source": None,
+        "exit_class": "unknown",
+        "evidence": None,
         "stack_hash": None,
         "stack_top": [],
     }
@@ -327,6 +502,19 @@ def record_df_crash(repo_root: Path | str, *, name: str,
             record["stack_hash"] = crash_stack_hash(frames) or None
     except Exception as exc:  # noqa: BLE001 - count survives coredumpctl
         record["coredump_error"] = f"{type(exc).__name__}: {exc}"
+    if record["signal"] is not None:
+        record["signal_source"] = "coredump"
+        record["exit_class"] = "signal" if record["signal"] else \
+            "clean_exit"
+    elif reason == "died":
+        if not isinstance(classification, dict):
+            classification = classify_from_logs(repo_root, df_dir)
+        record["exit_class"] = classification.get(
+            "exit_class", "unknown")
+        record["evidence"] = classification.get("evidence")
+        if classification.get("signal") is not None:
+            record["signal"] = classification["signal"]
+            record["signal_source"] = "log_tail"
     try:
         log_path = Path(repo_root) / "logs" / CRASH_LOG_NAME
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -336,8 +524,9 @@ def record_df_crash(repo_root: Path | str, *, name: str,
         print(f"run_df[{name}]: crash log append failed: {exc}",
               flush=True)
         return None
-    print(f"run_df[{name}]: DF pid {pid} died ({reason}); crash "
-          f"recorded (signal={record['signal']}, "
+    print(f"run_df[{name}]: DF pid {pid} died ({reason}); death "
+          f"recorded (exit_class={record['exit_class']}, "
+          f"signal={record['signal']}, "
           f"stack_hash={record['stack_hash']})", flush=True)
     return record
 
@@ -517,8 +706,15 @@ def main(argv: list[str] | None = None) -> int:
     _notify_ready()
 
     # 4. Watch the pid. SIGTERM/SIGINT means stop: kill DF (it
-    # ignores SIGTERM) and exit 0. DF dying on its own means crash:
-    # exit 1 so systemd restarts the whole reload sequence.
+    # ignores SIGTERM) and exit 0. DF dying on its own is
+    # classified from the log tails: signal/unknown exits 1 so
+    # systemd restarts the whole reload sequence; a clean exit
+    # (fort fell / DF quit) exits EXIT_CLEAN_DF, which the units'
+    # RestartPreventExitStatus keeps from reloading the fallen
+    # fort — fort_watch owns resurrection. Log offsets are
+    # snapshotted now so a previous launch's lines in the
+    # append-mode dfhack.log never classify this death.
+    log_offsets = snapshot_log_offsets(REPO_ROOT, df_dir)
     stop = {"flag": False}
 
     def _handle(signum, frame):
@@ -543,11 +739,24 @@ def main(argv: list[str] | None = None) -> int:
                       f"already gone", flush=True)
             return 0
         if _pid_dead(pid):
-            print(f"run_df[{args.name}]: DF pid {pid} died; exiting "
-                  f"for restart", flush=True)
-            record_df_crash(REPO_ROOT, name=args.name, df_dir=df_dir,
-                            pid=pid, reason="died")
-            return 1
+            # Let the dfhack script's shell notice (Killed/Aborted)
+            # land in dfhack.log before classifying: it is written
+            # just after the DF process dies.
+            time.sleep(1)
+            classification = classify_from_logs(
+                REPO_ROOT, df_dir, log_offsets)
+            record = record_df_crash(
+                REPO_ROOT, name=args.name, df_dir=df_dir, pid=pid,
+                reason="died", classification=classification)
+            code = death_exit_code(record, classification)
+            print(f"run_df[{args.name}]: DF pid {pid} died "
+                  f"({classification['exit_class']}: "
+                  f"{classification['evidence']}); exiting {code}"
+                  + (" (clean exit — no systemd restart; "
+                     "fort_watch owns resurrection)"
+                     if code == EXIT_CLEAN_DF else " for restart"),
+                  flush=True)
+            return code
         if find_df_pid(df_dir) != pid:
             # The pid was recycled, or another DF took over the dir.
             print(f"run_df[{args.name}]: DF pid {pid} no longer the "

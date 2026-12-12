@@ -67,6 +67,20 @@ def _dig_site():
             "stage": "upstairs"}
 
 
+def _complete_shelter(state):
+    """Door in the shelter doorway + Shelter burrow, so the
+    sealable-shelter route is done and §5's dig is the dig
+    under test (route owns the dig until the seal exists)."""
+    state["buildings"]["list"].append({
+        "id": 41, "type": "Door", "type_id": 8,
+        "x1": 98, "y1": 97, "x2": 98, "y2": 97, "z": 174,
+        "center": [98, 97, 174], "construction_stage": 3,
+        "jobs": 0, "contained_items": 1, "forbidden": False})
+    state["burrows"]["burrows"] = [
+        {"id": 0, "name": "Shelter", "tiles": 9, "units": []}]
+    return state
+
+
 def _ok_act():
     result = mock.Mock()
     result.ok = True
@@ -268,7 +282,7 @@ class AgingSortTests(unittest.TestCase):
     is step E's first-seen map, passed in — no second mechanism."""
 
     def _decisions(self, **kw):
-        state = load_state()
+        state = _complete_shelter(load_state())
         return decide(state, sites=_sites(),
                       dig_site=_dig_site(), **kw)
 
@@ -523,7 +537,7 @@ class StarvationTickTests(unittest.TestCase):
     per tick, so the dig ages one step per tick."""
 
     def test_p5_dig_runs_within_four_ticks_via_aging(self):
-        state = load_state()
+        state = _complete_shelter(load_state())
         with tempfile.TemporaryDirectory() as tmp:
             planner = _planner(tmp, survival=2, other=1)
             with mock.patch("dfagent_harness.planner.act",

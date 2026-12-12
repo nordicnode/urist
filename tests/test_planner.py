@@ -1525,6 +1525,161 @@ class DecideShelterTests(unittest.TestCase):
                 f"burrows={bad!r}")
 
 
+def _shelter_site(stage="stairs", shelter_stage=None, deep=False):
+    site = {"stairs": (96, 96, 42),
+            "room": (93, 93, 41, 99, 99, 41),
+            "surface_z": 42, "stage": stage}
+    if shelter_stage is not None:
+        site["shelter_stage"] = shelter_stage
+    if deep:
+        site["deep"] = True
+    return site
+
+
+def _route(decisions):
+    return [d for d in decisions
+            if d.goal_key.startswith("threat:shelter_route:")]
+
+
+class DecideSealableShelterTests(unittest.TestCase):
+    """Sealable shelter route: build the seal before a siege.
+
+    Fixture fort is a surface camp (wagon only, no door);
+    stairs at (96,96,42), doorway (97,96,41), room
+    [98,94,41,101,98,41]."""
+
+    def test_stairs_dig_regardless_of_stone(self):
+        state = load_state()
+        _set_stock(state, stone_units=50)
+        decisions = decide(state, dig_site=_shelter_site())
+        route = _route(decisions)
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "dig_to_completion")
+        self.assertEqual(route[0].kwargs["mode"], "down-stair")
+        self.assertEqual(route[0].kwargs["box"],
+                         [96, 96, 42, 96, 96, 42])
+        self.assertEqual(route[0].priority, 2)
+        # The §5 stone dig stands down while the route digs.
+        self.assertFalse([d for d in decisions
+                          if d.goal_key == "expansion:dig"])
+
+    def test_upstairs_then_doorway_then_room(self):
+        cases = [
+            (_shelter_site("upstairs"), "up-stair",
+             [96, 96, 41, 96, 96, 41]),
+            (_shelter_site("room", "doorway"), "dig",
+             [97, 96, 41, 97, 96, 41]),
+            (_shelter_site("room", "room"), "dig",
+             [98, 95, 41, 100, 97, 41]),
+        ]
+        for site, mode, box in cases:
+            route = _route(decide(load_state(), dig_site=site))
+            self.assertEqual(len(route), 1, site)
+            self.assertEqual(route[0].kwargs["mode"], mode, site)
+            self.assertEqual(route[0].kwargs["box"], box, site)
+
+    def test_room_stage_without_clean_direction_abstains(self):
+        # Daemon probed every direction and none passed the
+        # dig gate: no blind doorway dig.
+        self.assertFalse(_route(decide(
+            load_state(), dig_site=_shelter_site("room"))))
+
+    def test_no_miner_no_dig(self):
+        state = load_state()
+        for c in state["units"]["citizens"]:
+            c["labors"] = [lab for lab in c["labors"]
+                           if lab != "MINE"]
+        self.assertFalse(_route(decide(
+            state, dig_site=_shelter_site())))
+
+    def test_dug_room_makes_then_places_door(self):
+        state = load_state()
+        site = _shelter_site("room", "dug")
+        # No carpenter yet: abstain, workshop rules close it.
+        self.assertFalse(_route(decide(state, dig_site=site)))
+        _add_building(state, "Workshop", subtype="Carpenters",
+                      bid=77)
+        route = _route(decide(state, dig_site=site))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "queue_job")
+        self.assertEqual(route[0].kwargs,
+                         {"building_id": 77, "job": "make_door",
+                          "count": 1})
+        state["items"]["by_type"].append(
+            {"type": "DOOR", "units": 1, "stacks": 1})
+        route = _route(decide(state, dig_site=site))
+        self.assertEqual(route[0].action, "build_furniture")
+        self.assertEqual(route[0].kwargs,
+                         {"kind": "Door", "pos": [97, 96, 41]})
+
+    def test_door_built_creates_underground_burrow_then_done(self):
+        state = load_state()
+        _add_building(state, "Door", bid=41)
+        door = state["buildings"]["list"][-1]
+        door.update({"x1": 97, "y1": 96, "x2": 97, "y2": 96,
+                     "z": 41, "center": [97, 96, 41],
+                     "forbidden": False})
+        site = _shelter_site("room", "dug")
+        route = _route(decide(state, dig_site=site))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "create_burrow")
+        self.assertEqual(route[0].kwargs["rect"],
+                         [98, 95, 41, 100, 97, 41])
+        self.assertFalse(route[0].kwargs["assign_all_citizens"])
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 20, "units": []}]
+        self.assertFalse(_route(decide(state, dig_site=site)))
+
+    def test_malformed_inputs_abstain_never_raise(self):
+        for site in (None, {}, {"stairs": "x"},
+                     {"stairs": (96, 1, 42), "stage": "stairs"},
+                     {"stairs": (96, 96, 42), "stage": "bogus"}):
+            self.assertFalse(_route(decide(
+                load_state(), dig_site=site)), site)
+        state = load_state()
+        state["buildings"] = "not a dict"
+        self.assertFalse(_route(decide(
+            state, dig_site=_shelter_site())))
+
+    def _siege_state(self, citizens_inside, hostile_pos):
+        state = load_state()
+        _add_building(state, "Door", bid=41)
+        door = state["buildings"]["list"][-1]
+        door.update({"x1": 97, "y1": 96, "x2": 97, "y2": 96,
+                     "z": 41, "center": [97, 96, 41],
+                     "forbidden": False})
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 20, "units": []}]
+        state["burrows"]["alerts"].append(
+            {"id": 2, "name": "Shelter Alert", "burrows": [0]})
+        state["burrows"]["civ_alert_idx"] = 2
+        if citizens_inside:
+            for i, c in enumerate(state["units"]["citizens"]):
+                c["pos"] = [98 + i % 3, 95 + i % 3, 41]
+        _add_hostiles(state, [hostile_pos] * 5)
+        return state
+
+    def test_far_siege_locks_once_citizens_inside(self):
+        # Alert already up; the lock is the remaining step.
+        state = self._siege_state(True, [40, 0, 41])
+        locks = [d for d in decide(state)
+                 if d.action == "lock_door"]
+        self.assertEqual(len(locks), 1)
+        self.assertEqual(locks[0].kwargs, {"building_id": 41})
+        self.assertEqual(locks[0].goal_key, "threat:seal:bldg_41")
+
+    def test_far_siege_waits_for_stragglers(self):
+        state = self._siege_state(False, [40, 0, 41])
+        self.assertFalse([d for d in decide(state)
+                          if d.action == "lock_door"])
+
+    def test_near_siege_locks_at_once(self):
+        state = self._siege_state(False, [105, 96, 42])
+        locks = [d for d in decide(state)
+                 if d.action == "lock_door"]
+        self.assertEqual(len(locks), 1)
+
+
 class DecideNoblesTests(unittest.TestCase):
     def test_no_manager_appoints_leader(self):
         state = load_state()
@@ -1764,6 +1919,15 @@ class DecideProductionTests(unittest.TestCase):
         # next step carves the up-stair on the tile directly below
         # the down-stair (FARMING.md sequence).
         state = load_state()  # stone 0 in the fixture
+        # Sealable shelter complete, so §5 owns this dig (the
+        # route digs the up-stair itself until the seal exists).
+        _add_building(state, "Door", bid=41)
+        door = state["buildings"]["list"][-1]
+        door.update({"x1": 98, "y1": 97, "x2": 98, "y2": 97,
+                     "z": 174, "center": [98, 97, 174],
+                     "forbidden": False})
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 9, "units": []}]
         site = {"stairs": (97, 97, 175),
                 "room": (94, 94, 174, 100, 100, 174),
                 "stage": "upstairs"}

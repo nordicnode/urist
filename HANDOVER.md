@@ -24,6 +24,23 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/sealable-shelter` (sealable shelter route, UNMERGED; coordinator gates merge/deploy)
+
+Planner builds the seal before any siege (P2, regardless of
+stone): stair, doorway, 3x3 room behind it (direction probed
+by daemon with the dig gate — slope breach east of clean-base
+stair), make+build door, underground Shelter burrow; §5 dig
+stands down while route digs. Siege trigger locks the door
+once citizens are inside (at once near/critical), re-locks if
+bit clears. Live-proved VM scratch :98/5001 clean base:
+full route built, citizens 7/7 inside on alert, 3 staged
+goblin invaders never entered, door final forbidden=true;
+teardown check exit 0. Limits: spawned invaders never moved
+(no orders) — seal rests on geometry + forbidden bit;
+drink/food stockpile in room is follow-up; verify no
+pre-existing surface Shelter burrow at resume. Resume ready
+pending merge+deploy. Proof: `proof/sealable-shelter/PROOF.md`.
+
 ## 2026-12-12 — branch `track/siege-defense` (Zokunthob fell to undead siege; shelter rule, UNMERGED; coordinator gates merge/deploy)
 
 Diagnosis: 28 undead spawned tick 303966 ~99 tiles out read

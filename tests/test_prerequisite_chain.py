@@ -54,6 +54,20 @@ def _dig_site(**kw) -> dict:
     site.update(kw)
     return site
 
+def _complete_shelter(state):
+    """Door in the shelter doorway + Shelter burrow, so the
+    sealable-shelter route is done and §5's dig is the dig
+    under test (route owns the dig until the seal exists)."""
+    state["buildings"]["list"].append({
+        "id": 41, "type": "Door", "type_id": 8,
+        "x1": 98, "y1": 97, "x2": 98, "y2": 97, "z": 174,
+        "center": [98, 97, 174], "construction_stage": 3,
+        "jobs": 0, "contained_items": 1, "forbidden": False})
+    state["burrows"]["burrows"] = [
+        {"id": 0, "name": "Shelter", "tiles": 9, "units": []}]
+    return state
+
+
 
 def _mason_build(pos=(97, 96, 175), goal_key="build_workshop:abc"):
     return Decision(
@@ -369,7 +383,8 @@ class NextDigPlanAgreementTests(unittest.TestCase):
     constructions must not drift."""
 
     def _decide_dig(self, state, site):
-        decisions = decide(state, dig_site=site)
+        decisions = decide(_complete_shelter(state),
+                           dig_site=site)
         digs = [d for d in decisions if d.goal_key == "expansion:dig"]
         self.assertEqual(len(digs), 1)
         return digs[0]

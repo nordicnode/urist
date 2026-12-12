@@ -8706,6 +8706,7 @@ class Daemon:
                 if self._deep_advance(site, state):
                     self._dig_site = None
                     return None
+                site["shelter_stage"] = "dug"
                 self._dig_site = site
                 return site
             site["room"] = room
@@ -8715,8 +8716,94 @@ class Daemon:
                                "below it next")
         else:
             site["stage"] = "stairs"
+        if site["stage"] == "room":
+            self._derive_shelter_geometry(site)
         self._dig_site = site
         return site
+
+    def _derive_shelter_geometry(self, site: dict[str, Any]) -> None:
+        """Sealable-shelter direction + stage on the dig site.
+
+        The planner's shelter route digs a doorway tile beside
+        the stair landing, then the 3x3 room behind it; the
+        shallow stage ("room") cannot tell those apart, and
+        the direction matters: east of the clean-base stair
+        the room breaches open sky on the hill slope and the
+        dig gate refuses it (live 2026-12-12). Probe each
+        direction's doorway+room tiles with the dig gate
+        itself (check_dig_site, mode "dig" — already-open
+        tiles count as pass, they are dug), first clean
+        direction wins, cached on the site like the room box.
+        Stage from the doorway and room-centre tile classes:
+        doorway solid -> "doorway", doorway open + centre
+        solid -> "room", both open -> "dug". No clean
+        direction / unreadable -> shelter_stage None and the
+        planner abstains rather than digging blind."""
+        from . import digging
+        from .planner import SHELTER_DIRS, _shelter_geometry
+        stairs = site["stairs"]
+        cached = self._dig_site
+        direction = None
+        if isinstance(cached, dict) \
+                and cached.get("stairs") == stairs \
+                and cached.get("shelter_dir") in SHELTER_DIRS:
+            direction = cached["shelter_dir"]
+        open_classes = ("floor", "passage", "air", "open space",
+                        "open sky", "cavern space")
+
+        def _class(x: int, y: int, z: int) -> Optional[str]:
+            try:
+                return digging.column_classes_at(
+                    self.client, x, y, [z]).get(z)
+            except Exception:  # noqa: BLE001 - unreadable
+                return None
+
+        def _tiles(name: str):
+            doorway, room = _shelter_geometry(stairs, name)
+            tiles = [doorway] + [
+                (x, y, room[2])
+                for x in range(room[0], room[3] + 1)
+                for y in range(room[1], room[4] + 1)]
+            return doorway, room, tiles
+
+        if direction is None:
+            for name in SHELTER_DIRS:
+                _doorway, _room, tiles = _tiles(name)
+                clean = True
+                for (x, y, z) in tiles:
+                    if _class(x, y, z) in open_classes:
+                        continue
+                    try:
+                        verdict = digging.check_dig_site(
+                            self.client, x, y, z, mode="dig",
+                            surface_z=site.get("surface_z"),
+                            entrance=(stairs[0], stairs[1]))
+                    except Exception:  # noqa: BLE001
+                        clean = False
+                        break
+                    if not verdict.get("ok"):
+                        clean = False
+                        break
+                if clean:
+                    direction = name
+                    break
+        if direction is None:
+            site["shelter_stage"] = None
+            return
+        site["shelter_dir"] = direction
+        doorway, room, _tiles_list = _tiles(direction)
+        centre = ((room[0] + room[3]) // 2,
+                  (room[1] + room[4]) // 2, room[2])
+        doorway_cls = _class(*doorway)
+        centre_cls = _class(*centre)
+        if doorway_cls is None or centre_cls is None:
+            site["shelter_stage"] = None
+        elif doorway_cls not in open_classes:
+            site["shelter_stage"] = "doorway"
+        elif centre_cls in open_classes:
+            site["shelter_stage"] = "dug"
+        else:
+            site["shelter_stage"] = "room"
 
     def _deep_advance(self, site: dict[str, Any],
                       state: dict[str, Any]) -> bool:

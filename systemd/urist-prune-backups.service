@@ -27,8 +27,9 @@
 # `systemctl --user start urist-prune-backups.service`. Never
 # add --delete blindly, and never point --save-dir at anything
 # but the live save dir. The guards live in the script itself
-# (scripts/prune_backups.py): never the pinned save folder
-# gen2-region7-00332-01-15, never the newest backup, never
+# (scripts/prune_backups.py): never the base save folder
+# gen2-region7-00332-01-15, never the live-save pointer's
+# folder, never the newest backup, never
 # anything younger than 7 days, never dead-*/crash*/damaged
 # folders (crash evidence — Mikey's direct call only).
 [Unit]
@@ -37,6 +38,6 @@ Description=Urist S2 backup-prune report (H9, dry-run only)
 [Service]
 Type=oneshot
 WorkingDirectory=/home/mikey/urist
-ExecStart=/home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/prune_backups.py --save gen2-region7-00332-01-15 --save-dir /home/mikey/urist/third_party/df_47_05/data/save
+ExecStart=/home/mikey/urist/.venv/bin/python /home/mikey/urist/scripts/prune_backups.py --save gen2-region7-00332-01-15 --save-dir /home/mikey/urist/third_party/df_47_05/data/save --save-pointer /home/mikey/.config/df-agent-harness-scratch-s2/live-save.json
 StandardOutput=journal
 StandardError=journal

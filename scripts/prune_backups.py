@@ -11,6 +11,9 @@ Guards (IN CODE, not policy — a pruning bug deleting the wrong dir
 is catastrophic):
 
 * never the pinned save folder itself (``--save``);
+* never the live-save pointer's folder (``--save-pointer``,
+  2026-12-11: a deliberate older rollback pointer is not the
+  newest backup and must not be pruned under the supervisor);
 * never the newest dated backup;
 * never anything younger than ``--min-age-days`` (wall-clock age
   of the backup's ``world.sav``);
@@ -60,8 +63,9 @@ sys.path.insert(0, str(HARNESS / "scripts"))
 
 import fort_watch as fw  # noqa: E402
 from dfagent_harness import fort_reload as fr  # noqa: E402
+from dfagent_harness import save_pointer as sp  # noqa: E402
 
-#: Default save: the live S2 fort's pinned folder.
+#: Default save: the live S2 fort's base/lineage folder.
 DEFAULT_SAVE = "gen2-region7-00332-01-15"
 #: Default policy (proposed, Mikey to approve): keep the newest
 #: 24 dated backups; never delete anything younger than 7 days.
@@ -147,6 +151,7 @@ def plan_prune(
     keep_newest: int = DEFAULT_KEEP_NEWEST,
     min_age_days: float = DEFAULT_MIN_AGE_DAYS,
     now: float | None = None,
+    protected_names: frozenset[str] = frozenset(),
 ) -> dict:
     """Plan which dated backups to keep and which to delete.
 
@@ -226,6 +231,8 @@ def plan_prune(
         name = entry["name"]
         if _is_protected(name, save):
             keep.setdefault(name, []).append("protected")
+        if name in protected_names:
+            keep.setdefault(name, []).append("live-save-pointer")
         reasons = keep.get(name, [])
         entry["keep_reasons"] = sorted(set(reasons))
         entry["delete"] = not reasons
@@ -249,6 +256,7 @@ def _guarded_delete(
     newest: str | None,
     min_age_days: float,
     now: float | None = None,
+    protected_names: frozenset[str] = frozenset(),
 ) -> int:
     """Delete one dated backup folder, re-checking every guard
     at delete time (a stale plan can never delete a backup that
@@ -262,6 +270,10 @@ def _guarded_delete(
         now = time.time()
     if name == save:
         raise ValueError(f"refusing to delete the pinned save {name}")
+    if name in protected_names:
+        raise ValueError(
+            f"refusing to delete {name}: it is the live-save "
+            "pointer's folder")
     if _is_protected(name, save):
         raise ValueError(
             f"refusing to delete protected folder {name} "
@@ -294,6 +306,7 @@ def run_prune(
     min_free_gb: float = DEFAULT_MIN_FREE_GB,
     now: float | None = None,
     log=print,
+    save_pointer: Path | str | None = None,
 ) -> dict:
     """Build the plan, report it, and — only with
     ``delete=True`` — delete exactly the planned set through
@@ -301,7 +314,15 @@ def run_prune(
     the plan plus ``deleted`` (names actually deleted) and
     ``freed_bytes``. Dry-run (the default) deletes nothing.
     """
-    plan = plan_prune(save_dir, save, keep_newest, min_age_days, now=now)
+    # Live-save pointer guard: a malformed pointer refuses
+    # the whole prune (never guess which folder is live).
+    protected = frozenset()
+    if save_pointer is not None:
+        pointer = sp.read_pointer(save_pointer)
+        if pointer is not None:
+            protected = frozenset({pointer["save"]})
+    plan = plan_prune(save_dir, save, keep_newest, min_age_days,
+                      now=now, protected_names=protected)
     save_dir = Path(save_dir)
     free = disk_free_bytes(save_dir)
     plan["free_bytes"] = free
@@ -330,7 +351,9 @@ def run_prune(
         return plan
     newest = plan["backups"][-1]["name"] if plan["backups"] else None
     for name in plan["to_delete"]:
-        freed = _guarded_delete(save_dir, save, name, newest, min_age_days, now=now)
+        freed = _guarded_delete(save_dir, save, name, newest,
+                                min_age_days, now=now,
+                                protected_names=protected)
         plan["deleted"].append(name)
         plan["freed_bytes"] += freed
         log(f"DELETED {name} ({freed} bytes)")
@@ -351,6 +374,12 @@ def main(argv=None) -> int:
         "--save-dir",
         default=None,
         help="save dir (default: repo third_party/df_47_05/data/save)",
+    )
+    parser.add_argument(
+        "--save-pointer",
+        default=None,
+        help="live-save pointer file; its folder is never "
+        "pruned",
     )
     parser.add_argument(
         "--keep-newest",
@@ -401,8 +430,10 @@ def main(argv=None) -> int:
             delete=args.delete,
             min_free_gb=args.min_free_gb,
             log=(lines.append if args.json else print),
+            save_pointer=args.save_pointer,
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError,
+            sp.SavePointerError) as exc:
         print(f"prune_backups: refusing: {exc}", file=sys.stderr)
         return 2
     if args.json:

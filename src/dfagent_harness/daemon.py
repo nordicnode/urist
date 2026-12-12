@@ -42,7 +42,7 @@ from typing import Any, Optional
 
 from dfhack_rpc import DFHackClient
 
-from . import farm_plan, observe
+from . import farm_plan, observe, save_pointer
 from .actions import (act, get_paused, pause_owner, pause_rpc_lock,
                      popup_resolver, repair_itemdef_jobs, set_paused,
                      space_fallback_count)
@@ -8230,6 +8230,26 @@ class Daemon:
                     "or world.sav advance appeared")
         return "the game state could not be read (RPC timeout)"
 
+    def _write_live_save_pointer(self, save: str,
+                                 source: str) -> None:
+        """Record the newest verified saved state for the
+        supervisor (live-save pointer, 2026-12-11). The unit
+        pin went stale when the fort was played from a dated
+        backup; the pointer is what run_df loads. Best
+        effort but loud: a failed write is journaled, never
+        a dead quicksave — run_df's advance-to-newest-backup
+        resolution is the backstop."""
+        try:
+            save_pointer.write_pointer(
+                self.state_dir / save_pointer.POINTER_FILENAME,
+                save, source=source)
+        except Exception as exc:  # noqa: BLE001 - journal, continue
+            self.journal.log_event(
+                "daemon_error",
+                f"live-save pointer write failed for {save}: "
+                f"{exc} — supervisor resolution will advance "
+                "to the newest dated backup instead")
+
     def _quicksave_if_due(self, force: bool = False,
                            budget_s: Optional[float] = None) -> None:
         """Attempt a quicksave when due (or forced).
@@ -8357,6 +8377,10 @@ class Daemon:
                     f"dated backup {expected} already exists; "
                     "quicksave skipped — the existing backup is "
                     "left untouched")
+                # That backup IS the current date's saved
+                # state; point the supervisor at it.
+                self._write_live_save_pointer(
+                    expected, "daemon-quicksave-existing")
                 return
         # The staging file DF writes while a save is in flight
         # (data/save/current/world.sav): the base world.sav and
@@ -8637,6 +8661,36 @@ class Daemon:
                 f"{', '.join(overwritten)} — the backup's "
                 "world.sav changed during the quicksave; the "
                 "restore point for that date is lost")
+        if saved:
+            # Live-save pointer (2026-12-11): name the folder
+            # holding this verified save — the new dated
+            # backup when one landed (newest by date), else
+            # the loaded folder whose world.sav advanced.
+            # An overwritten same-date backup also holds the
+            # new state (tripwire above already screamed).
+            try:
+                new_names = [
+                    q.name for q in save_root.iterdir()
+                    if q.is_dir()
+                    and q.name not in before_backups
+                    and any(q.name.startswith(s)
+                            for s in stems)]
+            except OSError:
+                new_names = []
+            dated = [n for n in new_names
+                     if save_pointer.parse_save_date(n)]
+            if dated:
+                self._write_live_save_pointer(
+                    max(dated,
+                        key=lambda n:
+                        save_pointer.parse_save_date(n)),
+                    "daemon-quicksave")
+            elif overwritten:
+                self._write_live_save_pointer(
+                    overwritten[-1], "daemon-quicksave")
+            elif sav_advanced:
+                self._write_live_save_pointer(
+                    save_dir, "daemon-quicksave")
         if not saved:
             # H8, split two ways (2026-12-04: four consecutive
             # stop-time failures were two different things).

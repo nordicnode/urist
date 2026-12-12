@@ -25,6 +25,21 @@ This wrapper owns the whole sequence:
      so the crash count is durable instead of reconstructed from
      coredumpctl by hand.
 
+Live-save pointer (2026-12-11): the main unit no longer pins a
+save folder in its reload command — the pin went stale when the
+fort was played from a dated backup (live 341 vs pinned 332
+base, a ~9-year rollback on install). With --save-pointer /
+--fallback-save / --save-dir, the reload command carries a
+{save} placeholder and dfagent_harness.save_pointer resolves
+it from <state-dir>/live-save.json (written by the daemon's
+verified quicksave, fort_watch restores, and
+install-supervisor.sh --save), advancing a missing/lagging
+pointer to the newest intact dated backup the journal proves
+the fort reached, and REFUSING (exit 2, RestartPreventExitStatus)
+when the pointer save is missing/torn — never falling back to
+the stale pin. Without those flags (scratch unit) the reload
+command runs verbatim, as before.
+
 Requested reloads (eval suite): the suite runner may ask this
 wrapper to load a different save for ONE restart (e.g. the S0
 anchor for a benchmark tier) instead of the pinned save. The
@@ -327,6 +342,66 @@ def record_df_crash(repo_root: Path | str, *, name: str,
     return record
 
 
+
+def _load_save_pointer():
+    """dfagent_harness.save_pointer, loaded by file path.
+
+    Not a package import: dfagent_harness/__init__ pulls the
+    whole harness (protobuf, server, ...), and the supervisor
+    wrapper must resolve/refuse even if that chain is broken.
+    save_pointer itself is stdlib-only."""
+    # Cached in sys.modules: main()'s except clause and
+    # resolve_pointer_reload must share ONE SavePointerError
+    # class, or the refusal escapes as a traceback.
+    if "urist_save_pointer" in sys.modules:
+        return sys.modules["urist_save_pointer"]
+    import importlib.util
+    path = REPO_ROOT / "src" / "dfagent_harness" / "save_pointer.py"
+    spec = importlib.util.spec_from_file_location(
+        "urist_save_pointer", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["urist_save_pointer"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def resolve_pointer_reload(reload_cmd: str, *, pointer: str,
+                           fallback_save: str, save_dir: str,
+                           journal_db: str | None = None,
+                           dead_saves: str | None = None
+                           ) -> str:
+    """Reload command with ``{save}`` resolved via the
+    live-save pointer. Raises save_pointer.SavePointerError
+    on refusal (caller exits 2). Persists an advance /
+    first resolution back to the pointer so the next restart
+    is deterministic; a respected manual pointer is left
+    untouched. Imported lazily: this wrapper stays
+    stdlib-only at import time for the pid-discovery tests.
+    """
+    sp = _load_save_pointer()
+    if "{save}" not in reload_cmd:
+        raise sp.SavePointerError(
+            "--save-pointer given but --reload-cmd has no "
+            "{save} placeholder; refusing to run a command "
+            "that cannot follow the pointer")
+    before = sp.read_pointer(pointer)
+    save, log = sp.resolve_live_save(
+        save_dir, pointer, fallback_save, journal_db,
+        dead_saves)
+    for line in log:
+        print(f"run_df: {line}", flush=True)
+    if before is None or before["save"] != save:
+        try:
+            sp.write_pointer(pointer, save,
+                             source="supervisor-resolve")
+            print(f"run_df: save pointer updated to {save}",
+                  flush=True)
+        except OSError as exc:
+            print(f"run_df: WARNING could not persist save "
+                  f"pointer {pointer}: {exc}", flush=True)
+    return reload_cmd.replace("{save}", save)
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -344,6 +419,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--request-file", default=None,
                     help="requested-reload file (default: "
                          "~/.config/df-agent-harness/reload-request)")
+    ap.add_argument("--save-pointer", default=None,
+                    help="live-save pointer file "
+                         "(<state-dir>/live-save.json); the "
+                         "reload command must carry {save}")
+    ap.add_argument("--fallback-save", default=None,
+                    help="lineage anchor save when no pointer "
+                         "exists yet")
+    ap.add_argument("--save-dir", default=None,
+                    help="DF data/save dir for pointer checks")
+    ap.add_argument("--journal-db", default=None,
+                    help="journal.db for the offline date check")
+    ap.add_argument("--dead-saves", default=None,
+                    help="dead-saves.txt denylist (H5)")
     args = ap.parse_args(argv)
     df_dir = Path(args.df_dir)
     os.environ["DISPLAY"] = args.display
@@ -355,17 +443,12 @@ def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import reload_fort as rf
 
-    # 1. Stale DF in this dir only (PID + cwd; other instances left
-    # alone). reload_fort does this too, but the scratch reload does
-    # not — do it here so both paths are safe.
-    killed = rf.kill_df(df_dir)
-    if killed:
-        print(f"run_df[{args.name}]: killed stale DF pids {killed}",
-              flush=True)
-
-    # 2. Reload: launch ./dfhack, load the save, verify the pause.
-    # A requested reload (eval suite) overrides the pinned command
-    # for this restart only; anything else uses --reload-cmd.
+    # 2. Reload command. A requested reload (eval suite)
+    # overrides everything for this restart only and never
+    # moves the live-save pointer. Otherwise, with
+    # --save-pointer, resolve {save} from the pointer BEFORE
+    # killing anything: a refusal (exit 2) must leave a
+    # running fort alone, not kill it and then fail to load.
     request_file = (Path(args.request_file) if args.request_file
                     else DEFAULT_REQUEST_FILE)
     requested = read_reload_request(request_file)
@@ -373,8 +456,34 @@ def main(argv: list[str] | None = None) -> int:
         print(f"run_df[{args.name}]: using requested reload: "
               f"{requested}", flush=True)
         reload_cmd = requested
+    elif args.save_pointer:
+        if not args.fallback_save or not args.save_dir:
+            print(f"run_df[{args.name}]: --save-pointer needs "
+                  "--fallback-save and --save-dir; refusing",
+                  flush=True)
+            return 2
+        sp = _load_save_pointer()
+        try:
+            reload_cmd = resolve_pointer_reload(
+                args.reload_cmd, pointer=args.save_pointer,
+                fallback_save=args.fallback_save,
+                save_dir=args.save_dir,
+                journal_db=args.journal_db,
+                dead_saves=args.dead_saves)
+        except sp.SavePointerError as exc:
+            print(f"run_df[{args.name}]: REFUSING reload: "
+                  f"{exc}", flush=True)
+            return 2
     else:
         reload_cmd = args.reload_cmd
+
+    # 1. Stale DF in this dir only (PID + cwd; other instances left
+    # alone). reload_fort does this too, but the scratch reload does
+    # not — do it here so both paths are safe.
+    killed = rf.kill_df(df_dir)
+    if killed:
+        print(f"run_df[{args.name}]: killed stale DF pids {killed}",
+              flush=True)
     cmd = shlex.split(reload_cmd)
     print(f"run_df[{args.name}]: running: {' '.join(cmd)}", flush=True)
     proc = subprocess.run(cmd)

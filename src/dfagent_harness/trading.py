@@ -468,15 +468,56 @@ def plan_depot(state: Any, candidates: Any, *,
     refusals: list[str] = []
     radius_norm: Optional[int] = None
     if radius is not None:
-        radius_norm = _require_int(radius, "radius")
-        if radius_norm < 0:
-            raise ValueError(f"radius must be >= 0, got {radius_norm}")
+        try:
+            radius_norm = _require_int(radius, "radius")
+        except TypeError as exc:
+            raise ValueError(str(exc)) from exc
+        # The finder's own range (placement.MIN/MAX_SEARCH_RADIUS):
+        # a radius outside it was never searched as claimed.
+        if not 3 <= radius_norm <= 30:
+            raise ValueError(
+                f"radius must be 3..30, got {radius_norm}")
     if not isinstance(radius_honored, bool):
         raise ValueError(
             f"radius_honored must be a bool, got {radius_honored!r}")
-    clipped = dict(radius_clipped or {})
+    if radius_clipped is None:
+        clipped: dict[str, int] = {}
+    elif isinstance(radius_clipped, dict):
+        clipped = {}
+        for side, tiles in radius_clipped.items():
+            if side not in ("west", "north", "east", "south"):
+                raise ValueError(
+                    f"radius_clipped side {side!r} is not a side")
+            try:
+                tiles = _require_int(tiles,
+                                     f"radius_clipped[{side}]")
+            except TypeError as exc:
+                raise ValueError(str(exc)) from exc
+            if tiles < 1 or (radius_norm is not None
+                             and tiles > radius_norm):
+                raise ValueError(
+                    f"radius_clipped[{side}] must be 1..radius, "
+                    f"got {tiles}")
+            clipped[side] = tiles
+    else:
+        raise ValueError(
+            f"radius_clipped must be a dict, got "
+            f"{type(radius_clipped).__name__}")
+    # Honoured and clipped cannot both be true, and an unhonoured
+    # radius with no radius named is a claim about nothing.
+    if radius_honored and clipped:
+        raise ValueError(
+            "radius_honored is True but radius_clipped names cut "
+            f"sides {sorted(clipped)}; the finder cannot have "
+            "honoured a radius the map edge cut")
+    if not radius_honored and radius_norm is None:
+        raise ValueError(
+            "radius_honored is False but no radius was given")
+    if clipped and radius_norm is None:
+        raise ValueError(
+            "radius_clipped names cut sides but no radius was given")
     if clipped and not radius_honored:
-        sides = ", ".join(f"{k} {int(v)}" for k, v in
+        sides = ", ".join(f"{k} {v}" for k, v in
                           sorted(clipped.items()))
         refusals.append(
             f"the depot search radius {radius_norm} cannot be "
@@ -542,7 +583,7 @@ def plan_depot(state: Any, candidates: Any, *,
         out["radius_honored"] = radius_honored
         out["radius_clipped"] = clipped
         out["radius_used"] = radius_norm - max(
-            (int(v) for v in clipped.values()), default=0)
+            clipped.values(), default=0)
     if material is not None and material["stock"] == "stone_units":
         out["caveat"] = ("stone check is a proxy: the stocks "
                          "section does not split economic from "
@@ -1658,24 +1699,45 @@ def agreement_presentation(plan: Any, *, race: Any = None,
         raise ValueError(
             f"agreement plan is malformed: {exc}") from exc
     requests: list[dict[str, Any]] = []
+    seen_items: set[str] = set()
     for i, req in enumerate(raw):
         req = _require_dict(req, f"agreement request {i}")
         try:
-            requests.append({
-                "item": _require_str(req.get("item"),
-                                     "agreement request item"),
-                "want": _require_int(req.get("want"),
-                                     "agreement request want"),
-                "reason": _require_str(req.get("reason"),
-                                       "agreement request reason"),
-            })
+            item = _require_str(req.get("item"),
+                                "agreement request item")
+            want = _require_int(req.get("want"),
+                                "agreement request want")
+            reason = _require_str(req.get("reason"),
+                                  "agreement request reason")
+            if not item.strip():
+                raise ValueError("agreement request item is empty")
+            if want < 1:
+                raise ValueError(
+                    f"agreement request want must be >= 1, "
+                    f"got {want}")
+            if item in seen_items:
+                raise ValueError(
+                    f"agreement requests {item!r} twice")
+            seen_items.add(item)
+            requests.append({"item": item, "want": want,
+                             "reason": reason})
         except (TypeError, ValueError) as exc:
             # One error type for a broken plan: a presentation
             # built on it would put made-up numbers in front of
             # the agent.
             raise ValueError(
                 f"agreement plan is malformed: {exc}") from exc
-    warnings = [str(w) for w in agr.get("warnings") or []]
+    raw_warnings = agr.get("warnings")
+    if raw_warnings is None:
+        raw_warnings = []
+    if not isinstance(raw_warnings, list) or any(
+            not isinstance(w, str) for w in raw_warnings):
+        # A bare string here used to iterate into one warning per
+        # character; warnings are a list of strings or malformed.
+        raise ValueError(
+            "agreement plan is malformed: warnings must be a list "
+            "of strings")
+    warnings = list(raw_warnings)
     shown = requests[:max_shown]
     if not requests:
         headline = (f"trade agreement with the {race_norm} caravan: "

@@ -2966,7 +2966,12 @@ class DepotPlanDerivationTests(unittest.TestCase):
                             "an unhonoured radius must not probe")):
                 plan, status = daemon._derive_depot_plan(
                     self._state(), False)
-            self.assertIsNone(plan)
+            # The refusal is a cached plan, not a side status.
+            self.assertIsNotNone(plan)
+            self.assertFalse(plan["buildable"])
+            self.assertIsNone(plan["site"])
+            self.assertFalse(plan["radius_honored"])
+            self.assertEqual(plan["radius_clipped"], {"west": 15})
             self.assertIn("cannot be honoured", status)
             self.assertIn("20", status)
             self.assertIn("west 15", status)
@@ -3040,6 +3045,8 @@ class DepotPlanDerivationTests(unittest.TestCase):
                 calls["plan"] += 1
                 self.assertEqual(radius,
                                  daemon_mod.DEPOT_PLAN_RADIUS)
+                self.assertIs(radius_honored, True)
+                self.assertEqual(radius_clipped, {})
                 self.assertEqual(rects, [[40, 40, 175]])
                 self.assertEqual(stockpile_pos, [100, 100, 175])
                 self.assertEqual(corridor,

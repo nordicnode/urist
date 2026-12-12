@@ -2805,6 +2805,11 @@ class Daemon:
         self._season_tracker = SeasonTracker()
         self._season_start: dict[str, Any] = {}
         self._last_full_state: Optional[dict[str, Any]] = None
+        # The fort clock last seen by the rewind check (absolute
+        # tick). A clock that moves BACKWARD is a rewind even when
+        # no diary/season record exists to void (R2-23): the caches
+        # still describe the abandoned timeline.
+        self._last_rewind_tick: Optional[int] = None
 
     # -- lifecycle -------------------------------------------------------
     #: Phases in which HTTP is bound but init has not finished:
@@ -6277,13 +6282,21 @@ class Daemon:
                 self.journal.log_event(
                     "rewind_error",
                     f"season tracker re-seed failed: {exc}")
-        if report["voided_diary"] or report["voided_seasons"]:
+        abs_tick = report["absolute_tick"]
+        last_tick = getattr(self, "_last_rewind_tick", None)
+        clock_rewound = last_tick is not None and abs_tick < last_tick
+        self._last_rewind_tick = abs_tick
+        report["rewound"] = bool(
+            clock_rewound or report["voided_diary"]
+            or report["voided_seasons"])
+        if report["rewound"]:
             # R2-23: the caches built on the old timeline are void
-            # here too. Each is re-derived on its own next tick or
-            # time gate, so clearing them only costs one re-derive
-            # and removes a snapshot that would name the future the
-            # fort no longer has (a site for the old fort, a trade
-            # plan for the old caravan).
+            # here too — on ANY rewind, not only one that voided a
+            # diary/season record. Each is re-derived on its own
+            # next tick or time gate, so clearing them only costs
+            # one re-derive and removes a snapshot that would name
+            # the future the fort no longer has (a site for the old
+            # fort, a trade plan for the old caravan).
             cleared = self._invalidate_timeline_caches()
             report["caches_cleared"] = cleared
             seasons = ", ".join(
@@ -6316,7 +6329,9 @@ class Daemon:
         cleared: list[str] = []
         for attr in ("_placement_cache", "_sites_cache", "_moods_cache",
                      "_thread_reach_cache", "_trading_cache",
-                     "_last_http_snapshot"):
+                     "_last_http_snapshot", "_last_full_state",
+                     "_depot_plan", "_farm_plan", "_item_values_goods",
+                     "_score_ctx"):
             if getattr(self, attr, None) is not None:
                 cleared.append(attr.lstrip("_"))
                 setattr(self, attr, None)
@@ -6329,10 +6344,34 @@ class Daemon:
         if getattr(self, "_flood_connectivity_cache", None):
             cleared.append("flood_connectivity_cache")
         self._flood_connectivity_cache = {}
-        if hasattr(self, "_placement_cache_at"):
-            self._placement_cache_at = 0.0
-        if hasattr(self, "_sites_cache_at"):
-            self._sites_cache_at = 0.0
+        if getattr(self, "_season_start", None):
+            cleared.append("season_start")
+        self._season_start = {}
+        # The reprobe timestamps gate the depot/farm/item-values
+        # derivations: leaving them set would serve the old
+        # timeline's plan until the interval expired, even with the
+        # plan objects cleared above.
+        for attr in ("_placement_cache_at", "_sites_cache_at",
+                     "_depot_plan_at", "_farm_plan_at",
+                     "_item_values_at"):
+            if getattr(self, attr, 0.0):
+                cleared.append(attr.lstrip("_"))
+            if hasattr(self, attr):
+                setattr(self, attr, 0.0)
+        # The server's spatial cache (areas/scan/survey) is the
+        # same timeline's geography; clear it in place so every
+        # holder of the dict sees the void.
+        server = getattr(self, "server", None)
+        spatial = getattr(server, "spatial_cache", None) \
+            if server is not None else None
+        if isinstance(spatial, dict) and any(
+                spatial.get(k) is not None
+                for k in ("areas", "scan", "survey")):
+            cleared.append("spatial_cache")
+        if isinstance(spatial, dict):
+            for key in ("areas", "scan", "survey"):
+                if key in spatial:
+                    spatial[key] = None
         return cleared
 
     def _check_rewind_at_start(self) -> Optional[int]:
@@ -11005,17 +11044,25 @@ class Daemon:
                     "agreement",
                     lambda: trading.plan_agreement(
                         buy, race=race or "dwarf"))
-            except (ValueError, TypeError):
-                agreement = None
-        if agreement is not None:
-            try:
-                presentation = trading.agreement_presentation(
-                    agreement, race=race or "dwarf")
             except (ValueError, TypeError) as exc:
                 self.journal.log_event(
                     "trading_error",
-                    f"agreement presentation failed: {exc}; "
-                    "presenting none")
+                    f"agreement plan failed: {exc}; "
+                    "presenting no plan")
+                agreement = None
+        # The presentation is built even with no buy list: the
+        # liaison meeting can still arrive, and "no plan yet, here
+        # is the surface-without-plan option" is the honest
+        # presentation — a missing presentation reads as "no
+        # agreement exists", which is a different claim.
+        try:
+            presentation = trading.agreement_presentation(
+                agreement, race=race or "dwarf")
+        except (ValueError, TypeError) as exc:
+            self.journal.log_event(
+                "trading_error",
+                f"agreement presentation failed: {exc}; "
+                "presenting none")
         return {
             "buy": buy,
             "sell": sell,
@@ -11138,15 +11185,20 @@ class Daemon:
                 from_pos, limit=5, search_radius=DEPOT_PLAN_RADIUS,
                 ctx=ctx)
             if not found.get("radius_honored", True):
-                clipped = found.get("radius_clipped") or {}
-                sides = ", ".join(f"{k} {int(v)}" for k, v in
-                                  sorted(clipped.items())) or "unknown"
-                return None, (
-                    f"depot search radius {DEPOT_PLAN_RADIUS} cannot be "
-                    f"honoured: the map edge cuts it on {sides} "
-                    "tile(s), so the searched area is smaller than "
-                    "the plan claims — refusing rather than searching "
-                    "a smaller area")
+                # The refusal is a PLAN (cached, served, summarised
+                # like any other), built by plan_depot itself from
+                # the finder's own verdict — not a side status that
+                # leaves the cache claiming no plan exists, and
+                # never a hardcoded radius_honored=True downstream.
+                from . import trading as trading_mod
+                plan = trading_mod.plan_depot(
+                    state, [], radius=DEPOT_PLAN_RADIUS,
+                    radius_honored=False,
+                    radius_clipped=found.get("radius_clipped") or {})
+                self._depot_plan = plan
+                self._depot_plan_at = now
+                return plan, str(plan.get("summary")
+                                 or "depot radius refused")
             rects = depot_probe.rects_from_placement_sites(
                 found.get("sites") or [])
             if not rects:
@@ -11161,8 +11213,8 @@ class Daemon:
                 self.client, state, rects,
                 stockpile_pos=stockpile_pos, corridor=corridor,
                 radius=DEPOT_PLAN_RADIUS,
-                radius_honored=True,
-                radius_clipped={})
+                radius_honored=bool(found.get("radius_honored", True)),
+                radius_clipped=found.get("radius_clipped") or {})
         except Exception as exc:  # noqa: BLE001 - a failed probe
             # is a status, never a dead tick
             self.journal.log_event(

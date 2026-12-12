@@ -1210,3 +1210,42 @@ def test_snapshot_trade_section_presents_the_agreement():
     assert "skip_agreement" in lines[3]
     # Without an agreement the section stays three lines.
     assert len(trade_snapshot_lines(_state(), buy=[], sell=[])) == 3
+
+
+def test_plan_depot_radius_validation_table():
+    for kwargs in (
+            {"radius": 2}, {"radius": 31}, {"radius": True},
+            {"radius": 20, "radius_honored": True,
+             "radius_clipped": {"west": 5}},
+            {"radius_honored": False},
+            {"radius_clipped": {"west": 5}},
+            {"radius": 20, "radius_honored": False,
+             "radius_clipped": {"up": 5}},
+            {"radius": 20, "radius_honored": False,
+             "radius_clipped": {"west": 0}},
+            {"radius": 20, "radius_honored": False,
+             "radius_clipped": {"west": 21}},
+            {"radius": 20, "radius_honored": False,
+             "radius_clipped": {"west": True}},
+            {"radius": 20, "radius_clipped": [("west", 5)]},
+    ):
+        with pytest.raises(ValueError):
+            plan_depot(_state(), [_site()], **kwargs)
+
+
+def test_agreement_presentation_malformed_table():
+    for bad in (
+            _agreement_plan(warnings="food is survival"),
+            _agreement_plan(warnings=[42]),
+            _agreement_plan(requests=[
+                {"item": "steel", "want": 0, "reason": "x"}]),
+            _agreement_plan(requests=[
+                {"item": "steel", "want": -3, "reason": "x"}]),
+            _agreement_plan(requests=[
+                {"item": " ", "want": 3, "reason": "x"}]),
+            _agreement_plan(requests=[
+                {"item": "steel", "want": 3, "reason": "x"},
+                {"item": "steel", "want": 1, "reason": "y"}]),
+    ):
+        with pytest.raises(ValueError):
+            agreement_presentation(bad)

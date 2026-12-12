@@ -616,6 +616,10 @@ class TestHalDiaryRoutes(unittest.TestCase):
                     "diary_error") if "rejected" in e["detail"]]
                 self.assertEqual(len(rejected), 1)
                 self.assertIn("Two dwarves were wounded", rejected[0])
+                # The validator error is carried once, by the
+                # note — not duplicated in the log prefix.
+                self.assertIn("rejected; Rejected diary entry",
+                              rejected[0])
                 # The day is still pending (a GAP is not a real
                 # entry) and a corrected entry replaces the marker.
                 status, body = _get(port, "/v1/diary/pending")

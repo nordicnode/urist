@@ -357,8 +357,10 @@ def diary_entry(ctx: ServerContext, handler: BaseHTTPRequestHandler,
         # a rejected entry can never be investigated (the day's
         # marker keeps only the first line, and the repo keeps no
         # other copy). Bounded, and never stored as diary prose.
+        # rejected_text_note already carries the validator error;
+        # naming it here too duplicated it in every journal row.
         _log(ctx, "diary_error",
-             f"HAL diary entry for {date} rejected: {exc}; "
+             f"HAL diary entry for {date} rejected; "
              + rejected_text_note(exc, text))
         _error(handler, 422, "DIARY_ENTRY_REJECTED",
                f"diary entry rejected: {exc}",

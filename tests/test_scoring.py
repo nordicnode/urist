@@ -437,6 +437,43 @@ class TestYearMilestoneFold(unittest.TestCase):
                 {"first siege/ambush"})
 
 
+
+class TestMilestonesMalformedLog(unittest.TestCase):
+    """Malformed log entries are skipped, never a crash, never
+    evidence (critic round)."""
+
+    def test_malformed_entries_do_not_crash_or_count(self):
+        run = {"actions": [
+                   "trade_confirm", None, 42,
+                   {"name": 42, "ok": True},
+                   {"name": "trade_confirm", "ok": "yes"},
+                   {"name": "run_task", "ok": True,
+                    "params": "farm"},
+                   {"name": "run_task", "ok": True,
+                    "params": {"name": 42}},
+                   {"ok": True},
+               ],
+               "snapshots": ["x", None,
+                             {"tick_no": "1", "text": 42}]}
+        self.assertEqual(milestones_from_log(run), set())
+
+    def test_malformed_containers(self):
+        self.assertEqual(milestones_from_log(
+            {"actions": {"name": "trade_confirm"},
+             "snapshots": "nope"}), set())
+        self.assertEqual(milestones_from_log(None), set())
+        self.assertEqual(milestones_from_log([]), set())
+
+    def test_real_farm_and_trade_still_count_beside_junk(self):
+        run = {"actions": [
+                   None,
+                   {"name": "task:farm", "ok": True},
+                   {"name": "trade_confirm", "ok": True},
+               ], "snapshots": []}
+        self.assertEqual(milestones_from_log(run),
+                         {"first farm", "first trade"})
+
+
 class TestComputeScore(unittest.TestCase):
     def test_synthetic_run(self):
         with tempfile.TemporaryDirectory() as d:

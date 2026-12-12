@@ -689,8 +689,13 @@ def suggestion_job(text: str) -> Optional[str]:
 def action_job(action: dict[str, Any]) -> Optional[str]:
     """Normalise a logged action to a job string, or None when the
     action has no job (e.g. a query)."""
-    name = (action.get("name") or "").lower()
-    params = action.get("params") or {}
+    if not isinstance(action, dict):
+        return None
+    raw_name = action.get("name")
+    name = raw_name.lower() if isinstance(raw_name, str) else ""
+    params = action.get("params")
+    if not isinstance(params, dict):
+        params = {}
     if name == "build_workshop":
         kind = str(params.get("kind", "")).lower()
         return f"build_{kind}" if kind else None
@@ -714,8 +719,14 @@ def _task_name(action: dict[str, Any]) -> Optional[str]:
     ``task:<name>`` (scripts/m1_driver.py). Both name the task that
     actually ran.
     """
-    name = (action.get("name") or "").strip().lower()
-    params = action.get("params") or {}
+    if not isinstance(action, dict):
+        return None
+    raw_name = action.get("name")
+    name = raw_name.strip().lower() \
+        if isinstance(raw_name, str) else ""
+    params = action.get("params")
+    if not isinstance(params, dict):
+        params = {}
     if name.startswith("task:"):
         return name[len("task:"):].strip().lower() or None
     if name in ("run_task", "task"):
@@ -936,9 +947,19 @@ def milestones_from_log(run: dict[str, Any],
       trade actions), so the log now carries the evidence. The code
       still claims them only on the action's own verified ok."""
     achieved: set[str] = set()
-    actions = run.get("actions") or []
-    snapshots = run.get("snapshots") or []
-    stocks = [parse_snapshot_stocks(s.get("text", ""))
+    if not isinstance(run, dict):
+        return achieved
+    # A malformed log entry is skipped, never a crash and never
+    # evidence: only dict records can prove a milestone.
+    raw_actions = run.get("actions")
+    actions = [a for a in raw_actions if isinstance(a, dict)] \
+        if isinstance(raw_actions, list) else []
+    raw_snapshots = run.get("snapshots")
+    snapshots = [s for s in raw_snapshots if isinstance(s, dict)] \
+        if isinstance(raw_snapshots, list) else []
+    stocks = [parse_snapshot_stocks(
+                  s.get("text") if isinstance(s.get("text"), str)
+                  else "")
               for s in snapshots]
     stocks = [s for s in stocks if s is not None]
     if any(action_job(a) == "brew" and a.get("ok")
@@ -948,13 +969,19 @@ def milestones_from_log(run: dict[str, Any],
     bed_queued_tick = None
     for a in actions:
         if action_job(a) == "make_bed" and a.get("ok"):
-            bed_queued_tick = a.get("tick_no", -1)
+            tick = a.get("tick_no", -1)
+            bed_queued_tick = tick if isinstance(tick, int) \
+                and not isinstance(tick, bool) else -1
             break
     if bed_queued_tick is not None:
         for s in snapshots:
-            if s.get("tick_no", -1) < bed_queued_tick:
+            tick = s.get("tick_no", -1)
+            if isinstance(tick, int) and not isinstance(tick, bool) \
+                    and tick < bed_queued_tick:
                 continue
-            have = parse_bed_have(s.get("text", ""))
+            have = parse_bed_have(
+                s.get("text") if isinstance(s.get("text"), str)
+                else "")
             if have is not None and have >= 1:
                 achieved.add("first bed")
                 break
@@ -968,7 +995,8 @@ def milestones_from_log(run: dict[str, Any],
     # trade_reply plus the sold goods leaving the depot. A refused
     # offer (ok False) is not a trade.
     if any(a.get("ok") is True
-           and (a.get("name") or "").strip().lower() == "trade_confirm"
+           and isinstance(a.get("name"), str)
+           and a["name"].strip().lower() == "trade_confirm"
            for a in actions):
         achieved.add("first trade")
     # Year-tier milestones (R2-6 fold). The import is deferred:
@@ -979,8 +1007,17 @@ def milestones_from_log(run: dict[str, Any],
     # migrant wave, no siege, no winter, no mood in the verified
     # 1-day runs; re-scored 2026-11-29, composites unchanged).
     from .year_tier import year_milestones_from_log
-    year_achieved, _reasons = year_milestones_from_log(
-        run, events_path=events_path)
+    # The year detectors read the same log; hand them the cleaned
+    # records, and a malformed remainder (a string tick, a list
+    # run_end) proves no milestone instead of crashing the score.
+    cleaned = dict(run)
+    cleaned["actions"] = actions
+    cleaned["snapshots"] = snapshots
+    try:
+        year_achieved, _reasons = year_milestones_from_log(
+            cleaned, events_path=events_path)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        year_achieved = set()
     achieved |= year_achieved
     return achieved
 

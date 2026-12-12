@@ -300,6 +300,18 @@ class TestCheckRewindFromStatus(unittest.TestCase):
             daemon._ghosts_cache = [{"unit_id": 7}]
             daemon._flood_connectivity_cache = {(1, 1): True}
             daemon._last_http_snapshot = {"tick": 999, "text": "old"}
+            daemon._last_full_state = {"status": {"year": 129}}
+            daemon._depot_plan = {"buildable": True}
+            daemon._depot_plan_at = 123.0
+            daemon._farm_plan = {"plots": []}
+            daemon._farm_plan_at = 124.0
+            daemon._item_values_goods = [{"id": 1}]
+            daemon._item_values_at = 125.0
+            daemon._score_ctx = object()
+            daemon._season_start = {"drink": 10}
+            daemon.server = type("S", (), {"spatial_cache": {
+                "areas": {"areas": [1]}, "scan": {"x": 1},
+                "survey": {"y": 2}}})()
             report = daemon._check_rewind_from_status(
                 self._status(129, TICK_129_04_22))
             cleared = report["caches_cleared"]
@@ -320,6 +332,22 @@ class TestCheckRewindFromStatus(unittest.TestCase):
             self.assertEqual(daemon._flood_connectivity_cache, {})
             self.assertEqual(daemon._placement_cache_at, 0.0)
             self.assertEqual(daemon._sites_cache_at, 0.0)
+            for name in ("last_full_state", "depot_plan",
+                         "depot_plan_at", "farm_plan", "farm_plan_at",
+                         "item_values_goods", "item_values_at",
+                         "score_ctx", "season_start",
+                         "spatial_cache"):
+                self.assertIn(name, cleared)
+            self.assertIsNone(daemon._last_full_state)
+            self.assertIsNone(daemon._depot_plan)
+            self.assertEqual(daemon._depot_plan_at, 0.0)
+            self.assertIsNone(daemon._farm_plan)
+            self.assertEqual(daemon._farm_plan_at, 0.0)
+            self.assertIsNone(daemon._item_values_goods)
+            self.assertEqual(daemon._item_values_at, 0.0)
+            self.assertEqual(daemon.server.spatial_cache,
+                             {"areas": None, "scan": None,
+                              "survey": None})
             row = [d for k, d in _journal_events(daemon)
                    if k == "rewind_void"][-1]
             self.assertIn("cleared caches", row)
@@ -362,6 +390,37 @@ class TestCheckRewindFromStatus(unittest.TestCase):
             row = [d for k, d in _journal_events(daemon)
                    if k == "rewind_void"][-1]
             self.assertIn("cleared caches none", row)
+            self._close(daemon)
+
+
+    def test_clock_rewind_without_voids_still_clears_caches(self):
+        # R2-23: a rewind that voids no diary/season record (none
+        # exist yet) still abandons the timeline the caches
+        # describe. The backward clock alone must trigger the drop.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._trading_cache = {"depot": {"id": 12}}
+            daemon._last_full_state = {"status": {}}
+            first = daemon._check_rewind_from_status(
+                self._status(129, TICK_129_07_03))
+            self.assertFalse(first["rewound"])
+            self.assertNotIn("caches_cleared", first)
+            self.assertIsNotNone(daemon._trading_cache)
+            report = daemon._check_rewind_from_status(
+                self._status(129, TICK_129_04_22))
+            self.assertTrue(report["rewound"])
+            self.assertEqual(report["voided_diary"], [])
+            self.assertEqual(report["voided_seasons"], [])
+            self.assertIn("trading_cache", report["caches_cleared"])
+            self.assertIn("last_full_state",
+                          report["caches_cleared"])
+            self.assertIsNone(daemon._trading_cache)
+            self.assertIsNone(daemon._last_full_state)
+            self.assertIn("rewind_void", _journal_kinds(daemon))
+            # Idempotent: the same clock again is not a rewind.
+            again = daemon._check_rewind_from_status(
+                self._status(129, TICK_129_04_22))
+            self.assertFalse(again["rewound"])
             self._close(daemon)
 
     def test_forward_run_is_a_noop(self):

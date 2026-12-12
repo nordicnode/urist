@@ -104,16 +104,19 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
         # stacks (0 stacks with N units). Other types keep
         # their legacy totals — the skip is PLANT-only.
         fn_idx = LUA.index("local function add_mat(itype, it)")
-        # The decode reads the memoised (mat, mat_idx) locals
-        # since tick-collect-latency; the guard still sits
-        # before any material work in add_mat.
-        decode_idx = LUA.index(
-            "dfhack.matinfo.decode(mat, mat_idx)",
-            fn_idx)
-        guard = LUA[fn_idx:decode_idx]
+        # Guard must precede the first material work in add_mat.
+        # Do NOT pin the decode call text: tick-collect-latency
+        # moved decode into a memoised helper (CI red 3000402/
+        # abc0f6f: substring not found after add_mat). Anchor on
+        # add_mat's own body end instead.
+        end_idx = LUA.index("\n  end\n", fn_idx)
+        guard = LUA[fn_idx:end_idx]
         self.assertIn("itype == df.item_type.PLANT", guard)
         self.assertIn("it.flags.rotten", guard)
         self.assertIn("it.flags.forbid", guard)
+        # And it returns before any material read.
+        self.assertLess(guard.index("it.flags.rotten"),
+                        guard.index("getMaterial"))
 
 
 class TestBrewableStacksStockCount(unittest.TestCase):

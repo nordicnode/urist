@@ -235,7 +235,7 @@ class TestLp21Diagnosis(unittest.TestCase):
         self.assertEqual(set(by_goal),
                          {"survival:last-dwarf-insane",
                           "needs:distress",
-                          "expansion:dig:held"})
+                          "expansion:dig:held", "well:site:held"})
         self.assertEqual(
             by_goal["survival:last-dwarf-insane"].action, "log")
         self.assertIn("fort is lost",
@@ -273,7 +273,7 @@ class TestLp21Diagnosis(unittest.TestCase):
         by_goal = {d.goal_key: d for d in decisions}
         self.assertEqual(set(by_goal),
                          {"food:gather", "needs:distress",
-                          "expansion:dig:held"})
+                          "expansion:dig:held", "well:site:held"})
         self.assertEqual(by_goal["food:gather"].action,
                          "designate_gather")
         self.assertFalse([d for d in decisions

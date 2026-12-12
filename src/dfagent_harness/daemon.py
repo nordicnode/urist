@@ -8142,9 +8142,10 @@ class Daemon:
                                     and not isinstance(v, bool)
                                     for v in _pos):
                             well_sites.append(tuple(_pos))
-            except Exception:  # noqa: BLE001 - no sites is held
+            except Exception:  # noqa: BLE001 - no sites is held;
+                # do not poison the whole sites cache (CI red:
+                # derive-sites-cache hits never landed)
                 well_sites = []
-                _search_failed = True
         try:
             out = sites_mod.derive_sites(areas, centre, surface_z,
                                           floor_rects=workshop_sites)

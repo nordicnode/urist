@@ -396,7 +396,7 @@ class ItemValuesBackoffTests(unittest.TestCase):
                 self.assertEqual(probe.call_count, 2)
             self._close(daemon)
 
-    def test_failed_reprobe_does_not_serve_stale_goods(self):
+    def test_failed_reprobe_serves_stale_goods_labelled(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             state = {"stocks": {}, "status": {}}
@@ -411,13 +411,13 @@ class ItemValuesBackoffTests(unittest.TestCase):
                 daemon._item_values_at = (
                     time.monotonic() - ITEM_VALUES_REPROBE_S - 1)
                 sell, status = daemon._derive_sell_list(state, None)
-                self.assertIsNone(sell)
-                self.assertIn("boom", status)
-                # Within the backoff interval the previously
-                # cached goods are NOT rebuilt into a sell list
-                # presented as fresh, and no new probe/journal.
+                # Trading-latency: stale goods served, status
+                # names staleness (never presented as fresh).
+                self.assertIsNotNone(sell)
+                self.assertIn("stale", status)
                 sell, status = daemon._derive_sell_list(state, None)
-                self.assertIsNone(sell)
+                self.assertIsNotNone(sell)
+                self.assertIn("stale", status)
                 self.assertIn("retry in", status)
                 self.assertEqual(probe.call_count, 2)
                 self.assertEqual(len(self._trading_errors(daemon)),

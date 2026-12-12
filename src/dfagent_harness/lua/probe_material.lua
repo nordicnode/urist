@@ -1,7 +1,15 @@
 -- probe_material.lua — count items of a type, split by accessibility.
 -- An item counts as accessible when it is not inside a building (e.g. the
 -- embark wagon: its contents cannot be used by jobs until it is
--- deconstructed) and not already reserved by a job.
+-- deconstructed), not already reserved by a job, and not forbidden
+-- (live 2026-12-12, wells proof: both loose chains forbidden, this
+-- probe still read accessible=2 and build_well placed a well whose
+-- ConstructBuilding job could never fetch a chain). A BUCKET counts
+-- only when EMPTY (no contained items): a lye/milk bucket is not a
+-- well component (wiki Well) and stocks.lua already reads
+-- bucket_units that way — the action check and the planner count
+-- must agree (same live run: lye bucket read accessible=1 here
+-- while bucket_units read 0).
 -- Also returns a material (mat_type/mat_index) so build_workshop
 -- can pass an EXPLICIT material filter to constructBuilding:
 -- without one, the game sometimes creates the building with mat
@@ -23,10 +31,24 @@ local ok, err = pcall(function()
   if itype == nil then error('unknown item type: ' .. tostring(PARAMS.item_type)) end
   local total, accessible = 0, 0
   local counts = {}
+  local function usable(it)
+    if it.flags.in_building or it.flags.in_job
+      or it.flags.forbid then
+      return false
+    end
+    if itype == df.item_type.BUCKET then
+      local cok, cont = pcall(
+        dfhack.items.getContainedItems, it)
+      if not cok or cont == nil or #cont > 0 then
+        return false
+      end
+    end
+    return true
+  end
   for _, it in ipairs(df.global.world.items.other.IN_PLAY) do
     if it:getType() == itype then
       total = total + 1
-      if not it.flags.in_building and not it.flags.in_job then
+      if usable(it) then
         accessible = accessible + 1
         local key = tostring(it:getMaterial()) .. ':'
             .. tostring(it:getMaterialIndex())

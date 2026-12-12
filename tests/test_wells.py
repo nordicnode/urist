@@ -32,7 +32,14 @@ def _summary(**kw):
          "citizens": 7, "drink": 100, "stone": 5, "wood": 5,
          "blocks_units": 1, "bucket_units": 1, "chain_units": 1,
          "mechanism_units": 1, "buildings": [], "jobs": [],
-         "manager_orders": [], "citizen_list": []}
+         "manager_orders": [], "citizen_list": [],
+         # Live by_material shape (2026-12-12): iron bars for
+         # the chain order, charcoal fuel beside them.
+         "by_material": [
+             {"material": "INORGANIC:IRON", "units": 2,
+              "type": "BAR"},
+             {"material": "COAL:CHARCOAL", "units": 2,
+              "type": "BAR"}]}
     s.update(kw)
     return s
 
@@ -117,8 +124,27 @@ class TestComponentRoute(unittest.TestCase):
         step = _step(s)
         self.assertEqual(step["action"],
                          "manager_order_create")
+        # The metal must be named: a bare MakeChain order
+        # completes vacuously ("unknown material Chain", live
+        # 2026-12-12); the iron-named order forged a real chain.
         self.assertEqual(step["kwargs"],
-                         {"job_type": "MakeChain", "amount": 1})
+                         {"job_type": "MakeChain", "amount": 1,
+                          "ore_token": "IRON"})
+
+    def test_chain_no_metal_bar_held(self):
+        s = _summary(chain_units=0, by_material=[
+            {"material": "COAL:CHARCOAL", "units": 2,
+             "type": "BAR"}])
+        step = _step(s)
+        self.assertEqual(step["action"], "log")
+        self.assertIn("no metal bar", step["decision"])
+
+    def test_bare_makechain_order_refused(self):
+        with self.assertRaises(actions._Fail) as ctx:
+            actions.manager_order_create(
+                None, "MakeChain", amount=1)
+        self.assertIn("unknown material Chain",
+                      ctx.exception.reason)
 
     def test_chain_no_manager_held(self):
         step = _step(_summary(chain_units=0), manager=False)
@@ -277,6 +303,42 @@ class TestPostconditionAndPlanner(unittest.TestCase):
         self.assertIsNone(s["bucket_units"])
         self.assertIsNone(s["chain_units"])
         self.assertIsNone(s["mechanism_units"])
+
+
+class TestWellLuaLiveFixes(unittest.TestCase):
+    """Static pins for the 2026-12-12 live-proof fixes (no Lua
+    interpreter offline; execution proof is the scratch run in
+    proof/wells-water-security/PROOF.md)."""
+
+    def _lua(self, name):
+        return (Path(__file__).resolve().parent.parent / "src"
+                / "dfagent_harness" / "lua" / name).read_text()
+
+    def test_probe_material_excludes_forbidden_and_full_bucket(
+            self):
+        lua = self._lua("probe_material.lua")
+        # Both loose chains forbidden read accessible=2 live and
+        # build_well placed an unbuildable well; a lye bucket
+        # read accessible=1 while stocks bucket_units read 0.
+        self.assertIn("it.flags.forbid", lua)
+        self.assertIn("df.item_type.BUCKET", lua)
+        self.assertIn("getContainedItems", lua)
+
+    def test_stocks_well_counts_exclude_forbidden(self):
+        lua = self._lua("stocks.lua")
+        self.assertIn(
+            "if t == df.item_type.BLOCKS "
+            "and not it.flags.forbid then", lua)
+        self.assertIn(
+            "if not it.flags.in_job "
+            "and not it.flags.forbid then", lua)
+
+    def test_probe_well_site_names_shallow_water(self):
+        lua = self._lua("probe_well_site.lua")
+        # A 2/7 pit refused only as "column blocked WALL"
+        # before the fix, hiding the shallow-water cause.
+        self.assertIn("water below is only", lua)
+        self.assertIn("shallow_note()", lua)
 
 
 if __name__ == "__main__":

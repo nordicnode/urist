@@ -2,10 +2,10 @@
 -- PARAMS: x, y, z, mat_type, mat_index (the BLOCK's material
 -- filter, act_build.lua precedent: without an explicit
 -- material the game can create a mat-NONE building whose job
--- never works). UNVERIFIED live: whether constructBuilding
--- for type Well demands block+bucket+chain+mechanism as the
--- ConstructBuilding job inputs and completes, and whether
--- the material filter binds the block (not another part).
+-- never works). Live-verified 2026-12-12: the
+-- ConstructBuilding job demands exactly TRAPPARTS + CHAIN +
+-- BUCKET + BLOCKS, the material filter binds the BLOCKS
+-- job_item, and construction completes (stage 1).
 -- Site/component verification is Python-side before this
 -- runs (probe_well_site.lua + probe_material.lua); a refusal
 -- here is reported named, never retried blind.

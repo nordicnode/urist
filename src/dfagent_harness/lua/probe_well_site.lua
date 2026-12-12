@@ -6,8 +6,9 @@
 -- refusal, never a water source. Shape/flow reads are the
 -- proven column.lua / survey.lua reads (tiletype_shape,
 -- designation.flow_size, liquid_type false=water).
--- UNVERIFIED live: EMPTY/RAMP_TOP as the open-space shapes
--- the game accepts for a well, and the obstruction set.
+-- Live-verified 2026-12-12: RAMP_TOP (channelled tile and
+-- murky-pool slope) is a valid well tile; EMPTY reads as
+-- open space; floored/shallow/magma columns refuse named.
 -- PARAMS single: {x,y,z}. Scan: {cx,cy,cz,radius,limit,
 -- from_x,from_y,from_z} — candidates sorted by distance to
 -- centre, adjacent floor reachable from from-point when
@@ -79,8 +80,19 @@ local ok, err = pcall(function()
     end
     -- Column straight down: first obstruction or liquid
     -- decides. Open shapes and shallow water (<3) continue;
-    -- >=3 water is the source; magma first refuses.
+    -- >=3 water is the source; magma first refuses. Shallow
+    -- water seen on the way is named in the refusal (live
+    -- 2026-12-12: a 2/7 pit read only "column blocked WALL"
+    -- from the tile under the water, hiding the real cause).
     local water_z, water_depth = nil, 0
+    local shallow = 0
+    local function shallow_note()
+      if shallow > 0 then
+        return '; water below is only ' .. shallow
+          .. '/7 (well needs >=3/7)'
+      end
+      return ''
+    end
     for zz = z - 1, 0, -1 do
       local c = tile(x, y, zz)
       if c == nil then
@@ -97,24 +109,27 @@ local ok, err = pcall(function()
         water_z, water_depth = zz, c.depth
         break
       end
+      if c.depth > shallow then shallow = c.depth end
       if c.depth == 0 and not OPEN[c.shape] then
         problems[#problems+1] = 'column blocked at z=' .. zz
           .. ' (' .. c.shape .. '; stairs/floors block a '
-          .. 'well shaft)'
+          .. 'well shaft)' .. shallow_note()
         break
       end
       local sb = shaft_building(x, y, zz)
       if sb ~= nil then
         problems[#problems+1] = 'column blocked by ' .. sb
-          .. ' at z=' .. zz
+          .. ' at z=' .. zz .. shallow_note()
         break
       end
       if zz == 0 then
         problems[#problems+1] = 'no water >=3/7 below'
+          .. shallow_note()
       end
     end
     if water_z == nil and #problems == 0 then
       problems[#problems+1] = 'no water >=3/7 below'
+        .. shallow_note()
     end
     return {ok_site = #problems == 0, problems = problems,
             adjacent = adjacent, water_z = water_z,

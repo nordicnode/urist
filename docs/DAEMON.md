@@ -117,6 +117,7 @@ planner-loop runs and do not need a driver.
 | `http_host` / `http_port` | 127.0.0.1 / 8765 | localhost-only |
 | `df_host` / `df_port` | 127.0.0.1 / 5000 | DFHack RPC |
 | `display` | *(required — no default)* | Xvfb display for xdotool. The display is a property of the daemon instance: live `:99`, scratch `:98`/`:97`. A daemon started without one fails at startup instead of guessing — a scratch daemon must never fall back to the live `:99` and key its game. Set it in `config.json` or with `dfh.py --display`. |
+| `loop_paused` | false | planner loop starts paused; persisted by `POST /v1/control/daemon/pause\|resume`, and an explicit edit while the daemon is down survives the next start (VG-28). Only a real JSON bool is honoured — a malformed value, or a config file that cannot be parsed/honoured at all, starts paused (fail closed); a missing file is a fresh daemon and starts running |
 | `allow_raw_actions` | false | `lua`/`command` endpoints return 403 unless true |
 | `no_auth` | false | bearer token required unless true |
 | `fast_interval` | 6.0 s | poller lite collect while running |

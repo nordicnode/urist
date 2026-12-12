@@ -596,21 +596,28 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                      "job_items": [{"item_type": "SLAB",
                                     "quantity": 1,
                                     "mat_type": -1, "mat_index": -1}]},
-    # Coffin (G1/VG-37 burial route): ConstructCoffin 73
-    # (runtime-enums fixture, live-derived 2026-12-04; re-probe
-    # live — the slab index lesson). Manager-order ONLY, like
-    # cook: a bare plain job with no job_items runs its timer
-    # and vanishes (make_slab/engrave_slab live proof), and
-    # whether the direct shape with a BOULDER/WOOD item works
-    # is UNVERIFIED — the manager order is the route the game
-    # itself dispatches from (engrave_slab's ground truth was
-    # caught from a manager order). Stone coffin at the mason
-    # (MASONRY) or wood casket at the carpenter (CARPENTRY):
-    # which workshop a bare order dispatches to is UNVERIFIED
-    # live (proof/corpse-burial-route/PROOF.md bar).
+    # Coffin/casket (G1/VG-37 burial route): ConstructCoffin
+    # 73 (live re-probed 2026-12-12). The manager-order route
+    # is DISPROVED live (2026-12-12, burial live proof): a bare
+    # ConstructCoffin order dispatched, completed as "Construct
+    # unknown material Coffin", and produced NO coffin item;
+    # an order naming the material (oak 420:197) also vanished
+    # with no coffin — the SmeltOre unknown-material trap.
+    # Direct queue_job with the material as job_item is the
+    # make_slab shape: stone coffin at the mason (BOULDER,
+    # MASONRY), wood casket at the carpenter (WOOD, CARPENTRY).
+    # Two specs because the workshop decides the material —
+    # job_items_alternatives picks by stock, not by workshop.
     "make_coffin": {"job_type": 73, "reaction_name": None,
                     "skill": "MASONRY",
-                    "manager_order_only": "ConstructCoffin"},
+                    "job_items": [{"item_type": "BOULDER",
+                                   "quantity": 1,
+                                   "mat_type": -1, "mat_index": -1}]},
+    "make_casket": {"job_type": 73, "reaction_name": None,
+                    "skill": "CARPENTRY",
+                    "job_items": [{"item_type": "WOOD",
+                                   "quantity": 1,
+                                   "mat_type": -1, "mat_index": -1}]},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
     # job MakeCrafts, fixture job_types[83] == live 83 — the
     # fixture is indexed by live value since the 2026-12-04
@@ -3160,6 +3167,14 @@ def manager_order_create(client: DFHackClient, job_type: str,
                                or isinstance(_v, bool) or _v < -1):
             raise _Fail("precondition",
                         f"{_name} must be an int >= -1, got {_v!r}")
+    if job_type == "ConstructCoffin":
+        raise _Fail(
+            "precondition",
+            "a ConstructCoffin manager order completes "
+            "vacuously (\"unknown material Coffin\", no coffin "
+            "item — live 2026-12-12, bare and material-named "
+            "orders both); queue make_coffin at a mason or "
+            "make_casket at a carpenter via queue_job instead")
     if job_type == "SmeltOre" and (mat_index is None
                                    or mat_index < 0) \
             and ore_token is None:

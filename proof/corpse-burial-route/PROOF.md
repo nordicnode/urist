@@ -239,3 +239,89 @@ manufacture state on the live fort.
    (+6 window stated honestly).
 
 Precondition save: a save with corpse_units>=1, dead>=1, >=1 sane living citizen, stone or wood, manager appointed (region5-dead-* saves are candidates — verify counts first, do not assume).
+
+## Live proof — run 2026-12-12 (track/burial-live-proof, main 786625b)
+
+**PASS, full bar including the 3-month ghost window.** Scratch
+stack Xvfb :98 / RPC 5001 / HTTP 8770, state
+`~/.config/df-agent-harness-scratch-burial-20261211`, stack.json
+recorded there. Main stack never touched. Fort: clean base
+125-04-01 copied to `burial-clean-20261211` in the scratch DF
+tree (region5-dead-* are dat-only asides, not loadable; latest
+region5 backup has 0 living citizens). One citizen (Fisherdwarf
+5413) killed via blood_count=0 at tick 101912; game produced
+corpse item 1378. Baseline before death: no Burial line, no
+attention (negative). After: Burial line + P2 `unburied_dead`
+(1 dead / 1 loose corpse / 0 coffins), section_errors [].
+Enums live: ConstructCoffin 73, PlaceItemInTomb 36, COFFIN 21,
+CORPSE 23.
+
+### Root causes found live and fixed (each with tests)
+
+1. **stocks.lua crashed on any corpse**: `it.flags.in_container`
+   does not exist in 0.47.05 (live flag dump). Corpse loose
+   count now `dfhack.items.getContainer(it) == nil`.
+2. **ConstructCoffin manager orders complete vacuously** (the
+   SmeltOre trap): bare order (decision 23) dispatched,
+   completed "Construct unknown material Coffin" t117382, NO
+   coffin item; material-named order (oak 420:197) completed
+   "Construct oaken Casket" t126757, also no item. Production
+   is now direct queue_job: `make_coffin` (mason, BOULDER,
+   MASONRY) / `make_casket` (carpenter, WOOD, CARPENTRY);
+   burial step picks by workshop+material with named held
+   logs; manager_order_create refuses ConstructCoffin.
+   Suspended-job labor for ConstructCoffin resolves by
+   workshop at job pos (MASON/CARPENTER).
+3. **Tomb fields invented**: enable failed named (decision 71);
+   live dump: `burial_mode = {allow_burial, no_pets,
+   no_citizens}`, no building `unit_id`. act_coffin/
+   buildings.lua fixed; occupant = contained CORPSE item's
+   unit_id.
+4. **is_room=true blocks the burial queue**: enabled + is_room,
+   no assignment ~7000 ticks; is_room=false (DFHack burial.lua
+   shape), owner_id=5413 assigned and corpse hauled in within
+   one advance. act_coffin now clears is_room.
+5. **Insane sole citizen**: burial queued caskets on a VG-15
+   1d2 fort (full-suite catch); step now abstains when every
+   listed citizen is insane.
+
+### Chain evidence (decisions in scratch journal.db)
+
+- Manager appointed by planner; burial held named before that.
+- Decision 56: `make 1 wooden casket(s)` queue_job make_casket
+  carpenter #7, job 115; completed worker 5410; casket item
+  1476 (almond 420:158) loose — coffin_units 0 -> 1.
+- Decision 61: place build_furniture Coffin #13 at
+  [92,99,175]; loose 1 -> 0, built 1.
+- Decision 81: set_coffin_burial ok (allow_burial=true,
+  no_citizens=false, no_pets=true, is_room cleared).
+- Haul: owner_id 5413; contained_items COFFIN 1476 use 2 +
+  CORPSE 1378 use 0 unit_id 5413 (occupant_id read-back);
+  corpse in_building=true at coffin tile; corpse_units 1 -> 0,
+  need 0, Burial line + attention gone. HAUL_BODY was held by
+  all citizens by default (labor step correctly skipped).
+- Ghost bar FULL: death tick 101912, observed to tick 203630
+  (125-06-28+) = >3 months post-death, ghosts 0 throughout.
+  (allow_burial reads false after burial — game clears it.)
+- Idempotence: last burial decision 81; 57 later decisions,
+  none burial. Dead count stays 1 (buried unit persists).
+
+### Gate
+
+- Focused: burial+materials+postcondition+catalog 338 passed;
+  planner+suspended+attention+assembler 1005 passed (3
+  suspended drift failures fixed, then 172 passed with burial);
+  vg15+burial 51 passed. Ruff clean on touched Python.
+- Full offline suite (exact AGENTS.md invocation): 8347
+  passed, 9 failed — 8x test_install_supervisor Step2
+  (worktree artifact: live-save pointer vs no third_party
+  tree in worktree; same known failure as g2 proof) + 1x vg15
+  insane-sole-citizen, fixed above and re-run green (51
+  passed). Coordinator merged-tree run is authoritative.
+- Teardown: daemon 44542 stopped, DF 42231 SIGKILLed, Xvfb
+  41825 SIGTERM/exited; teardown rc 0, check rc 0, ports
+  5001/8770 + display :98 free. Stack file:
+  `~/.config/df-agent-harness-scratch-burial-20261211/stack.json`.
+
+G1/VG-37 closable on this evidence; register flip is the
+coordinator's.

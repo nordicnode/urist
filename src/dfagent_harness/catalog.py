@@ -1037,11 +1037,18 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "needs": ("a Masons workshop; 1 slab in stock"),
     },
     "make_coffin": {
-        "about": ("Make a coffin: manager order "
-                  "ConstructCoffin only. Burial rule orders/"
-                  "places/enables automatically."),
-        "needs": ("an appointed manager; 1 stone (mason) or "
-                  "1 wood (carpenter) per coffin; then "
+        "about": ("Make a stone coffin at a Mason's workshop. "
+                  "Burial rule queues/places/enables "
+                  "automatically. (A ConstructCoffin manager "
+                  "order completes vacuously — never order it.)"),
+        "needs": ("a Masons workshop; 1 stone; then "
+                  "build_furniture Coffin + set_coffin_burial "
+                  "+ HAUL_BODY labor"),
+    },
+    "make_casket": {
+        "about": ("Make a wooden casket at a Carpenter's "
+                  "workshop (burial, same as make_coffin)."),
+        "needs": ("a Carpenters workshop; 1 wood; then "
                   "build_furniture Coffin + set_coffin_burial "
                   "+ HAUL_BODY labor"),
     },

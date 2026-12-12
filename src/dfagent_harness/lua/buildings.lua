@@ -230,20 +230,31 @@ local ok, err = pcall(function()
     if trap_type ~= nil then entry.trap_type = trap_type end
     if trap_state ~= nil then entry.state = trap_state end
     if zone_kind ~= nil then entry.zone_kind = zone_kind end
-    -- G1/VG-37: coffin burial read-back. UNVERIFIED field
-    -- names (burial_mode.allow_citizens/allow_pets, unit_id
-    -- occupant): an unreadable field emits nothing, never a
-    -- guess — burial.py treats absent as not-enabled and
-    -- set_coffin_burial verifies against this read-back.
+    -- G1/VG-37: coffin burial read-back. Live field shape
+    -- (2026-12-12 dump): burial_mode.allow_burial +
+    -- no_citizens/no_pets (inverted); there is no building
+    -- unit_id — the occupant is the contained CORPSE item's
+    -- unit_id. Unreadable emits nothing, never a guess.
     if tname == 'Coffin' then
       local bc = dfh_try(function()
-        return b.burial_mode.allow_citizens end, nil)
+        return b.burial_mode.allow_burial
+          and not b.burial_mode.no_citizens end, nil)
       if bc ~= nil then entry.burial_citizens = bc end
       local bp = dfh_try(function()
-        return b.burial_mode.allow_pets end, nil)
+        return b.burial_mode.allow_burial
+          and not b.burial_mode.no_pets end, nil)
       if bp ~= nil then entry.burial_pets = bp end
-      local occ = dfh_try(function() return b.unit_id end, nil)
-      if occ ~= nil then entry.occupant_id = occ end
+      local occ = dfh_try(function()
+        for _, ci in ipairs(b.contained_items) do
+          if ci.item:getType() == df.item_type.CORPSE then
+            return ci.item.unit_id
+          end
+        end
+        return nil
+      end, nil)
+      if occ ~= nil and occ >= 0 then
+        entry.occupant_id = occ
+      end
     end
     if forbidden ~= nil then entry.forbidden = forbidden end
     if gate_flags ~= nil then entry.gate_flags = gate_flags end

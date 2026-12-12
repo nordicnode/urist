@@ -361,9 +361,13 @@ local ok, err = pcall(function()
   local wood_units, wood_stacks = 0, 0
   local bed_units, bed_stacks = 0, 0
   -- G1/VG-37 burial: loose coffins (placeable, bed rule) and
-  -- loose corpses (not in a building — a buried corpse is
-  -- contained in its coffin, so this count falls on burial;
-  -- UNVERIFIED live, proof/corpse-burial-route/PROOF.md).
+  -- loose corpses (not in a building and not contained in a
+  -- coffin item — burial contains the corpse, so this count
+  -- falls on burial). There is NO item flag in_container in
+  -- 0.47.05 (live probe 2026-12-12: reading it errors and
+  -- crashed this collect on any fort holding a corpse);
+  -- containment is dfhack.items.getContainer, the same read
+  -- probe_item_values uses.
   local coffin_units, corpse_units = 0, 0
   -- R2-20 industries: blocks are the ashery's build material —
   -- the same usable-stock rule as stone/wood (in_building never
@@ -425,7 +429,7 @@ local ok, err = pcall(function()
         coffin_units = coffin_units + qty
       end
       if t == df.item_type.CORPSE
-        and not it.flags.in_container then
+        and dfhack.items.getContainer(it) == nil then
         corpse_units = corpse_units + qty
       end
       if not it.flags.in_job then

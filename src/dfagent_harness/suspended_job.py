@@ -308,10 +308,10 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # DETAILSTONE is a skill only (job_skills[4]) — the labor for
     # engraving is DETAIL (unit_labors, "stone detailing").
     ("ConstructSlab", None): "MASON",
-    # G1/VG-37: stone coffin at the mason (wood casket would
-    # be CARPENTER — which workshop a bare manager order
-    # dispatches to is UNVERIFIED; MASON is the primary).
-    ("ConstructCoffin", None): "MASON",
+    # G1/VG-37: ConstructCoffin labor is workshop-determined
+    # (mason stone coffin MASON, carpenter casket CARPENTER —
+    # live 2026-12-12); _labor_for resolves it from the
+    # building at the job pos, never this table.
     ("EngraveSlab", None): "DETAIL",
     # LP-26: a stone craft. STONECRAFT (job_skills) -> STONE_CRAFT
     # (unit_labors, "stone crafting").
@@ -538,12 +538,37 @@ def _job_key(job: dict[str, Any]) -> tuple[str, Optional[str]]:
     return (job.get("type"), job.get("reaction"))
 
 
-def _labor_for(job: dict[str, Any]) -> Optional[str]:
+def _labor_for(job: dict[str, Any],
+               state: Optional[dict[str, Any]] = None
+               ) -> Optional[str]:
     """The labor a dwarf needs to take this job, or None when the
     job has no labor gate in this table (ConstructBuilding: its
     labor is material-determined — VG-33 — and the job record
     carries no material, so it cannot be attributed here) or
-    the mapping does not cover it."""
+    the mapping does not cover it. ConstructCoffin is
+    workshop-determined (mason MASON / carpenter CARPENTER,
+    live 2026-12-12): resolved from the building at the job
+    pos when state is given, else None (unattributed)."""
+    if job.get("type") == "ConstructCoffin":
+        if not isinstance(state, dict):
+            return None
+        pos = job.get("pos")
+        if not (isinstance(pos, (list, tuple)) and len(pos) == 3
+                and all(_is_int(v) for v in pos)):
+            return None
+        for b in _buildings(state):
+            if b.get("type") != "Workshop":
+                continue
+            rect = [b.get(k) for k in ("x1", "y1", "x2", "y2", "z")]
+            if not all(_is_int(v) for v in rect):
+                continue
+            if rect[0] <= pos[0] <= rect[2] \
+                    and rect[1] <= pos[1] <= rect[3] \
+                    and pos[2] == rect[4]:
+                return {"Masons": "MASON",
+                        "Carpenters": "CARPENTER"}.get(
+                            b.get("subtype"))
+        return None
     key = _job_key(job)
     if key in _JOB_LABOR:
         return _JOB_LABOR[key]
@@ -1343,7 +1368,7 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     # no stress record, sane mood and no Rest job is unknown,
     # never blocked; a blocked citizen busy on a work job is
     # queueing (VG-34), not blocked.
-    labor = _labor_for(job)
+    labor = _labor_for(job, state)
     if labor is not None:
         holders = _labor_holders(labor, state)
         checks.append(f"labor {labor}: {len(holders)} holder(s)")
@@ -1852,7 +1877,7 @@ class SuspendedJobDiagnoser:
                 continue
             if _worker_for(job_id, state, None) is not None:
                 continue
-            labor = _labor_for(job)
+            labor = _labor_for(job, state)
             if labor is None:
                 continue
             # LP-21 + LP-5: an insane or breaking-point holder

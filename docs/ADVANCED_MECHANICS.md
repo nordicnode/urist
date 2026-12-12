@@ -763,6 +763,18 @@ attention item.
   alone produced 0 crimes in two attempts (~17 min); the
   crimes came from a migrant-wave tantrum (Avuz, stress
   500000, staged at a workshop with witnesses adjacent).
+  Undiscovered crimes exist (live 2026-12-12, scratch,
+  vg234-r216): Olon Medtobalod's tantrum crime (mode 5,
+  victim cat unit 5416) sat in `crimes.all` with
+  `discovered` False, 0 witnesses, `discovered_time` -1 for
+  ~18k ticks — recorded, never reported, no justice-screen
+  case to convict. The harness surfaces it as "not yet
+  discovered/reported" (event record and summary carry
+  `discovered`/`sentenced`); it must never claim a player
+  conviction is awaited or a sentence imposed for such a
+  case. The `punishment` struct carries the prospective
+  sentence from creation, so "sentenced to" is only true
+  once `flags.sentenced` flips.
 - **PUNISHMENT_FLOW** (PROVEN 2026-12-04, scratch fort,
   resume half): conviction is a UI probe action, never a
   harness feature. Path on 0.47.05: `z` status screen, `6`

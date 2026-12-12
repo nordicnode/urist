@@ -360,9 +360,12 @@ BRIEFINGS: dict[str, dict[str, str]] = {
     # the model — the briefings say so, and nothing here appoints,
     # convicts, interrogates, or sentences.
     "crime": {
-        "what": ("A crime has been recorded in the fortress — "
-                 "witnessed and reported. The case lists the "
-                 "accused, the victim, and the witnesses."),
+        "what": ("A crime has been recorded in the fortress. "
+                 "The case lists the accused, the victim, and "
+                 "the witnesses. A case marked not yet "
+                 "discovered/reported has no witnesses and "
+                 "cannot be convicted until a witness reports "
+                 "it — it is not awaiting a verdict yet."),
         "matters": ("Whether the case needs the player's "
                     "conviction (murder always does; mandate "
                     "violations usually do not), and whether a "

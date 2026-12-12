@@ -846,7 +846,8 @@ def build_attention(state: dict[str, Any],
                     continue
                 _text = _jlines[_i] if _i < len(_jlines) else (
                     f"Justice: {_case['summary']}")
-                if _case["needs_trial"]:
+                if _case["needs_trial"] \
+                        and _case.get("discovered") is not False:
                     _text += (" Awaiting player conviction — the "
                               "harness never picks a convict.")
                 items.append({

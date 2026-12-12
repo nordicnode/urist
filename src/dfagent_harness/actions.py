@@ -799,13 +799,35 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
 #: df.job_type name -> df.item_type name for every job whose name
 #: DF renders from raws.itemdefs.<type>[job.item_subtype]: the
 #: garment specs (derived from their product_item, so a new
-#: garment spec is covered automatically) plus MakeWeapon, whose
-#: product is caller-chosen and therefore has no product_item.
-#: A job/order of one of these types with item_subtype -1 (or out
-#: of range) reads one pointer before the itemdefs table while
-#: rendering and aborts DF (live 2026-12-08, 40+ SIGABRTs).
+#: garment spec is covered automatically) plus the caller-chosen
+#: -product types below, which have no product_item. A job/order
+#: of one of these types with item_subtype -1 (or out of range)
+#: reads one pointer before the itemdefs table while rendering
+#: and aborts DF (live 2026-12-08, 40+ SIGABRTs).
+#:
+#: Evidence per type (2026-12-11 offline audit,
+#: proof/small-fixes-dec11/PROOF.md): MakeWeapon + garments
+#: LIVE-PROVEN. MakeShield STRUCTURAL-STRONG: two raw subtypes
+#: (ITEM_SHIELD_SHIELD/BUCKLER, docs/LEATHERWORKING.md), so the
+#: job must carry the subtype to name its product, same shape
+#: as MakeWeapon. MakeAmmo/MakeTrapComponent/MakeToy/MakeTool
+#: STRUCTURAL-UNVERIFIED: product item types are subtype-defined
+#: itemdef classes, but no live bare-order render was observed;
+#: the guard is fail-closed (a named order still works, and
+#: act_order.lua range-checks the subtype against the world's
+#: raws), pending the coordinator live check in the proof.
+_ITEMDEF_ORDER_TYPES_EXTRA = {
+    "MakeWeapon": "WEAPON",
+    "MakeShield": "SHIELD",
+    "MakeAmmo": "AMMO",
+    "MakeTrapComponent": "TRAPCOMP",
+    "MakeToy": "TOY",
+    "MakeTool": "TOOL",
+}
+
+
 def _itemdef_order_types() -> dict[str, str]:
-    types = {"MakeWeapon": "WEAPON"}
+    types = dict(_ITEMDEF_ORDER_TYPES_EXTRA)
     for spec in JOB_SPECS.values():
         product = spec.get("product_item")
         if product is not None:

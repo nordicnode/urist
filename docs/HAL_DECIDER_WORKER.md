@@ -1,21 +1,39 @@
 # HAL decider worker — runner brief (hal-decider-bridge)
 
-## What this is
+> **STATUS 2026-12-11: historical design, trial over.** The HAL
+> external-decider trial described below has ended. The live
+> decider is now `decider: "llm"` on the VM, FreeInference
+> qwen4-35b-a3b primary with deepseek-v4-flash fallback
+> (merged 2026-12-11, `08c2a02`); the stack on Mikey's machine
+> is stopped and disabled, and no HAL producer currently posts
+> from it (or anywhere). This brief is kept as the worker
+> contract should the external bridge ever be revived. Producer
+> state — who posts, host, process, cadence — is owned by the
+> canonical "S2 decider — canonical state" block in
+> `HANDOVER.md`, as superseded by its 2026-12-11
+> "RESUMED ON VM" section; this brief does not own the
+> scheduler and must not be read as claiming a current producer.
 
-The live loop's decider is HAL, for a TEMPORARY trial (Mikey
-2026-12-06 ~08:45 PT, "just for a while"). The daemon runs with
+## What this was (historical, 2026-12-06 trial)
+
+The live loop's decider was HAL, for a TEMPORARY trial (Mikey
+2026-12-06 ~08:45 PT, "just for a while"). The daemon ran with
 `decider: "external"` (Shape B, async inbox — see the design at
 `~/workspace/goals/dwarf-fortress-0-47-05-autonomous-play-harness/hidden_files/hal-decider-bridge-design.md`):
-the loop keeps ticking on the rule engine, and HAL steers it
-when a fresh HAL decision is waiting in the daemon's one-slot
-inbox. The trial ends by flipping config `decider` back to
-`"llm"` — the FreeInference/Free Pi provider path stays in the
-tree, tested, and working; no code restoration is needed.
+the loop kept ticking on the rule engine, and HAL steered it
+when a fresh HAL decision was waiting in the daemon's one-slot
+inbox. The trial ended by flipping config `decider` back to
+`"llm"` — exactly the rollback below, since executed (see
+STATUS above; the provider chain is now qwen4-primary, not
+the Free Pi path named in the original design).
 
-## The worker (one visit, every 5 min to start)
+## The worker (one visit; historical design)
 
-A scheduled decider cron spawns a decider worker agent. Each
-visit the agent runs, from the repo root on Mikey's machine:
+A producer run — originally a scheduled decider cron; producer
+state is owned by the canonical block (STATUS above: none
+currently) — historically ran from the repo root on Mikey's
+machine (the host in the examples below is that historical
+arrangement, not a current endpoint):
 
 ```
 .venv/bin/python scripts/hal_decider.py fetch \
@@ -60,16 +78,18 @@ recent journal decisions. The agent then:
    reply (`ok`, `replaced` when it overwrote an older
    unconsumed decision).
 
-## Cadence math (honest)
+## Cadence math (original design)
 
-The loop ticks every ~1–3 min; the worker visits every 5 min,
-so a fresh decision is in the inbox for roughly every 2nd–4th
-tick. HAL's share starts around 25–50% of ticks, the rule
-engine covering the rest. A decision older than 2 loop ticks
+The loop ticks every ~1–3 min. The original design assumed the
+worker visits every 5 min; observed cadence was recorded in the
+canonical block. Under that assumption, a fresh decision is in
+the inbox for roughly every 2nd–4th tick. HAL's share starts
+around 25–50% of ticks, the rule engine covering the rest. A decision older than 2 loop ticks
 is dropped by the daemon (`hal_decision_stale`) and the tick
 falls back to rule — so a slow visit is a wasted visit, never
-a stale order executed. The share is reported weekly from the
-journal's decider column (`hal` vs `rule` rows).
+a stale order executed. The share can be read from the journal's
+decider column (`hal` vs `rule` rows); the original design
+reported it weekly.
 
 ## What the worker must NEVER do
 
@@ -94,21 +114,24 @@ journal's decider column (`hal` vs `rule` rows).
   `DFH_AGENT_TOKEN` or `<state-dir>/token` and must never
   appear in chat, logs, or the decision file.
 - NEVER touch the live daemon's config, the diary writer, or
-  the provider code. No cron creation in this track — the
-  coordinator/parent creates the decider cron at cutover.
+  the provider code. No cron creation in this track — the original
+  cutover assigned the scheduler to the coordinator/parent;
+  producer state is owned by the canonical block.
 
 ## When HAL is unavailable
 
-Worker fails, cron down, VM down, token expired, daemon
+Worker fails, producer down, VM down, token expired, daemon
 restarted: the inbox stays empty and every tick falls back to
 the rule engine. The loop plays rule-only indefinitely and
-never stalls. The progress-cron worker reports HAL's share of
-ticks in the last hour, and flags 0% for over an hour during
-the day. There is no paging HAL awake — the rule engine is the
-backstop, by design.
+never stalls. The original design had a progress-cron worker report HAL's
+share of ticks in the last hour and flag 0% for over an hour
+during the day; no such worker was verified in this session.
+There is no paging HAL awake — the rule engine is the backstop,
+by design.
 
-## Rollback
+## Rollback (executed 2026-12-11)
 
 Flip config `decider` back to `"llm"` and restart the daemon.
-The DeepSeek path resumes exactly; the bridge code stays in
+This was done: the llm path resumed (now qwen4-35b-a3b primary,
+deepseek-v4-flash fallback, on the VM); the bridge code stays in
 the tree, inert, until the trial resumes or is removed.

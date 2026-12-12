@@ -121,10 +121,7 @@ def _need_words(name: Any) -> str:
 JOB_VERBS = {
     "Dig": "digging", "FellTree": "cutting down a tree",
     "Eat": "eating", "Drink": "drinking", "Drink2": "drinking",
-    "Sleep": "sleeping", "HaulStone": "hauling stone",
-    "HaulWood": "hauling wood", "HaulItem": "hauling an item",
-    "HaulBody": "hauling a body", "HaulFood": "hauling food",
-    "HaulFurniture": "hauling furniture",
+    "Sleep": "sleeping",
     "ConstructBuilding": "constructing a building",
     "CustomReaction": "working a reaction",
     "PrepareMeal": "cooking a meal", "MakeBarrel": "making a barrel",

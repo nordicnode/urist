@@ -49,9 +49,14 @@ local function display_from_code(code)
   return s:lower()
 end
 
+-- Live df.job_type names only (fixture-grounded by
+-- tests/test_job_type_names.py): the garment types are
+-- MakeArmor/MakePants — there is no MakeShirt/MakeTrousers in
+-- the 0.47.05 enum, so those keys never matched and garment
+-- cancel names derived without the material qualifier.
 local MAKE_MATERIAL_TYPES = {
-  MakeCrafts = true, MakeShoes = true, MakeShirt = true,
-  MakeTrousers = true, MakeGloves = true, MakeHelm = true,
+  MakeCrafts = true, MakeShoes = true, MakeArmor = true,
+  MakePants = true, MakeGloves = true, MakeHelm = true,
 }
 
 local ok, err = pcall(function()

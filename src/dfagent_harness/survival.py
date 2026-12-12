@@ -188,15 +188,11 @@ EAT_THRESHOLD = 39_726
 #:   #5783 at 39139, both past the suspend line with no rule to
 #:   fire. A gather is a long walk to a distant shrub and back,
 #:   same shape as a far-gear PickupEquipment walk.
-#: * The hauling family (HaulStone / HaulWood / HaulItem / HaulFood
-#:   / HaulFurniture / HaulBody) + StoreItemInStockpile — pure
+#: * StoreItemInStockpile — pure
 #:   walk-carry-drop jobs, no workshop state, trivially resumable;
 #:   a far haul (distant stone, scattered stockpiles) is a long
 #:   walk that can span the eat threshold exactly like a
-#:   PickupEquipment walk. HaulBody: the corpse waits; no survival
-#:   cost to the hauler. HaulFood: the rule only fires with food
-#:   already in stock (eat_now > 0), so delaying restocking costs
-#:   no meal.
+#:   PickupEquipment walk.
 #:
 #: OUT by the conservative rule (no live evidence the type holds a
 #: dwarf past the threshold, or suspend-safety genuinely
@@ -213,10 +209,12 @@ EAT_THRESHOLD = 39_726
 #:   dwarf being fed or recovered may die while the job is
 #:   suspended, so these are never suspendable however hungry the
 #:   carrier is.
+# Live df.job_type names only (tests/test_job_type_names.py):
+# there are no Haul* job types in 0.47.05 — hauling reads as
+# StoreItemInStockpile (and kin), so the Haul* names formerly
+# listed here never matched a held job.
 EAT_SUSPENDABLE_JOBS = frozenset({
-    "PickupEquipment", "GatherPlants",
-    "HaulStone", "HaulWood", "HaulItem", "HaulFood",
-    "HaulFurniture", "HaulBody", "StoreItemInStockpile",
+    "PickupEquipment", "GatherPlants", "StoreItemInStockpile",
 })
 
 #: Job types that must never be suspended, however hungry the

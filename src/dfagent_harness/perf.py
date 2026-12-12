@@ -84,10 +84,9 @@ WORKSHOP_PER_DWARVES = 25
 #: (df.job_type names, as jobs.lua reports them).
 _JOB_TYPES = (
     "ConstructBuilding",
-    "StoreItem",
-    "HaulStone",
+    "StoreItemInStockpile",
     "MakeCrafts",
-    "BrewDrink",
+    "CustomReaction",
     "HarvestPlants",
     "Eat",
     "Drink",

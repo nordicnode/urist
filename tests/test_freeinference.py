@@ -410,7 +410,8 @@ class TestCost(unittest.TestCase):
             places=7)
 
     def test_qwen4_registered_with_rates(self):
-        # qwen4-35b-a3b (2026-12-11, the decider fallback leg):
+        # qwen4-35b-a3b (joined 2026-12-11 as the decider fallback
+        # leg, promoted to primary later that day):
         # input $0.08, output $0.28, cache hit $0.02, cache
         # write $0.02 per million tokens.
         self.assertIn("qwen4-35b-a3b",

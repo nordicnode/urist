@@ -74,8 +74,8 @@ intervention. That last part is the goal, and it is not done yet.
 ## Status
 
 The model plays a live fort: it decides every tick; the rule engine is
-only the fallback. The live model is DeepSeek V4 Flash through
-FreeInference, falling back to Qwen4 35B A3B, also through
+only the fallback. The live model is Qwen4 35B A3B through
+FreeInference, falling back to DeepSeek V4 Flash, also through
 FreeInference (both legs share the one account quota).
 
 The live fort is S2, Mörulethad, an aquifer site in year 334: two dozen

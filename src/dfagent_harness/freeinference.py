@@ -59,7 +59,7 @@ FREEINFERENCE_BASE = "https://freeinference.org"
 #: is on this key since 2026-12-03 (verified live: GET
 #: /v1/models lists glm-5.3-flash, qwen3.6-35b,
 #: deepseek-v4-flash, bge-m3); it was the live decider for ~35
-#: minutes that day (decision_llm.FREEINFERENCE_PROVIDER) until
+#: minutes that day (as decision_llm's primary leg) until
 #: Mikey switched back to deepseek-v4-flash for GLM's latency
 #: (median ~42 s per call vs DeepSeek ~2 s). The client default
 #: stays qwen — the decider and the diary both pass their model
@@ -107,8 +107,13 @@ RATES = {
 #: appeared on the key; it was the live decider for ~35 minutes
 #: that day before the switch back to deepseek-v4-flash.
 #: qwen4-35b-a3b joined 2026-12-11 as the live decider's
-#: fallback leg (decision_llm.QWEN4_PROVIDER), replacing the
-#: Free Pi leg on Mikey's call.
+#: fallback leg, replacing the Free Pi leg on Mikey's call,
+#: and was promoted to the PRIMARY leg later the same day
+#: (2026-12-11 18:13 PT; decision_llm.PRIMARY_PROVIDER,
+#: deepseek-v4-flash now FALLBACK_PROVIDER): at ~330
+#: calls/day and ~13k prompt tokens/call qwen4 runs
+#: ~$0.44/day uncached (~$0.23 cached prefix) vs deepseek's
+#: ~$2.32/day against the shared $2/day quota.
 FREEINFERENCE_MODEL_IDS = frozenset(RATES)
 
 

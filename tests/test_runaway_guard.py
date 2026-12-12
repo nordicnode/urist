@@ -33,8 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import decision_llm, freeinference, freepi  # noqa: E402
 from dfagent_harness.decision_llm import (  # noqa: E402
-    FREEINFERENCE_PROVIDER,
-    QWEN4_PROVIDER,
+    FALLBACK_PROVIDER,
+    PRIMARY_PROVIDER,
     MAX_COMPLETION_TOKENS,
     ModelCallError,
     ModelDecider,
@@ -304,8 +304,8 @@ class TestRunawayBounded(unittest.TestCase):
                       "total_tokens": 16192}}
         with tempfile.TemporaryDirectory() as tmp:
             token = self._token_file(tmp)
-            for provider in (FREEINFERENCE_PROVIDER,
-                             QWEN4_PROVIDER):
+            for provider in (PRIMARY_PROVIDER,
+                             FALLBACK_PROVIDER):
                 leg = _Provider(provider.name, provider.model,
                                 provider.base, token,
                                 provider.user_agent,
@@ -338,7 +338,7 @@ class TestChatOnceTransport(unittest.TestCase):
     (tunnel + auth), no_proxy bypasses it, and the error
     classification is unchanged."""
 
-    def _leg(self, tmp, provider=FREEINFERENCE_PROVIDER):
+    def _leg(self, tmp, provider=PRIMARY_PROVIDER):
         token = Path(tmp) / "token.txt"
         token.write_text("test-token")
         return _Provider(provider.name, provider.model,
@@ -360,7 +360,7 @@ class TestChatOnceTransport(unittest.TestCase):
             getresponse_error
         with tempfile.TemporaryDirectory() as tmp:
             leg = self._leg(tmp, provider or
-                            FREEINFERENCE_PROVIDER)
+                            PRIMARY_PROVIDER)
             with mock.patch.dict(
                     os.environ, env if env is not None else {},
                     clear=True), mock.patch.object(
@@ -397,7 +397,7 @@ class TestChatOnceTransport(unittest.TestCase):
         self.assertEqual(conn.headers["user-agent"],
                          "Urist/1.0 (Dwarf Fortress harness)")
         body = json.loads(conn.body.decode())
-        self.assertEqual(body["model"], "deepseek-v4-flash")
+        self.assertEqual(body["model"], "qwen4-35b-a3b")
         self.assertEqual(body["max_tokens"], 8192)
         self.assertEqual(
             conn.headers["content-length"],
@@ -459,22 +459,22 @@ class TestChatOnceTransport(unittest.TestCase):
     def test_http_error_classification(self):
         cases = [
             # (status, detail, provider, error_class, breaker)
-            (401, "bad key", FREEINFERENCE_PROVIDER,
+            (401, "bad key", PRIMARY_PROVIDER,
              "http_401", "auth"),
-            (401, "bad key", QWEN4_PROVIDER,
+            (401, "bad key", FALLBACK_PROVIDER,
              "http_401", "auth"),
-            (429, "rate limit", FREEINFERENCE_PROVIDER,
+            (429, "rate limit", PRIMARY_PROVIDER,
              "http_429", "rate_limited"),
-            (429, "rate limit", QWEN4_PROVIDER,
+            (429, "rate limit", FALLBACK_PROVIDER,
              "http_429", "rate_limited"),
             (429, "too many concurrent requests",
-             FREEINFERENCE_PROVIDER, "http_429_concurrent",
+             PRIMARY_PROVIDER, "http_429_concurrent",
              "transport"),
-            (500, "boom", FREEINFERENCE_PROVIDER,
+            (500, "boom", PRIMARY_PROVIDER,
              "http_500", "transport"),
-            (502, "boom", QWEN4_PROVIDER,
+            (502, "boom", FALLBACK_PROVIDER,
              "http_502", "transport"),
-            (418, "teapot", FREEINFERENCE_PROVIDER,
+            (418, "teapot", PRIMARY_PROVIDER,
              "http_418", "model"),
         ]
         for status, detail, provider, want_class, want_breaker \
@@ -603,7 +603,7 @@ class TestCappedTraceFailsSafe(unittest.TestCase):
         transport = FakeTransport(behaviour)
         decider = self._decider(journal, transport)
         attempt = decider.decide(SNAPSHOT, tick=1000)
-        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
         self.assertEqual(len(attempt.decisions), 1)
 
 
@@ -629,7 +629,7 @@ class TestResponseIdCaptured(unittest.TestCase):
         out = io.StringIO()
         with mock.patch("sys.stdout", out):
             attempt = decider.decide(SNAPSHOT, tick=1000)
-        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 1)
         self.assertEqual(timings[0]["response_id"],
@@ -642,7 +642,7 @@ class TestResponseIdCaptured(unittest.TestCase):
         decider = ModelDecider(journal, transport=transport,
                                clock=FakeClock())
         attempt = decider.decide(SNAPSHOT, tick=1000)
-        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 1)
         self.assertIn("response_id", timings[0])

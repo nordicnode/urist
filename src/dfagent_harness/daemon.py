@@ -801,6 +801,13 @@ class DaemonConfig:
     # Set in config.json as {"decider": "llm"}; no CLI change
     # required (from_dict passes known fields through).
     decider: str = "rule"
+    # Reflection/dreaming (R2-28): the daemon's own thread runs
+    # reflection.reflect every reflection_interval_s; a pass
+    # only distils when the journal importance since the last
+    # watermark reaches reflection_threshold. Outside the
+    # planner tick by construction. Set in config.json.
+    reflection_interval_s: float = 60.0
+    reflection_threshold: int = 20
 
     def __post_init__(self) -> None:
         if not isinstance(self.loop_paused, bool):
@@ -809,6 +816,19 @@ class DaemonConfig:
             raise ValueError(
                 f"bad decider: {self.decider!r} "
                 f"(want 'rule', 'llm' or 'external')")
+        if isinstance(self.reflection_interval_s, bool) \
+                or not isinstance(
+                    self.reflection_interval_s, (int, float)) \
+                or not 1.0 <= self.reflection_interval_s <= 86400.0:
+            raise ValueError(
+                f"bad reflection_interval_s: "
+                f"{self.reflection_interval_s!r}")
+        if isinstance(self.reflection_threshold, bool) \
+                or not isinstance(self.reflection_threshold, int) \
+                or not 1 <= self.reflection_threshold <= 100000:
+            raise ValueError(
+                f"bad reflection_threshold: "
+                f"{self.reflection_threshold!r}")
         if self.diary_writer not in ("llm", "external"):
             raise ValueError(
                 f"bad diary_writer: {self.diary_writer!r} "
@@ -2805,6 +2825,11 @@ class Daemon:
         # for the offline tests).
         self._tw_lock = threading.Lock()
         self._tick_watch_thread: Optional[threading.Thread] = None
+        # Reflection (R2-28): own thread, started in start();
+        # last error kept so a corrupt store journals once, not
+        # every interval.
+        self._reflection_thread: Optional[threading.Thread] = None
+        self._reflection_last_error: Optional[str] = None
         # Fortress history (docs/HISTORY.md): one season tracker per
         # daemon, the previous season's end stocks/population (the
         # next record's start values), and the last full collect
@@ -3254,6 +3279,10 @@ class Daemon:
             target=self._tick_watch_loop, daemon=True,
             name="dfh-tick-watch")
         self._tick_watch_thread.start()
+        self._reflection_thread = threading.Thread(
+            target=self._reflection_loop, daemon=True,
+            name="dfh-reflection")
+        self._reflection_thread.start()
         self._set_startup_phase("ready")
 
     def serve_forever(self) -> None:
@@ -3349,7 +3378,8 @@ class Daemon:
                 ("planner", self._planner_thread,
                  self._STOP_JOIN_PLANNER_S),
                 ("tick-watch", self._tick_watch_thread,
-                 self._STOP_JOIN_TICK_WATCH_S)):
+                 self._STOP_JOIN_TICK_WATCH_S),
+                ("reflection", self._reflection_thread, 5.0)):
             if _thread is None or _thread is threading.current_thread():
                 continue
             _thread.join(timeout=_timeout)
@@ -3953,6 +3983,44 @@ class Daemon:
         while not self._stop.is_set():
             self._tick_watch_check()
             self._stop.wait(interval)
+
+    def _reflection_loop(self) -> None:
+        """R2-28 reflection on its own thread: periodic,
+        importance-triggered, never on the planner tick. A
+        pass that is not due writes nothing; a run journals
+        reflection_run; an error journals once per distinct
+        message and the loop keeps going."""
+        from .reflection import reflect
+        while not self._stop.is_set():
+            self._stop.wait(self.config.reflection_interval_s)
+            if self._stop.is_set():
+                break
+            try:
+                result = reflect(
+                    self.state_dir,
+                    threshold=self.config.reflection_threshold)
+            except Exception as exc:  # noqa: BLE001 - journal, retry
+                message = f"{type(exc).__name__}: {exc}"
+                if message != self._reflection_last_error:
+                    self._reflection_last_error = message
+                    try:
+                        self.journal.log_event(
+                            "reflection_error", message)
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
+            self._reflection_last_error = None
+            if result.get("ran"):
+                try:
+                    self.journal.log_event(
+                        "reflection_run",
+                        f"run {result['run']} importance "
+                        f"{result['importance']} lessons "
+                        f"{len(result['lessons'])} "
+                        f"(+{len(result['lessons_added'])} new, "
+                        f"{len(result['lessons_updated'])} updated)")
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _dialog_prev_tick(self, focus: Any) -> Optional[int]:
         """The stored dialog-tick baseline for this focus, or None.

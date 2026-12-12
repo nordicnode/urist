@@ -29,6 +29,8 @@ WIRED = [
     ("GET", "/v1/wealth"),       # docs/EVALUATION.md wealth dimension
     ("GET", "/v1/skills"),       # docs/SKILLS.md, offering
     ("POST", "/v1/skills"),      # docs/SKILLS.md, capture
+    ("GET", "/v1/reflection"),   # docs/SKILLS.md, reflection
+    ("POST", "/v1/reflection/run"),  # docs/SKILLS.md, reflection
 ]
 
 #: Routes the docs still describe as not built. If one lands, the doc

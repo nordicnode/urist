@@ -24,6 +24,33 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/thr-eb` (THR-E/THR-B post-deploy proof, UNMERGED; coordinator gates merge)
+
+Proof-only, live Zokunthob read-only (journal mode=ro + ONE
+cached snapshot GET, fresh=false; no pause/mutate/restart, no
+scratch stack). thr-measure instrumentation verified populated
+live: 38 deferred rows carry detail {age_ticks,
+effective_priority, budget} (0 budget mismatches vs the
+survival definition), 47 tick_timing rows carry game tick +
+per-tick counts (45/47 windows exact vs decision rows; 2
+orphan-row windows from un-timed ticks). Deferred-tick
+snapshot match PASS: tick 10 (game tick 106574) deferred 1
+(row 345, needs:craft P4, age 0); next tick's snapshot
+renders "Work queue: 1 pending across 1 domains (oldest 0
+ticks)" with the same item — THR-E bar (1) passes live.
+THR-B bars (1) and (4) now pass exact per-tick (5 ticks with
+>=2 survival + >=1 other executed, 2 of them while survival
+items were deferred; executed <=3 on all 47 counted ticks).
+NEITHER row closable yet: every detail row has age_ticks 0 /
+effective = static (no consecutive-tick deferral since
+deploy), so THR-E (2) ages advancing, THR-B (2) aged
+promotion and (5) ages advancing remain — first age_ticks>0
+row + a snapshot on such a tick closes them; THR-B (3)
+threat ordering still blocked (0 threat rows ever). Suite
+8401 passed + 8 proven worktree-environment
+install_supervisor failures, ruff clean. Full numbers:
+proof/thr-eb/PROOF.md.
+
 ## 2026-12-12 — branch `track/vg35-attempt5` (VG-35 bar met live, UNMERGED; coordinator gates merge/deploy)
 
 Journaled suspend → re-suspend → resume-all on VM scratch

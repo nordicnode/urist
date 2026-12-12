@@ -1,0 +1,18 @@
+2026-12-12T14:34:03.628471+00:00 baseline event 1807 decision 319
+2026-12-12T14:37:03.724223+00:00 tick_timing 1819 game_tick 59299 planner_ticks 1 decisions 3 executed 1 deferred 1 rows_in_window 1 ages [0]
+2026-12-12T14:39:49.072042+00:00 tick_timing 1826 game_tick 70120 planner_ticks 2 decisions 3 executed 1 deferred 0 rows_in_window 0 ages []
+2026-12-12T14:44:19.283691+00:00 tick_timing 1833 game_tick 73352 planner_ticks 3 decisions 3 executed 1 deferred 0 rows_in_window 0 ages []
+2026-12-12T14:46:04.355115+00:00 tick_timing 1843 game_tick 87772 planner_ticks 4 decisions 2 executed 1 deferred 0 rows_in_window 0 ages []
+2026-12-12T14:50:19.499315+00:00 tick_timing 1852 game_tick 90892 planner_ticks 5 decisions 3 executed 1 deferred 0 rows_in_window 0 ages []
+2026-12-12T14:53:04.511102+00:00 tick_timing 1858 game_tick 94029 planner_ticks 6 decisions 3 executed 2 deferred 0 rows_in_window 0 ages []
+2026-12-12T14:55:04.581757+00:00 tick_timing 1864 game_tick 97148 planner_ticks 7 decisions 3 executed 2 deferred 0 rows_in_window 0 ages []
+2026-12-12T14:57:19.635820+00:00 tick_timing 1870 game_tick 100286 planner_ticks 8 decisions 2 executed 1 deferred 0 rows_in_window 0 ages []
+2026-12-12T14:59:19.831661+00:00 tick_timing 1878 game_tick 103409 planner_ticks 9 decisions 3 executed 1 deferred 0 rows_in_window 0 ages []
+2026-12-12T15:01:19.934161+00:00 tick_timing 1885 game_tick 106574 planner_ticks 10 decisions 3 executed 2 deferred 1 rows_in_window 1 ages [0]
+2026-12-12T15:01:19.934395+00:00 TARGET chosen 1885 106574 deferred 1 max_age 0
+2026-12-12T15:02:19.940090+00:00 snapshot event 1889 109733 tick 109733: 4589 tokens, cuts=none - waiting 30s for cache
+2026-12-12T15:02:49.981863+00:00 snapshot GET status 200 bytes 37247
+2026-12-12T15:02:49.982657+00:00 fresh False snapshot_tick 109733 loop_tick 11 age_s 38.2
+2026-12-12T15:02:49.982834+00:00 WQ: Work queue: 1 pending across 1 domains (oldest 0 ticks).
+2026-12-12T15:02:49.982863+00:00 WQ:   needs: 1 pending, oldest 0 ticks — make a wood craft (craft relief) (P4)
+2026-12-12T15:02:49.982912+00:00 saved /tmp/thr-eb-snapshot.json

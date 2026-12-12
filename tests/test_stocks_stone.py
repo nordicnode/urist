@@ -109,7 +109,13 @@ class TestStocksLuaStone(unittest.TestCase):
         # placed bed or slab still shows in by_type — the slab
         # route's gating still reads by_type SLAB, separate
         # work), so no second gate may silently change them.
-        self.assertEqual(LUA.count("it.flags.in_building"), 1)
+        # Two reads since stocks-probe-timeout: this shared
+        # usable-stock guard, plus the trader-walk flag fast
+        # path (neither in_inventory nor in_building => no
+        # container/holder/building to find). The fast path
+        # gates only the trader classification, never the
+        # usable-stock accumulation or the raw tables.
+        self.assertEqual(LUA.count("it.flags.in_building"), 2)
 
 
 class TestFixedCollectShape(unittest.TestCase):

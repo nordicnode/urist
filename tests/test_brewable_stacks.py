@@ -104,8 +104,11 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
         # stacks (0 stacks with N units). Other types keep
         # their legacy totals — the skip is PLANT-only.
         fn_idx = LUA.index("local function add_mat(itype, it)")
+        # The decode reads the memoised (mat, mat_idx) locals
+        # since tick-collect-latency; the guard still sits
+        # before any material work in add_mat.
         decode_idx = LUA.index(
-            "dfhack.matinfo.decode(it:getMaterial()",
+            "dfhack.matinfo.decode(mat, mat_idx)",
             fn_idx)
         guard = LUA[fn_idx:decode_idx]
         self.assertIn("itype == df.item_type.PLANT", guard)

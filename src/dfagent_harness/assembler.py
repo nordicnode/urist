@@ -994,6 +994,23 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     # not as a separate head entry — do not re-add it here.
     lines.append("Stocks: " + (", ".join(head) if head else "none")
                  + ".")
+    # Stocks walk self-verification (stocks-probe-timeout): the
+    # Lua flag fast path samples itself against the full trader
+    # walk; a mismatch means the flag invariant broke and some
+    # trader goods may have counted as the fort's before the
+    # fast path disabled itself. Surface it — never silent.
+    # Old collects without walk, and clean walks, render
+    # nothing extra.
+    walk = stocks.get("walk")
+    mismatches = walk.get("fast_path_mismatches") \
+        if isinstance(walk, dict) else None
+    if (isinstance(mismatches, int)
+            and not isinstance(mismatches, bool)
+            and mismatches > 0):
+        lines.append(
+            f"  Stocks walk warning: {mismatches} sampled "
+            "item(s) classified as fort stock were trader-held; "
+            "stock counts this collect may include trader goods.")
     # Burn rates + days-remaining from the Store's trends. The
     # agent never computes a burn rate from a single snapshot. The
     # days-remaining uses the CURRENT snapshot's stock value, not

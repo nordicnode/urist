@@ -9026,6 +9026,35 @@ class Daemon:
                 # do not poison the whole sites cache (CI red:
                 # derive-sites-cache hits never landed)
                 well_sites = []
+        # Pump sites (R2-12 breadth): reservoir-fill geometry
+        # only (intake >=2/7 below, discharge over an open
+        # pit — probe_pump_site.lua scan). Scanned only while
+        # no Well and no ScrewPump exist (the automatic route
+        # is water security, not a second pump); failure is
+        # no sites, never a blind pump.
+        pump_sites: list[dict] = []
+        _has_pump = any(
+            isinstance(b, dict) and b.get("type") == "ScrewPump"
+            for b in plots)
+        if not _has_well and not _has_pump:
+            try:
+                from .actions import _run_helper as _pump_helper
+                _pprobe = _pump_helper(
+                    self.client, "probe_pump_site.lua",
+                    {"cx": cx, "cy": cy, "cz": surface_z,
+                     "radius": 20, "limit": 5,
+                     "from_x": from_pos[0] if from_pos else None,
+                     "from_y": from_pos[1] if from_pos else None,
+                     "from_z": from_pos[2] if from_pos else None},
+                    timeout=15.0)
+                if _pprobe.get("ok"):
+                    from .pumps import _valid_site as _psite_ok
+                    for _cand in _pprobe.get("sites") or []:
+                        _v = _psite_ok(_cand)
+                        if _v is not None:
+                            pump_sites.append(_v)
+            except Exception:  # noqa: BLE001 - no sites is held
+                pump_sites = []
         try:
             out = sites_mod.derive_sites(areas, centre, surface_z,
                                           floor_rects=workshop_sites)
@@ -9041,6 +9070,7 @@ class Daemon:
         out["farm_site"] = surface_farm_site
         out["bed_sites"] = bed_sites
         out["well_sites"] = well_sites
+        out["pump_sites"] = pump_sites
         # Region5 stall: a derivation cut short by the budget is
         # partial, never wrong — every site in it was verified —
         # but the planner must be able to tell "no bed sites

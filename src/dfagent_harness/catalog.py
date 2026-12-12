@@ -195,19 +195,10 @@ NOTES: dict[str, dict[str, Any]] = {
             "manager-order PrepareMeal job cooks — so cook ONLY "
             "through manager_order_create with job_type "
             "PrepareMeal, never through queue_job.",
-            "A cook order needs a Kitchen workshop, a dwarf "
-            "with the COOK labor, and 1 raw food stack per meal "
-            "(live 2026-12-04: six meals, one raw stack each, "
-            "meal stack size = the consumed stack's size — NOT "
-            "2 stacks per meal). Order only what the fort has, "
-            "or the job is queued and then cancelled.",
-            "The order's amount_left drops by 1 per meal cooked "
-            "and the order vanishes when it reaches 0 — that, "
-            "plus prepared meals (FOOD items) landing in stock, "
-            "is how a cook order is verified. food_units and "
-            "food_stacks do NOT rise when cooking (a meal "
-            "replaces one raw stack 1-for-1), so they cannot "
-            "verify a cook.",
+            "A cook order needs a Kitchen, a COOK dwarf, and "
+            "1 raw food stack per meal (meal stack = consumed "
+            "stack size). Verified by amount_left dropping and "
+            "FOOD meals landing — food_units do NOT rise.",
             "Smelting is the second exception (live 2026-12-04, "
             "job #1271): a direct SmeltOre job produces nothing, "
             "and a BARE SmeltOre order smelts \"unknown material\" "
@@ -226,10 +217,8 @@ NOTES: dict[str, dict[str, Any]] = {
     },
     "ensure_manager_office": {
         "constraints": [
-            "With 20+ dwarves the manager must go to his office "
-            "to validate each order — without one the orders sit "
-            "unvalidated indefinitely (live 2026-12-04). One "
-            "chair suffices. Needs a manager appointed first.",
+            "20+ dwarves: manager needs an office to validate "
+            "orders. One chair suffices; manager first.",
         ],
         "example": {},
     },
@@ -250,18 +239,12 @@ NOTES: dict[str, dict[str, Any]] = {
                    "section; never guess coordinates.",
         },
         "constraints": [
-            "The workshop needs its material — 1 unit of one of "
-            "its materials (Carpenter: 1 wood; Mason: 1 stone; "
-            "Still: 1 stone or 1 wood; Kitchen: 1 stone or 1 "
-            "wood; Craftsdwarf: 1 stone or 1 wood) — and an idle "
-            "dwarf to build it. No MATERIAL labor gates a build "
-            "(VG-55), but a workshop's OWN labor does: clothier "
-            "needs CLOTHESMAKER, forge needs a forge labor "
-            "(FORGE_WEAPON first) — with no holder it fails fast "
-            "naming the labor; enable it (labor_toggle) first. "
-            "The build fails fast on a missing material, and the "
-            "error names what to gather (chop trees for wood, dig "
-            "stone for stone).",
+            "Needs 1 unit (Carpenter: 1 wood; Mason: 1 stone; "
+            "Still: 1 stone or 1 wood; Kitchen/Craftsdwarf "
+            "either) and an "
+            "idle dwarf. The workshop's OWN labor gates it "
+            "(clothier CLOTHESMAKER, forge a forge labor) — "
+            "fails fast naming the labor/material to fix.",
             "On a site-not-free failure the error names a verified "
             "alternative site — use it, do not retry the blocked "
             "one, and do not gather the blocker and retry the same "
@@ -281,16 +264,10 @@ NOTES: dict[str, dict[str, Any]] = {
                         "\"stone_units\".",
         },
         "constraints": [
-            "Exactly one depot is ever built — the plan refuses "
-            "when a TradeDepot already exists, and the site must "
-            "pass the depot gates (5x5 clear, inside the fort, "
-            "wagon path from the map edge, 3x4 parking, 10 tiles "
-            "from the edge, near the trade stockpile).",
-            "The depot needs 3 units of the material, and a dwarf "
-            "with the matching labor (masonry / carpentry / "
-            "metalsmithing). The build fails fast on a missing "
-            "material rather than queuing a job that can never be "
-            "worked.",
+            "Exactly one depot; site must pass the depot gates "
+            "(5x5 clear, wagon path, 10 tiles from edge). Needs "
+            "3 material units + matching labor; fails fast on "
+            "missing material.",
             "Stone is a proxy: the stocks section does not split "
             "economic from non-economic stone, so confirm a "
             "non-economic boulder is picked for a stone depot.",
@@ -700,6 +677,28 @@ NOTES: dict[str, dict[str, Any]] = {
             "rule makes parts/builds automatically.",
         ],
         "example": {"pos": [95, 95, 175]},
+    },
+    "build_pump": {
+        "params": {
+            "pos": "Input tile (operator stands there).",
+            "direction": "Flow direction: north/south/east/west.",
+        },
+        "constraints": [
+            "Block+pipe+corkscrew; intake >=2/7 below "
+            "pos-dir, discharge pos+2dir.",
+        ],
+        "example": {"pos": [98, 109, 175],
+                    "direction": "east"},
+    },
+    "operate_pump": {
+        "params": {
+            "building_id": "Built ScrewPump id (bldg_<n>).",
+            "manual": "true starts manual pumping, false stops.",
+        },
+        "constraints": [
+            "Check depths after — can flood.",
+        ],
+        "example": {"building_id": "bldg_41", "manual": True},
     },
     "create_burrow": {
         "params": {

@@ -1609,6 +1609,8 @@ class TestTablesGrounded(unittest.TestCase):
                             90: "SmeltOre",
                             97: "MakeWeapon",
                             81: "ConstructBlocks",
+                            195: "MakePipeSection",
+                            142: "MakeTrapComponent",
                             121: "MakeChain",
                             73: "ConstructCoffin"}.get(
                                 spec["job_type"])
@@ -1643,6 +1645,8 @@ class TestTablesGrounded(unittest.TestCase):
                             187: "MakeAsh",
                             90: "SmeltOre",
                             81: "ConstructBlocks",
+                            195: "MakePipeSection",
+                            142: "MakeTrapComponent",
                             121: "MakeChain",
                             97: "MakeWeapon"}.get(
                                 spec["job_type"])

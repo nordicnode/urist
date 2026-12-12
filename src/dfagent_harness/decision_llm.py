@@ -579,6 +579,8 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # G1/VG-37: enabling burial is ghost prevention (needs).
     "set_coffin_burial": ("needs", 3),
     "build_well": ("needs", 2),
+    "build_pump": ("needs", 2),
+    "operate_pump": ("needs", 2),
     # Caravan leg: trading is an economic errand, so production
     # at the mid priority. trade_confirm is the game-committing
     # step and inherits the same row (the planner's approval

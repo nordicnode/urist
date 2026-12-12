@@ -24,11 +24,31 @@
 -- while 53 pecan logs sat in the stockpile. A workshop does
 -- not care which wood it is built from; the pick only needs to
 -- exist accessibly, in numbers no concurrent job can drain.
--- PARAMS: item_type (df.item_type name, e.g. 'WOOD').
+-- PARAMS: item_type (df.item_type name, e.g. 'WOOD'),
+-- subtype_name (optional itemdef def name, e.g. 'corkscrew'
+-- for TRAPCOMP — R2-12 pumps: only the enormous corkscrew
+-- subtype builds a pump; counting every trap component
+-- would place an unbuildable pump, the forbidden-chain
+-- shape. The def name is resolved live, never an index).
 -- Prints one JSON object.
 local ok, err = pcall(function()
   local itype = df.item_type[PARAMS.item_type]
   if itype == nil then error('unknown item type: ' .. tostring(PARAMS.item_type)) end
+  local want_subtype = nil
+  if PARAMS.subtype_name ~= nil then
+    local n = dfhack.items.getSubtypeCount(itype)
+    for i = 0, n - 1 do
+      local def = dfhack.items.getSubtypeDef(itype, i)
+      if def ~= nil and def.name == PARAMS.subtype_name then
+        want_subtype = i
+        break
+      end
+    end
+    if want_subtype == nil then
+      error('no ' .. PARAMS.item_type .. ' subtype named '
+        .. tostring(PARAMS.subtype_name))
+    end
+  end
   local total, accessible = 0, 0
   local counts = {}
   local function usable(it)
@@ -46,7 +66,9 @@ local ok, err = pcall(function()
     return true
   end
   for _, it in ipairs(df.global.world.items.other.IN_PLAY) do
-    if it:getType() == itype then
+    if it:getType() == itype
+      and (want_subtype == nil
+           or it:getSubtype() == want_subtype) then
       total = total + 1
       if usable(it) then
         accessible = accessible + 1

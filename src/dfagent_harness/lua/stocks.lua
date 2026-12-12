@@ -379,6 +379,24 @@ local ok, err = pcall(function()
   -- read; mechanism is TRAPPARTS. Live-verified 2026-12-12
   -- against raw item counts at every production step.
   local chain_units, bucket_units, mechanism_units = 0, 0, 0
+  -- R2-12 pumps: loose pump components, same usable rule.
+  -- Corkscrew is TRAPCOMP subtype def name 'corkscrew'
+  -- (ITEM_TRAPCOMP_ENORMOUSCORKSCREW, live 2026-12-12);
+  -- resolved by name once, never a guessed index. A fort
+  -- whose raws lack it counts 0, never errors the collect.
+  local pipe_units, corkscrew_units = 0, 0
+  local corkscrew_subtype = nil
+  do
+    local n = dfhack.items.getSubtypeCount(df.item_type.TRAPCOMP)
+    for i = 0, n - 1 do
+      local def = dfhack.items.getSubtypeDef(
+        df.item_type.TRAPCOMP, i)
+      if def ~= nil and def.name == 'corkscrew' then
+        corkscrew_subtype = i
+        break
+      end
+    end
+  end
   -- R2-19 clothing garment accumulators (see the ARMOR split
   -- in the loop below).
   local armor_level_cache = {}
@@ -449,6 +467,12 @@ local ok, err = pcall(function()
         elseif t == df.item_type.BUCKET
           and is_empty_barrel(it) then
           bucket_units = bucket_units + qty
+        elseif t == df.item_type.PIPE_SECTION then
+          pipe_units = pipe_units + qty
+        elseif t == df.item_type.TRAPCOMP
+          and corkscrew_subtype ~= nil
+          and it:getSubtype() == corkscrew_subtype then
+          corkscrew_units = corkscrew_units + qty
         end
       end
     end
@@ -708,6 +732,8 @@ local ok, err = pcall(function()
       chain_units = chain_units,
       bucket_units = bucket_units,
       mechanism_units = mechanism_units,
+      pipe_units = pipe_units,
+      corkscrew_units = corkscrew_units,
       category_stacks = cats,
       by_material = mats,
       -- Walk counters (stocks-probe-timeout): the bound is

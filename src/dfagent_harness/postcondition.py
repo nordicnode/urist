@@ -160,6 +160,10 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     # re-probe live, wells PROOF bar).
     "construct_blocks": (81, None),
     "make_chain": (121, None),
+    # R2-12 pumps: MakePipeSection 195 / MakeTrapComponent
+    # 142 (live 2026-12-12).
+    "make_pipe_section": (195, None),
+    "make_corkscrew": (142, None),
 }
 
 #: Job-type name for a plain (non-reaction) job, by numeric job_type.
@@ -1113,6 +1117,40 @@ def _check_build_well(kwargs: dict[str, Any],
                  f"at that site in state_after")
 
 
+def _check_build_pump(kwargs: dict[str, Any],
+                      before: dict[str, Any],
+                      after: dict[str, Any]) -> Verdict:
+    """build_pump verified from buildings: a NEW ScrewPump
+    whose rect covers the input tile. Direction/water state
+    is not in the observe state, so only existence + site
+    are verified — never "pumping"."""
+    pos = _require_pos(kwargs, "pos")
+    direction = kwargs.get("direction")
+    if direction not in ("north", "south", "east", "west"):
+        return _cannot(f"bad direction {direction!r}")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == "ScrewPump"
+                and _rect_overlap(b, pos[0], pos[1], pos[2],
+                                  1, 1))
+
+    matched, is_new = _appeared(before_list, after_list,
+                                predicate)
+    if matched and is_new:
+        return _pass(
+            f"ScrewPump built at input {pos} pumping "
+            f"{direction}: {_describe_building(matched[0])}"
+            f"{_new_note(before_list)}; pumping itself is "
+            f"not carried in the observe state")
+    return _fail(f"expected a new ScrewPump covering input "
+                 f"{pos}; none is new at that site in "
+                 f"state_after")
+
+
 def _check_create_stockpile(kwargs: dict[str, Any],
                             before: dict[str, Any],
                             after: dict[str, Any]) -> Verdict:
@@ -1932,6 +1970,9 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "construct_blocks": ((("stone_units", 1, "stone"),),),
     "make_chain": ((("metal_bars", 1, "metal bars"),
                     ("fuel_units", 1, "fuel")),),
+    # R2-12 pumps (materials.JOB_MATERIALS).
+    "make_pipe_section": ((("wood_units", 1, "wood"),),),
+    "make_corkscrew": ((("wood_units", 1, "wood"),),),
 }
 
 
@@ -3073,6 +3114,14 @@ _CHECKS: dict[str, Any] = {
     "create_zone": _check_create_zone,
     "set_coffin_burial": _check_set_coffin_burial,
     "build_well": _check_build_well,
+    "build_pump": _check_build_pump,
+    # operate_pump: pump_manually is not in the observe
+    # state; the action's flag read-back is the evidence.
+    "operate_pump": _make_unobservable_check(
+        "the observe state carries no pump_manually flag, "
+        "so manual operation cannot be re-read from state "
+        "— the action's own flag read-back is the evidence; "
+        "water movement is proven by depth re-reads"),
     # Caravan-leg trade: the observe state carries no trade screen,
     # no depot trade flags and no per-item depot stock, so none of
     # these effects can be re-verified from state. Each returns

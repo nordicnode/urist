@@ -11,18 +11,25 @@
 --   subtype=NAME} — the garment specs, from actions.JOB_SPECS, the
 --   single source of truth; the subtype NAME is resolved against
 --   this world's raws, never a cached index),
---   weapon_job_type (int, MakeWeapon).
+--   remove_order_types (array of {job_type=int, item_type=NAME,
+--   job_type_name=NAME} — the caller-chosen-product abort types,
+--   actions._ITEMDEF_REPAIR_TYPES: MakeWeapon/MakeShield/
+--   MakeAmmo/MakeTrapComponent, live-proven to abort on a bare
+--   -1/-1 job 2026-12-12; MakeToy/MakeTool complete vacuously
+--   and are deliberately not scanned).
 --
 -- Repair policy:
 --   * garment job/order with an invalid product pair (wrong
 --     item_type, subtype < 0 or >= subtype count): rewrite the
 --     pair from the spec. The job type itself names the garment,
 --     so the repair is exact, not a guess.
---   * MakeWeapon ORDER with an invalid pair: remove the order
---     (the act_order.lua erase+delete pattern). Which weapon it
---     meant is unknowable, and a bare order is the shape followed
---     by aborts live 2026-12-04; removing it loses only the order.
---   * MakeWeapon JOB with an invalid pair, or a garment job whose
+--   * Abort-type ORDER with an invalid pair: remove the order
+--     (the act_order.lua erase+delete pattern). Which product it
+--     meant is unknowable, and a bare order dispatches the -1/-1
+--     job shape DF dies on (MakeWeapon live 2026-12-04;
+--     MakeShield/MakeAmmo/MakeTrapComponent live 2026-12-12);
+--     removing it loses only the order.
+--   * Abort-type JOB with an invalid pair, or a garment job whose
 --     subtype name is absent from this world's raws:
 --     UNREPAIRABLE. The job is left untouched — removeJob leaves a
 --     zombie listing that poisons workshop dispatch (VG-21) and
@@ -63,7 +70,10 @@ local ok, err = pcall(function()
     end
     by_job_type[spec.job_type] = entry
   end
-  local weapon_jt = PARAMS.weapon_job_type
+  local remove_by_job_type = {}
+  for _, spec in ipairs(PARAMS.remove_order_types or {}) do
+    remove_by_job_type[spec.job_type] = spec
+  end
 
   local function pair_valid(item_type, item_subtype, want_type)
     if item_type ~= want_type then return false end
@@ -110,17 +120,18 @@ local ok, err = pcall(function()
                   .. ' in this world\'s raws'}
             end
           end
-        elseif job.job_type == weapon_jt then
-          local wtype = df.item_type.WEAPON
+        elseif remove_by_job_type[job.job_type] ~= nil then
+          local rspec = remove_by_job_type[job.job_type]
           if not pair_valid(job.item_type, job.item_subtype,
-                            wtype) then
+                            df.item_type[rspec.item_type]) then
             unrepairable[#unrepairable+1] = {
               kind = 'job', id = job.id,
               job_type = tostring(df.job_type[job.job_type]),
               item_type = job.item_type,
               item_subtype = job.item_subtype,
-              reason = 'MakeWeapon job names no valid weapon; '
-                .. 'which weapon it meant is unknowable'}
+              reason = rspec.job_type_name
+                .. ' job names no valid product; '
+                .. 'which product it meant is unknowable'}
           end
         end
       end
@@ -129,7 +140,7 @@ local ok, err = pcall(function()
   end
 
   if world ~= nil and world.manager_orders ~= nil then
-    -- Walk backwards: removing a bare MakeWeapon order erases by
+    -- Walk backwards: removing a bare abort-type order erases by
     -- index, which would shift every later order under a forward
     -- walk.
     for idx = #world.manager_orders - 1, 0, -1 do
@@ -161,15 +172,17 @@ local ok, err = pcall(function()
                 .. ' in this world\'s raws'}
           end
         end
-      elseif o.job_type == weapon_jt then
+      elseif remove_by_job_type[o.job_type] ~= nil then
+        local rspec = remove_by_job_type[o.job_type]
         if not pair_valid(o.item_type, o.item_subtype,
-                          df.item_type.WEAPON) then
+                          df.item_type[rspec.item_type]) then
           removed_orders[#removed_orders+1] = {
             kind = 'order', id = o.id,
             job_type = tostring(df.job_type[o.job_type]),
             item_type = o.item_type,
             item_subtype = o.item_subtype,
-            reason = 'bare MakeWeapon order names no weapon'}
+            reason = 'bare ' .. rspec.job_type_name
+              .. ' order names no product'}
           world.manager_orders:erase(idx)
           o:delete()
         end

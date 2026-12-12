@@ -67,14 +67,20 @@ local ok, err = pcall(function()
     end
   end
   -- Defense in depth at the Lua layer: an itemdef-rendered job
-  -- type (garments + MakeWeapon) queued without a product pair
+  -- type (garments + the abort types) queued without a product pair
   -- is the -1 crash shape, whoever the caller is. Refuse before
   -- creating anything; the Python queue path supplies the pair
   -- for garments and refuses direct MakeWeapon outright.
+  -- MakeShield/MakeAmmo/MakeTrapComponent joined 2026-12-12:
+  -- a bare -1/-1 job of those types aborts DF live (scratch
+  -- proof proof/small-fixes-live/PROOF.md). MakeToy/MakeTool
+  -- are absent: their bare jobs complete vacuously, no abort.
   local ITEMDEF_JOB_TYPES = {
     [df.job_type.MakeArmor] = true, [df.job_type.MakeHelm] = true,
     [df.job_type.MakePants] = true, [df.job_type.MakeGloves] = true,
-    [df.job_type.MakeShoes] = true, [df.job_type.MakeWeapon] = true}
+    [df.job_type.MakeShoes] = true, [df.job_type.MakeWeapon] = true,
+    [df.job_type.MakeShield] = true, [df.job_type.MakeAmmo] = true,
+    [df.job_type.MakeTrapComponent] = true}
   if ITEMDEF_JOB_TYPES[jt] and product_type == nil then
     error('job_type ' .. tostring(df.job_type[jt])
           .. ' needs a product item_type/subtype: a bare job '

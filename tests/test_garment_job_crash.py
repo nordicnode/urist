@@ -119,9 +119,11 @@ class TestManagerOrderItemdefGuards(unittest.TestCase):
             "MakeWeapon": "WEAPON", "MakeShoes": "SHOES",
             "MakeArmor": "ARMOR", "MakePants": "PANTS",
             "MakeGloves": "GLOVES", "MakeHelm": "HELM",
-            # 2026-12-11 structural extension (evidence levels
-            # in actions._ITEMDEF_ORDER_TYPES_EXTRA): subtype-
-            # defined products, bare order refused fail-closed.
+            # 2026-12-11 structural extension, live-checked
+            # 2026-12-12 (proof/small-fixes-live/PROOF.md):
+            # Shield/Ammo/TrapComponent bare orders abort DF;
+            # Toy/Tool bare orders complete vacuously. All five
+            # stay guarded.
             "MakeShield": "SHIELD", "MakeAmmo": "AMMO",
             "MakeTrapComponent": "TRAPCOMP", "MakeToy": "TOY",
             "MakeTool": "TOOL"})
@@ -144,6 +146,28 @@ class TestManagerOrderItemdefGuards(unittest.TestCase):
                     item_type=want, item_subtype=0)
                 self.assertTrue(named.ok, named.reason)
 
+
+    def test_bare_toy_tool_refusal_names_vacuous_completion(self):
+        # Live 2026-12-12: bare MakeToy/MakeTool orders do NOT
+        # abort — they complete as "Make unknown material
+        # Toy/Tool" producing nothing. The refusal must say
+        # that, not claim an abort; the abort types keep the
+        # abort wording.
+        for job_type in ("MakeToy", "MakeTool"):
+            with self.subTest(job_type=job_type):
+                r = actions.act(self.client, "manager_order_create",
+                                job_type=job_type, amount=1)
+                self.assertFalse(r.ok)
+                self.assertIn("vacuously", r.reason)
+                self.assertNotIn("abort", r.reason)
+        for job_type in ("MakeShield", "MakeAmmo",
+                         "MakeTrapComponent"):
+            with self.subTest(job_type=job_type):
+                r = actions.act(self.client, "manager_order_create",
+                                job_type=job_type, amount=1)
+                self.assertFalse(r.ok)
+                self.assertIn("abort", r.reason)
+        self.assertEqual(self.game.orders, [])
 
     def test_malformed_order_inputs_refused(self):
         # 2026-12-12 live-proofs-prep audit: amount="2" crashed
@@ -201,10 +225,37 @@ class TestRepairContract(unittest.TestCase):
         code = client.run_lua_json.call_args[0][0]
         # PARAMS strings are byte-escaped by _lua_str; the job
         # type ids are the readable shape (101/102/103/117/118
-        # garments, 97 weapon — live df.job_type values).
+        # garments — live df.job_type values).
         for job_type in (101, 102, 103, 117, 118):
             self.assertIn(f"job_type = {job_type}", code)
-        self.assertIn("weapon_job_type = 97", code)
+        # The abort types ride as remove_order_types (live
+        # 2026-12-12): weapon 97, shield 119, ammo 131,
+        # trap component 142. Toy 125 / tool 218 are absent —
+        # their bare orders complete vacuously, no repair.
+        self.assertIn("remove_order_types", code)
+        for job_type in (97, 119, 131, 142):
+            self.assertIn(f"job_type = {job_type}", code)
+        self.assertNotIn("job_type = 125", code)
+        self.assertNotIn("job_type = 218", code)
+        self.assertNotIn("weapon_job_type", code)
+
+    def test_repair_types_match_live_fixture(self):
+        import json
+        fixture = json.loads(
+            (Path(__file__).parent / "fixtures"
+             / "runtime-enums-0.47.05-r8.json").read_text())
+        live_index = {name: i for i, name
+                      in enumerate(fixture["job_types"]) if name}
+        self.assertEqual(
+            set(actions._ITEMDEF_REPAIR_TYPES),
+            {"MakeWeapon", "MakeShield", "MakeAmmo",
+             "MakeTrapComponent"})
+        for name, (job_type_id, item_type) in \
+                actions._ITEMDEF_REPAIR_TYPES.items():
+            self.assertEqual(live_index[name], job_type_id, name)
+            self.assertEqual(
+                actions._ITEMDEF_ORDER_TYPES_EXTRA[name],
+                item_type, name)
 
     def test_malformed_reports_fail_closed(self):
         bad_payloads = [
@@ -232,10 +283,12 @@ class TestRepairContract(unittest.TestCase):
     def test_repair_lua_shape(self):
         src = (actions._LUA_DIR
                / "repair_itemdef_jobs.lua").read_text()
-        # Repairs from the spec pair, removes bare weapon orders,
-        # never removeJob/suspends a job (zombie/render traps).
+        # Repairs from the spec pair, removes bare abort-type
+        # orders, never removeJob/suspends a job (zombie/render
+        # traps).
         self.assertIn("job.item_subtype = spec.item_subtype", src)
         self.assertIn("world.manager_orders:erase(idx)", src)
+        self.assertIn("remove_by_job_type", src)
         self.assertIn("unrepairable", src)
         self.assertNotIn("dfhack.job.removeJob", src)
         self.assertNotIn("flags.suspend", src)
@@ -243,6 +296,13 @@ class TestRepairContract(unittest.TestCase):
     def test_act_job_lua_refuses_bare_itemdef(self):
         src = (actions._LUA_DIR / "act_job.lua").read_text()
         self.assertIn("ITEMDEF_JOB_TYPES", src)
+        # Abort types live-proven 2026-12-12 join the direct-job
+        # refusal; Toy/Tool (vacuous, no abort) do not.
+        for name in ("MakeShield", "MakeAmmo",
+                     "MakeTrapComponent"):
+            self.assertIn(f"df.job_type.{name}", src)
+        self.assertNotIn("df.job_type.MakeToy", src)
+        self.assertNotIn("df.job_type.MakeTool", src)
         self.assertIn("needs a product item_type/subtype", src)
         # job_items validated before the first job is created.
         self.assertLess(src.index("Validate job_items BEFORE"),
@@ -252,6 +312,19 @@ class TestRepairContract(unittest.TestCase):
         src = (actions._LUA_DIR / "act_order.lua").read_text()
         self.assertIn("getSubtypeCount(o.item_type)", src)
         self.assertIn("out of range", src)
+
+
+class TestGarmentCancelName(unittest.TestCase):
+    def test_jobs_lua_derives_subtype_noun(self):
+        # Live 2026-12-12: mat -1 make_shirt/make_trousers
+        # cancelled as "Make unknown material shirt/trousers"
+        # — the noun is the product subtype def name, not the
+        # job-type noun (armor/pants).
+        src = (actions._LUA_DIR / "jobs.lua").read_text()
+        self.assertIn("getSubtypeDef", src)
+        self.assertIn("MakeArmor = 'ARMOR'", src)
+        self.assertIn("MakePants = 'PANTS'", src)
+        self.assertIn('"make unknown material " .. noun', src)
 
 
 class TestDaemonRepairGate(unittest.TestCase):

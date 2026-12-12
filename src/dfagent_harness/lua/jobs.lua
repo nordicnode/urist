@@ -54,9 +54,13 @@ end
 -- MakeArmor/MakePants — there is no MakeShirt/MakeTrousers in
 -- the 0.47.05 enum, so those keys never matched and garment
 -- cancel names derived without the material qualifier.
+-- Garment types map to their product item_type: the cancel
+-- noun is the subtype def name (shirt/trousers, live
+-- 2026-12-12), resolved per job. MakeCrafts has no single
+-- product subtype; its verified noun is the type noun.
 local MAKE_MATERIAL_TYPES = {
-  MakeCrafts = true, MakeShoes = true, MakeArmor = true,
-  MakePants = true, MakeGloves = true, MakeHelm = true,
+  MakeCrafts = true, MakeShoes = 'SHOES', MakeArmor = 'ARMOR',
+  MakePants = 'PANTS', MakeGloves = 'GLOVES', MakeHelm = 'HELM',
 }
 
 local ok, err = pcall(function()
@@ -101,6 +105,16 @@ local ok, err = pcall(function()
             if okm and mat == -1 then
               local base = display_from_code(tname)
               local noun = base:match("%s(%S+)$") or base
+              local itype_name = MAKE_MATERIAL_TYPES[tname]
+              if type(itype_name) == 'string' then
+                local okd, def = pcall(function()
+                  return dfhack.items.getSubtypeDef(
+                    df.item_type[itype_name], job.item_subtype)
+                end)
+                if okd and def ~= nil then
+                  noun = tostring(def.name)
+                end
+              end
               return "make unknown material " .. noun
             end
           end

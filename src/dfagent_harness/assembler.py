@@ -1133,10 +1133,35 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
     # a non-list value reads as no dead, never a raise.
     dead = units.get("dead")
     dead = dead if isinstance(dead, list) else []
+    # G1/VG-37 burial line: counts only, one line, only when
+    # dead await burial or loose corpses exist. Built from the
+    # raw sections (malformed-safe in burial.py); a failure
+    # degrades to no line, never a dead snapshot.
+    try:
+        from .burial import burial_snapshot_line
+        _stocks = state.get("stocks")
+        _stocks = _stocks if isinstance(_stocks, dict) else {}
+        _bldgs = state.get("buildings")
+        _jobs = state.get("jobs")
+        _burial_line = burial_snapshot_line({
+            "dead_count": len(dead),
+            "corpse_units": _stocks.get("corpse_units"),
+            "coffin_units": _stocks.get("coffin_units"),
+            "buildings": (_bldgs.get("list")
+                          if isinstance(_bldgs, dict) else []),
+            "jobs": (_jobs.get("list")
+                     if isinstance(_jobs, dict) else []),
+            "manager_orders": (_jobs.get("manager_orders")
+                               if isinstance(_jobs, dict)
+                               else []),
+        })
+    except Exception:  # noqa: BLE001
+        _burial_line = ""
     if not citizens:
         ghost_line = _ghost_line(ghosts)
         dead_line = _dead_line(dead)
-        lines = [l for l in (ghost_line, dead_line) if l]
+        lines = [l for l in (ghost_line, dead_line,
+                             _burial_line) if l]
         if lines:
             shorts = []
             if ghosts:
@@ -1183,6 +1208,8 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
     dead_line = _dead_line(dead)
     if dead_line:
         lines.append("  " + dead_line)
+    if _burial_line:
+        lines.append("  " + _burial_line)
     if exceptions:
         lines.append("  Exceptions (distressed / wounded / needy):")
         for c in exceptions[:MAX_EXCEPTION_ITEMS]:

@@ -147,6 +147,8 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     # check and the manager-order naming.
     "make_slab": (212, None),
     "engrave_slab": (213, None),
+    # G1/VG-37: ConstructCoffin 73 (fixture; re-probe live).
+    "make_coffin": (73, None),
     "make_craft": (83, None),
 }
 
@@ -1107,6 +1109,46 @@ def _check_create_zone(kwargs: dict[str, Any],
         f"no activity zone in state_after at all")
 
 
+def _check_set_coffin_burial(kwargs: dict[str, Any],
+                             before: dict[str, Any],
+                             after: dict[str, Any]) -> Verdict:
+    """set_coffin_burial verified from the buildings section:
+    the coffin must exist after, be a Coffin, and read
+    burial_citizens matching the request. A state without the
+    field (old collect / UNVERIFIED Lua field) is
+    unverifiable, never a pass on the action's word."""
+    building_id = _require_int(kwargs, "building_id")
+    want = kwargs.get("allow_citizens", True)
+    if not isinstance(want, bool):
+        return _cannot("allow_citizens is not a bool")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    target = next((b for b in after_list
+                   if b.get("id") == building_id), None)
+    if target is None:
+        return _fail(
+            f"building bldg_{building_id} is absent after "
+            f"set_coffin_burial")
+    if target.get("type") != "Coffin":
+        return _fail(
+            f"building bldg_{building_id} is a "
+            f"{target.get('type')}, not a Coffin")
+    got = target.get("burial_citizens")
+    if got is want:
+        return _pass(
+            f"coffin bldg_{building_id} burial_citizens="
+            f"{got} after set_coffin_burial")
+    if got is None:
+        return _cannot(
+            "the buildings section carries no burial_citizens "
+            "field for this coffin (UNVERIFIED 47.x tomb "
+            "fields), so burial cannot be re-verified")
+    return _fail(
+        f"coffin bldg_{building_id} burial_citizens={got!r}, "
+        f"want {want!r}")
+
+
 def _burrows(state: dict[str, Any]) -> dict[str, Any] | None:
     return _section(state, "burrows")
 
@@ -1752,6 +1794,10 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "make_chest": ((("wood_units", 1, "wood"),),),
     "make_cabinet": ((("wood_units", 1, "wood"),),),
     "make_slab": ((("stone_units", 1, "stone"),),),
+    # G1/VG-37: coffin 1 stone OR 1 wood (materials
+    # JOB_MATERIAL_ALTERNATIVES), stone primary first.
+    "make_coffin": ((("stone_units", 1, "stone"),),
+                    (("wood_units", 1, "wood"),)),
     # LP-26: a craft is 1 stone OR 1 wood (see
     # materials.JOB_MATERIAL_ALTERNATIVES). The primary (stone)
     # row is listed first; either alternative covering the ask
@@ -2898,6 +2944,7 @@ _CHECKS: dict[str, Any] = {
     "deconstruct_building": _check_deconstruct_building,
     "create_stockpile": _check_create_stockpile,
     "create_zone": _check_create_zone,
+    "set_coffin_burial": _check_set_coffin_burial,
     "create_burrow": _check_create_burrow,
     "set_civilian_alert": _check_set_civilian_alert,
     "task:brew": _check_task_brew,

@@ -1318,6 +1318,16 @@ def build_attention(state: dict[str, Any],
             _it["briefing"] = _briefing_for(_kind) \
                 if _kind else None
             items.append(_it)
+        # G1/VG-37: unburied dead (burial prevention). One
+        # counts-only item; names ride the dead line.
+        from .burial import burial_attention_item
+        _burial = burial_attention_item(_summary)
+        if _burial is not None:
+            _kind = _burial.pop("briefing_kind", None) \
+                or _burial.get("kind")
+            _burial["briefing"] = _briefing_for(_kind) \
+                if _kind else None
+            items.append(_burial)
     except Exception:  # noqa: BLE001 - attention must not die
         pass
     # New arrivals (priority 2 for visitors and near wildlife, 3 for

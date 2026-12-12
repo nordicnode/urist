@@ -709,6 +709,26 @@ NOTES: dict[str, dict[str, Any]] = {
         "example": {"zone_type": "meeting_area",
                     "pos": [112, 101, 175], "width": 5, "height": 5},
     },
+    "set_coffin_burial": {
+        "params": {
+            "building_id": "The built coffin's id (bldg_<n>).",
+            "allow_citizens": "Enable citizen burial (default "
+                              "true).",
+            "allow_pets": "Enable pet burial (default false).",
+        },
+        "constraints": [
+            "A built coffin buries nobody until burial is "
+            "enabled; enabling assigns it to the next in the "
+            "burial queue and a HAUL_BODY dwarf hauls the "
+            "corpse in. 0.47.05 tomb fields are UNVERIFIED "
+            "live — failure names the missing field, never "
+            "silent success.",
+            "Both flags false is refused (that would disable "
+            "burial silently).",
+        ],
+        "example": {"building_id": "bldg_41",
+                    "allow_citizens": True},
+    },
     "create_burrow": {
         "params": {
             "burrow_name": "New burrow name, e.g. 'Shelter'. "
@@ -941,6 +961,17 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
     "engrave_slab": {
         "about": ("Engrave a memorial slab at a Mason's workshop."),
         "needs": ("a Masons workshop; 1 slab in stock"),
+    },
+    "make_coffin": {
+        "about": ("Make a coffin for burial: manager order "
+                  "ConstructCoffin only (queue_job refuses it, "
+                  "like cook). The burial rule orders, places "
+                  "and enables coffins automatically when dead "
+                  "citizens await burial."),
+        "needs": ("an appointed manager; 1 stone (mason) or "
+                  "1 wood (carpenter) per coffin; then "
+                  "build_furniture Coffin + set_coffin_burial "
+                  "+ HAUL_BODY labor"),
     },
     "gather": {
         "about": ("Gather plants on the surface: find shrubs, "

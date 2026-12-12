@@ -230,6 +230,21 @@ local ok, err = pcall(function()
     if trap_type ~= nil then entry.trap_type = trap_type end
     if trap_state ~= nil then entry.state = trap_state end
     if zone_kind ~= nil then entry.zone_kind = zone_kind end
+    -- G1/VG-37: coffin burial read-back. UNVERIFIED field
+    -- names (burial_mode.allow_citizens/allow_pets, unit_id
+    -- occupant): an unreadable field emits nothing, never a
+    -- guess — burial.py treats absent as not-enabled and
+    -- set_coffin_burial verifies against this read-back.
+    if tname == 'Coffin' then
+      local bc = dfh_try(function()
+        return b.burial_mode.allow_citizens end, nil)
+      if bc ~= nil then entry.burial_citizens = bc end
+      local bp = dfh_try(function()
+        return b.burial_mode.allow_pets end, nil)
+      if bp ~= nil then entry.burial_pets = bp end
+      local occ = dfh_try(function() return b.unit_id end, nil)
+      if occ ~= nil then entry.occupant_id = occ end
+    end
     if forbidden ~= nil then entry.forbidden = forbidden end
     if gate_flags ~= nil then entry.gate_flags = gate_flags end
     if linked_mechanisms ~= nil then

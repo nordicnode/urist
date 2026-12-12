@@ -264,6 +264,11 @@ local ok, err = pcall(function()
   local stone_units, stone_stacks = 0, 0
   local wood_units, wood_stacks = 0, 0
   local bed_units, bed_stacks = 0, 0
+  -- G1/VG-37 burial: loose coffins (placeable, bed rule) and
+  -- loose corpses (not in a building — a buried corpse is
+  -- contained in its coffin, so this count falls on burial;
+  -- UNVERIFIED live, proof/corpse-burial-route/PROOF.md).
+  local coffin_units, corpse_units = 0, 0
   -- R2-20 industries: blocks are the ashery's build material —
   -- the same usable-stock rule as stone/wood (in_building never
   -- counts: a block built into a building is not stock).
@@ -298,6 +303,13 @@ local ok, err = pcall(function()
       elseif t == df.item_type.BED and not it.flags.in_job then
         bed_units = bed_units + qty
         bed_stacks = bed_stacks + 1
+      end
+      if t == df.item_type.COFFIN and not it.flags.in_job then
+        coffin_units = coffin_units + qty
+      end
+      if t == df.item_type.CORPSE
+        and not it.flags.in_container then
+        corpse_units = corpse_units + qty
       end
     end
     if edible_raw_set[it.id] then
@@ -507,6 +519,8 @@ local ok, err = pcall(function()
       stone_stacks = stone_stacks,
       bed_units = bed_units,
       bed_stacks = bed_stacks,
+      coffin_units = coffin_units,
+      corpse_units = corpse_units,
       cloth_units = get(df.item_type.CLOTH).units,
       thread_units = get(df.item_type.THREAD).units,
       -- R2-19 clothing headlines (docs/CLOTHING.md §6.1/§8.3):

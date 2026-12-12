@@ -457,6 +457,18 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         bed_units if isinstance(bed_units, int)
         and not isinstance(bed_units, bool)
         else summary["items_by_type"].get("BED", 0))
+    # Burial ledger inputs (G1/VG-37, burial.py): loose coffins
+    # and loose corpses from stocks.lua. Unlike beds there is
+    # NO by_type fallback — by_type COFFIN counts placed
+    # coffins and by_type CORPSE counts contained corpses, so
+    # a fallback would read buried as unburied forever. An
+    # absent/malformed key stays None (unknown); burial.py
+    # caps production by supply either way.
+    for _key in ("coffin_units", "corpse_units"):
+        _v = stocks.get(_key)
+        summary[_key] = (_v if isinstance(_v, int)
+                         and not isinstance(_v, bool) and _v >= 0
+                         else None)
     return summary
 
 
@@ -3952,6 +3964,34 @@ def decide(state: dict[str, Any],
                 _slab["action"], _slab_kwargs,
                 goal_key=_slab["goal_key"]))
 
+    # -- 4a2. Corpse burial (G1 / VG-37) -------------------------------
+    # Prevention half of the ghost system: slab rule 4a lays a
+    # risen ghost to rest; this buries dead citizens before
+    # they rise (live fort: 16 ghosts, 1 citizen). One step
+    # per tick from burial.next_burial_step: enable a built
+    # coffin for citizen burial -> HAUL_BODY labor -> place a
+    # loose coffin at a verified bed site (1x1 furniture) ->
+    # manager-order the shortfall -> named held log. Need is
+    # min(dead citizens, loose corpses), never dead_count
+    # alone (a buried unit stays in units.dead). Runs on
+    # model ticks too via the safety net below.
+    from .burial import next_burial_step as _burial_step_fn
+    _burial_site = None
+    for _cand in bed_sites:
+        if not _site_occupied(s["buildings"], _cand):
+            _burial_site = _cand
+            break
+    _burial = _burial_step_fn(
+        s, place_site=_burial_site,
+        exclude_professions=_NONWORKING_PROFESSIONS,
+        manager=manager)
+    if _burial is not None:
+        decisions.append(Decision(
+            _burial["priority"], _burial["domain"],
+            _burial["decision"], _burial["reason"],
+            _burial["action"], dict(_burial["kwargs"]),
+            goal_key=_burial["goal_key"]))
+
     # -- 4b. Beds --------------------------------------------------------
     beds = s["building_summary"].get("Bed", 0)
     # Placeable BED items (s["bed_items"]: stocks.lua bed_units —
@@ -5918,6 +5958,42 @@ def _safety_net_decisions(state: dict[str, Any],
                 goal_key=_idle_step["goal_key"])
             net.append(_credit(_d))
     except Exception:  # noqa: BLE001 - the toggle stays out
+        pass
+    # Corpse burial (rule 4a2, G1/VG-37): same reasoning as the
+    # manager appoint below — under decider llm decide() only
+    # runs on model failure, so without the net the burial
+    # route would starve while corpses rot into ghosts. Site
+    # discipline: first verified bed site no decision this
+    # tick claimed (model decisions count as claimed).
+    try:
+        from .burial import next_burial_step as _burial_fn
+        _claimed_pos = {
+            tuple(d.kwargs["pos"]) for d in claimed
+            if isinstance(d.kwargs, dict)
+            and isinstance(d.kwargs.get("pos"), (list, tuple))
+            and len(d.kwargs["pos"]) == 3}
+        _bsite = None
+        if isinstance(sites, dict):
+            for _cand in _bed_sites(sites.get("bed_sites")):
+                if tuple(_cand) not in _claimed_pos \
+                        and not _site_occupied(
+                            s["buildings"], _cand):
+                    _bsite = _cand
+                    break
+        _bstep = _burial_fn(
+            s, place_site=_bsite,
+            exclude_professions=_NONWORKING_PROFESSIONS,
+            manager=manager)
+        if _bstep is not None \
+                and _bstep["goal_key"] not in _blocked:
+            _bd = Decision(
+                _bstep["priority"], _bstep["domain"],
+                _bstep["decision"], _bstep["reason"],
+                _bstep["action"], dict(_bstep["kwargs"]),
+                goal_key=_bstep["goal_key"])
+            net.append(_credit(_bd))
+            claimed.append(_bd)
+    except Exception:  # noqa: BLE001 - burial stays out
         pass
     # Manager appoint (rule 3): the net runs on model ticks, where
     # decide() never runs — without this a missing manager waits

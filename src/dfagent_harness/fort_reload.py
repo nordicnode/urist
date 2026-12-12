@@ -49,6 +49,23 @@ structurally doomed fort loop forever on a slow schedule. A
 different save gets its own count (the state file is keyed by
 save name).
 
+Stale falls (2026-12-11): a ``game_over`` is only actionable
+while it is still the fort's latest chapter. The pulled S2
+state carried an old fall (event 20753) the fort had long
+since been resurrected from by hand and played past (year 341,
+decisions in the thousands); the watcher, whose state file
+had never marked it handled, restarted the live fort. So
+before acting, the watcher checks for evidence the fort lived
+again after the event — later planner decisions, later ticked
+journal rows, a later fall, or its own continuity record
+(``live_evidence_after_game_over``) — and marks a stale event
+handled without counting or restarting. A fall with no later
+live evidence resurrects even on the watcher's first start:
+blanket first-run baselining hid exactly the state/journal
+mismatch above, so only a CORRUPT state file still baselines
+(its count is unknown; spending resurrections from it could
+bypass the guard).
+
 Crash-loop escalation (H7): the N=3 guard bounds the total but
 not the rate — 3 resurrections can burn in 15 minutes (proven
 live: a restore played 4 minutes and died). So the state also
@@ -100,6 +117,7 @@ __all__ = [
     "DEFAULT_DF_UNIT",
     "POLL_INTERVAL_S",
     "RESTART_TIMEOUT_S",
+    "STALE_EVIDENCE_GRACE_S",
     "RECOVERY_TIMEOUT_S",
     "RETRY_BACKOFF_S",
     "JOURNAL_GAME_OVER",
@@ -108,12 +126,14 @@ __all__ = [
     "JOURNAL_FAILED",
     "JOURNAL_RESET",
     "JOURNAL_ESCALATION",
+    "JOURNAL_STALE",
     "ResurrectionState",
     "append_journal_event",
     "daemon_resumed",
     "decide",
     "escalation_check",
     "find_unhandled_game_over_events",
+    "live_evidence_after_game_over",
     "http_get_json",
     "http_post_json",
     "is_fort_loaded",
@@ -153,10 +173,27 @@ DEFAULT_DF_UNIT = "urist-df-main.service"
 #: the daemon already stopped the loop, so nothing is burning).
 POLL_INTERVAL_S = 60.0
 #: Seconds ``systemctl restart`` may take before it counts as
-#: failed (run_df's reload alone can take minutes on a slow
-#: load, but systemctl returns once the restart is *issued* —
-#: the wait for the fort itself is RECOVERY_TIMEOUT_S).
-RESTART_TIMEOUT_S = 120
+#: failed. ``systemctl restart`` WAITS for the restart job: it
+#: does not return when the restart is merely issued. For
+#: urist-df-main (Type=notify) the job spans stopping the daemon
+#: that Requires= it (TimeoutStopSec=180; its stop-time
+#: quicksave measured ~130 s worst case), stopping DF itself
+#: (TimeoutStopSec=30), and starting DF until run_df sends
+#: ready (TimeoutStartSec=600). The old 120 s was shorter than
+#: the daemon stop alone: live 2026-12-11 the watcher timed
+#: out a healthy restart, journaled a failure, and left a
+#: pending retry that would have re-restarted the fort 30 min
+#: later (killing the subprocess does not cancel the systemd
+#: job). 900 covers 180 + 30 + 600 with margin; a genuinely
+#: hung restart still fails, just at systemd's own bounds.
+RESTART_TIMEOUT_S = 900
+#: A ticked journal row / decision this soon after a
+#: ``game_over`` at the SAME tick is shutdown noise (an
+#: in-flight tick completing, a poller row), not proof the fort
+#: lives again. Evidence past the grace, or at a different tick
+#: (a reloaded fort rewinds to its save's tick), is proof. See
+#: ``live_evidence_after_game_over``.
+STALE_EVIDENCE_GRACE_S = 120.0
 #: Seconds to wait after a restart for the daemon to answer,
 #: the fort to load (citizens > 0), and the loop to resume.
 RECOVERY_TIMEOUT_S = 600.0
@@ -174,6 +211,9 @@ JOURNAL_RESET = "fort_resurrection_reset"
 #: H7 crash-loop escalation: the fort fell again inside the
 #: rate window, so no restore was attempted.
 JOURNAL_ESCALATION = "fort_crash_loop"
+#: A ``game_over`` the watcher did NOT act on because the
+#: journal proves the fort lived again after it (stale fall).
+JOURNAL_STALE = "fort_game_over_stale"
 
 _SAVE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -422,6 +462,143 @@ def max_game_over_id(journal_db: Path | str) -> Optional[int]:
         raise ValueError(
             f"malformed game_over row: id must be an int, got {row[0]!r}")
     return row[0]
+
+
+#: Journal kinds that never prove the fort lives: the fall
+#: itself and the watcher's own appends. ``fort_resurrected``
+#: in particular is journaled BEFORE the restart it announces
+#: (intent, not success — the 2026-12-11 incident journaled it
+#: and then failed), and ``daemon_started`` proves only that
+#: the daemon process ran, which it also does against a title
+#: screen; neither may cancel a resurrection on its own. A
+#: daemon that came back to a live fort leaves ticked rows and
+#: decisions, which do count.
+_NON_EVIDENCE_KINDS = (
+    JOURNAL_GAME_OVER, JOURNAL_RESURRECTED, JOURNAL_GUARD,
+    JOURNAL_FAILED, JOURNAL_RESET, JOURNAL_ESCALATION,
+    JOURNAL_STALE, "daemon_started", "daemon_stopped",
+    "daemon_stopping", "daemon_error")
+
+
+def live_evidence_after_game_over(
+        journal_db: Path | str, event_id: Any, event_at: Any,
+        event_tick: Any) -> Optional[dict[str, Any]]:
+    """Earliest proof the fort lived again after one
+    ``game_over`` event, or None when the journal holds none.
+
+    Proof is any of:
+    - a planner decision (``decisions`` table) after the fall:
+      the loop only decides against a loaded fort;
+    - a ticked ``daemon_events`` row after the fall whose kind
+      is not the fall itself, a watcher append, or a daemon
+      lifecycle row (see ``_NON_EVIDENCE_KINDS``);
+    - a later ``game_over``: the fort lived to fall again
+      (the later fall is then judged on its own evidence).
+
+    A decision/ticked row counts only when it is past
+    ``STALE_EVIDENCE_GRACE_S`` after the fall or carries a
+    different tick: same-tick rows inside the grace are the
+    fall's own shutdown noise (an in-flight tick completing),
+    while a resurrected fort rewinds to its save's tick and
+    then plays on past the grace. Decisions are compared by
+    wall time (``at``) — their ids are a different sequence
+    from ``daemon_events`` ids.
+
+    Returns ``{"source", "id", "at", "tick", "kind"}`` (kind
+    only for daemon_events). A missing journal DB or missing
+    table is no evidence, not an error; a malformed candidate
+    row raises ValueError (loud, like the game_over reader —
+    the watcher must not guess staleness from corruption)."""
+    if isinstance(event_id, bool) or not isinstance(event_id, int):
+        raise ValueError(
+            f"event_id must be an int, got {event_id!r}")
+    if isinstance(event_at, bool) \
+            or not isinstance(event_at, (int, float)) \
+            or not math.isfinite(event_at):
+        raise ValueError(
+            f"event_at must be a number, got {event_at!r}")
+    if event_tick is not None and (
+            isinstance(event_tick, bool)
+            or not isinstance(event_tick, int)):
+        raise ValueError(
+            f"event_tick must be an int or null, got "
+            f"{event_tick!r}")
+    if not Path(journal_db).exists():
+        return None
+    grace_end = float(event_at) + STALE_EVIDENCE_GRACE_S
+    # Same-tick rows need the grace; a different tick is proof
+    # at once. With no fall tick there is nothing to differ
+    # from, so only the grace arm applies.
+    tick_arm = "tick != ?" if event_tick is not None else "0"
+    tick_params: tuple[Any, ...] = \
+        (event_tick,) if event_tick is not None else ()
+    conn = _read_only_connection(journal_db)
+    try:
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        candidates: list[dict[str, Any]] = []
+
+        def _add(source: str, row: Any, kind: Any = None) -> None:
+            if row is None:
+                return
+            row_id, at, tick = row
+            if isinstance(row_id, bool) \
+                    or not isinstance(row_id, int):
+                raise ValueError(
+                    f"malformed {source} row: id must be an "
+                    f"int, got {row_id!r}")
+            if isinstance(at, bool) \
+                    or not isinstance(at, (int, float)) \
+                    or not math.isfinite(at):
+                raise ValueError(
+                    f"malformed {source} row {row_id}: at must "
+                    f"be a number, got {at!r}")
+            if tick is not None and (
+                    isinstance(tick, bool)
+                    or not isinstance(tick, int)):
+                raise ValueError(
+                    f"malformed {source} row {row_id}: tick "
+                    f"must be an int or null, got {tick!r}")
+            if kind is not None and not isinstance(kind, str):
+                raise ValueError(
+                    f"malformed {source} row {row_id}: kind "
+                    f"must be a string, got {kind!r}")
+            candidates.append({"source": source, "id": row_id,
+                               "at": float(at), "tick": tick,
+                               "kind": kind})
+
+        if "decisions" in tables:
+            _add("decision", conn.execute(
+                "SELECT id, at, tick FROM decisions "
+                "WHERE tick IS NOT NULL AND at > ? "
+                f"AND (at >= ? OR {tick_arm}) "
+                "ORDER BY at ASC, id ASC LIMIT 1",
+                (float(event_at), grace_end) + tick_params
+            ).fetchone())
+        if "daemon_events" in tables:
+            placeholders = ", ".join("?" * len(_NON_EVIDENCE_KINDS))
+            row = conn.execute(
+                "SELECT id, at, tick, kind FROM daemon_events "
+                "WHERE id > ? AND tick IS NOT NULL AND at > ? "
+                f"AND kind NOT IN ({placeholders}) "
+                f"AND (at >= ? OR {tick_arm}) "
+                "ORDER BY at ASC, id ASC LIMIT 1",
+                (event_id, float(event_at))
+                + _NON_EVIDENCE_KINDS
+                + (grace_end,) + tick_params).fetchone()
+            if row is not None:
+                _add("daemon_event", row[:3], kind=row[3])
+            row = conn.execute(
+                "SELECT id, at, tick FROM daemon_events "
+                "WHERE id > ? AND kind = ? "
+                "ORDER BY id ASC LIMIT 1",
+                (event_id, JOURNAL_GAME_OVER)).fetchone()
+            _add("later_game_over", row, kind=JOURNAL_GAME_OVER)
+    finally:
+        conn.close()
+    if not candidates:
+        return None
+    return min(candidates, key=lambda c: (c["at"], c["id"]))
 
 
 def append_journal_event(journal_db: Path | str, kind: str,

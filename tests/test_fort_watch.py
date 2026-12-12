@@ -1103,7 +1103,8 @@ class TestCrashTriggerPoll(unittest.TestCase):
         get, post = _healthy_http()
         ctx = _ctx(self.tmp, db, df_dir, save_dir,
                    http_get=get, http_post=post)
-        fw.poll_once(ctx)  # baseline
+        fr.ResurrectionState(save=SAVE, last_handled_event_id=1
+                             ).save_to(fr.state_path(self.tmp, SAVE))
         conn = sqlite3.connect(str(db))
         conn.execute(
             "INSERT INTO daemon_events (at, tick, kind, detail) "
@@ -1442,9 +1443,13 @@ class TestDaemonRestartVG10b(unittest.TestCase):
         self.assertEqual(len(restarts), 1)
         self.assertEqual(state.resurrections, 1)
 
-    def test_game_over_path_does_not_restart_daemon(self):
-        # (e) The game_over path is unchanged: the daemon is
-        # alive there, so only the DF unit is restarted.
+    def test_game_over_path_restarts_daemon_too(self):
+        # (e) The game_over path restarts the daemon explicitly
+        # after DF, like the crash path: restarting df-main
+        # stops the daemon via Requires= and does not bring it
+        # back (live 2026-12-11: daemon stopped 1 s into the
+        # game_over restart; the old "daemon is alive there"
+        # claim was wrong).
         db = _make_journal(self.tmp, [
             (NOW, 2000, "game_over", "old fall")])
         df_dir, save_dir = _make_save_tree(self.tmp)
@@ -1454,7 +1459,8 @@ class TestDaemonRestartVG10b(unittest.TestCase):
                    restarter=lambda unit: restarts.append(unit)
                    or True,
                    http_get=get, http_post=post)
-        fw.poll_once(ctx)  # baseline
+        fr.ResurrectionState(save=SAVE, last_handled_event_id=1
+                             ).save_to(fr.state_path(self.tmp, SAVE))
         conn = sqlite3.connect(str(db))
         conn.execute(
             "INSERT INTO daemon_events (at, tick, kind, detail) "
@@ -1463,7 +1469,8 @@ class TestDaemonRestartVG10b(unittest.TestCase):
         conn.commit()
         conn.close()
         state = fw.poll_once(ctx)
-        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT])
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                    fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.resurrections, 1)
         self.assertEqual(state.last_handled_event_id, 2)
 
@@ -2297,6 +2304,218 @@ class TestBackupStemS2(unittest.TestCase):
         (aside / "world.dat").write_bytes(b"fallen-world")
         self.assertEqual(fw.newest_intact_backup(save_dir, S2_SAVE),
                          f"{S2_STEM}-00333-02-05")
+
+
+class TestStaleGameOver(unittest.TestCase):
+    """2026-12-11 live bug: fort_watch acted on OLD game_over
+    20753 from pulled state — the fort had been resurrected by
+    hand and played to year 341 (decisions to 4933) — stopped
+    the daemon, timed out the df-main restart at 120 s, and
+    left a pending retry. A fall the journal proves the fort
+    lived past must be marked handled, never resurrected."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _poll(self, db, seed=True, **state_kw):
+        df_dir, save_dir = _make_save_tree(self.tmp,
+                                           base="loadable")
+        get, post = _healthy_http()
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True,
+                   http_get=get, http_post=post)
+        if seed:
+            fr.ResurrectionState(
+                save=SAVE, last_handled_event_id=0,
+                **state_kw).save_to(fr.state_path(self.tmp, SAVE))
+        return fw.poll_once(ctx), restarts, ctx
+
+    def _add_decisions(self, db, rows):
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS decisions ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, "
+            "tick INTEGER)")
+        for at, tick in rows:
+            conn.execute(
+                "INSERT INTO decisions (at, tick) VALUES (?, ?)",
+                (at, tick))
+        conn.commit()
+        conn.close()
+
+    def test_stale_fall_with_later_decisions_never_resurrects(self):
+        # The incident shape: state file exists but never
+        # marked the fall handled; decisions prove the fort
+        # was played for days afterwards.
+        db = _make_journal(self.tmp, [
+            (NOW - 86400, 200000, "game_over", "fort fallen")])
+        self._add_decisions(db, [(NOW - 80000, 150000),
+                                 (NOW - 60, 219017)])
+        state, restarts, ctx = self._poll(db)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+        self.assertEqual(state.last_handled_event_id, 1)
+        self.assertIn(fr.JOURNAL_STALE, _journal_kinds(db))
+        # And it stays handled: no repeat on the next poll.
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(
+            _journal_kinds(db).count(fr.JOURNAL_STALE), 1)
+
+    def test_stale_fall_with_later_ticked_row(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 86400, 200000, "game_over", "fort fallen"),
+            (NOW - 60, 219017, "watcher_continuity",
+             "last_tick=219017")])
+        state, restarts, _ = self._poll(db)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.last_handled_event_id, 1)
+        self.assertEqual(state.resurrections, 0)
+
+    def test_fresh_fall_after_last_live_resurrects(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 3600, 219000, "watcher_continuity", "live"),
+            (NOW - 60, 219017, "game_over", "fort fallen")])
+        state, restarts, _ = self._poll(db)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                    fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(state.last_handled_event_id, 2)
+
+    def test_already_handled_event_never_repeats(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 60, 219017, "game_over", "fort fallen")])
+        df_dir, save_dir = _make_save_tree(self.tmp,
+                                           base="loadable")
+        restarts = []
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   restarter=lambda unit: restarts.append(unit)
+                   or True)
+        fr.ResurrectionState(save=SAVE, last_handled_event_id=1,
+                             resurrections=1).save_to(
+                                 fr.state_path(self.tmp, SAVE))
+        state = fw.poll_once(ctx)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 1)
+
+    def test_first_start_only_game_over_resurrects(self):
+        # No state file, no later activity: still the fort's
+        # latest chapter, so first start resurrects it.
+        db = _make_journal(self.tmp, [
+            (NOW - 60, 219017, "game_over", "fort fallen")])
+        state, restarts, _ = self._poll(db, seed=False)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                    fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+        self.assertEqual(state.last_handled_event_id, 1)
+
+    def test_first_start_stale_fall_seeds_watermark(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 86400, 200000, "game_over", "fort fallen")])
+        self._add_decisions(db, [(NOW - 60, 219017)])
+        state, restarts, _ = self._poll(db, seed=False)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+        self.assertEqual(state.last_handled_event_id, 1)
+        loaded, error = fr.ResurrectionState.load(
+            fr.state_path(self.tmp, SAVE), SAVE)
+        self.assertIsNone(error)
+        self.assertEqual(loaded.last_handled_event_id, 1)
+
+    def test_pending_retry_cleared_by_later_decisions(self):
+        # A restart the watcher timed out on actually worked:
+        # decisions resumed, so the pending retry must die at
+        # once — not re-restart the recovered fort after the
+        # backoff. Count stays spent (it was counted once).
+        db = _make_journal(self.tmp, [
+            (NOW - 3600, 219017, "game_over", "fort fallen")])
+        self._add_decisions(db, [(NOW - 60, 210000)])
+        state, restarts, _ = self._poll(
+            db, resurrections=1, pending_event_id=1,
+            last_restart_attempt_at=NOW - 3500)
+        self.assertEqual(restarts, [])
+        self.assertIsNone(state.pending_event_id)
+        self.assertEqual(state.last_handled_event_id, 1)
+        self.assertEqual(state.resurrections, 1)
+
+    def test_intent_and_lifecycle_rows_are_not_evidence(self):
+        # fort_resurrected is journaled BEFORE the restart it
+        # announces and daemon_started also fires against a
+        # title screen: neither may cancel a fresh fall.
+        db = _make_journal(self.tmp, [
+            (NOW - 3600, 219017, "game_over", "fort fallen"),
+            (NOW - 3500, None, "fort_resurrected", "intent"),
+            (NOW - 3400, None, "daemon_started", "pid 1"),
+            (NOW - 3300, None, "fort_resurrection_failed",
+             "restart failed")])
+        state, restarts, _ = self._poll(db)
+        self.assertEqual(restarts, [fr.DEFAULT_DF_UNIT,
+                                    fw.DEFAULT_DAEMON_UNIT])
+        self.assertEqual(state.resurrections, 1)
+
+    def test_same_tick_row_inside_grace_is_shutdown_noise(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 3600, 219017, "game_over", "fort fallen"),
+            (NOW - 3590, 219017, "season", "in-flight tick")])
+        state, restarts, _ = self._poll(db)
+        self.assertEqual(len(restarts), 2)
+        self.assertEqual(state.resurrections, 1)
+
+    def test_continuity_last_live_after_fall_is_stale(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 86400, 200000, "game_over", "fort fallen")])
+        fw.Continuity(save=SAVE, last_live_at=NOW - 60,
+                      last_live_tick=219017).save_to(
+                          fw.continuity_path(self.tmp, SAVE))
+        state, restarts, _ = self._poll(db)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.last_handled_event_id, 1)
+
+    def test_malformed_evidence_never_restarts_blind(self):
+        db = _make_journal(self.tmp, [
+            (NOW - 3600, 219017, "game_over", "fort fallen")])
+        self._add_decisions(db, [("not-a-time", 210000)])
+        state, restarts, _ = self._poll(db)
+        self.assertEqual(restarts, [])
+        self.assertEqual(state.resurrections, 0)
+        self.assertEqual(state.last_handled_event_id, 0)
+
+    def test_status_reports_stale_apart_from_unhandled(self):
+        import io
+        from contextlib import redirect_stdout
+        db = _make_journal(self.tmp, [
+            (NOW - 86400, 200000, "game_over", "stale fall"),
+            (NOW - 60, 219017, "game_over", "fresh fall")])
+        self._add_decisions(db, [(NOW - 80000, 150000)])
+        # The decision predates the fresh fall but postdates
+        # the stale one; the later fall also condemns the
+        # earlier. Only the fresh fall is actionable.
+        df_dir, save_dir = _make_save_tree(self.tmp,
+                                           base="loadable")
+        ctx = _ctx(self.tmp, db, df_dir, save_dir)
+        _seed_state(self.tmp)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(fw.cmd_status(ctx), 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(
+            [e["id"] for e in out["unhandled_game_over"]], [2])
+        self.assertEqual(
+            [e["id"] for e in out["stale_game_over"]], [1])
+        self.assertIn("evidence", out["stale_game_over"][0])
+
+    def test_restart_timeout_covers_stop_and_start(self):
+        # systemctl restart waits: daemon stop (180) + DF stop
+        # (30) + DF start-to-ready (600). The old 120 s timed
+        # out a healthy restart live on 2026-12-11.
+        self.assertGreaterEqual(fr.RESTART_TIMEOUT_S, 180 + 30
+                                + 600)
 
 
 if __name__ == "__main__":

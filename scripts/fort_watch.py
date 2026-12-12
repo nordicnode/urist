@@ -30,12 +30,21 @@ Usage (as root, like the rest of the supervised stack)::
 (the only way a guard-tripped save resurrects again). ``status``
 prints the state plus unhandled falls as JSON.
 
-First-run baseline: when no state file exists yet (or the
-existing one is unreadable), the watcher records the newest
-existing ``game_over`` id as handled and resurrects nothing —
-falls that predate the watcher were already handled by hand,
-and installing the watcher must not immediately restart a fort
-that is already back up.
+Stale falls (2026-12-11): before acting on a ``game_over`` the
+watcher checks whether the fort lived again after it — later
+planner decisions, later ticked journal rows, a later fall
+(``fr.live_evidence_after_game_over``), or its own continuity
+record's last live fort past the fall. A stale fall is marked
+handled (journaled ``fort_game_over_stale``) with no count and
+no restart: the pulled S2 state carried fall 20753, long since
+resurrected by hand and played to year 341, and the watcher
+restarted the live fort because its state file had never
+marked that event handled. First start follows the same rule
+per event — stale falls seed the handled watermark, a fall
+with no later live evidence resurrects (it is still the fort's
+latest chapter, whoever was watching when it fell). Only a
+CORRUPT state file still baselines past every fall: its count
+is unknown, and resurrecting from it could bypass the guard.
 
 Eval runs: stop the watcher unit first (``systemctl stop
 urist-fort-watch.service``). An eval anchor fall must not be
@@ -130,6 +139,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -1358,6 +1368,25 @@ def handle_event(ctx: WatchContext, state: fr.ResurrectionState,
             f"count stays {new_state.resurrections}/"
             f"{fr.MAX_RESURRECTIONS}")
         return new_state
+    # Restarting df-main stops the daemon (Requires=) and does
+    # NOT bring it back (VG-10b, proven live 2026-11-29; again
+    # 2026-12-11, daemon stopped 1 s into this restart). The
+    # old comment here claimed the daemon stays alive on this
+    # path — it does not, and without this explicit restart
+    # recovery gate 1 (daemon health) can only time out and
+    # leave a pending retry against a fort that may already be
+    # back. Restart, not start: idempotent either way.
+    if not ctx.restarter(ctx.daemon_unit):
+        _log(f"restart of {ctx.daemon_unit} failed; will retry "
+             f"after the {fr.RETRY_BACKOFF_S:.0f}s backoff")
+        fr.append_journal_event(
+            ctx.journal_db, fr.JOURNAL_FAILED,
+            f"resurrection of save {state.save} after game_over "
+            f"event {event['id']}: systemctl restart "
+            f"{ctx.daemon_unit} failed; retrying after backoff, "
+            f"count stays {new_state.resurrections}/"
+            f"{fr.MAX_RESURRECTIONS}")
+        return new_state
     ok, stage = recover_after_restart(ctx)
     if not ok:
         _log(f"recovery failed at stage {stage!r} after restarting "
@@ -1776,9 +1805,9 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
     # gate 1 times out and the recovery fails. A failure here
     # is retryable like any other recovery failure: the
     # pending crash stays, and Branch A retries it once the
-    # backoff elapses (df-main active, daemon down). This is
-    # crash-path only: the game_over path never restarts the
-    # daemon (it is alive there).
+    # backoff elapses (df-main active, daemon down). The
+    # game_over path restarts the daemon the same way: a
+    # df-main restart stops it via Requires= either way.
     if not ctx.restarter(ctx.daemon_unit):
         _log(f"crash {signature}: restart of {ctx.daemon_unit} "
              f"failed; will retry after the "
@@ -1843,20 +1872,57 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
     return success_state, handled
 
 
+def _stale_evidence(ctx: WatchContext,
+                    event: dict[str, Any]
+                    ) -> Optional[dict[str, Any]]:
+    """Proof this ``game_over`` is stale — the fort lived again
+    after it — or None. Journal evidence first
+    (``fr.live_evidence_after_game_over``: later decisions,
+    ticked rows, a later fall); then the watcher's own
+    continuity record, whose last live fort may postdate the
+    fall even if the journal was rotated/truncated since.
+    Continuity counts only past the same grace/different-tick
+    rule as journal rows, so a last-live observation from the
+    fall's own shutdown cannot cancel a fresh fall. A corrupt
+    continuity file is no evidence (the crash poll reports it
+    loudly); a malformed journal raises, and the caller
+    retries next poll rather than acting blind."""
+    evidence = fr.live_evidence_after_game_over(
+        ctx.journal_db, event["id"], event["at"], event["tick"])
+    if evidence is not None:
+        return evidence
+    continuity, _error = Continuity.load(
+        continuity_path(ctx.state_dir, ctx.save), ctx.save)
+    if continuity.last_live_at is None \
+            or not math.isfinite(continuity.last_live_at):
+        return None
+    if continuity.last_live_at <= event["at"]:
+        return None
+    if continuity.last_live_at < event["at"] \
+            + fr.STALE_EVIDENCE_GRACE_S \
+            and continuity.last_live_tick in (None,
+                                              event["tick"]):
+        return None
+    return {"source": "continuity", "id": None,
+            "at": continuity.last_live_at,
+            "tick": continuity.last_live_tick, "kind": None}
+
+
 def poll_once(ctx: WatchContext) -> fr.ResurrectionState:
     """One poll cycle. Returns the (saved) state."""
     path = fr.state_path(ctx.state_dir, ctx.save)
     existed = path.exists()
     state, error = fr.ResurrectionState.load(path, ctx.save)
-    if not existed or error is not None:
-        # First run, or an unreadable state file: baseline past
-        # falls as handled. Installing the watcher must not
-        # resurrect a fort that was already brought back by hand
-        # — and a corrupt state file must not resurrect the whole
-        # past either (that would spend up to 3 resurrections on
-        # falls that predate the watcher, then trip the guard).
-        if error is not None:
-            _log(f"state file {path}: {error}; baselining past falls")
+    if error is not None:
+        # An unreadable state file: baseline past falls as
+        # handled. Its resurrection count is unknown, so acting
+        # on a fall from it could bypass the N=3 guard — and a
+        # corrupt file must not resurrect the whole past either
+        # (that would spend up to 3 resurrections on falls that
+        # predate the watcher, then trip the guard). A MISSING
+        # file is different (below): a fresh watcher judges each
+        # fall on its evidence.
+        _log(f"state file {path}: {error}; baselining past falls")
         baseline = fr.max_game_over_id(ctx.journal_db)
         state = fr.ResurrectionState(
             save=ctx.save, last_handled_event_id=baseline)
@@ -1864,6 +1930,10 @@ def poll_once(ctx: WatchContext) -> fr.ResurrectionState:
         _log(f"baselined last_handled_event_id={baseline} (past "
              f"game_over events ignored)")
         return state
+    if not existed:
+        _log("first start (no resurrection state file): stale "
+             "falls seed the handled watermark; a fall with no "
+             "later live evidence resurrects")
     if fr.should_skip_poll(ctx.reload_request):
         _log("reload-request file present (eval-directed restart in "
              "flight); skipping this poll")
@@ -1875,6 +1945,46 @@ def poll_once(ctx: WatchContext) -> fr.ResurrectionState:
         _log(f"cannot read journal.db ({exc}); retrying next poll")
         return state
     for event in events:
+        try:
+            evidence = _stale_evidence(ctx, event)
+        except Exception as exc:  # noqa: BLE001 - retry next poll
+            _log(f"game_over {event['id']}: cannot check for "
+                 f"later live evidence ({exc}); retrying next "
+                 f"poll, NOT restarting blind")
+            return state
+        if evidence is not None:
+            # The fort lived again after this fall (resurrected
+            # by hand, by an earlier watcher whose state file
+            # never reached here, or by a restart this watcher
+            # timed out on): mark it handled, clear a pending
+            # retry for it, count nothing, restart nothing.
+            # Checked before the retry backoff so a pending
+            # retry against a recovered fort dies at once, not
+            # after 30 min.
+            detail = (
+                f"fort_game_over_stale: save {state.save} "
+                f"game_over event {event['id']} is stale — the "
+                f"fort lived again after it ({evidence['source']} "
+                f"at {evidence['at']:.0f}, tick "
+                f"{evidence['tick']}); marking handled, NOT "
+                f"restarting, count stays "
+                f"{state.resurrections}/{fr.MAX_RESURRECTIONS}")
+            _log(f"game_over {event['id']}: STALE — {detail}")
+            if fr.append_journal_event(
+                    ctx.journal_db, fr.JOURNAL_STALE,
+                    detail) is None:
+                _log("WARNING: could not write stale-fall event "
+                     "to journal.db; the state file still "
+                     "advances past it")
+            state = replace(
+                state,
+                last_handled_event_id=max(
+                    state.last_handled_event_id or 0, event["id"]),
+                pending_event_id=(
+                    None if state.pending_event_id == event["id"]
+                    else state.pending_event_id))
+            state.save_to(path)
+            continue
         if (state.pending_event_id == event["id"]
                 and state.last_restart_attempt_at is not None
                 and ctx.now() - state.last_restart_attempt_at
@@ -1883,6 +1993,10 @@ def poll_once(ctx: WatchContext) -> fr.ResurrectionState:
                  f"backing off")
             continue
         state = handle_event(ctx, state, event)
+        state.save_to(path)
+    if not existed and not events:
+        # Persist the fresh state so first-start semantics run
+        # once, even when the journal held no fall to judge.
         state.save_to(path)
     if ctx.crash_configured:
         state = _poll_crash(ctx, state, path)
@@ -1992,16 +2106,28 @@ def cmd_status(ctx: WatchContext) -> int:
     """Print state + unhandled falls as JSON."""
     path = fr.state_path(ctx.state_dir, ctx.save)
     state, error = fr.ResurrectionState.load(path, ctx.save)
+    stale: list[dict[str, Any]] = []
     try:
-        unhandled = fr.find_unhandled_game_over_events(
-            ctx.journal_db, state.last_handled_event_id or 0)
+        unhandled = []
+        for event in fr.find_unhandled_game_over_events(
+                ctx.journal_db, state.last_handled_event_id or 0):
+            # A stale fall is not actionable: report it apart
+            # from the falls a poll would actually resurrect,
+            # with the evidence that condemns it.
+            evidence = _stale_evidence(ctx, event)
+            if evidence is None:
+                unhandled.append(event)
+            else:
+                stale.append({**event, "evidence": evidence})
     except Exception as exc:  # noqa: BLE001 - status is read-only
         unhandled = []
+        stale = []
         journal_error = f"cannot read journal.db: {exc}"
         error = f"{error}; {journal_error}" if error else journal_error
     out = {"state": state.to_dict(),
            "state_error": error,
            "unhandled_game_over": unhandled,
+           "stale_game_over": stale,
            "max_resurrections": fr.MAX_RESURRECTIONS}
     if ctx.crash_configured:
         # Best-effort crash-trigger inputs (never raise: status

@@ -6066,15 +6066,31 @@ class Daemon:
         collect (the same mapping the diary block uses for
         fresh_end). Missing values stay absent — never 0."""
         stocks = state.get("stocks") or {}
+        if not isinstance(stocks, dict):
+            stocks = {}
         end: dict[str, Any] = {}
         for key, field in (("drink", "drink_units"),
                            ("food", "food_units"),
                            ("wood", "wood_units")):
             val = stocks.get(field)
-            if isinstance(val, int):
+            if isinstance(val, int) and not isinstance(val, bool) \
+                    and val >= 0:
                 end[key] = val
-        pop = (state.get("status") or {}).get("population")
-        return end, (pop if isinstance(pop, int) else None)
+        # Live shape (verified on scratch 2026-12-12): status
+        # population is a dict {"citizens": n, ...}, never a bare
+        # int — reading it as an int left every season record's
+        # population end None ("population unknown") on a fort
+        # with 7 citizens. The bare-int form is kept for older
+        # fixtures only.
+        status = state.get("status")
+        pop = status.get("population") \
+            if isinstance(status, dict) else None
+        if isinstance(pop, dict):
+            pop = pop.get("citizens")
+        if isinstance(pop, bool) or not isinstance(pop, int) \
+                or pop < 0:
+            pop = None
+        return end, pop
 
     def _season_dwarf_name(self, uid: int) -> Optional[str]:
         """A dwarf's name from the Store (the diary feed's pattern:

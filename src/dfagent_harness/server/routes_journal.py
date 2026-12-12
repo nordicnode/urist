@@ -135,7 +135,7 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
     # validation message, not a 500. A missing history dir returns
     # an empty list (query_history's contract).
     from ..daemon import default_state_dir
-    from ..history import query_history
+    from ..history import query_history, query_year_summaries
     state_dir = ctx.daemon.state_dir if ctx.daemon is not None \
         else default_state_dir()
     try:
@@ -148,6 +148,25 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
         season = query.get("season", [None])[0]
         kind = query.get("kind", [None])[0]
         dwarf_raw = query.get("dwarf", [None])[0]
+        summary = query.get("summary", [None])[0]
+        if summary is not None:
+            # Yearly rolling summaries (R2-27): derived from the
+            # season records at query time. Only year/limit narrow
+            # them; the per-season filters would be ambiguous
+            # against an aggregate, so they are a 400, never
+            # silently ignored.
+            if summary != "year":
+                raise ValueError(
+                    f"bad summary: {summary!r} (want 'year')")
+            if season is not None or kind is not None \
+                    or dwarf_raw is not None:
+                raise ValueError(
+                    "summary=year takes only year/limit filters")
+            summaries = query_year_summaries(
+                state_dir, year=year, limit=limit)
+            _json(handler, 200, {"summaries": summaries,
+                                 "count": len(summaries)})
+            return
         dwarf: Any = None
         if dwarf_raw is not None:
             try:

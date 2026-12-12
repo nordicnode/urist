@@ -3454,10 +3454,40 @@ class HistoryWiringTests(unittest.TestCase):
         return Daemon(config=cfg, state_dir=Path(tmp))
 
     def _state(self, year, year_tick, drink, food, wood, pop):
+        # Live shape (scratch-verified 2026-12-12): status
+        # population is a dict, never a bare int. The old int
+        # fixture shared the code's wrong assumption and hid
+        # population-end=None on every real season record.
         return {"status": {"year": year, "year_tick": year_tick,
-                           "population": pop},
+                           "population": {"citizens": pop,
+                                          "animals": 0}},
                 "stocks": {"drink_units": drink, "food_units": food,
                            "wood_units": wood}}
+
+    def test_season_end_values_live_and_malformed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            stocks, pop = daemon._season_end_values(
+                self._state(125, 101323, 37, 32, 123, 7))
+            self.assertEqual(stocks, {"drink": 37, "food": 32,
+                                      "wood": 123})
+            self.assertEqual(pop, 7)
+            for bad in (None, "7", True, -1, {}, {"citizens": "7"},
+                        {"citizens": True}, {"citizens": -1},
+                        {"animals": 3}):
+                state = {"status": {"population": bad},
+                         "stocks": {"drink_units": True,
+                                    "food_units": -1,
+                                    "wood_units": "3"}}
+                stocks, pop = daemon._season_end_values(state)
+                self.assertEqual(stocks, {}, repr(bad))
+                self.assertIsNone(pop, repr(bad))
+            for bad_state in ({}, {"status": None, "stocks": None},
+                              {"status": "x", "stocks": [1]}):
+                stocks, pop = daemon._season_end_values(bad_state)
+                self.assertEqual(stocks, {})
+                self.assertIsNone(pop)
+            self._close(daemon)
 
     def _close(self, daemon):
         daemon.journal.close()

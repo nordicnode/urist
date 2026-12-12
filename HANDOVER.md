@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/next-step2` (R2-27 yearly rolling summaries, UNMERGED; coordinator gates merge/deploy)
+
+Yearly half of R2-27 built + live-proved; row stays OPEN
+(general question retrieval + full causal linking remain).
+`history.build_year_summary` / `query_year_summaries` derive
+one rolling summary per year from the season records at query
+time (never persisted: rewind-consistent, no yearly file for
+the season listing to misread); `GET /v1/history?summary=year`
+with year/limit filters, other summary values and per-season
+filters against the aggregate are 400. Partial years name the
+recorded seasons; None evidence stays None. Root-cause fix
+found live: `_season_end_values` read `status.population` as
+a bare int — live it is `{"citizens": n}`, so every real
+season record had population end None; HistoryWiringTests
+fixture corrected to the live dict shape. Live VM scratch
+:98/5001/8770: clean base 125-04-01 citizens 7 drink 38,
+summary empty before any record, run-end partial Summer 125
+(population end 7 post-fix), restarted daemon's yearly
+summary aggregates that record exactly with end values
+matching the live RPC read, bad filters 400. Suite 8488
+passed + 8 known worktree install-supervisor failures (10
+passed in main), ruff clean. Proof:
+`proof/next-step2-r2-27/PROOF.md`. Scratch torn down verified
+DOWN; main Zokunthob untouched.
+
 ## 2026-12-12 — branch `track/next-step` (R2-29 save checkpoints, UNMERGED; coordinator gates merge)
 
 Save checkpoints outside the DF save dir built + live-proved:

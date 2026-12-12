@@ -140,6 +140,29 @@ class TestServer(unittest.TestCase):
                 status, data = _get("/v1/history?year=abc")
                 self.assertEqual(status, 400)
                 self.assertEqual(data["error"]["code"], "BAD_REQUEST")
+                # Yearly rolling summary (R2-27): derived from the
+                # season record above; bad values and per-season
+                # filters against the aggregate are 400s.
+                status, data = _get("/v1/history?summary=year")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 1)
+                self.assertEqual(data["summaries"][0]["year"], 125)
+                self.assertEqual(data["summaries"][0]["seasons"],
+                                 ["Spring"])
+                self.assertTrue(data["summaries"][0]["partial"])
+                status, data = _get(
+                    "/v1/history?summary=year&year=999")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 0)
+                for bad in ("/v1/history?summary=month",
+                            "/v1/history?summary=year&season=Spring",
+                            "/v1/history?summary=year&kind=death",
+                            "/v1/history?summary=year&dwarf=Urist",
+                            "/v1/history?summary=year&limit=0"):
+                    status, data = _get(bad)
+                    self.assertEqual(status, 400, bad)
+                    self.assertEqual(data["error"]["code"],
+                                     "BAD_REQUEST", bad)
             finally:
                 server.shutdown()
                 server.server_close()

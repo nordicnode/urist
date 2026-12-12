@@ -1415,6 +1415,116 @@ class DecideThreatTests(unittest.TestCase):
                          if d.goal_key == "threat:propose"])
 
 
+def _add_hostiles(state: dict, positions, race="HUMAN"):
+    state["units"]["hostiles"] = [
+        {"id": 9001 + i, "race": race, "pos": list(p)}
+        for i, p in enumerate(positions)]
+    state["units"]["hostile_count"] = len(positions)
+
+
+class DecideShelterTests(unittest.TestCase):
+    """Siege defense (Zokunthob fell 2026-12-12): 28 undead at
+    the map edge read "far" and proposed nothing; the shelter
+    rule fires on siege-scale hostiles at any distance."""
+
+    def test_far_siege_creates_burrow_and_raises_alert(self):
+        state = load_state()
+        pos = list(state["units"]["citizens"][0]["pos"])
+        _add_hostiles(state, [[pos[0] - 60 + i, 0, pos[2] - 1]
+                              for i in range(28)])
+        decisions = decide(state)
+        shelter = [d for d in decisions
+                   if d.goal_key.startswith("threat:shelter")]
+        self.assertEqual([d.action for d in shelter],
+                         ["create_burrow", "set_civilian_alert"])
+        self.assertTrue(all(d.priority == 1 for d in shelter))
+        # Unassigned: the alert restricts everyone, and a
+        # per-citizen assignment would outlive stand-down.
+        self.assertFalse(shelter[0].kwargs["assign_all_citizens"])
+        rect = shelter[0].kwargs["rect"]
+        self.assertEqual(len(rect), 6)
+        self.assertEqual(rect[2], rect[5])
+
+    def test_existing_shelter_only_raises_alert(self):
+        state = load_state()
+        pos = list(state["units"]["citizens"][0]["pos"])
+        _add_hostiles(state, [[pos[0] - 60 + i, 0, pos[2]]
+                              for i in range(5)])
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 100,
+             "units": []}]
+        decisions = decide(state)
+        shelter = [d for d in decisions
+                   if d.goal_key.startswith("threat:shelter")]
+        self.assertEqual([d.action for d in shelter],
+                         ["set_civilian_alert"])
+
+    def test_alert_already_up_is_silent(self):
+        state = load_state()
+        pos = list(state["units"]["citizens"][0]["pos"])
+        _add_hostiles(state, [[pos[0] - 60 + i, 0, pos[2]]
+                              for i in range(5)])
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 100,
+             "units": []}]
+        state["burrows"]["alerts"].append(
+            {"id": 2, "name": "Shelter Alert", "burrows": [0]})
+        state["burrows"]["civ_alert_idx"] = 2
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key.startswith(
+                              "threat:shelter")])
+
+    def test_clear_map_lowers_alert(self):
+        state = load_state()
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 100,
+             "units": []}]
+        state["burrows"]["alerts"].append(
+            {"id": 2, "name": "Shelter Alert", "burrows": [0]})
+        state["burrows"]["civ_alert_idx"] = 2
+        decisions = decide(state)
+        down = [d for d in decisions
+                if d.goal_key == "threat:shelter_stand_down"]
+        self.assertEqual(len(down), 1)
+        self.assertIsNone(down[0].kwargs["burrow_name"])
+
+    def test_lone_far_hostile_no_shelter(self):
+        state = load_state()
+        pos = list(state["units"]["citizens"][0]["pos"])
+        _add_hostiles(state, [[pos[0] + 40, pos[1], pos[2]]],
+                      race="BIRD_EAGLE")
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key.startswith(
+                              "threat:shelter")])
+
+    def test_two_near_hostiles_shelter(self):
+        state = load_state()
+        pos = list(state["units"]["citizens"][0]["pos"])
+        _add_hostiles(state, [[pos[0] + 10, pos[1], pos[2]],
+                              [pos[0] + 11, pos[1], pos[2]]],
+                      race="GOBLIN")
+        decisions = decide(state)
+        self.assertTrue([d for d in decisions
+                         if d.goal_key == "threat:shelter_alert"])
+
+    def test_malformed_burrows_never_raise_or_create(self):
+        for bad in (None, "x", {}, {"burrows": "x"},
+                    {"burrows": [], "alerts": [],
+                     "civ_alert_idx": "0"}):
+            state = load_state()
+            pos = list(state["units"]["citizens"][0]["pos"])
+            _add_hostiles(state, [[pos[0] - 60 + i, 0, pos[2]]
+                                  for i in range(5)])
+            state["burrows"] = bad
+            decisions = decide(state)
+            self.assertFalse(
+                [d for d in decisions
+                 if d.goal_key.startswith("threat:shelter")],
+                f"burrows={bad!r}")
+
+
 class DecideNoblesTests(unittest.TestCase):
     def test_no_manager_appoints_leader(self):
         state = load_state()

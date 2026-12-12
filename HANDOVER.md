@@ -24,6 +24,22 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/siege-defense` (Zokunthob fell to undead siege; shelter rule, UNMERGED; coordinator gates merge/deploy)
+
+Diagnosis: 28 undead spawned tick 303966 ~99 tiles out read
+tier "far" -> no threat decision; next decide 14,258 ticks
+later with 8 dead; model-improvised surface burrow + alert
+(decisions 487/488, re-raised 499 on resurrection replay)
+could not stop hostiles walking into a doorless surface
+camp. Fort conquered 19:22 UTC, replay fell 19:36 UTC,
+restored 1051-09-24 PAUSED. Fix: deterministic shelter rule
+in planner.decide() — siege-scale hostiles (>=3) at any
+distance emit create_burrow (unassigned) + civilian alert,
+clear map lowers it. Live-proved on VM scratch
+(:121/5021, teardown check exit 0); see PROOF.md. NOT a
+seal: resume only after merge/deploy + a sealable
+underground/door exists.
+
 ## 2026-12-12 — branch `track/r2-27-producers` (R2-27 history event producers, UNMERGED; coordinator gates merge/deploy)
 
 Producers for birth/mood/siege/trade/liaison history events

@@ -1228,11 +1228,29 @@ ITEM_VALUES_REPROBE_S = 600.0
 #: failure (discarding the stale goods it already held), and a
 #: failed nobles probe re-ran up to 4x within one tick (broker,
 #: leader, manager, broker-present). Refusals/failures are now
-#: cached for the same interval a success would be (depot) or a
-#: shorter backoff (item values: stock moves faster), with the
-#: invalidation keys named at each cache site.
-DEPOT_PLAN_REFUSAL_CACHE_S = DEPOT_PLAN_REPROBE_S
-ITEM_VALUES_FAILURE_BACKOFF_S = 300.0
+#: cached with the invalidation keys named at each cache site.
+# Refusals outlive plans (trading-probe-latency): the live tick
+# period is ~276 s, not the 60-70 s the 600 s TTLs were calibrated
+# for, so 600 s re-probed every ~3rd tick. A refusal's unblock
+# events (trade stockpile named/moved, entrance appearing, centre
+# moving) invalidate via the signature; terrain-only unblocks
+# (a felled tree opening a rect) wait out the TTL, as they already
+# did. 1800 s is ~7 live ticks.
+DEPOT_PLAN_REFUSAL_CACHE_S = 1800.0
+# Item-values failure backoff base (trading-probe-latency): the
+# probe walks every in-play item under a 120 s timeout, and on
+# the live fort it costs ~120 s (trading probe_ms 126223 ms,
+# 2026-12-11) -- a timeout failure retried at the plain 600 s
+# reprobe burned 120 s every ~3rd tick and produced no sell
+# list. Consecutive failures double the interval from this base
+# (also at least ITEM_VALUES_SLOW_FACTOR x the failed probe's
+# duration), capped at ITEM_VALUES_MAX_INTERVAL_S; a slow
+# SUCCESS likewise stretches its own reprobe interval to
+# SLOW_FACTOR x its duration, so the walk is at most ~1/6 of
+# wall time however big the fort grows.
+ITEM_VALUES_FAILURE_BACKOFF_S = ITEM_VALUES_REPROBE_S
+ITEM_VALUES_MAX_INTERVAL_S = 3600.0
+ITEM_VALUES_SLOW_FACTOR = 6.0
 
 #: Thread-reach cache (pre-snapshot-latency): probe_thread_reach
 #: walks items.all + up to 4 canWalkBetween per z-level and ran
@@ -2508,13 +2526,21 @@ class Daemon:
         # VG-5: _item_values_at stamps the last probe ATTEMPT
         # (success or failure), so a failing probe retries at
         # ITEM_VALUES_REPROBE_S, not every tick. _item_values_error
-        # carries the last failure while backing off: the sell
-        # list stays None with that status (cached goods from an
-        # earlier success are NOT served as fresh after a failed
-        # re-probe) and no further trading_error is journaled
-        # until the next attempt.
+        # carries the last failure while backing off: cached
+        # goods from an earlier success ARE served, with the
+        # status naming them stale (pre-snapshot-latency; the
+        # VG-5 not-served rule discarded a usable list on a
+        # transient timeout), sell stays None only when no
+        # goods were ever probed, and no further trading_error
+        # is journaled until the next attempt.
         self._item_values_at: float = float('-inf')  # never attempted; monotonic() can be < interval after VM replacement
         self._item_values_error: Optional[str] = None
+        # Adaptive reprobe interval + consecutive-failure count
+        # (trading-probe-latency): see ITEM_VALUES_* above. The
+        # interval starts at the plain reprobe; a slow or failed
+        # probe stretches it, a fast success resets it.
+        self._item_values_interval: float = ITEM_VALUES_REPROBE_S
+        self._item_values_failures: int = 0
         # The nobles probe (probe_nobles.lua), cached per planner
         # tick: _manager_present and _compute_trading both read it
         # (manager, broker, expedition leader), and one probe per
@@ -10308,7 +10334,9 @@ class Daemon:
         The sell list IS computed now (trading value-read,
         wired 2026-11-29): _derive_sell_list runs the
         per-item value probe (probe_item_values.lua) at most
-        once per ITEM_VALUES_REPROBE_S, groups the records
+        once per adaptive interval and only when a depot or an
+        at-depot caravan exists (trading-probe-latency), groups
+        the records
         into the goods :func:`trading.build_sell_list`
         consumes, and rebuilds the list every tick from the
         cached goods. A failed probe leaves ``sell`` None +
@@ -10342,8 +10370,10 @@ class Daemon:
         survey = cache.get("survey") if cache else None
         buy: Optional[dict[str, Any]] = None
         try:
-            buy = trading.build_buy_list(state, survey=survey,
-                                         next_caravan_race=race)
+            buy = self._probe_timed(
+                "buy_list",
+                lambda: trading.build_buy_list(
+                    state, survey=survey, next_caravan_race=race))
         except (ValueError, TypeError) as exc:
             self.journal.log_event(
                 "trading_error",
@@ -10354,17 +10384,31 @@ class Daemon:
         depot = any(isinstance(b, dict)
                     and b.get("type") == "TradeDepot"
                     for b in (buildings or []))
-        depot_plan, depot_plan_status = self._derive_depot_plan(
-            state, depot)
-        sell, sell_status = self._derive_sell_list(state, race)
+        depot_plan, depot_plan_status = self._probe_timed(
+            "depot_plan",
+            lambda: self._derive_depot_plan(state, depot))
         caravan = self._at_depot_caravan()
+        # Cheap gate before the expensive probe
+        # (trading-probe-latency): the item-values walk costs
+        # ~120 s on the live fort and the sell list is snapshot
+        # advice only -- with no depot and no caravan at one,
+        # nothing can be sold or hauled, so the probe does not
+        # run at all. The depot PLAN still derives (that is how
+        # the depot gets built); buy/agreement are pure and cheap.
+        sell, sell_status = self._probe_timed(
+            "sell_list",
+            lambda: self._derive_sell_list(
+                state, race,
+                trade_possible=depot or caravan is not None))
         broker = self._broker_name()
         leader = self._leader_available()
         agreement = None
         if buy is not None:
             try:
-                agreement = trading.plan_agreement(
-                    buy, race=race or "dwarf")
+                agreement = self._probe_timed(
+                    "agreement",
+                    lambda: trading.plan_agreement(
+                        buy, race=race or "dwarf"))
             except (ValueError, TypeError):
                 agreement = None
         return {
@@ -10422,10 +10466,22 @@ class Daemon:
         # DEPOT_PLAN_REFUSAL_CACHE_S or the context signature
         # (centre, surface, entrance, stockpiles) changes --
         # the same staleness a cached plan already accepts.
+        # Coarse signature (trading-probe-latency): the old key
+        # repr'd the exact entrance (the dig site's stairs, which
+        # MOVE as digging progresses) and the full stockpile
+        # list, so the refusal cache missed whenever the dig
+        # site shifted -- plausibly every tick while digging.
+        # A refusal only depends on whether an entrance exists
+        # and where the trade stockpile is; the exact entrance
+        # only shapes the wagon corridor, and a moved entrance
+        # inside the TTL is the same staleness a cached plan
+        # already accepts.
         try:
+            from . import depot_probe as _dp
+            _sp = _dp.trade_stockpile_pos(ctx.stockpiles)
             refusal_key = (tuple(ctx.centre), int(ctx.surface_z),
-                           repr(ctx.entrance),
-                           repr(ctx.stockpiles))
+                           ctx.entrance is not None,
+                           tuple(_sp) if _sp is not None else None)
         except Exception:  # noqa: BLE001 - malformed ctx: no cache
             refusal_key = None
         if (refusal_key is not None
@@ -10442,7 +10498,6 @@ class Daemon:
                 self._depot_refusal_key = refusal_key
             return None, status
 
-        started = time.monotonic()
         try:
             from . import depot_probe, placement as placement_mod
             centre = tuple(ctx.centre)
@@ -10491,8 +10546,6 @@ class Daemon:
             self.journal.log_event(
                 "trading_error", f"depot plan failed: {exc}")
             return _refuse(f"depot probe failed: {exc}")
-        finally:
-            self._record_probe_ms("depot_plan", started)
         plan = out.get("plan") if isinstance(out, dict) else None
         if not isinstance(plan, dict):
             return _refuse("depot probe returned no plan")
@@ -10503,20 +10556,31 @@ class Daemon:
         return plan, str(plan.get("summary") or "depot plan derived")
 
     def _derive_sell_list(
-            self, state: dict[str, Any], race: Optional[str]
+            self, state: dict[str, Any], race: Optional[str],
+            trade_possible: bool = True
             ) -> tuple[Optional[dict[str, Any]], str]:
         """The sell list for the trading cache (trading value-read).
 
         Runs ``observe.run_item_values_dump`` (probe_item_values.lua)
-        at most once per ITEM_VALUES_REPROBE_S and groups the
-        records into the goods :func:`trading.build_sell_list`
-        consumes; the list itself is rebuilt every tick from the
-        cached goods, so it tracks stocks. Fail closed at every
-        step — a probe failure, an unparseable probe, or a build
+        at most once per adaptive interval (ITEM_VALUES_REPROBE_S,
+        stretched by slow/failed probes -- see ITEM_VALUES_*) and
+        groups the records into the goods
+        :func:`trading.build_sell_list` consumes; the list itself
+        is rebuilt every tick from the cached goods, so it tracks
+        stocks. Fail closed at every step — a probe failure with
+        no goods ever probed, an unparseable probe, or a build
         failure all return None with a status naming the block,
-        never a faked list. A failure here never kills the tick:
-        it is journaled as a trading_error and the cache carries
-        the status.
+        never a faked list. A failure WITH goods held builds
+        from the stale goods and the status names the staleness
+        (a 120 s timeout must not discard a usable list). A
+        failure here never kills the tick: it is journaled as a
+        trading_error and the cache carries the status.
+
+        ``trade_possible`` False (no depot, no caravan at one --
+        trading-probe-latency) skips the probe entirely and
+        stamps nothing, so the first tick with a depot probes
+        immediately; the sell list is snapshot advice and
+        nothing can be sold or hauled without a depot.
 
         Goods with ``can_trade`` False are filtered before
         :func:`trading.build_sell_list` — DFHack itself says the
@@ -10526,25 +10590,33 @@ class Daemon:
         from . import trading
         from .trade_screen import ELF_BANNED_TOKENS
         from .valuation import to_sell_list_goods
+        if not trade_possible:
+            return None, ("no trade depot or caravan yet "
+                          "(sell list waits; item-values probe "
+                          "skipped)")
         now = time.monotonic()
         goods = self._item_values_goods
+        interval = getattr(self, "_item_values_interval",
+                           ITEM_VALUES_REPROBE_S)
+        if not isinstance(interval, (int, float)) \
+                or isinstance(interval, bool) or interval <= 0:
+            interval = ITEM_VALUES_REPROBE_S
+        stale_status: Optional[str] = None
         # VG-5: due is keyed on the last ATTEMPT stamp alone.
-        # The old `goods is None or ...` retried a failing
-        # probe every tick (goods stayed None, the stamp was
-        # set only on success) and journaled a trading_error
-        # per tick. _item_values_at starts 0.0, so the first
-        # probe is immediate.
-        if now - self._item_values_at >= ITEM_VALUES_REPROBE_S:
+        # _item_values_at starts -inf, so the first probe is
+        # immediate.
+        if now - self._item_values_at >= interval:
             if self.client is None:
                 # No probe attempted: do not stamp, so the
                 # probe runs as soon as a client exists.
                 return None, "no DFHack client (sell list waits for DF)"
             from .observe import run_item_values_dump
             # Stamp the attempt BEFORE probing: success or
-            # failure, the next attempt is one reprobe interval
-            # out, and exactly one trading_error is journaled
-            # per interval under a persistent failure.
+            # failure, the next attempt is one interval out, and
+            # exactly one trading_error is journaled per interval
+            # under a persistent failure.
             self._item_values_at = now
+            started = time.monotonic()
             try:
                 dump = run_item_values_dump(self.client)
                 if not isinstance(dump, dict) or not dump.get("ok"):
@@ -10558,23 +10630,51 @@ class Daemon:
                     banned_tokens=ELF_BANNED_TOKENS)
             except Exception as exc:  # noqa: BLE001 - a failed
                 # probe is a status, never a dead tick
+                duration = time.monotonic() - started
+                failures = getattr(self, "_item_values_failures", 0)
+                failures = failures + 1 \
+                    if isinstance(failures, int) else 1
+                self._item_values_failures = failures
+                self._item_values_interval = min(
+                    ITEM_VALUES_MAX_INTERVAL_S,
+                    max(ITEM_VALUES_FAILURE_BACKOFF_S
+                        * (2 ** min(failures - 1, 3)),
+                        ITEM_VALUES_SLOW_FACTOR * duration))
                 self._item_values_error = str(exc)
                 self.journal.log_event(
                     "trading_error", f"sell list probe failed: {exc}")
-                return None, f"sell list probe failed: {exc}"
-            self._item_values_goods = goods
-            self._item_values_error = None
+                if goods is None:
+                    return None, f"sell list probe failed: {exc}"
+                stale_status = (
+                    f"sell list from stale item-values goods "
+                    f"(probe failed: {exc}; retry in "
+                    f"{self._item_values_interval:.0f}s)")
+            else:
+                duration = time.monotonic() - started
+                self._item_values_failures = 0
+                self._item_values_interval = min(
+                    ITEM_VALUES_MAX_INTERVAL_S,
+                    max(ITEM_VALUES_REPROBE_S,
+                        ITEM_VALUES_SLOW_FACTOR * duration))
+                self._item_values_goods = goods
+                self._item_values_error = None
+            finally:
+                self._record_probe_ms("item_values", started)
         elif self._item_values_error is not None:
-            # Backing off after a failed attempt: report the
-            # failure, journal nothing, and do NOT rebuild from
-            # goods cached before the failure — that would
-            # serve stale values as fresh.
-            retry_s = max(0.0, ITEM_VALUES_REPROBE_S
+            # Backing off after a failed attempt: journal
+            # nothing; build from stale goods when held (status
+            # names the staleness), else report the failure.
+            retry_s = max(0.0, interval
                           - (now - self._item_values_at))
-            return None, (
-                f"sell list probe failed: "
-                f"{self._item_values_error} "
-                f"(retry in {retry_s:.0f}s)")
+            if goods is None:
+                return None, (
+                    f"sell list probe failed: "
+                    f"{self._item_values_error} "
+                    f"(retry in {retry_s:.0f}s)")
+            stale_status = (
+                f"sell list from stale item-values goods "
+                f"(probe failed: {self._item_values_error}; "
+                f"retry in {retry_s:.0f}s)")
         sellable_goods = [g for g in (goods or [])
                           if g.get("can_trade") is not False]
         try:
@@ -10585,7 +10685,8 @@ class Daemon:
             self.journal.log_event(
                 "trading_error", f"sell list build failed: {exc}")
             return None, f"sell list build failed: {exc}"
-        return sell, "sell list derived from the item-values probe"
+        return sell, (stale_status or
+                      "sell list derived from the item-values probe")
 
     def _watcher_needs_reinstall(self) -> bool:
         """True when the game says the watcher is gone — or when

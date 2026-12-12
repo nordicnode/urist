@@ -143,9 +143,19 @@ class TestDepotRefusalCache(_Base):
                     self.assertIsNone(plan)
                     self.assertEqual((plan2, status2), (plan, status))
                     self.assertEqual(m.call_count, 1)
-                    # Entrance change = new signature: re-probe.
+                    # Entrance MOVE is not a new signature
+                    # (trading-probe-latency coarse key: the dig
+                    # stairs move as digging progresses and used
+                    # to bust the cache every tick).
                     daemon._score_ctx = self._ctx(
                         entrance=(96, 95, 175))
+                    daemon._derive_depot_plan({}, False)
+                    self.assertEqual(m.call_count, 1)
+                    # Entrance appearing/disappearing is.
+                    daemon._score_ctx = self._ctx(entrance=None)
+                    daemon._derive_depot_plan({}, False)
+                    self.assertEqual(m.call_count, 1)  # cheap refusal
+                    daemon._score_ctx = self._ctx()
                     daemon._derive_depot_plan({}, False)
                     self.assertEqual(m.call_count, 2)
             finally:

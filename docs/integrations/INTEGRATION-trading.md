@@ -184,12 +184,12 @@ the trade clock (25-33 days at 1200 ticks/day — the
 
 ### 9. Scoring "first trade" milestone
 
-`scoring.py` documents the milestone as always False
-today. Once a trade completes (the `trade_steps`
-`execute` outcome, or a `human_confirm` the human
-completes), the trade record (what was sold, what was
-bought, the profit given) is what the milestone reads.
-Wire the record into scoring when the trade path lands.
+DONE 2026-12-09: `scoring.milestones_from_log` counts
+"first trade" from an ok `trade_confirm` action in the
+run log. That action's ok is the game's own accepted-
+reply read-back plus the sold goods leaving the depot,
+so the milestone needs no extra trade record. Not yet
+earned on any run: no trade has completed.
 
 ## Live proof still owed (coordinator, after merge)
 

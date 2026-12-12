@@ -1100,6 +1100,26 @@ def site_why(site: dict[str, Any],
     return f"{int(round(d))} tiles {direction} of the fort"
 
 
+#: Smallest search radius the site finder accepts. A radius
+#: below 3 cannot hold a 3x3 footprint around the centre (the
+#: smallest kind here is a 1x1 well, but every landmark kind
+#: needs room around the centre), and a caller that asks for
+#: less is asking for something the finder cannot honour.
+MIN_SEARCH_RADIUS = 3
+
+#: Largest search radius the site finder accepts. Radius 40
+#: rendered an EMPTY slice on the clean base (depot-plan-radius
+#: geometry, variant E, 2026-12-08) with no sites and no blocked
+#: entries, so anything above 30 would be searched badly while
+#: reporting a wider search. 30 is the widest radius with a
+#: verified non-empty render (variant B/D/F).
+MAX_SEARCH_RADIUS = 30
+
+#: The map edge in tiles (DF 0.47.05 embarks are 192x192; the
+#: finder has always clipped at 191).
+MAP_EDGE_MAX = 191
+
+
 def find_sites(client: DFHackClient,
                kind: str,
                width: int,
@@ -1191,6 +1211,23 @@ def find_sites(client: DFHackClient,
                          f"(choose from {sorted(PLACEMENT_KINDS)})")
     if width < 1 or height < 1:
         raise ValueError(f"bad size {width}x{height}")
+    # The search radius is a promise to the caller: every tile
+    # within it is searched. Refuse a radius the finder cannot
+    # honour instead of clamping it: a silent clamp is how a
+    # caller comes to believe 20 tiles were searched when 5
+    # were (map edge) or 30 (an argument above the maximum).
+    if isinstance(search_radius, bool) \
+            or not isinstance(search_radius, int):
+        raise ValueError(
+            "search_radius must be an int, got "
+            f"{search_radius!r}")
+    if not MIN_SEARCH_RADIUS <= search_radius <= MAX_SEARCH_RADIUS:
+        raise ValueError(
+            f"search_radius {search_radius} is outside "
+            f"{MIN_SEARCH_RADIUS}..{MAX_SEARCH_RADIUS}: the finder "
+            "cannot honour it and will not clamp it (radius 40 "
+            "renders an empty slice; depot-plan-radius geometry, "
+            "2026-12-08)")
     if subtype is not None:
         aliases = SUBTYPE_ALIASES.get(kind, {})
         live_subtype = aliases.get(subtype, subtype)
@@ -1204,6 +1241,22 @@ def find_sites(client: DFHackClient,
     # its z). The slice search and the rect finder use x/y only.
     cx, cy = centre[0], centre[1]
     centre2 = (cx, cy)
+    # The requested radius versus the searched radius. The map
+    # edge can cut the requested rect; that is reported, never
+    # hidden, so a caller can refuse rather than assume the
+    # whole radius was searched.
+    radius_clipped: dict[str, int] = {}
+    if cx - search_radius < 0:
+        radius_clipped["west"] = search_radius - cx
+    if cy - search_radius < 0:
+        radius_clipped["north"] = search_radius - cy
+    if cx + search_radius > MAP_EDGE_MAX:
+        radius_clipped["east"] = cx + search_radius - MAP_EDGE_MAX
+    if cy + search_radius > MAP_EDGE_MAX:
+        radius_clipped["south"] = cy + search_radius - MAP_EDGE_MAX
+    radius_honored = not radius_clipped
+    radius_used = search_radius - max(radius_clipped.values(),
+                                      default=0)
     if from_pos is None:
         # Reachability cannot be checked without a walkable
         # origin — and a site whose reachability is unchecked is
@@ -1212,6 +1265,9 @@ def find_sites(client: DFHackClient,
         return {"kind": kind, "width": width, "height": height,
                 "sites": [], "blocked": [],
                 "centre": [cx, cy, surface_z], "from": None,
+                "radius": search_radius, "radius_used": radius_used,
+                "radius_honored": radius_honored,
+                "radius_clipped": radius_clipped,
                 "reason": "reachability_unchecked"}
     verified: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
@@ -1227,8 +1283,8 @@ def find_sites(client: DFHackClient,
             break
         rect = (max(0, cx - search_radius),
                 max(0, cy - search_radius), z,
-                min(191, cx + search_radius),
-                min(191, cy + search_radius))
+                min(MAP_EDGE_MAX, cx + search_radius),
+                min(MAP_EDGE_MAX, cy + search_radius))
         sl = None
         if slice_cache is not None and rect in slice_cache:
             sl = slice_cache[rect]
@@ -1322,6 +1378,10 @@ def find_sites(client: DFHackClient,
             "blocked": blocked[:3],
             "centre": [cx, cy, surface_z],
             "from": list(from_pos),
+            "radius": search_radius,
+            "radius_used": radius_used,
+            "radius_honored": radius_honored,
+            "radius_clipped": radius_clipped,
             "deadline_hit": deadline_hit}
 
 

@@ -5691,6 +5691,31 @@ def _rejected_excerpt(text: str, exc: Exception
     return "excerpt", _cap_rejected_text(collapsed)
 
 
+def rejected_text_note(exc: Exception, text: str) -> str:
+    """One bounded line naming a rejected entry's own text, for the
+    diary_error detail: the failing sentence when the validator's
+    error points at one, else the first 500 chars.
+
+    Same line shape as the DeepSeek writer's rejection error, so an
+    operator reads both paths the same way. The text is bounded and
+    the whole entry never lands — the diary keeps prose that passed
+    the validator, never prose that failed it.
+    """
+    kind, excerpt = _rejected_excerpt(text, exc)
+    return _rejected_line(str(exc), kind, excerpt)
+
+
+def _rejected_line(error: str, kind: str, excerpt: str,
+                   times: int = 1) -> str:
+    """One "Rejected diary entry" line, shared by the writer's
+    rejection error and the HAL route's diary_error detail."""
+    count = f" x{times}" if times > 1 else ""
+    what = ("failing sentence" if kind == "sentence"
+            else "first 500 chars")
+    return (f"Rejected diary entry{count} ({error}) — "
+            f"{what}: {excerpt}")
+
+
 def _rejected_entry_error(
         last_exc: Exception | None,
         rejected: list[tuple[str, str, str]]) -> ValueError:
@@ -5710,11 +5735,7 @@ def _rejected_entry_error(
     for item in rejected:
         counts[item] = counts.get(item, 0) + 1
     for (error, kind, excerpt), count in counts.items():
-        times = f" x{count}" if count > 1 else ""
-        what = ("failing sentence" if kind == "sentence"
-                else "first 500 chars")
-        lines.append(f"Rejected diary entry{times} ({error}) — "
-                     f"{what}: {excerpt}")
+        lines.append(_rejected_line(error, kind, excerpt, count))
     return ValueError("\n".join(lines))
 
 

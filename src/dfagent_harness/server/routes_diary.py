@@ -52,6 +52,7 @@ from ..diary import (
     last_real_entry_date,
     parse_diary_date,
     pending_diary_days,
+    rejected_text_note,
     store_validated_entry,
     validate_hal_entry_body,
     validate_hal_gap_body,
@@ -351,8 +352,16 @@ def diary_entry(ctx: ServerContext, handler: BaseHTTPRequestHandler,
                                  feed["summary"], reason)
         except Exception:  # noqa: BLE001 - the 422 stands either way
             pass
+        # The poster gets the validator's message back, but the
+        # text it wrote must survive in the journal too: without it
+        # a rejected entry can never be investigated (the day's
+        # marker keeps only the first line, and the repo keeps no
+        # other copy). Bounded, and never stored as diary prose.
+        # rejected_text_note already carries the validator error;
+        # naming it here too duplicated it in every journal row.
         _log(ctx, "diary_error",
-             f"HAL diary entry for {date} rejected: {exc}")
+             f"HAL diary entry for {date} rejected; "
+             + rejected_text_note(exc, text))
         _error(handler, 422, "DIARY_ENTRY_REJECTED",
                f"diary entry rejected: {exc}",
                {"date": date, "gap": True, "reason": reason})

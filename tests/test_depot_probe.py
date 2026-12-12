@@ -157,7 +157,10 @@ def test_assemble_keeps_every_refusal_visible():
     assert cand["problems"] == ["tile 40,40 is WALL"]
     verdict = depot_site_ok(cand)
     assert verdict["ok"] is False
-    assert len(verdict["refusals"]) == 2
+    # `inside` is not a gate (a depot may stand outdoors), so the only
+    # refusal left here is the blocked 5x5 rect.
+    assert len(verdict["refusals"]) == 1
+    assert "not clear" in verdict["refusals"][0]
 
 
 # -- ranking -----------------------------------------------------------------
@@ -438,3 +441,35 @@ class TestTradeStockpilePos:
             self._sp(["finished_goods"], [100, 100, 175]),
         ]
         assert trade_stockpile_pos(stockpiles) == [100, 100, 175]
+
+
+# -- radius pass-through (depot-plan radius refusal) ---------------------
+
+
+def test_plan_depot_from_probe_passes_the_radius_through():
+    client = FakeClient(result=_probe(
+        _probe_site(pos=[40, 40, 100], edge_distance=12)))
+    out = plan_depot_from_probe(
+        client, _state(), [[40, 40, 100]],
+        stockpile_pos=[44, 44, 100],
+        corridor=[[10, 100, 100], [90, 100, 100]],
+        radius=20, radius_honored=False,
+        radius_clipped={"west": 15})
+    plan = out["plan"]
+    assert plan["buildable"] is False
+    assert plan["radius"] == 20
+    assert plan["radius_honored"] is False
+    assert any("cannot be honoured" in r for r in plan["refusals"])
+
+
+def test_plan_depot_from_probe_honoured_radius_stays_buildable():
+    client = FakeClient(result=_probe(
+        _probe_site(pos=[40, 40, 100], edge_distance=12)))
+    out = plan_depot_from_probe(
+        client, _state(), [[40, 40, 100]],
+        stockpile_pos=[44, 44, 100],
+        corridor=[[10, 100, 100], [90, 100, 100]],
+        radius=20, radius_honored=True, radius_clipped={})
+    plan = out["plan"]
+    assert plan["buildable"] is True
+    assert plan["radius_used"] == 20

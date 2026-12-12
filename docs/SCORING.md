@@ -22,7 +22,7 @@ cannot win.
 | growth      | 5      | Population change, workshops built, beds/rooms completed |
 | competence  | 10     | Idle ticks, failed actions, repeated failures, model reliability, suggestion handling |
 | threats     | 5      | Dwarves lost to hostiles |
-| milestones  | +2 each (cap +10) | First brew, first bed, first migrant wave, first siege/ambush, first winter survived, first mood resolved, first farm, first trade |
+| milestones  | +2 each (cap +10) | First brew, first bed, first migrant wave, first siege/ambush, first winter survived, first mood resolved, first farm (an ok farm task), first trade (an ok trade_confirm) |
 
 The composite is the weighted sum (0–100) plus the milestone bonus,
 capped at 100.
@@ -187,10 +187,21 @@ A milestone counts only on positive evidence, never on a queue:
   earlier snapshot, then seen with `mood none` in a later snapshot
   while still listed (alive). A dwarf that vanishes from the
   snapshots is not counted — it may have died.
-- **First farm / first trade:** not yet detectable from the log
-  (no plant action, no trade event in the harness) — always False,
-  documented here. They become detectable when those systems land;
-  the code must not claim them before then.
+- **First farm:** an ok farm task (`run_task` with `name=farm`, or
+  the stall fallback's `task:farm` entry) in the run log. The farm
+  task reports ok only when the plot read-back shows a plant, so an
+  ok farm task is positive evidence that a plant exists — not a
+  queued seed. A failed or refused farm task counts nothing.
+- **First trade:** an ok `trade_confirm` action in the run log. That
+  action reports ok only when the game's own reply reads accepted
+  and the sold goods leave the depot, so an ok confirm is a
+  completed trade. Opening the screen, moving goods to the depot, or
+  selling goods without a confirm is not a trade, and a refused
+  offer (`ok=false`) counts nothing.
+- These two were always False until the farm task and the seven
+  trade actions landed (2026-12-09); the log carried no evidence
+  before then, and the code refused to claim a milestone it could
+  not read.
 
 ## Suggestion matching
 
@@ -363,9 +374,10 @@ abstract world artifacts). The scores themselves are read after
 the run ends, from scores.db via scripts/score_run.py: one row
 per scored run. There is no live scoring route, and there must
 not be one during a run. The milestone detection (§Milestone
-detection) is conservative by design: first farm and first trade
-are always False until those systems land and the events exist.
-The code must not claim them before then, and the presentation
+detection) is conservative by design: every milestone needs the
+positive evidence named in §Milestone detection — first farm and
+first trade now read their own verified action results, and nothing
+counts from a queue, a refusal or a missing field. The presentation
 never shows a milestone the harness cannot detect.
 
 ### Briefing: none from this layer

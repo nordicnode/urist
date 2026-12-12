@@ -170,6 +170,15 @@ class TestServer(unittest.TestCase):
             "next_caravan_race": "dwarf",
             "agreement_plan": {"requests": [], "warnings": [],
                                "summary": ""},
+            "agreement_presentation": {
+                "ready": True, "race": "dwarf", "requests": [],
+                "warnings": [],
+                "headline": "trade agreement with the dwarf "
+                            "caravan: request nothing",
+                "options": [{"option": "accept_plan",
+                             "reason": "request nothing"}],
+                "recommendation": "accept_plan",
+                "summary": "agreement: request nothing"},
         }
         stub = types.SimpleNamespace(_trading_cache=cache)
         server = create_server(self.bus, host="127.0.0.1", port=0,
@@ -201,6 +210,12 @@ class TestServer(unittest.TestCase):
             self.assertEqual(data["depot_plan_status"],
                              "buildable at (40, 40, 175)")
             self.assertEqual(data["next_caravan_race"], "dwarf")
+            pres = data["agreement_presentation"]
+            self.assertTrue(pres["ready"])
+            self.assertIn("request nothing", pres["headline"])
+            self.assertEqual(pres["options"][0]["option"],
+                             "accept_plan")
+            self.assertEqual(pres["recommendation"], "accept_plan")
             # No cache yet: a stub daemon without one is a 503.
             stub._trading_cache = None
             status, data = _get("/v1/trading")
@@ -697,6 +712,121 @@ class TestActionValidation(_HttpCase):
                 self.assertEqual(status, 400, raw)
                 self.assertEqual(json.loads(raw)["error"]["code"],
                                  "BAD_REQUEST")
+
+
+
+class _ScriptedTradeClient:
+    """Queued act_trade.lua responses for the trade route test."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def run_lua_json(self, code, timeout=None):
+        self.calls += 1
+        if not self.responses:
+            raise AssertionError("unexpected helper call")
+        return self.responses.pop(0)
+
+    def call(self, method, msg, output_cls=None, **kwargs):
+        # act() wraps actions in paused_read: the fort is paused.
+        import types
+        if method == "GetPauseState":
+            return types.SimpleNamespace(Value=True), ""
+        if method == "SetPauseState":
+            return None, ""
+        raise AssertionError(f"unexpected RPC {method}")
+
+
+class TestTradeActionRoutes(_HttpCase):
+    """POST /v1/actions/trade_* and appoint_noble over real HTTP:
+    the registry route, typed-id coercion, and the actions' own
+    refusals as envelopes (offline; scripted helper responses)."""
+
+    def test_trade_and_appoint_routes(self):
+        depot_dump = {
+            "ok": True,
+            "depots": [{"id": 10, "x": 112, "y": 101, "z": 175,
+                        "center": [114, 103, 175], "accessible": 3,
+                        "trader_requested": False,
+                        "anyone_can_trade": False,
+                        "times_used": None, "items": []}],
+            "caravans": [{"id": 0, "entity": 12, "race": "Dwarven",
+                          "civ_name": "The Mountainhomes",
+                          "trade_state": "AtDepot",
+                          "time_remaining": 36000,
+                          "merchants": [{"unit_id": 5407,
+                                         "name": "As",
+                                         "at_depot": True}]}],
+            "traders_at_depot": [5407]}
+        screen = {
+            "ok": True, "is_trade_screen": True,
+            "focus": "tradegoods/Trading", "has_traders": True,
+            "is_unloading": False, "depot_id": 10,
+            "caravan_entity": 12, "trade_state": "AtDepot",
+            "trader_name": "Urist", "broker_name": "As",
+            "trade_reply": "Welcome", "has_offer": False,
+            "in_right_pane": True,
+            "broker": [{"id": 4717, "count": 1,
+                        "selected": False}],
+            "trader": [{"id": 9001, "count": 5,
+                        "selected": False}],
+            "counteroffer": []}
+        client = _ScriptedTradeClient(
+            # trade_request_trader: probe + write read-back
+            depot_dump,
+            {"ok": True, "depot_id": 10,
+             "trader_requested": True, "anyone_can_trade": False},
+            # trade_enter (typed bldg_10): probe + enter
+            depot_dump, {"ok": True, "screen": screen},
+            # trade_leave
+            {"ok": True, "feeds": 1, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
+        self._start(client=client)
+
+        status, raw = self._req(
+            "POST", "/v1/actions/trade_request_trader",
+            {"broker_only": True})
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["action"], "trade_request_trader")
+
+        status, raw = self._req(
+            "POST", "/v1/actions/trade_enter",
+            {"depot_id": "bldg_10"})
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["action"], "trade_enter")
+
+        status, raw = self._req(
+            "POST", "/v1/actions/trade_leave", {})
+        self.assertEqual(status, 200, raw)
+        self.assertTrue(json.loads(raw)["ok"])
+
+        # Refusals are envelopes, not transport errors, and never
+        # touch the client: unapproved confirm, float unit.
+        calls = client.calls
+        status, raw = self._req(
+            "POST", "/v1/actions/trade_confirm",
+            {"sell": [{"item_id": 4717}],
+             "buy": [{"item_id": 9001}],
+             "offer_approved": False})
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertFalse(data["ok"])
+        self.assertIn("has not approved", data["reason"])
+
+        status, raw = self._req(
+            "POST", "/v1/actions/appoint_noble",
+            {"noble": "manager", "unit": 15196.9,
+             "display": ":77"})
+        self.assertEqual(status, 200, raw)
+        data = json.loads(raw)
+        self.assertFalse(data["ok"])
+        self.assertIn("unit_<id>", data["reason"])
+        self.assertEqual(client.calls, calls)
 
 
 class _FakeJournal:

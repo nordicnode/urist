@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import actions  # noqa: E402
 from dfagent_harness import materials  # noqa: E402
+from dfagent_harness import daemon as daemon_mod  # noqa: E402
 from dfagent_harness.daemon import (  # noqa: E402
     Daemon,
     DaemonConfig,
@@ -2761,6 +2762,13 @@ class TradingWiringTests(unittest.TestCase):
             self.assertIn("no trade depot or caravan yet",
                           cache.get("sell_status", ""))
             self.assertIsNotNone(cache.get("agreement_plan"))
+            # The presentation is built from the same plan and cached
+            # next to it: headline + named options, never a bare list.
+            pres = cache.get("agreement_presentation")
+            self.assertIsNotNone(pres)
+            self.assertTrue(pres.get("headline"))
+            self.assertIn("accept_plan", [o["option"] for o in
+                                          pres.get("options") or []])
             self._close(daemon)
 
     def test_compute_trading_depot_and_caravan(self):
@@ -2921,6 +2929,55 @@ class DepotPlanDerivationTests(unittest.TestCase):
             self.assertIn("no placement context", status)
             self._close(daemon)
 
+    def test_find_sites_gets_the_named_depot_radius(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._score_ctx = self._ctx()
+            with mock.patch(
+                    "dfagent_harness.placement.find_sites",
+                    return_value={"sites": [],
+                                  "radius_honored": True,
+                                  "radius_clipped": {}}) as find:
+                plan, status = daemon._derive_depot_plan(
+                    self._state(), False)
+            self.assertIsNone(plan)
+            self.assertEqual(find.call_args.kwargs["search_radius"],
+                             daemon_mod.DEPOT_PLAN_RADIUS)
+            self.assertIn("within 20 tiles", status)
+            self.assertIn("nothing beyond it", status)
+            self._close(daemon)
+
+    def test_unhonoured_radius_is_a_status_and_never_probes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._score_ctx = self._ctx()
+            with mock.patch(
+                    "dfagent_harness.placement.find_sites",
+                    return_value={
+                        "sites": [{"pos": [40, 40, 175],
+                                   "reachable": True}],
+                        "radius_honored": False,
+                        "radius_used": 5,
+                        "radius_clipped": {"west": 15}}), \
+                    mock.patch(
+                        "dfagent_harness.depot_probe."
+                        "plan_depot_from_probe",
+                        side_effect=AssertionError(
+                            "an unhonoured radius must not probe")):
+                plan, status = daemon._derive_depot_plan(
+                    self._state(), False)
+            # The refusal is a cached plan, not a side status.
+            self.assertIsNotNone(plan)
+            self.assertFalse(plan["buildable"])
+            self.assertIsNone(plan["site"])
+            self.assertFalse(plan["radius_honored"])
+            self.assertEqual(plan["radius_clipped"], {"west": 15})
+            self.assertIn("cannot be honoured", status)
+            self.assertIn("20", status)
+            self.assertIn("west 15", status)
+            self.assertIn("refusing", status)
+            self._close(daemon)
+
     def test_no_trade_stockpile_is_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
@@ -2968,17 +3025,28 @@ class DepotPlanDerivationTests(unittest.TestCase):
             calls = {"find": 0, "plan": 0}
 
             def fake_find(client, kind, w, h, centre, z, from_pos,
-                          limit=5, ctx=None):
+                          limit=5, ctx=None, search_radius=None):
                 calls["find"] += 1
                 self.assertEqual(kind, "depot")
                 self.assertEqual((w, h), (5, 5))
                 self.assertEqual(centre, (95, 95))
+                # The radius is the constant, not a default.
+                self.assertEqual(search_radius,
+                                 daemon_mod.DEPOT_PLAN_RADIUS)
                 return {"sites": [{"pos": [40, 40, 175], "width": 5,
-                                   "height": 5}]}
+                                   "height": 5}],
+                        "radius_honored": True,
+                        "radius_clipped": {}}
 
             def fake_plan(client, state, rects, stockpile_pos=None,
-                          corridor=None, max_steps=None, timeout=30.0):
+                          corridor=None, max_steps=None, timeout=30.0,
+                          radius=None, radius_honored=True,
+                          radius_clipped=None):
                 calls["plan"] += 1
+                self.assertEqual(radius,
+                                 daemon_mod.DEPOT_PLAN_RADIUS)
+                self.assertIs(radius_honored, True)
+                self.assertEqual(radius_clipped, {})
                 self.assertEqual(rects, [[40, 40, 175]])
                 self.assertEqual(stockpile_pos, [100, 100, 175])
                 self.assertEqual(corridor,

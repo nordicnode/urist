@@ -367,7 +367,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # 43570 (clothier/forge own-labor gate in the
         # build_workshop constraint, prose tightened twice;
         # live 37615, omitted []).
-        self.assertLess(len(text), 44300)  # burial re-measure 2026-12-11
+        # Re-measured 2026-12-11 after rebasing the caravan-leg trade
+        # branch (seven trade actions + appoint_noble route) onto main:
+        # full catalog 47,752, cap 48,400 (branch measurement), omitted [].
+        self.assertLess(len(text), 48400)
         self.assertGreater(len(text), 20000)
 
 
@@ -810,7 +813,10 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # long task abouts; full catalog 44,071, omitted []).
         # Under the 44,300 cap with no action omitted: the cap
         # did not move for this track.
-        self.assertLess(len(text), 43400)
+        # Re-measured 2026-12-11 on the rebased trade branch: live
+        # catalog (tasks, no query routes) 46,929 with the seven trade
+        # actions; pin 47,000.
+        self.assertLess(len(text), 47000)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

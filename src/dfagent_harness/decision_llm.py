@@ -416,7 +416,14 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 #: completeness test pins the measurement, so a catalog that
 #: outgrows the cap fails loudly instead of silently dropping
 #: queue_job / set_farm_crop again (info-delivery review L3).
-CATALOG_MAX_CHARS = 44300  # burial action+task 2026-12-11, prose tightened first
+# Re-measured 2026-12-09: the caravan-leg trade feature added seven
+# actions (trade_request_trader, trade_move_goods, trade_enter,
+# trade_leave, trade_sell, trade_buy, trade_confirm): 47,341 chars,
+# cap 47,500. The appoint_noble catalog route then added its note
+# (position names, the display rule, the screen read-back): 48,220
+# chars, so the cap moves 47,500 -> 48,400 and no action is omitted
+# (the completeness tests pin both measurements).
+CATALOG_MAX_CHARS = 48400
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -572,6 +579,21 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # G1/VG-37: enabling burial is ghost prevention (needs).
     "set_coffin_burial": ("needs", 3),
     "build_well": ("needs", 2),
+    # Caravan leg: trading is an economic errand, so production
+    # at the mid priority. trade_confirm is the game-committing
+    # step and inherits the same row (the planner's approval
+    # gate, not the priority, is its guard).
+    "trade_request_trader": ("production", 4),
+    "trade_move_goods": ("production", 4),
+    "trade_enter": ("production", 4),
+    "trade_leave": ("production", 4),
+    "trade_sell": ("production", 4),
+    "trade_buy": ("production", 4),
+    "trade_confirm": ("production", 4),
+    # Seating a noble is a management errand at the same priority the
+    # planner's broker/manager rules use (rule 3b, P3). The action is
+    # key-driven, so it needs a display; the refusal is in the action.
+    "appoint_noble": ("needs", 3),
     # R2-15: shelter actions. create_burrow is preparation
     # (mid priority); set_civilian_alert is the emergency
     # switch — the live equivalent of locking a door.

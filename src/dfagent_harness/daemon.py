@@ -1188,6 +1188,19 @@ _MAX_RECIPE_DEPTH = 3
 #: planner ticks at the live ~60-70 s tick period.
 DEPOT_PLAN_REPROBE_S = 600.0
 
+#: Depot site search radius (tiles from the fort centre), passed
+#: to ``placement.find_sites`` as ``search_radius``. 20 keeps the
+#: search on ground the wagon probe can actually reach from the
+#: fort (a depot 30 tiles out needs a 30-tile wagon road before
+#: anything else works), and it is the radius every live geometry
+#: run covered (depot-plan-radius PROOF: variants A/C at r20). The
+#: finder now refuses rather than clamps a radius it cannot honour
+#: (map edge, out of range), and the derivation below turns that
+#: refusal into a status the model sees — never a silent smaller
+#: search. A caller that wants a wider search changes this name,
+#: not the call site.
+DEPOT_PLAN_RADIUS = 20
+
 #: Farm season-plan re-probe interval (seconds of wall clock):
 #: the plan costs ~12 RPC probes (one site probe per plot, one
 #: seeds probe, one crop probe per candidate), so a cached plan
@@ -2792,6 +2805,11 @@ class Daemon:
         self._season_tracker = SeasonTracker()
         self._season_start: dict[str, Any] = {}
         self._last_full_state: Optional[dict[str, Any]] = None
+        # The fort clock last seen by the rewind check (absolute
+        # tick). A clock that moves BACKWARD is a rewind even when
+        # no diary/season record exists to void (R2-23): the caches
+        # still describe the abandoned timeline.
+        self._last_rewind_tick: Optional[int] = None
 
     # -- lifecycle -------------------------------------------------------
     #: Phases in which HTTP is bound but init has not finished:
@@ -4742,16 +4760,21 @@ class Daemon:
                 liaison = res.get("liaison")
                 if liaison and blocked != self._last_liaison_focus:
                     self._last_liaison_focus = blocked
-                    plan = (self._trading_cache or {}).get(
-                        "agreement_plan") or {}
-                    requests = plan.get("requests") or []
-                    req_text = "; ".join(
-                        str(r.get("item") or r)
-                        for r in requests[:3]) or "none planned"
+                    pres = (self._trading_cache or {}).get(
+                        "agreement_presentation") or {}
+                    headline = pres.get("headline")
+                    opts = [o.get("option") for o in
+                            pres.get("options") or []
+                            if isinstance(o, dict) and o.get("option")]
+                    if headline:
+                        agr_text = (f"agreement: {headline}; "
+                                    "options: " + ", ".join(opts))
+                    else:
+                        agr_text = ("agreement: no plan presented "
+                                    "(the buy list is not computed)")
                     self.journal.log_event(
                         "liaison_meeting",
-                        f"{liaison.get('summary')}; agreement "
-                        f"requests: {req_text}")
+                        f"{liaison.get('summary')}; {agr_text}")
                     print(f"dfh planner: liaison meeting surfaced: "
                           f"{liaison.get('summary')}",
                           flush=True)
@@ -6259,7 +6282,23 @@ class Daemon:
                 self.journal.log_event(
                     "rewind_error",
                     f"season tracker re-seed failed: {exc}")
-        if report["voided_diary"] or report["voided_seasons"]:
+        abs_tick = report["absolute_tick"]
+        last_tick = getattr(self, "_last_rewind_tick", None)
+        clock_rewound = last_tick is not None and abs_tick < last_tick
+        self._last_rewind_tick = abs_tick
+        report["rewound"] = bool(
+            clock_rewound or report["voided_diary"]
+            or report["voided_seasons"])
+        if report["rewound"]:
+            # R2-23: the caches built on the old timeline are void
+            # here too — on ANY rewind, not only one that voided a
+            # diary/season record. Each is re-derived on its own
+            # next tick or time gate, so clearing them only costs
+            # one re-derive and removes a snapshot that would name
+            # the future the fort no longer has (a site for the old
+            # fort, a trade plan for the old caravan).
+            cleared = self._invalidate_timeline_caches()
+            report["caches_cleared"] = cleared
             seasons = ", ".join(
                 f"{s} {y}" for y, s in report["voided_seasons"]) \
                 or "none"
@@ -6268,8 +6307,78 @@ class Daemon:
                 f"fort rewound to {fort_date} "
                 f"({fort_season} {year}): voided diary entries "
                 f"{report['voided_diary'] or 'none'}; voided "
-                f"season records {seasons}")
+                f"season records {seasons}; cleared caches "
+                f"{', '.join(cleared) or 'none'}")
         return report
+
+    def _invalidate_timeline_caches(self) -> list[str]:
+        """Drop every cache derived from the timeline the rewind
+        voided (R2-23), and return the names that held something.
+
+        A rewind reloads an older save: the fort's placement, the
+        sites, the moods, the ghosts, the nobles probe, the trade
+        plan, the flood reach and the thread reach all describe a
+        future that no longer exists. The per-tick snapshot cache is
+        cleared for the same reason (a 600 s max age would otherwise
+        serve the void timeline for up to ten minutes).
+
+        Only caches are cleared: the diary's season tracker re-seeds
+        from the surviving records above, and the Store keeps its
+        history on purpose (it is the year tier's evidence).
+        """
+        cleared: list[str] = []
+        for attr in ("_placement_cache", "_sites_cache", "_moods_cache",
+                     "_thread_reach_cache", "_trading_cache",
+                     "_last_http_snapshot", "_last_full_state",
+                     "_depot_plan", "_farm_plan", "_item_values_goods",
+                     "_score_ctx"):
+            if getattr(self, attr, None) is not None:
+                cleared.append(attr.lstrip("_"))
+                setattr(self, attr, None)
+        if getattr(self, "_nobles_cache", (0, None))[1] is not None:
+            cleared.append("nobles_cache")
+        self._nobles_cache = (0, None)
+        if getattr(self, "_ghosts_cache", None):
+            cleared.append("ghosts_cache")
+        self._ghosts_cache = []
+        if getattr(self, "_flood_connectivity_cache", None):
+            cleared.append("flood_connectivity_cache")
+        self._flood_connectivity_cache = {}
+        if getattr(self, "_season_start", None):
+            cleared.append("season_start")
+        self._season_start = {}
+        # The reprobe timestamps gate the depot/farm/item-values
+        # derivations: leaving them set would serve the old
+        # timeline's plan until the interval expired, even with the
+        # plan objects cleared above.
+        for attr in ("_placement_cache_at", "_sites_cache_at",
+                     "_depot_plan_at", "_farm_plan_at"):
+            if getattr(self, attr, 0.0):
+                cleared.append(attr.lstrip("_"))
+            if hasattr(self, attr):
+                setattr(self, attr, 0.0)
+        # _item_values_at starts at -inf (never attempted), which
+        # is truthy: only a finite stamp was actually cleared.
+        if getattr(self, "_item_values_at", float("-inf")) \
+                not in (0.0, float("-inf")):
+            cleared.append("item_values_at")
+        if hasattr(self, "_item_values_at"):
+            self._item_values_at = float("-inf")
+        # The server's spatial cache (areas/scan/survey) is the
+        # same timeline's geography; clear it in place so every
+        # holder of the dict sees the void.
+        server = getattr(self, "server", None)
+        spatial = getattr(server, "spatial_cache", None) \
+            if server is not None else None
+        if isinstance(spatial, dict) and any(
+                spatial.get(k) is not None
+                for k in ("areas", "scan", "survey")):
+            cleared.append("spatial_cache")
+        if isinstance(spatial, dict):
+            for key in ("areas", "scan", "survey"):
+                if key in spatial:
+                    spatial[key] = None
+        return cleared
 
     def _check_rewind_at_start(self) -> Optional[int]:
         """LP-24, start-time half: read the fort's clock with one
@@ -10934,14 +11043,32 @@ class Daemon:
         broker = self._broker_name()
         leader = self._leader_available()
         agreement = None
+        presentation = None
         if buy is not None:
             try:
                 agreement = self._probe_timed(
                     "agreement",
                     lambda: trading.plan_agreement(
                         buy, race=race or "dwarf"))
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as exc:
+                self.journal.log_event(
+                    "trading_error",
+                    f"agreement plan failed: {exc}; "
+                    "presenting no plan")
                 agreement = None
+        # The presentation is built even with no buy list: the
+        # liaison meeting can still arrive, and "no plan yet, here
+        # is the surface-without-plan option" is the honest
+        # presentation — a missing presentation reads as "no
+        # agreement exists", which is a different claim.
+        try:
+            presentation = trading.agreement_presentation(
+                agreement, race=race or "dwarf")
+        except (ValueError, TypeError) as exc:
+            self.journal.log_event(
+                "trading_error",
+                f"agreement presentation failed: {exc}; "
+                "presenting none")
         return {
             "buy": buy,
             "sell": sell,
@@ -10955,6 +11082,7 @@ class Daemon:
             "season": season,
             "next_caravan_race": race,
             "agreement_plan": agreement,
+            "agreement_presentation": presentation,
         }
 
     def _derive_depot_plan(
@@ -11060,18 +11188,39 @@ class Daemon:
                     "plan waits for the dig site)")
             found = placement_mod.find_sites(
                 self.client, "depot", 5, 5, centre, surface_z,
-                from_pos, limit=5, ctx=ctx)
+                from_pos, limit=5, search_radius=DEPOT_PLAN_RADIUS,
+                ctx=ctx)
+            if not found.get("radius_honored", True):
+                # The refusal is a PLAN (cached, served, summarised
+                # like any other), built by plan_depot itself from
+                # the finder's own verdict — not a side status that
+                # leaves the cache claiming no plan exists, and
+                # never a hardcoded radius_honored=True downstream.
+                from . import trading as trading_mod
+                plan = trading_mod.plan_depot(
+                    state, [], radius=DEPOT_PLAN_RADIUS,
+                    radius_honored=False,
+                    radius_clipped=found.get("radius_clipped") or {})
+                self._depot_plan = plan
+                self._depot_plan_at = now
+                return plan, str(plan.get("summary")
+                                 or "depot radius refused")
             rects = depot_probe.rects_from_placement_sites(
                 found.get("sites") or [])
             if not rects:
                 return _refuse(
-                    "no verified 5x5 depot rects near the "
-                    "fort centre")
+                    f"no verified 5x5 depot rects within "
+                    f"{DEPOT_PLAN_RADIUS} tiles of the fort centre "
+                    f"(searched radius {DEPOT_PLAN_RADIUS}; nothing "
+                    "beyond it is searched)")
             corridor = [list(entrance),
                         [centre[0], centre[1], surface_z]]
             out = depot_probe.plan_depot_from_probe(
                 self.client, state, rects,
-                stockpile_pos=stockpile_pos, corridor=corridor)
+                stockpile_pos=stockpile_pos, corridor=corridor,
+                radius=DEPOT_PLAN_RADIUS,
+                radius_honored=bool(found.get("radius_honored", True)),
+                radius_clipped=found.get("radius_clipped") or {})
         except Exception as exc:  # noqa: BLE001 - a failed probe
             # is a status, never a dead tick
             self.journal.log_event(

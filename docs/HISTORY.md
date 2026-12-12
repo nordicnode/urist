@@ -111,13 +111,18 @@ The write happens at two points, both in the daemon:
 
 - **Season boundary.** The daemon tracks the current season key
   (year, season). When a planner tick lands in a new season, the
-  season that just ended gets its record. UNVERIFIED: the boundary
-  trigger is not wired yet; the wiring point is named in
-  `docs/integrations/INTEGRATION.md`.
+  season that just ended gets its record. Wired 2026-12-09 (the
+  wiring point below was stale): `Daemon._write_season_if_ended`
+  asks the tracker whether a season ended and calls
+  `_build_season_record` for it (daemon.py); LP-8 makes a restart
+  that spans two boundaries close both.
 - **Run end.** When the daemon stops, the current season gets a
   partial record (`partial: true`), so a run that ends mid-season
   still leaves a record. The partial record is replaced when the
-  season completes. UNVERIFIED: the run-end write is not wired yet.
+  season completes. Wired: `Daemon.stop` builds it from the last
+  full collect with `partial=True` and the current tick as
+  `tick_end` (daemon.py), best-effort — a failed write never aborts
+  shutdown.
 
 The write is atomic (temp file plus rename) and never kills the
 tick: a failed history write is logged in the journal and the tick
@@ -190,8 +195,13 @@ dir returns an empty list, never an error: a new fort has no history
 yet. A corrupt history file is an error, not a silent skip: hiding a
 broken record would hide lost data.
 
-UNVERIFIED: the endpoint is not wired yet; the wiring point is
-named in `docs/integrations/INTEGRATION.md`.
+The endpoint is wired: `GET /v1/history` is in the server's route
+table (`server/handler.py`) and served by
+`routes_journal.history_read`. The route contract above is pinned by
+`tests/test_server.py` (records, `season` and `year` filters, a
+non-integer year answered 400), and
+`tests/test_documented_routes.py` fails if the route leaves the
+table while this page still claims it.
 
 ## Model presentation
 

@@ -689,8 +689,13 @@ def suggestion_job(text: str) -> Optional[str]:
 def action_job(action: dict[str, Any]) -> Optional[str]:
     """Normalise a logged action to a job string, or None when the
     action has no job (e.g. a query)."""
-    name = (action.get("name") or "").lower()
-    params = action.get("params") or {}
+    if not isinstance(action, dict):
+        return None
+    raw_name = action.get("name")
+    name = raw_name.lower() if isinstance(raw_name, str) else ""
+    params = action.get("params")
+    if not isinstance(params, dict):
+        params = {}
     if name == "build_workshop":
         kind = str(params.get("kind", "")).lower()
         return f"build_{kind}" if kind else None
@@ -703,6 +708,30 @@ def action_job(action: dict[str, Any]) -> Optional[str]:
         return task or None
     if name in ("gather", "chop", "dig"):
         return name
+    return None
+
+
+def _task_name(action: dict[str, Any]) -> Optional[str]:
+    """The task a logged action ran, or None when it ran no task.
+
+    Two forms reach the log: the model's own call as ``run_task`` with
+    a ``name``/``task`` param, and the stall fallback's call as
+    ``task:<name>`` (scripts/m1_driver.py). Both name the task that
+    actually ran.
+    """
+    if not isinstance(action, dict):
+        return None
+    raw_name = action.get("name")
+    name = raw_name.strip().lower() \
+        if isinstance(raw_name, str) else ""
+    params = action.get("params")
+    if not isinstance(params, dict):
+        params = {}
+    if name.startswith("task:"):
+        return name[len("task:"):].strip().lower() or None
+    if name in ("run_task", "task"):
+        task = str(params.get("name") or params.get("task") or "")
+        return task.strip().lower() or None
     return None
 
 
@@ -894,6 +923,14 @@ def milestones_from_log(run: dict[str, Any],
       pulls it down, so a net rise means brewing outpaced drinking).
     - first bed: a make_bed was queued AND a later snapshot shows a
       BED item available to place (have >= 1).
+    - first farm: an ok farm task. The farm task reports ok only
+      when the plot read-back shows a plant (the farm-plant guard),
+      so an ok farm task is positive evidence that a plant exists —
+      not a queued seed.
+    - first trade: an ok `trade_confirm`. That action reports ok
+      only when the game's own reply reads accepted and the sold
+      goods leave the depot, so an ok confirm is a completed trade.
+      Selling goods or opening the screen alone is not.
     - first migrant wave / first siege/ambush / first winter
       survived / first mood resolved: the year-tier milestones
       (year_tier.year_milestones_from_log), folded in 2026-11-29
@@ -904,15 +941,25 @@ def milestones_from_log(run: dict[str, Any],
       — the log never lists hostiles); mood reads the snapshot
       mood lines (a dwarf seen in a mood, later seen with it
       cleared while still listed).
-    - first farm / first trade: not yet detectable from the log
-      (no plant action, no trade event in the harness) — always
-      False, documented in docs/SCORING.md. They become detectable
-      when those systems land; the code must not claim them
-      before then."""
+    - first farm / first trade: see their bullets above. They were
+      always False while the harness had no farm action and no trade
+      action; both systems have landed (the farm task and the seven
+      trade actions), so the log now carries the evidence. The code
+      still claims them only on the action's own verified ok."""
     achieved: set[str] = set()
-    actions = run.get("actions") or []
-    snapshots = run.get("snapshots") or []
-    stocks = [parse_snapshot_stocks(s.get("text", ""))
+    if not isinstance(run, dict):
+        return achieved
+    # A malformed log entry is skipped, never a crash and never
+    # evidence: only dict records can prove a milestone.
+    raw_actions = run.get("actions")
+    actions = [a for a in raw_actions if isinstance(a, dict)] \
+        if isinstance(raw_actions, list) else []
+    raw_snapshots = run.get("snapshots")
+    snapshots = [s for s in raw_snapshots if isinstance(s, dict)] \
+        if isinstance(raw_snapshots, list) else []
+    stocks = [parse_snapshot_stocks(
+                  s.get("text") if isinstance(s.get("text"), str)
+                  else "")
               for s in snapshots]
     stocks = [s for s in stocks if s is not None]
     if any(action_job(a) == "brew" and a.get("ok")
@@ -922,16 +969,36 @@ def milestones_from_log(run: dict[str, Any],
     bed_queued_tick = None
     for a in actions:
         if action_job(a) == "make_bed" and a.get("ok"):
-            bed_queued_tick = a.get("tick_no", -1)
+            tick = a.get("tick_no", -1)
+            bed_queued_tick = tick if isinstance(tick, int) \
+                and not isinstance(tick, bool) else -1
             break
     if bed_queued_tick is not None:
         for s in snapshots:
-            if s.get("tick_no", -1) < bed_queued_tick:
+            tick = s.get("tick_no", -1)
+            if isinstance(tick, int) and not isinstance(tick, bool) \
+                    and tick < bed_queued_tick:
                 continue
-            have = parse_bed_have(s.get("text", ""))
+            have = parse_bed_have(
+                s.get("text") if isinstance(s.get("text"), str)
+                else "")
             if have is not None and have >= 1:
                 achieved.add("first bed")
                 break
+    # First farm: the farm task's ok is its own plant read-back
+    # (farm-plant-guard) — a queued seed or a failed task proves
+    # nothing.
+    if any(a.get("ok") is True and _task_name(a) == "farm"
+           for a in actions):
+        achieved.add("first farm")
+    # First trade: trade_confirm's ok is a read-back of the game's
+    # trade_reply plus the sold goods leaving the depot. A refused
+    # offer (ok False) is not a trade.
+    if any(a.get("ok") is True
+           and isinstance(a.get("name"), str)
+           and a["name"].strip().lower() == "trade_confirm"
+           for a in actions):
+        achieved.add("first trade")
     # Year-tier milestones (R2-6 fold). The import is deferred:
     # year_tier imports scoring at module level, so a top-level
     # import here would cycle; at call time both modules are
@@ -940,8 +1007,17 @@ def milestones_from_log(run: dict[str, Any],
     # migrant wave, no siege, no winter, no mood in the verified
     # 1-day runs; re-scored 2026-11-29, composites unchanged).
     from .year_tier import year_milestones_from_log
-    year_achieved, _reasons = year_milestones_from_log(
-        run, events_path=events_path)
+    # The year detectors read the same log; hand them the cleaned
+    # records, and a malformed remainder (a string tick, a list
+    # run_end) proves no milestone instead of crashing the score.
+    cleaned = dict(run)
+    cleaned["actions"] = actions
+    cleaned["snapshots"] = snapshots
+    try:
+        year_achieved, _reasons = year_milestones_from_log(
+            cleaned, events_path=events_path)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        year_achieved = set()
     achieved |= year_achieved
     return achieved
 

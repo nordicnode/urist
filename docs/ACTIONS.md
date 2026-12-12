@@ -315,6 +315,44 @@ being assigned). A meager office suffices — one chair.
   `ensure_manager_office` re-assigned it live (manager #5409,
   chair #17, "Meager Office") before `task:smelt_ore` ran.
 
+### `appoint_noble(noble, unit, display=None, timeout=30.0)`
+
+Seat a citizen in a noble position. `noble` is one of
+`manager`, `broker`, `bookkeeper`, `expedition_leader`,
+`militia_commander`, `sheriff`, `hammerer`,
+`chief_medical_dwarf`; `unit` is the citizen's unit id (the typed
+`unit_<n>` form is coerced by the route). This is the catalog
+route for the nobles screen, so a model can appoint a broker
+without a hand-written `ui:` step.
+
+* **Mechanism:** `ui.appoint_noble` — opens the nobles screen
+  with keys, finds the position row by its code (never by
+  index), and navigates the two-list chooser closed-loop until
+  the target unit is selected. The Lua write path is still not
+  used: it does not register live (2026-11-26, 2026-12-04).
+* **Preconditions, all before any key is sent:** a known
+  position name; an integer unit id; and a display. `display`
+  is the X display the game window lives on. When it is
+  omitted the action reads `DF_AGENT_DISPLAY`. When neither is
+  set the action refuses and names both fixes — there is no
+  fallback to `:99`, because a guessed display sends
+  keystrokes to whatever window happens to be there.
+* **Postcondition:** `ui.appoint_noble`'s own nobles-screen
+  read-back — the seat's holder is the target unit, and on a
+  replace the old holder is out. A `ok=False` result (an insane
+  candidate, the chooser not reaching the target) is a
+  `verification` failure with the UI's reason, never a success
+  on a key feed alone. A refusal before the screen opens sends
+  nothing.
+* **Postcondition check:** `unverifiable` in the harness's own
+  table, with the reason that the observe state carries no
+  nobles section; the screen read-back inside the action is the
+  evidence until state exposes the seat.
+* **Live evidence:** none for the action itself. Its mechanism
+  is `ui.appoint_noble`, proven live (manager #5409 appointed,
+  then broker seats on the scratch fort); the catalog wrapper
+  is offline-tested only — see `proof/trade-caravan-leg/PROOF.md`.
+
 ### `manager_order_remove(order_id)`
 
 Remove a manager order by id (erase from `world.manager_orders` +
@@ -664,6 +702,94 @@ use; unforbidding returns it to normal use.
   `construction_suspended` + a blocked decision within one tick,
   unforbid, `resume_job` `ok=1`, workshop completes (see
   INTEGRATION-forbid-item-action.md).
+
+## Trading (caravan leg)
+
+Seven actions drive the trade screen. All read back from the game's own
+state (`df.global.world.buildings.other.TRADE_DEPOT`, the caravan
+units, `df.global.game.main_interface.tradegoods` and its
+`viewscreen_tradegoodsst`). Shared code: `trade_caravan.py` (pure
+plans, gates and verdicts) and `lua/act_trade.lua` (`PARAMS.op`
+dispatch). **Live evidence: none.** No caravan has been at a depot
+under the harness, so each step is offline-tested only; the exact
+live steps owed are in `proof/trade-caravan-leg/PROOF.md`.
+
+Common preconditions: exactly one trade depot (none — or two, which
+breaks caravan pathing — is a named refusal), and a parsed dump that
+strictly validates; a malformed read is an error, never a success.
+
+### `trade_request_trader(broker_only=True)`
+
+Sets `trade_flags.trader_requested` (or `anyone_can_trade`) on the
+single depot. **Postcondition:** the flag reads back as requested.
+It marks the request only: the trader must still walk to the depot,
+so `trade_enter` can still refuse "no trader is at depot".
+
+### `trade_move_goods(items)`
+
+`items` is `[{item_id, count?}]`. Creates the game's own
+`BringItemToDepot` jobs — the recipe the depot screen uses
+(`autotrade.cpp`): one Hauled job item per stack, a
+`general_ref_building_holderst` to the depot, the job put in
+`depot.jobs` and `dfhack.job.linkIntoWorld`. **Preconditions, all
+before writing:** the depot exists, a caravan is present, and no
+item is forbidden, already in a job, in a building, trader-owned or
+already at the depot (that last one is also in the plan's refusal
+list). **Postcondition:** the job ids created by the helper appear
+in the jobs read-back with type `BringItemToDepot`. Success means
+"marked for hauling", not "at the depot".
+
+### `trade_enter(timeout=30.0)`
+
+Requires a caravan in `AtDepot` state and a caravan merchant whose
+`job` is at the depot. Puts the cursor on the depot centre and feeds
+`BUILDJOB` then `BUILDJOB_DEPOT_TRADE`. **Postcondition:**
+`main_interface.tradegoods` is the trade screen and `has_traders` is
+true. A screen that does not open is a verification failure; any
+other screen already up is a precondition failure. On every failure
+the helper sends `LEAVESCREEN` so a half-open screen never blocks
+the clock. The screen is left open on success (that is the point), until
+`trade_confirm` and `trade_leave` close it.
+
+### `trade_leave()`
+
+Feeds `LEAVESCREEN` up to three times while the trade screen is up.
+**Postcondition:** the focus read-back is no longer a trade screen;
+still up after three feeds is a verification failure. No trade screen
+open is a success that says "nothing to close". Needed because a
+refused confirm leaves the screen up, and an open game screen takes
+the input feed away from every later action.
+
+### `trade_sell(items)` / `trade_buy(items)`
+
+`sell` = fort goods, `buy` = caravan goods. **Preconditions:** the
+trade screen is open, `has_traders`, and every id is on that side's
+list (the reader's `broker` list for sell, `trader` list for buy);
+an unknown id is refused by name before anything is written. The
+helper writes the screen's own selection flag (and the count when
+one is given) — the same `broker_selected` / `trader_selected`
+fields the game's select key writes, with no UI keystroke.
+**Postcondition:** the screen dump shows each stack selected with at
+least the requested count (a clamp is a named failure). The trade is
+not confirmed and no goods move.
+
+### `trade_confirm(sell, buy, offer_approved=True)`
+
+The only game-committing action. **Preconditions:**
+`offer_approved` is literally `True` (the agent approved this named
+offer), and the screen's selection equals the approved `sell` + `buy`
+exactly — an item not selected, a short count, or an extra selected
+stack is a refusal before `TRADE_TRADE` is fed. **Postcondition:**
+`trade_reply` reads `TradeAccepted` **and** the depot read-back proves
+the approved quantities moved, both ways: every sold stack's count fell
+by exactly its approved count (a partly sold stack may stay with
+less), and every bought stack's count rose by exactly its approved
+count. The depot probe carries each item's stack count; a count the
+game omits is a named verification failure, never an assumed zero. A
+counteroffer, a "Refused*" reply or an unattested reply is a named
+failure, not a retry. The harness never seizes and never gifts. A
+failed confirm leaves the screen up (the agent may change the offer);
+call `trade_leave` when done.
 
 ## Findings that shaped this layer
 

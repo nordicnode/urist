@@ -163,6 +163,7 @@ class TestValidateKwargs(unittest.TestCase):
         # ids") while bare ints passed straight through.
         by_name = {
             "building_id": "bldg", "lever_id": "bldg",
+            "depot_id": "bldg",
             "target_id": "bldg", "job_id": "job",
             "item_id": "item", "mechanism_ids": "item",
             "unit": "unit", "citizen_ids": "unit",

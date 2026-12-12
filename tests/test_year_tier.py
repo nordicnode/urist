@@ -548,7 +548,7 @@ class TestYearMilestones(unittest.TestCase):
             self.assertIn("is not a resolved mood",
                           reasons["first mood resolved"])
 
-    def test_trade_and_artifact_not_detectable(self):
+    def test_trade_reason_points_at_the_scoring_detector(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
             log = _year_log(tmp)
@@ -556,7 +556,13 @@ class TestYearMilestones(unittest.TestCase):
             run = parse_run_log(log)
             _, reasons = yt.year_milestones_from_log(
                 run, events_path=events)
-            self.assertIn("not detectable", reasons["first trade"])
+            # A completed trade is scored from the run log by
+            # scoring.milestones_from_log (an ok trade_confirm), so
+            # the year tier points there instead of calling it
+            # undetectable.
+            self.assertIn("scoring.milestones_from_log",
+                          reasons["first trade"])
+            self.assertNotIn("not detectable", reasons["first trade"])
             self.assertIn("not detectable",
                           reasons["first caravan traded"])
             self.assertIn("not detectable",

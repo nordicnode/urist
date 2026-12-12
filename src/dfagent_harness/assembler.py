@@ -2648,7 +2648,8 @@ def _trade(state: dict[str, Any],
             state, buy=buy_list, sell=sell_list,
             caravan=trading.get("caravan"),
             broker=trading.get("broker"),
-            depot_plan=trading.get("depot_plan"))
+            depot_plan=trading.get("depot_plan"),
+            agreement=trading.get("agreement_presentation"))
     except (ValueError, TypeError) as exc:
         return (f"Trade: unavailable ({exc}).", "unavailable")
     short = lines[0] if lines else "no trade info"

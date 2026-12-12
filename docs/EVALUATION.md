@@ -213,11 +213,13 @@ the system prompt and the catalog are not). A failure taxonomy:
 model_failure is a count, not a classified reason. Every one of
 these is a Phase 1 gap.
 
-**What is NOT yet detectable.** First farm, first trade, and first
-mood resolved are always False: no plant action, no trade event,
-and no mood event exist in the harness yet. They become detectable
-only when those systems land; the code must not claim them before
-then.
+**What is NOT yet detectable.** First caravan traded and first
+artifact are always False: a caravan arriving and leaving is a
+cycle, not a trade, and no artifact event exists. First farm and
+first trade ARE detectable now — the farm task and the seven trade
+actions landed in 2026-12-09, and each milestone reads that
+action's own verified ok (a plant read-back; an accepted trade
+reply). First mood resolved reads the snapshot mood lines.
 
 **The driver (scripts/m1_driver.py).** Defaults: 1 day (1200
 ticks), 150 ticks advanced per decision tick (8 decision ticks per
@@ -799,9 +801,12 @@ during a run. Scores are read after the run ends:
   raw input (fortress value from lua/wealth.lua). The other
   dimensions are computed from the run log and the store, not
   from a live route.
-- A proposed GET /v1/scores route (UNVERIFIED: does not exist)
-  would return past scores for a model and scenario, for the
-  leaderboard, never for a running model.
+- A proposed GET /v1/scores route would return past scores for a
+  model and scenario, for the leaderboard, never for a running
+  model. Settled 2026-12-09: it does not exist — the route table
+  `server/handler.py` has no `/v1/scores`, and scores are read after
+  the run from `scores.db` via `scripts/score_run.py`.
+  `tests/test_documented_routes.py` keeps that fact pinned.
 
 The two rows that exist today are both DeepSeek V4.1 Flash on
 1-day runs on the clean base 125-04-01: 91.8 and 91.7. They are

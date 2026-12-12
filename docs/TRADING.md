@@ -234,12 +234,21 @@ yet is named here so the plan does not pretend otherwise.
   auto-ended, because a fort with a depot can use the trade agreement.
   Until trade exists, the dipscript jump stays the default, because the
   meeting freezes the clock and there is nothing to gain from it.
-- The trade screen is game-committing and the harness refuses it.
-  `docs/DIALOGS.md` records the live verification: a trade screen
-  (`tradegoods/NoTraders`) was shown, `dialogs.advance` returned
+- The trade screen is game-committing and `dialogs.advance` still
+  refuses it. `docs/DIALOGS.md` records the live verification: a trade
+  screen (`tradegoods/NoTraders`) was shown, `dialogs.advance` returned
   `ok=false` with `blocked_by="tradegoods/NoTraders"`, and the screen
   was NOT dismissed. The harness names a game-committing modal and
   returns it as a failure, never choosing for the player.
+- The caravan leg has its own actions beside that refusal (§8.6):
+  `trade_request_trader`, `trade_move_goods`, `trade_enter`, `trade_sell`,
+  `trade_buy`, `trade_confirm`, `trade_leave`. They are built and
+  offline-tested only.
+  No caravan has ever been at a depot under the harness, so every
+  game-facing step is unproven live; the live steps owed are listed in
+  `proof/trade-caravan-leg/PROOF.md`. The general refusal stays: a
+  trade screen the agent did not enter through `trade_enter` is still
+  handed back as a blocked modal, never dismissed by `dialogs`.
 - A caravan briefing exists in `briefings.py`: what a caravan is, what
   usually matters, the options, the cost of ignoring it. It is served
   when a caravan event fires. The event kinds exist in the event system.
@@ -263,10 +272,12 @@ yet is named here so the plan does not pretend otherwise.
   brewable-plant rule. It answers "have X, need Y" for any job or
   workshop, from fresh per-tick collects. The trading plan builds the
   buy list on top of this, not beside it.
-- The scoring system records a "first trade" milestone, but
-  `scoring.py` documents it as always False today: no trade has ever
-  happened, so the milestone cannot be detected yet. Trading work makes
-  it detectable.
+- The scoring system records a "first trade" milestone, and
+  `scoring.milestones_from_log` now reads it: an ok `trade_confirm` in
+  the run log is a completed trade (that action reports ok only when
+  the game's reply reads accepted and the depot counts show the
+  approved quantities moved, both ways).
+  No trade has happened yet, so no run has earned the milestone.
 - Observation gaps that trade depends on: the units section emits
   citizens in full detail and hostiles, but the fort's animals appear
   only as a count (GOAL.md records this as a verified gap). Livestock
@@ -537,12 +548,39 @@ the trade worked.
 
 The depot is built by the generic build action once a depot task exists.
 Its site is scored like any other building by the site selection work:
-inside the fort, wagon accessible from the map edge with a 3-tile clear
-path and a 3x4 parking space, at least 10 tiles from the edge, near the
-trade stockpile, not blocking the main corridor, not exposed to the
-open sky. The site is verified before the build is queued (terrain,
+wagon accessible from the map edge with a 3-tile clear path and a 3x4
+parking space, at least 10 tiles from the edge, near the trade
+stockpile, not blocking the main corridor. Being under a roof is NOT a
+gate: a trade depot is legal outdoors in Dwarf Fortress (Mikey,
+2026-12-09). The probe still reports `inside`/`outside_tiles` so a
+covered site is preferred when one is available (thieves follow
+caravans), but an open-sky site with a real wagon path is accepted.
+The site is verified before the build is queued (terrain,
 occupancy, reachability, wagon path), and a failure names a verified
 alternative site. Exactly one depot is ever built.
+
+**The search radius is part of the claim.** The site finder
+(`placement.find_sites`) searches every tile within a stated
+radius of the fort centre, between `MIN_SEARCH_RADIUS` (3) and
+`MAX_SEARCH_RADIUS` (30) tiles. A radius outside that range, or
+one that is not an integer, is refused with `ValueError`; the
+finder never silently clamps it, because a smaller search than
+the caller asked for is how "no site exists" comes to be said
+about ground nobody looked at. The map edge is the honest
+limit: when the centre sits close to an edge, the finder cannot
+reach the full radius, so the result says exactly that —
+`radius` (requested), `radius_used` (what the edge allows),
+`radius_honored: False`, and `radius_clipped` (`{"west": 15,
+"north": 15}`) naming each side and the tiles it cost. The
+daemon asks for 20 tiles (`daemon.DEPOT_PLAN_RADIUS`), so the
+trade plan's `no verified depot rects` answer always means
+"within 20 tiles of the fort centre": the status line says
+which radius was searched and that nothing beyond it was
+searched. When the edge cuts the radius, `trading.plan_depot`
+refuses the plan instead of building on the smaller area: the
+refusal names the radius and the cut sides, `site` stays
+`None`, `buildable` stays `False`, and nothing is probed or
+queued.
 
 ### 8.2 Caravan detection and arrival
 
@@ -576,6 +614,36 @@ loads up to four of each requested type first.
 The meeting itself is driven by the existing dialog machinery
 (`resolve_meeting.lua`, proven live). The agreement negotiation is a
 separate depot interaction, not part of the liaison conversation script.
+
+**The agreement is presented, not dumped.** `trading.plan_agreement`
+is pure: it turns the buy list into requests (item, want, reason)
+and warnings (a survival item, a banned export). Until the
+caravan-leg work it had no presentation, so a meeting surfaced a
+bare request list. `trading.agreement_presentation(plan, race=...)`
+is the surface now, cached by the daemon next to the plan and
+served on `GET /v1/trading` as `agreement_presentation`:
+
+- `headline` — one sentence: the race, how many items, and the
+  first `max_shown` (default 3) item names, then "+N more". A
+  warning says how many and leads the sentence. With no plan the
+  headline says "no plan yet" and why it is honest to say so.
+- `options` — named choices with their cost, in the order the
+  agent should weigh them: `drop_warned_items` (only when there
+  are warnings), `accept_plan`, `request_fewer`,
+  `skip_agreement`; or `surface_without_plan` when the buy list
+  is not computed.
+- `recommendation` — the first option. It is a recommendation
+  for the meeting, not a decision: the agent picks.
+- `summary` — the headline and the options in one line, for the
+  journal and the snapshot.
+
+A malformed plan (a request with no item, a non-list request
+list) is a `ValueError`; a presentation built on made-up numbers
+would be worse than none. The liaison journal line now records
+that headline and those option names instead of a comma-joined
+request list. The Trade snapshot gains a fourth line only when
+an agreement is present: `Agreement: <headline>. Options:
+<names>.`
 UNVERIFIED: the exact DFHack route for reading the current agreement
 from the game and for entering the agreement negotiation. The plan
 assumes the agreement is read from the game state the same way other
@@ -616,6 +684,37 @@ as named options with a one-line why each. The harness owns valuation,
 filtering, hauling, and bookkeeping. That is the standing cognitive
 load rule, applied to trade.
 
+### 8.6 The trade screen itself (caravan-leg actions)
+
+Seven actions drive the screen, each verified from the game's read-back
+(§10.1 records what is still guesswork about it):
+
+1. `trade_request_trader(broker_only=True)` sets the depot's flag and
+   is verified by the flag reading back. A dwarf must still walk there.
+2. `trade_move_goods(items)` creates the game's own BringItemToDepot
+   jobs (`autotrade.cpp` recipe) and verifies the job ids in the jobs
+   read-back. It means "marked for hauling", not "at the depot".
+3. `trade_enter()` requires one depot, an `AtDepot` caravan and a
+   trader at it, then opens the screen through the depot menu
+   (`simulateInput`). A failed entry closes the screen again. Success is
+   the trade screen's own fields (`viewscreen_tradegoodsst`).
+4. `trade_sell(items)` / `trade_buy(items)` select stacks on the fort /
+   merchant list by writing the screen's own `broker_selected` /
+   `trader_selected` flags (no UI keystroke) and verify them and the
+   counts from the read-back. They do not confirm; the screen stays
+   open.
+5. `trade_confirm(sell, buy, offer_approved=True)` is the only
+   game-committing step. It refuses without the agent's approval, and
+   refuses when the screen's selection is not exactly the approved
+   offer. Success requires `trade_reply = TradeAccepted` AND the
+   approved quantities moved in the depot read-back: each sold stack's
+   count falls by exactly its approved count (a partly sold stack may
+   stay with less) and each bought stack's count rises by exactly its
+   approved count. A count the game does not report is a failure, never
+   an assumption. A counteroffer is a refusal, not a retry. The harness
+   never seizes and never gifts. A refused confirm leaves the screen
+   up; `trade_leave` closes it.
+
 ## 9. Implementation phases, in order
 
 Each phase is done only when its live-verification bar is met against
@@ -626,8 +725,9 @@ the real game. A phase is not done because the code is written.
 - Depot task in the catalog, built on the generic build action, with
   the 3-material cost, the 5x5 footprint, and the 10-tile edge rule.
 - Site scoring for the depot through the site selection work:
-  wagon-accessible path, 3x4 parking space, inside, near the trade
-  stockpile.
+  wagon-accessible path, 3x4 parking space, near the trade
+  stockpile (inside is preferred, not a gate — a depot may stand
+  outdoors).
 - Live bar: a depot is built on the scratch fort, read back from the
   game as a TradeDepot building, and a caravan path check confirms a
   wagon can reach it from the map edge. The main fort keeps its state;
@@ -705,6 +805,16 @@ the real game. A phase is not done because the code is written.
 ## 10. Open questions
 
 ### 10.1 How the trade screen itself is driven
+
+Status: answered on paper by the caravan leg (§8.6) and **not yet in
+the game**. The actions read `viewscreen_tradegoodsst`
+(`has_traders`, `depot`, `caravan`, `broker_items`/`trader_items`,
+`*_selected`, `*_count`, `trade_reply`) and drive the screen with
+`dfhack.gui.simulateInput`; the struct and key names come from
+0.47.05 df-structures and the DFHack source, not from a live screen.
+The live steps that would settle steps 2 to 3 below are in
+`proof/trade-caravan-leg/PROOF.md`. Until they run, treat the entry
+feed and the writability of the selection as unproven.
 
 This is the biggest open question in the whole plan, and the plan does
 not pretend to know the answer. The trade screen is game-committing:
@@ -867,6 +977,10 @@ What is in it, and what is not:
   nothing is ready, the line says "0 trade goods ready" and
   names the cheapest fix from §6 (for example, "2 mugs queued
   at the craftsdwarf's workshop").
+- **An optional fourth line, the agreement.** When an agreement
+  plan exists, the section ends with one line: `Agreement:
+  <headline>. Options: <option names>.` It is absent when no
+  plan exists, so the ordinary three-line section is unchanged.
 - **Diffs, not repeats.** When nothing in the section changed
   since the last tick, the assembler prints the short form
   ("trade: unchanged"), the same way the Buildings section
@@ -885,32 +999,42 @@ of the buy list, or with the number of goods in the trade
 stockpile. If a future change makes it grow with any of those,
 the change is refused until the section is capped again.
 
-### 13.2 Query route: GET /v1/trading (UNVERIFIED)
+### 13.2 Query route: GET /v1/trading
 
-GET /v1/trading returns the full detail, read from the fresh
-collect, not from a cache. This route does not exist yet; it is
-part of the implementation phases in §9, and the snapshot
-section above is written against it as a design target, not
-against a live route.
+Wired (settled 2026-12-09 by reading the route table, not by a live
+call): `GET /v1/trading` is in `server/handler.py`'s `ROUTES` and
+served by `routes_observe.trading`. It answers from the daemon's
+per-tick trading cache — not from a fresh collect, and not from a
+game read — so it 503s with `NO_TRADING_CACHE` before the first
+planner tick and with `NO_DAEMON` when the server has no daemon.
 
-- The full buy list, ranked, with have/need per item and the
-  reason each item is on the list (§4).
-- The full sell list: surplus goods by category with computed
-  values, the never-sell list with reasons, and the export
-  mandates in force (§5).
-- Depot state: whether one exists, its id, position, wagon
-  accessibility, and what is in the trade stockpile.
-- Caravan state: whether one is present, which civilization it
-  is from, what it brought (by category, not per item), and
-  when it leaves.
-- Broker state: who the broker is, their appraiser and
-  negotiator skill, and whether a trade agreement exists.
+The payload keys, exactly what the route body carries:
+
+- `buy` — the ranked buy list, with have/need and reason (§4), or
+  `null` while it is not computed.
+- `sell` and `sell_status` — the sell list (§5), or `null` plus the
+  status naming why it is unavailable (for example, no DFHack
+  client to probe the depot).
+- `depot` — the trade depot's id/centre when one exists.
+- `depot_plan` and `depot_plan_status` — the depot plan (§8.1) and
+  its summary, or the refusal reason, including the radius
+  refusal.
+- `caravan` — the caravan at the depot (race, state, ticks left)
+  or `null`.
+- `broker`, `leader_available` — the broker appointment and the
+  expedition-leader availability.
+- `season`, `next_caravan_race` — the calendar facts the snapshot
+  also carries.
+- `agreement_plan`, `agreement_presentation` — the agreement plan
+  (§8.3) and the presentation built from it.
 
 The snapshot carries the summary and the ids; the route carries
-the detail. The agent asks the route when it needs to choose
-what to buy or sell, never as a matter of routine. Until the
-route exists, the same detail is behind GET /v1/stocks,
-GET /v1/wealth, and GET /v1/buildings, which do exist today.
+the detail. The agent asks the route when it needs to choose what
+to buy or sell, never as a matter of routine.
+
+`tests/test_server.py` pins the route's answers (the cache payload,
+and the 503 shapes), and `tests/test_documented_routes.py` fails if
+the route leaves the table while this page still claims it.
 
 ### 13.3 Briefing: what arrives just in time
 

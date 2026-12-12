@@ -44,6 +44,127 @@ Supersedes the Dec 8 wrap-up and every local-machine arrangement. His stack stop
 - vg28-loop-paused MERGED 4d3a6fa (offline, live owed at next stack start): explicit config `loop_paused` now survives daemon start on every reproduced reset path — unhonourable config (malformed JSON / bad `decider`/`diary_writer`) fails closed paused instead of defaulting to running and being overwritten false by the startup save; malformed `loop_paused` values normalise to paused (strict bool); dfh start/daemon reload config at save time so an edit during start checks is not clobbered by a stale copy; `save_config` atomic. Pause/resume API unchanged; fort_watch post-resurrection resume untouched (by design). Live proof owed at next stack start: config true while daemon down → start → config + `/v1/control/daemon` still true, no tick; POST resume → ticks. Proof: `proof/vg28-loop-paused/PROOF.md`.
 - df-clean-exit-classification MERGED (proof/df-clean-exit/PROOF.md; proof/df-clean-exit/PROOF.md on branch): fort-falls loop root cause was DF exiting cleanly on Withered game-over while run_df exited 1, so systemd (15 s) reloaded the doomed save forever ahead of fort_watch (60 s). run_df now classifies death from log tails (signal notice Killed/Aborted/Segfault/Bus wins; onMapUnload + no notice = clean_exit signal 0; watch-start byte offsets + 12-line dfhack window keep a previous launch's stale Killed out), clean exit → wrapper exit 4, both DF units `RestartPreventExitStatus=2 4`, resurrection left to fort_watch; record_df_crash falls back to log-tail signal when coredumpctl missing (absent on VM — why signal was null), record gains exit_class/signal_source/evidence. Live scratch proof (:141/RPC 5019, region5 citizens=1): induced fall → game-over → clean exit, run_df exit 4, record clean_exit/0/log_tail; SIGKILL leg → exit 1, signal 9; 4 preserved 2026-12-12 log pairs all classify clean_exit. Suite 8126 passed + 8 pre-existing worktree-env failures (test_install_supervisor step2, fail on clean base in worktree, pass main checkout), ruff clean, scratch torn down verified. Deploy owed after merge: install-supervisor so units pick up exit 4.
 
+## 2026-12-09 — branch `track/trade-caravan-leg` (LIVE-PROVEN 2026-12-12, UNMERGED; rebased onto main `932b83e`, origin has it through `d764f06`, everything on top is local and unpushed — coordinator gates merge/deploy)
+
+**Live rehearsal passed 10/10** on a VM scratch stack (Xvfb works
+here; the no-display claim below is stale): natural autumn caravan,
+broker arrived in 2 s, goods hauled in 14 s, bad offer refused by
+the game (`HalfEmptyBroker`), real trade `TradeAccepted` with
+ownership-flip proof. Setup (harness-built NW depot, appointed
+broker, caravan stay extended via DFHack) and the live-found fixes
+(menu-toggle trader request — flag writes post no job; screen
+settle on tick; DFHack confirm dialog; char selections; ownership
+effect) are in `proof/trade-caravan-leg/PROOF.md` verdict +
+`live-proof.jsonl`. Partial-stack trades are named unproven.
+`track/depot-plan-radius` remainder is none: proof copied in, only
+the owner's r20->r30 escalation decision remains (r30 still finds
+no legal site on the clean base; the working depot site is ~106
+tiles from fort centre, outside any radius search) — retire the
+branch after this merges. The historical offline record follows.
+
+- **Integration fixes 2026-12-11** (local commits on top of `1412ef8`,
+  offline only, coordinator owns the live rehearsal): depot `inside`
+  is not a gate (Mikey 2026-12-09, the dirty patch); confirm/select
+  require EXACT counts and an empty offer is never ok; `trade_enter`
+  identity-checks depot/caravan and cleans up every failure path;
+  `act_trade.lua` validates modes/counts/ids, rolls back partial
+  select/move-goods writes, and no longer defaults unreadable values
+  (canTrade, depot items, `has_offer`, merchant attribution); the
+  R2-23 rewind drop covers every timeline cache (incl.
+  `_depot_plan_at`/`_farm_plan_at`/`_item_values_at`,
+  `_last_full_state`, `spatial_cache`) on any backward clock; radius
+  and agreement validation is strict and the daemon no longer
+  hardcodes `radius_honored=True`; scoring survives malformed log
+  entries; the rehearsal sequence can actually pass (clock-running
+  trader/goods waits, refused offer before the sell selection,
+  select-all, re-enter at step 10, crash resume from step 1, honest
+  summary). Detail + live-owed list: `proof/trade-caravan-leg/PROOF.md`
+  ("Integration fixes 2026-12-11"). R3-P2-5 and R2-23 stay OPEN
+  pending live proof.
+
+- **Caravan-leg trade actions** `0185c7a`: `trade_request_trader`,
+  `trade_move_goods`, `trade_enter`, `trade_leave`, `trade_sell`,
+  `trade_buy`, `trade_confirm` (+ `trade_caravan.py`, `lua/act_trade.lua`).
+  Closes the trading part of the R2-5 row below; the actions are
+  offline-tested only. Live steps owed are in
+  `proof/trade-caravan-leg/PROOF.md`.
+- **Failed live attempt** `cea283e` (recorded, not repeated): DF 0.47.05 +
+  DFHack r8 ran headless with RPC live, but Xvfb died (`xkbcomp` missing)
+  and no fort can be embarked without a display. Live proof must happen
+  on a machine with a display.
+- **Three follow-ups** `f4b0b73`: depot-plan radius-20 refusal (the plan
+  refuses a radius it cannot honour instead of clamping, and the daemon
+  names the radius), agreement plan presentation (headline + named
+  options, cached and served on `/v1/trading`), and the `appoint_noble`
+  catalog route (no display is a refusal, never `:99`). This closes the
+  four trading items the `trade-screen-route` row still owed.
+- **R3-P2-5 offline-closed for farm and trade, OPEN pending live proof** `b910f94`: the gap row
+  said scoring milestones "farm/trade/mood always False". Mood was
+  already the year-tier detector; farm and trade were False only because
+  the harness had no farm action and no trade action. Both have landed,
+  so `scoring.milestones_from_log` now counts "first farm" from an ok
+  farm task (its ok is the plant read-back) and "first trade" from an ok
+  `trade_confirm` (its ok is the game's accepted-reply read-back). A
+  failed task, a refused offer, a missing `ok` field, or opening the
+  trade screen counts nothing. `year_tier` no longer calls first trade
+  undetectable. Not earned on any run yet: no run has farmed or traded.
+- **Diary rejected text** is fixed and **R2-23 stale-cache
+  invalidation** is offline-closed but OPEN pending live proof, in
+  this branch's later commits (see the two Queued rows and
+  the git log by subject: "diary: keep the rejected entry text in the
+  journal", "daemon: drop the old timeline's caches on a rewind").
+- **Phase 4 M3+M4 error-surfacing scoping: SKIPPED, still open.** The
+  row's briefs (`error-surfacing-m3m4-brief.md` and the M5/M6, M8–M10,
+  phase-1/2/3 briefs) live in `hidden_files/` on Mikey's machine, not
+  in this repo, and the milestone definitions M1–M10 appear in no file
+  in the tree. The row also says "After the M1 proof", which is a live
+  run. A Freebuff pass cannot scope it without inventing the
+  milestones' meaning; it needs either the briefs copied into the repo
+  or the owner's go-ahead to write the definitions from the log.
+- **UNVERIFIED debt audited** (see the gap-register row): 5 marks the
+  code answers are settled and pinned by
+  `tests/test_documented_routes.py`; the rest stay open with their
+  reasons in `proof/unverified-audit/PROOF.md`.
+- **Live trade rehearsal entry point** (this commit): `scripts/rehearse_trade.py`
+  + `src/dfagent_harness/trade_rehearsal.py` — one command starts Xvfb, launches
+  DF 0.47.05 + DFHack, loads the save, waits for RPC/fort/PAUSED, then walks the
+  ten trade steps through the real actions, one JSONL row per step with the
+  game read-back. Fails loudly per gate (display, binary, xdotool, port, RPC,
+  fort, depot, caravan, screen); `--dry-run` lists the steps and touches
+  nothing; lock file with stale-lock recovery; kills only what it started. The
+  known ~8-minute crash window is survived once (`crash_restart` row, resume from
+  step 1 after the reload, summary says "one restart survived"); a second crash is a
+  loud fail. Proven offline only (37 tests in `tests/test_trade_rehearsal.py`:
+  answering fake, each gate refusal, each step refusal, one and two deaths,
+  dry run, lock, cleanup); route in `docs/LIVE_TRADE_REHEARSAL.md`, command in
+  `proof/trade-caravan-leg/PROOF.md`. Not run against a game — no display here.
+- **Trading leg finished offline** (this commit): the six owed items are
+  closed offline and live-unproven. `trade_confirm` now verifies the
+  approved QUANTITIES both ways from the depot read-back (sold counts
+  fall, bought counts rise, a partly sold stack may stay, an unreadable
+  count is a refusal), and `act_trade.lua`'s depot probe reads each
+  stack size. The rehearsal now drives the real actions: a named refusal
+  becomes a row (with the action's evidence), `GameDead` stays a crash,
+  and the real probe/screen/job shapes are read (the first version was
+  tested only against friendlier fakes, so it could not have passed
+  live). The parked `track/depot-plan-radius` audit + live geometry are
+  copied in and the clean-base r20/r30 refusal is replayed in
+  `tests/test_trading.py`. Item status: 1 offline-proven; 2 offline-proven
+  (quantities); 3 offline-proven to the depot read-back (the game's own
+  haulers move bought goods on; no stockpile claim); 4 offline-proven
+  (flag + 60 s arrival poll); 5 offline-proven (`f4b0b73`); 6
+  offline-proven refusal, live state-dependent, escalation r20->r30 not
+  built (owner's decision). Tests: focused 215 passed
+  (`test_trade_caravan.py` 67, `test_trade_rehearsal.py` 44,
+  `test_trading.py` 104; 17 of them new in this commit); full CI-style
+  offline suite (`DFH_WIKI_DIR=/nonexistent`, the exact workflow
+  command) 7960 passed / 5 skipped / 13 deselected / 1770 subtests,
+  rc 0, 340 s; ruff clean. Nothing merged or deployed; nothing was
+  pushed at that commit (origin has since advanced to `d764f06`).
+- Still open on this branch (not done): merging to main, deploying, and
+  every live proof listed above. Suite 7888 passed / 5 skipped / 13
+  deselected / 1770 subtests before this scoring change, ruff clean.
+
 ## RESUMED ON VM — 2026-12-08 ~12:20 PT (Mikey's order; budget cap: stop at 100M tokens left)
 
 Development back on the VM; live S2 + HAL decider also back on his machine (systemd restarted DF/daemon after the Dec 7 21:38 PT kill; decision 4172, tick 262669, year 340 at 12:21 PT). Normal arrangement: tracks verify on VM scratch, verified merges deploy live under standing approval. store-building-history MERGED `1ccd55b` 2026-12-08 (gate: teardown check DOWN, merge tree identical to branch `d7332a6`, suite 7661 passed/2 skipped/13 deselected, ruff clean; live proof incl. demolished-building persistence + bus completion pos fix). Deploy status recorded in coordinator log. m1-stall-counter-reset MERGED (see below). Scorer/supervisor-user-units/m1-pause-verify remain Mikey's merge/discard decisions.
@@ -1515,7 +1636,7 @@ the reason logged).
 | Diary wound date-attribution (from diary-dwarf-form finding, d13ee23f) | **DONE — merged as `43866e6` (see Implemented)**. Track `diary-wound-date-attribution`, brief `diary-wound-date-attribution-brief.md`, spawned 2026-12-05 ~23:18 PT (backfill for the merged M1 end-diary track). The dwarf-form claims match dwarves first recorded wounded YESTERDAY (337-03-09 claimed 1 = Edëm Ulzesttulon first recorded 03-08; 337-03-21 claimed 2 = Etur Koloddom + Dodók Edëmathel first recorded 03-20) — the model counts the freshest `(first recorded DATE)` thread lines and drops the date. Open question: why, and whether the bare-count validator should require a date or names alongside a wound total. Update 2026-12-05 ~23:17 PT: `wounds_new_today` now EXISTS (M1 end-diary track, `9c0a376` — it sums wound_new diff counts); on the two checkable dates it is 0, so the d13ee23f conclusion stands (the claims still would not have been accepted as day totals). The track must use it, not duplicate it |
 | Gather family absent on a cold cache (affordance A/B follow-up, `e40a3a3`) | **DONE — merged `dc0aec9`, deployed 2026-12-06 ~01:20 PT (daemon 2430594).** Diagnosis (pinned): NOT pre-`fc19146` — both `fc19146` and `ef5dcb6` are ancestors of the A/B code `69657e1`. The A/B arms ran with the loop PAUSED and the warm-up lives inside `_planner_tick`, which returns at once while paused — `_derive_gather_box` never ran in either arm (zero `gather_box_diag` rows). Fix: derive once per snapshot fetch in the route, loop-paused only. Live before/after on scratch: BEFORE no gather line; AFTER `Gather: gather plants at [181, 159, 65, 191, 169, 65] — 501 unmarked brewable shrubs there`, plus designate end-to-end (21 shrubs marked, 18 jobs, box re-derived moved). The dead-shrub re-gather is explained, not a handler bug: `task:gather` anchors on shrubs[0] (dead on this fort), the refusal fired correctly, its remedy was absent. Follow-up: dig-site tick-1 fix (`61f55a2`) has the same loop-paused limitation — merged `bab0413`, deployed 2026-12-06 ~02:20 PT (daemon 2489939). The poisoned empty-areas cache also affects the tick path's on-demand warms — merged `6fd35b0`, deployed 2026-12-06 ~03:05 PT (daemon 2539207) |
 | M1 driver 120 s HTTP timeout (build-workshop-timeout follow-up) | **DONE — merged `cdb01ed`, NO DEPLOY (driver script only; see Implemented).** Fix landed: `ACTION_POST_TIMEOUT_S = 660` (600 s daemon build backstop + 60 s margin) for `do_action`/`run_task` only; control POSTs keep 120 s. Live before/after on scratch: BEFORE clothier `action_error: timed out` at 120.1 s while the daemon completed the build (bldg_43 built); AFTER `action` ok=true, 150.8 s wall, counted in `actions_taken`. Stuck control: stub daemon that never answers → timeout at 660.1 s, tick ends, run ends normally, exit 0, game paused. Follow-ups: Free Pi intermittently serves `deepseek/deepseek-v4-flash-0731` instead of the requested `deepseek-v4.1-flash-1017` (3 of 4 runs, tick-1 model calls burned 8192 tokens, no text, `model_failure`) — merged `dfc468d`, deployed 2026-12-06 ~04:22 PT (see Implemented; the PROOF.md §7 record is corrected there: run 4 tick 1 burned 6862 and DID return text); other workshops unmapped — merged `36f178b`, deployed 2026-12-06 ~07:35 PT (see Implemented) |
-| Rejected diary entry texts are never logged (from diary-dwarf-form finding, d13ee23f) | **IN PROGRESS — track spawned 2026-12-05 ~22:00 PT** (brief `diary-rejected-text-logging-brief.md`, worktree `/home/mikey/urist-worktrees/diary-rejected-text-logging`). diary_error detail is only `diary write failed: <exc>` + traceback; GAP markers carry the error message only; `write_ai_entry` keeps the rejected text in memory only. No retained text exists anywhere to investigate a rejected entry. Fix: log the rejected text (or at least the failing sentence) in the diary_error detail so future investigations can read it. Small, well-scoped |
+| Rejected diary entry texts are never logged (from diary-dwarf-form finding, d13ee23f) | **DONE 2026-12-09** — commit "diary: keep the rejected entry text in the journal" on `track/trade-caravan-leg` (UNMERGED, offline only). Premise was half stale: `write_ai_entry` already raised with the rejected text (`_rejected_entry_error`) and the daemon already journaled it, but that path was untested and the HAL route dropped the text — it returned the validator's message to the poster, wrote a GAP marker holding one line, and kept nothing in the journal. Fix: `diary.rejected_text_note` builds the bounded one-line note (failing sentence, else first 500 chars), shared with the writer's own error, and `POST /v1/diary/entry` journals it as a `diary_error` row. A stored entry leaves no rejection row. Tests: 3 for the note (sentence, capped excerpt, empty text) + the HAL route's reject-and-retain leg + the store-succeeds-no-row leg. Still unproven: no live rejection has passed through the new journal row (diary is paused on S2). Small, well-scoped, as recorded |
 | Clothing-weave-reachability | **DONE** — merged as `714f06a` (see Implemented). Caveat: the proof moved forts mid-track (244 died, 243-12-18 backup used); the UpStair mechanism failed on the dying 244 fort (designations consumed, no job — miners depressed/dead) but works on the healthy 243 fort; documented in the commit message, not fixed in code |
 | verify_dig false-positive for down-stair on an existing stair tile (from clothing-weave finding) | **DONE** — merged as `d569d81` (see Implemented) |
 | Cloth-stockpile planner rule (from clothing-weave finding) | Deliberately skipped by the track. The weave itself proves thread reaches the fort level (weaver carries it to the loom); a stockpile would only make it persistent. The brief's mechanism list names it as an option, not a requirement |
@@ -1652,7 +1773,7 @@ live machine; out of scope). Both declined by Mikey.
 - **Cog's live row NOT rewritten (death-cause finding):** unit 14183 still carries 'unknown cause — last report: Bëmbul Libashuzol, Hunter has been found dead.' in the live world.db. Rewriting it needs the coordinator's separate re-diagnosis decision with a dry-run (same as the death-re-diagnosis apply). The 5 live "while insane" rows are confirmed: 4 rewritten by the re-diagnosis apply (ticks 135100519–135534464) + Udib (unit 13521, tick 135818732, after the apply) written natively by the Store's own classifier — no confirmation from the death-re-diagnosis track needed.
 - **Wrong key still in scratch loaders (liaison finding):** the wrong `status.tick` key still lives in 6 loaders' `clear_liaison` (craft-toggle-no-citizen, farm-root-cause-hunt, noble-appointment-insane, plants-action-mislabel, rotten-brewable, sterile-shrub-gather) plus `plants-action-mislabel/proof.py:66` — untracked scratch, not committable. Those tracks should switch to `dialogs.clear_liaison_meeting`.
 - **Trap for future tracks (liaison finding):** a copied DF dir bakes its RPC port in `dfhack-config/remote-server.json` (farm's copy = 5012) — a first launch listens on the baked port, not the intended one.
-- **Diary wound-count validation (GLM proof finding 2):** **DONE** — merged as `b87b245` (see Implemented). Follow-ups: the dwarf-form class was investigated as track d13ee23f and **CLOSED — premise refuted, no code built**: the "newly wounded today" reading does not hold (337-03-09 claimed 1 vs feed 7, 337-03-21 claimed 2 vs feed 10 — newly-wounded-today is 0 on both by two feed-native signals plus a raw-SQL check; the claims match dwarves first recorded wounded YESTERDAY — a date-attribution failure, not a missing count). Do NOT queue a "newly wounded today" feed count. Rejected entry texts are never retained anywhere (diary_error detail is only exception+traceback; GAP markers carry the error message only; `write_ai_entry` keeps the text in memory only) — step 1 as literally written ("read the rejected entry texts") was unfulfillable; the track grounded the claim by rebuilding feeds instead. Two findings queued: (a) why the model counts yesterday's first-recorded arrivals as today's (date dropped from thread lines) and whether the bare-count validator should require a date or names alongside a wound total; (b) rejected diary entry texts are never logged — log the rejected text (or the failing sentence) in the diary_error detail so future investigations can read it. Retrospective feed rebuilds are polluted by the LP-14 modulo rule (year wrap pulls next-year samples into old-date feeds — T inflated 24→39 etc.; the live daemon never sees this, but old-date reconstructions are unreliable; the two 337-03 dates match exactly because no year boundary intervenes). The bare-count check only fires on number-before-keyword in one clause, so "the wounded count is down to five" passes unchecked even when the feed says 9. Evidence: recon scripts + DB copies in `/tmp/diary-wound-recon/` on Mikey's machine (ephemeral — `/tmp` does not survive a VM replacement; the numbers are in the track handoff in the coordinator log).
+- **Diary wound-count validation (GLM proof finding 2):** **DONE** — merged as `b87b245` (see Implemented). Follow-ups: the dwarf-form class was investigated as track d13ee23f and **CLOSED — premise refuted, no code built**: the "newly wounded today" reading does not hold (337-03-09 claimed 1 vs feed 7, 337-03-21 claimed 2 vs feed 10 — newly-wounded-today is 0 on both by two feed-native signals plus a raw-SQL check; the claims match dwarves first recorded wounded YESTERDAY — a date-attribution failure, not a missing count). Do NOT queue a "newly wounded today" feed count. Rejected entry texts were not retained on the HAL path when that track ran (CLOSED 2026-12-09: `write_ai_entry` now raises with the text and the HAL route journals it via `rejected_text_note` — see the Queued row) — step 1 as literally written ("read the rejected entry texts") was unfulfillable; the track grounded the claim by rebuilding feeds instead. Two findings queued: (a) why the model counts yesterday's first-recorded arrivals as today's (date dropped from thread lines) and whether the bare-count validator should require a date or names alongside a wound total; (b) rejected diary entry texts are never logged — log the rejected text (or the failing sentence) in the diary_error detail so future investigations can read it. Retrospective feed rebuilds are polluted by the LP-14 modulo rule (year wrap pulls next-year samples into old-date feeds — T inflated 24→39 etc.; the live daemon never sees this, but old-date reconstructions are unreliable; the two 337-03 dates match exactly because no year boundary intervenes). The bare-count check only fires on number-before-keyword in one clause, so "the wounded count is down to five" passes unchecked even when the feed says 9. Evidence: recon scripts + DB copies in `/tmp/diary-wound-recon/` on Mikey's machine (ephemeral — `/tmp` does not survive a VM replacement; the numbers are in the track handoff in the coordinator log).
 - **/v1/snapshot intermittent client-side failure (GLM proof finding 3):** **DONE** — merged as `2e6eb7f` (see Implemented). Root cause was the fresh collect (30–40 s on a mature fort), not the tick: 18 of 20 attempts timed out at 30 s on old code. Fix: cached answer labelled stale (`fresh:false` + tick + age), `?fresh=1` forces the old path. **Live proof OBTAINED at the deploy: 200 in 0.0018 s first try once the cache populated** (two earlier attempts right after resume timed out — no tick had completed yet, fresh path by design). Follow-ups queued from the track: (1) paused loop leaves the game running (candidate); (2) POST `/v1/control/quicksave` has the same timeout shape (candidate); (3) live daemon pid file — checked at the deploy, resolved as a misread (two stale pid files catted together).
 - **Horizontal surface dig vanishes (GLM proof finding 1):** horizontal dig on the surface stone outcrop (3,95,50) vanishes within ~15s of unpausing (no job, no cancel, tile unchanged) — 5 reproductions, identical on base. Game-side, cause open. Down-stairs execute fine.
 - **Daemon startup zombie (GLM proof finding 7):** a daemon that fails to start leaves a zombie + stale `daemon.pid`, and `dfh start` then refuses. Candidate (daemon startup robustness).
@@ -1705,8 +1826,11 @@ live machine; out of scope). Both declined by Mikey.
   each against the log before acting): R3-P1-1 (no building
   history in Store), R3-P1-2 (live wiki shells out to an external
   export), R3-P1-4 (diary quality bar has no automated regression
-  protection), R3-P2-5 (scoring milestones farm/trade/mood always
-  False), R3-P2-6 (clean base is a single 19 MB gitignored copy),
+  protection),   R3-P2-5 (scoring milestones farm/trade always False —
+  offline-closed 2026-12-09 on branch `track/trade-caravan-leg`
+  `b910f94`, OPEN pending live proof:
+  farm and trade now read their own verified action ok; mood was
+  already the year-tier detector), R3-P2-6 (clean base is a single 19 MB gitignored copy),
   R3-P2-7 (plain-reboot survival unproven), R3-P2-10 (reports.lua
   has no announcement-type field — CLOSED 2026-12-07 by
   mood-detection-announcement-type, merged `9fe2907`, verdict
@@ -1719,10 +1843,22 @@ live machine; out of scope). Both declined by Mikey.
   rehearsal), R2-10..R2-21 (breadth systems: military, hospital,
   wells/pumps, traps, flood, burrows, justice, moods, engraving,
   clothing, industries, farming/animal breadth — several since
-  landed in part; check the log), R2-22..R2-35 (Free Pi JWT expiry,
-  stale-cache invalidation, diary validator gaps, HARNESS_ROLE /
+  landed in part; check the log),   R2-22..R2-35 (Free Pi JWT expiry,
+  stale-cache invalidation — R2-23 offline-closed 2026-12-09 on
+  `track/trade-caravan-leg`, OPEN pending live proof, commit "daemon: drop the old timeline's
+  caches on a rewind": the snapshot cache already had a 600 s max
+  age, and what was still missing was the rewind path, which voided
+  the diary and season records but left the placement, sites, moods,
+  thread-reach, trade, nobles, ghosts, flood and last-snapshot
+  caches naming the future the fort no longer had —   diary validator gaps, HARNESS_ROLE /
   MISTAKES tensions, step remainders, design-doc UNVERIFIED debt —
-  104 marks), RA-1/RA-2/RA-3 (reopened by the uniform-bar audit:
+  AUDITED 2026-12-09 on `track/trade-caravan-leg` (commit "docs:
+  settle the UNVERIFIED marks the code answers"): 5 marks settled by
+  code (the `GET /v1/history` wiring, the season-boundary trigger,
+  the run-end partial write, `GET /v1/trading` in TRADING.md §13.2,
+  the absent `GET /v1/scores`), 542 remain and stay open for the
+  reasons in `proof/unverified-audit/PROOF.md` — game behaviour,
+  unbuilt routes, measurements, live-only bars) |, RA-1/RA-2/RA-3 (reopened by the uniform-bar audit:
   weather/combat duplication, stale "just arrived" baselines,
   _advance_clock transport exception), LP-13 (the Udibendok
   fort-survival emergency — historical; the fort fell, the stress

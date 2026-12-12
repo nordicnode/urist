@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import contextvars
 import difflib
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -74,6 +75,7 @@ from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
 from . import farm_plan, observe
 from .lua_source import load_lua_text
+from . import trade_caravan
 from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
                     insane_mood_name)
 
@@ -111,6 +113,14 @@ __all__ = [
     "create_zone",
     "set_coffin_burial",
     "build_well",
+    "trade_request_trader",
+    "trade_move_goods",
+    "trade_enter",
+    "trade_leave",
+    "appoint_noble",
+    "trade_sell",
+    "trade_buy",
+    "trade_confirm",
     "STOCKPILE_CATEGORIES",
     "ZONE_KINDS",
     "nobles",
@@ -1015,12 +1025,21 @@ CLAIM_TIMEOUT = 30.0
 
 
 class _Fail(Exception):
-    """An action failure with a stable kind and a human reason."""
+    """An action failure with a stable kind and a human reason.
 
-    def __init__(self, kind: str, reason: str) -> None:
+    ``evidence`` is the game read-back that made the refusal (the
+    trade reply, the failed quantity check); it is empty when the
+    action stopped before reading anything. Callers that report a
+    refusal (the live rehearsal) put these fields in their result row
+    instead of parsing the reason text.
+    """
+
+    def __init__(self, kind: str, reason: str,
+                 evidence: Optional[dict[str, Any]] = None) -> None:
         super().__init__(reason)
         self.kind = kind
         self.reason = reason
+        self.evidence = dict(evidence or {})
 
 
 @dataclass
@@ -4014,6 +4033,821 @@ def build_depot(client: DFHackClient, pos: tuple[int, int, int],
         took_ms=took_ms, detail={**base,
                                  "stage_final":
                                      final.get("construction_stage")})
+
+
+# -- caravan-leg trade (TRADING.md §2.3, §8.4, §10.1) -------------------
+#
+# The trade screen is game-committing, so every step below has a
+# gate and a read-back. The gates, in order: the depot exists, a
+# caravan is at it, a trader is at it, and (for the confirm) the
+# agent approved the named offer AND the screen's own selection
+# matches that offer exactly. A step that cannot be verified fails
+# with the game's own state named; nothing here reports success on
+# "the key was sent". The viewscreen fields are df-structures
+# v0.47.05 (proof/trade-caravan-leg/PROOF.md has the live steps that
+# are still owed).
+
+
+def _trade_op(client: DFHackClient, op: str,
+              timeout: float = 30.0, **params: Any) -> dict[str, Any]:
+    """Run one ``act_trade.lua`` op; transport failures propagate."""
+    return _run_helper(client, "act_trade.lua",
+                       {"op": op, **params}, timeout=timeout)
+
+
+def _trade_depot_state(client: DFHackClient,
+                       timeout: float = 30.0) -> dict[str, Any]:
+    """Read every depot, caravan and trader (strict parse).
+
+    A failed probe is a transport failure (the action cannot see the
+    game), never an empty result that reads as "no depot".
+    """
+    out = _trade_op(client, "probe_depot", timeout=timeout)
+    if not out.get("ok", False):
+        raise _Fail("transport",
+                    f"trade depot probe failed: {out.get('error')!r}")
+    try:
+        return trade_caravan.parse_depot_dump(out)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("transport",
+                    f"trade depot probe returned malformed data: "
+                    f"{exc}") from exc
+
+
+def _trade_screen_state(client: DFHackClient,
+                        timeout: float = 30.0) -> dict[str, Any]:
+    """Read the open trade screen (strict parse)."""
+    out = _trade_op(client, "probe_screen", timeout=timeout)
+    if not out.get("ok", False):
+        raise _Fail("transport",
+                    f"trade screen probe failed: {out.get('error')!r}")
+    try:
+        return trade_caravan.parse_screen_dump(out)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("transport",
+                    f"trade screen probe returned malformed data: "
+                    f"{exc}") from exc
+
+
+def _trade_settle(client: DFHackClient, timeout: float,
+                  want: Callable[[dict[str, Any]], bool],
+                  settle_s: float = 5.0) -> dict[str, Any]:
+    """Let a fed screen transition process, then read the screen.
+
+    Tradelist -> tradegoods and LEAVESCREEN out of tradegoods
+    process on the next game tick, not while paused
+    (live-verified 2026-12-12). Unpause, poll probe_screen
+    until ``want`` holds or the budget runs out, and restore
+    the prior pause state either way. Returns the last screen
+    read; the caller judges it.
+    """
+    was_paused = get_paused(client)
+    screen = _trade_screen_state(client, timeout=timeout)
+    if want(screen):
+        return screen
+    deadline = time.monotonic() + settle_s
+    try:
+        if was_paused:
+            set_paused(client, False)
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            screen = _trade_screen_state(client, timeout=timeout)
+            if want(screen):
+                break
+            # Announcement auto-pauses stall the transition.
+            if was_paused and get_paused(client):
+                set_paused(client, False)
+    finally:
+        if was_paused:
+            set_paused(client, True)
+    return screen
+
+
+def _trade_items(items: Any) -> list[dict[str, Any]]:
+    try:
+        return trade_caravan.normalise_items(items)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("precondition", f"bad items list: {exc}") from exc
+
+
+def _trade_raise(out: dict[str, Any], default_kind: str,
+                 default_error: str) -> None:
+    """Raise a helper refusal with a sanitised kind (one copy).
+
+    The Lua ``kind`` is untrusted input like any other helper JSON:
+    only ``precondition``/``verification`` pass through, anything
+    else (a typo, a ``transport`` that would make the rehearsal
+    restart the game over a refusal) becomes ``verification`` —
+    the same rule ``_helper_or_fail`` applies. The error text is
+    kept verbatim when it is a non-empty string.
+    """
+    kind = out.get("kind")
+    if kind not in ("precondition", "verification"):
+        kind = default_kind if default_kind in (
+            "precondition", "verification") else "verification"
+    error = out.get("error")
+    raise _Fail(kind, error if isinstance(error, str) and error
+                else default_error)
+
+
+def _trade_close_best_effort(client: DFHackClient,
+                             timeout: float) -> str:
+    """Close a trade screen a failed entry may have left up.
+
+    Returns a note for the failure reason. Never raises: the
+    original refusal is the result, and a cleanup that also fails
+    must say so in that result instead of masking it. A screen
+    that is not up needs no feed; a probe that cannot read the
+    screen is reported, not assumed closed.
+    """
+    try:
+        screen = _trade_screen_state(client, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - note, never mask
+        return (f"; cleanup could not read the screen ({exc}), so "
+                "a trade screen may still be up — call trade_leave")
+    def _closed(sc: dict[str, Any]) -> bool:
+        focus = str(sc.get("focus"))
+        return (not sc.get("is_trade_screen")
+                and "tradelist" not in focus
+                and "QueryBuilding" not in focus)
+    if _closed(screen):
+        return "; no trade screen was left up"
+    try:
+        for _ in range(4):
+            out = _trade_op(client, "leave", timeout=timeout)
+            if out.get("ok") is not True:
+                break
+            screen = _trade_settle(client, timeout, _closed,
+                                   settle_s=min(5.0, timeout))
+            if _closed(screen):
+                return "; the screen it opened was closed again"
+    except Exception as exc:  # noqa: BLE001 - note, never mask
+        return (f"; cleanup leave failed ({exc}) \u2014 the trade "
+                f"screen may still be up; call trade_leave")
+    return ("; cleanup leave did not verify the screen closed "
+            f"(focus {screen.get('focus')!r}) \u2014 call trade_leave")
+
+
+def trade_request_trader(client: DFHackClient,
+                         broker_only: bool = True,
+                         timeout: float = 30.0) -> ActionResult:
+    """Request a trader at the depot (the depot's 'request trader' option).
+
+    Drives the depot menu's own toggles (request trader, and
+    broker-only when ``broker_only`` is False). Writing
+    ``trade_flags`` directly does NOT post the TradeAtDepot job
+    (live-verified 2026-12-12 on forced and natural caravans:
+    flags read back set, no job for minutes; the menu toggle
+    posted it in under 10s). The dwarf must still walk there,
+    so this action verifies the flags, not an arrival. Call
+    trade_enter after a trader reaches the depot; it refuses
+    until one does.
+
+    Verification: the flags read back from the depot after the
+    menu toggles.
+    """
+    if not isinstance(broker_only, bool):
+        raise _Fail("precondition",
+                    f"broker_only must be a bool, got {broker_only!r}")
+    started = time.monotonic()
+    dump = _trade_depot_state(client, timeout=timeout)
+    depot, why = trade_caravan.the_depot(dump)
+    if depot is None:
+        raise _Fail("precondition", why)
+    out = _trade_op(client, "request_trader", timeout=timeout,
+                    depot_id=depot["id"],
+                    broker_only=broker_only)
+    if out.get("ok") is not True:
+        _trade_raise(out, "verification", "the request failed")
+    if out.get("depot_id") != depot["id"] \
+            or out.get("trader_requested") is not True \
+            or out.get("anyone_can_trade") is not (not broker_only):
+        raise _Fail(
+            "verification",
+            f"the trader request on depot #{depot['id']} did not "
+            f"read back as set (depot_id {out.get('depot_id')!r}, "
+            f"trader_requested {out.get('trader_requested')!r}, "
+            f"anyone_can_trade {out.get('anyone_can_trade')!r})")
+    return ActionResult(
+        ok=True, action="trade_request_trader",
+        before={"depot": trade_caravan.describe_depot(depot)},
+        after={"depot_id": depot["id"],
+               "trader_requested": True,
+               "anyone_can_trade": out.get("anyone_can_trade")},
+        reason=(f"trader requested at depot #{depot['id']} "
+                f"({'anyone may trade' if not broker_only else 'broker only'}); "
+                "a dwarf must still walk there — trade_enter refuses "
+                "until one arrives"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"depot_id": depot["id"],
+                "broker_only": broker_only})
+
+
+def trade_move_goods(client: DFHackClient, items: Any,
+                     timeout: float = 30.0) -> ActionResult:
+    """Mark goods for hauling to the trade depot.
+
+    Creates the game's own ``BringItemToDepot`` jobs — the same job,
+    item ref and building-holder ref recipe DFHack's 0.47 autotrade
+    plugin uses — so the hauling is real game work, not a fake move.
+    ``items`` is a list of ``{"item_id": int, "count": int?}``; ids
+    come from the snapshot or the stocks/items read. The action
+    refuses, before writing anything, an untradeable or forbidden
+    item, an item already in a job, in a building or held by a
+    trader, and an item already at the depot.
+
+    Verification: the jobs read back from the game carry the created
+    ids and type BringItemToDepot. Success means "marked for hauling",
+    not "at the depot" — check the depot section after the haulers
+    finish.
+    """
+    started = time.monotonic()
+    specs = _trade_items(items)
+    dump = _trade_depot_state(client, timeout=timeout)
+    plan = trade_caravan.plan_move_goods(dump, specs)
+    if not plan.get("ok"):
+        raise _Fail("precondition",
+                    "; ".join(plan.get("refusals") or [])
+                    or "cannot move goods to the depot")
+    out = _trade_op(client, "move_goods", timeout=timeout,
+                    depot_id=plan["depot_id"], items=specs)
+    if out.get("ok") is not True:
+        _trade_raise(out, "precondition", "the move failed")
+    jobs = out.get("jobs")
+    if not isinstance(jobs, list) or len(jobs) != len(specs) \
+            or any(not isinstance(j, dict) for j in jobs):
+        raise _Fail(
+            "verification",
+            f"the move read-back is malformed: jobs {jobs!r} for "
+            f"{len(specs)} item(s)")
+    job_ids = [j.get("job_id") for j in jobs]
+    job_items = [j.get("item_id") for j in jobs]
+    if any(isinstance(j, bool) or not isinstance(j, int) or j < 0
+           for j in job_ids) \
+            or len(set(job_ids)) != len(job_ids) \
+            or sorted(job_items) != sorted(
+                s["item_id"] for s in specs):
+        raise _Fail(
+            "verification",
+            "the move read-back does not name one distinct job per "
+            f"item (jobs {jobs!r})")
+    read_back = _read_section(client, "jobs", timeout=timeout)
+    live = {j.get("id"): j for j in read_back.get("list") or []
+            if isinstance(j, dict)}
+    created = [jid for jid in job_ids
+               if live.get(jid, {}).get("type") == "BringItemToDepot"]
+    if len(created) != len(specs):
+        raise _Fail(
+            "verification",
+            f"the game read-back shows {len(created)} of "
+            f"{len(specs)} BringItemToDepot job(s) at the depot "
+            f"(jobs {job_ids})")
+    return ActionResult(
+        ok=True, action="trade_move_goods",
+        before={"depot": trade_caravan.describe_depot(
+            _trade_depot_of(dump))},
+        after={"depot_id": plan["depot_id"], "jobs": created,
+               "items": [i["item_id"] for i in specs]},
+        reason=(f"marked {len(specs)} item(s) for hauling to depot "
+                f"#{plan['depot_id']} (jobs {created}); they are not "
+                "at the depot until the haulers finish"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"jobs": jobs, "depot_id": plan["depot_id"]})
+
+
+def _trade_depot_of(dump: dict[str, Any]) -> dict[str, Any]:
+    """The one depot of a parsed dump (a precondition if absent)."""
+    depot, why = trade_caravan.the_depot(dump)
+    if depot is None:
+        raise _Fail("precondition", why)
+    return depot
+
+
+def trade_enter(client: DFHackClient,
+                depot_id: Optional[int] = None,
+                timeout: float = 30.0) -> ActionResult:
+    """Open the trade screen at the depot and verify it is up.
+
+    Gates, in order: one depot exists, a caravan is at the depot, a
+    trader is at the depot. Then the depot menu is opened through the
+    game's own input feed (the cursor moves to the depot, the depot
+    menu opens, the trade key is fed) and the resulting focus is
+    read. A screen that opens without traders, or a screen that does
+    not open at all, is closed again and reported as a failure, so a
+    refused entry never blocks the clock. ``depot_id`` is optional;
+    when given it must name the one depot.
+    """
+    if depot_id is not None and (isinstance(depot_id, bool)
+                                 or not isinstance(depot_id, int)
+                                 or depot_id < 0):
+        raise _Fail("precondition",
+                    f"depot_id must be a non-negative int, got "
+                    f"{depot_id!r}")
+    started = time.monotonic()
+    dump = _trade_depot_state(client, timeout=timeout)
+    depot, why = trade_caravan.the_depot(dump)
+    if depot is None:
+        raise _Fail("precondition", why)
+    if depot_id is not None and depot_id != depot["id"]:
+        raise _Fail("precondition",
+                    f"depot_id {depot_id} is not the depot "
+                    f"(#{depot['id']})")
+    caravan, why = trade_caravan.the_caravan(dump)
+    if caravan is None:
+        raise _Fail("precondition", why)
+    if not dump.get("traders_at_depot"):
+        raise _Fail(
+            "precondition",
+            f"no trader is at depot #{depot['id']} "
+            f"({caravan.get('civ_name')} caravan waiting); request "
+            "one with trade_request_trader and wait for it to arrive")
+    out = _trade_op(client, "enter", timeout=timeout,
+                    depot_id=depot["id"])
+    if out.get("ok") is True and out.get("pending"):
+        # Tradelist is up; tradegoods replaces it on the next
+        # game tick. Unpause, poll, re-pause. The settled screen
+        # is already strictly parsed.
+        screen = _trade_settle(
+            client, timeout,
+            lambda sc: bool(sc.get("is_trade_screen")),
+            settle_s=min(5.0, timeout))
+        out = {"ok": True, "screen": screen, "settled": True,
+               "menu_focus": out.get("menu_focus")}
+    if out.get("ok") is not True:
+        # The Lua cleanup is best-effort too; verify from here that
+        # no modal was left blocking the clock, whatever it said.
+        note = _trade_close_best_effort(client, timeout)
+        kind = out.get("kind")
+        if kind not in ("precondition", "verification"):
+            kind = "verification"
+        error = out.get("error")
+        raise _Fail(kind, (error if isinstance(error, str) and error
+                           else "the trade screen did not open")
+                    + note)
+    if out.get("settled"):
+        screen = out["screen"]
+    else:
+        try:
+            screen = trade_caravan.parse_screen_dump(
+                out.get("screen"))
+        except (TypeError, ValueError) as exc:
+            note = _trade_close_best_effort(client, timeout)
+            raise _Fail("transport",
+                        f"the trade screen read-back is malformed: "
+                        f"{exc}{note}") from exc
+    problems = []
+    if not screen.get("is_trade_screen"):
+        problems.append("the read-back is not a trade screen")
+    elif not screen.get("has_traders"):
+        problems.append("the read-back shows no traders")
+    if screen.get("is_trade_screen"):
+        # Identity: the screen must be THIS depot's screen for THIS
+        # caravan. An already-open screen for another depot (or an
+        # unreadable identity) is a refusal, never a silent trade
+        # with whoever happened to be up.
+        if screen.get("depot_id") != depot["id"]:
+            problems.append(
+                f"the screen is for depot "
+                f"#{screen.get('depot_id')!r}, not depot "
+                f"#{depot['id']}")
+        if screen.get("caravan_entity") != caravan.get("entity"):
+            problems.append(
+                f"the screen's caravan entity is "
+                f"{screen.get('caravan_entity')!r}, not the "
+                f"{caravan.get('civ_name')} caravan "
+                f"(entity {caravan.get('entity')})")
+        if screen.get("trade_state") not in (None, "AtDepot"):
+            problems.append(
+                f"the screen's caravan is "
+                f"{screen.get('trade_state')!r}, not AtDepot")
+    if problems:
+        note = _trade_close_best_effort(client, timeout)
+        raise _Fail(
+            "verification",
+            "the trade screen opened but "
+            + "; ".join(problems)
+            + f" ({trade_caravan.screen_summary(screen)}){note}")
+    return ActionResult(
+        ok=True, action="trade_enter",
+        before={"depot": trade_caravan.describe_depot(depot),
+                "caravan": caravan.get("civ_name")},
+        after={"screen": trade_caravan.screen_summary(screen),
+               "focus": screen.get("focus")},
+        reason=(f"trade screen open at depot #{depot['id']} with the "
+                f"{caravan.get('civ_name')} caravan "
+                f"({trade_caravan.screen_summary(screen)})"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"depot_id": depot["id"],
+                "already_open": bool(out.get("already_open"))})
+
+
+def _trade_select(client: DFHackClient, action: str, side: str,
+                  items: Any, timeout: float) -> ActionResult:
+    """Shared body of trade_sell / trade_buy (one side each)."""
+    started = time.monotonic()
+    specs = _trade_items(items)
+    before = _trade_screen_state(client, timeout=timeout)
+    try:
+        plan = trade_caravan.plan_selection(before, side, specs)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("precondition", f"bad selection: {exc}") from exc
+    if not plan.get("ok"):
+        raise _Fail("precondition",
+                    "; ".join(plan.get("refusals") or [])
+                    or "the selection is not valid")
+    out = _trade_op(client, "select", timeout=timeout,
+                    side=side, items=specs, mode="select")
+    if out.get("ok") is not True:
+        _trade_raise(out, "precondition", "the selection failed")
+    try:
+        after = trade_caravan.parse_screen_dump(out.get("screen"))
+    except (TypeError, ValueError) as exc:
+        raise _Fail("transport",
+                    f"the selection read-back is malformed: "
+                    f"{exc}") from exc
+    list_name = trade_caravan.SIDE_LISTS[side]
+    rows = {r["id"]: r for r in after.get(list_name) or []}
+    problems: list[str] = []
+    for spec in specs:
+        row = rows.get(spec["item_id"])
+        if row is None:
+            problems.append(f"item #{spec['item_id']} is gone from "
+                            f"the {side} list")
+            continue
+        if not row.get("selected"):
+            problems.append(f"item #{spec['item_id']} did not take "
+                            "the selection")
+            continue
+        count = row.get("count")
+        want = spec.get("count")
+        if not isinstance(count, int) or count < 1:
+            problems.append(
+                f"item #{spec['item_id']} is selected but the game "
+                f"shows count {count!r}")
+        elif want is not None and count != want:
+            problems.append(
+                f"item #{spec['item_id']} took count {count}, not "
+                f"the requested {want}")
+    if problems:
+        raise _Fail("verification",
+                    "the selection did not take: "
+                    + "; ".join(problems))
+    return ActionResult(
+        ok=True, action=action,
+        before={"screen": trade_caravan.screen_summary(before)},
+        after={"screen": trade_caravan.screen_summary(after),
+               "selected": [s["item_id"] for s in specs]},
+        reason=(f"selected {len(specs)} item(s) to {side} on the "
+                f"trade screen "
+                f"({trade_caravan.screen_summary(after)})"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"side": side, "list": list_name,
+                "items": specs})
+
+
+def trade_sell(client: DFHackClient, items: Any,
+               timeout: float = 30.0) -> ActionResult:
+    """Select fort goods to OFFER for sale (the broker side).
+
+    ``items`` is a list of ``{"item_id": int, "count": int?}``. The
+    trade screen must already be open (trade_enter); an id that is not
+    on the fort's list is refused by name, before anything is
+    written. The helper sets the screen's own selection flag (and the
+    count when given) — the same fields the game's select key writes,
+    no UI keystroke. Verification: those fields and counts read back
+    for every item. The screen is not confirmed here.
+    """
+    return _trade_select(client, "trade_sell", "sell", items,
+                         timeout)
+
+
+def trade_buy(client: DFHackClient, items: Any,
+              timeout: float = 30.0) -> ActionResult:
+    """Select caravan goods to TAKE (the merchant/trader side).
+
+    ``items`` is a list of ``{"item_id": int, "count": int?}``. The
+    trade screen must already be open (trade_enter); an id that is not
+    on the merchant's list is refused by name. The helper sets the
+    screen's own selection flag (and the count when given), no UI
+    keystroke. Verification: those fields and counts read back for
+    every item. The screen is not confirmed here.
+    """
+    return _trade_select(client, "trade_buy", "buy", items, timeout)
+
+
+def trade_leave(client: DFHackClient,
+                timeout: float = 30.0) -> ActionResult:
+    """Close the trade screen if it is open (LEAVESCREEN).
+
+    A failed confirm leaves the screen up, and the game's screens take
+    the input feed: leaving it open would block every later UI action.
+    LEAVESCREEN out of tradegoods processes on the next game tick,
+    not while paused (live-verified 2026-12-12), and the layers are
+    tradegoods -> depot menu -> Default, so this feeds one key,
+    unpauses to let it process, re-pauses, and repeats until the
+    focus read-back is clean. Any selection is cleared first:
+    Esc does not leave with one up, and leaving discards it.
+    If no trade screen was open this succeeds and says so
+    (nothing to close).
+    """
+    started = time.monotonic()
+
+    def _closed(sc: dict[str, Any]) -> bool:
+        focus = str(sc.get("focus"))
+        return (not sc.get("is_trade_screen")
+                and "tradelist" not in focus
+                and "QueryBuilding" not in focus)
+
+    screen = _trade_screen_state(client, timeout=timeout)
+    if _closed(screen):
+        return ActionResult(
+            ok=True, action="trade_leave",
+            after={"focus": screen.get("focus")},
+            reason=(f"no trade screen was open (focus "
+                    f"{screen.get('focus')!r}); nothing to close"),
+            took_ms=round((time.monotonic() - started) * 1000))
+    if screen.get("is_trade_screen"):
+        # Esc does not leave tradegoods with a selection up
+        # (live-verified 2026-12-12: four feeds, focus unmoved;
+        # clearing both sides first, leave closed in two).
+        # Leaving discards the selection, as it does in the game.
+        for side in ("sell", "buy"):
+            out = _trade_op(client, "select", timeout=timeout,
+                            side=side, items=[], mode="clear")
+            if out.get("ok") is not True:
+                _trade_raise(out, "verification",
+                             "clearing the selection before "
+                             "leaving failed")
+    feeds = 0
+    for _ in range(4):
+        out = _trade_op(client, "leave", timeout=timeout)
+        if out.get("ok") is not True:
+            _trade_raise(out, "verification", "the leave failed")
+        feeds += 1
+        screen = _trade_settle(client, timeout, _closed,
+                                   settle_s=min(5.0, timeout))
+        if _closed(screen):
+            break
+    if not _closed(screen):
+        raise _Fail(
+            "verification",
+            f"the trade screen is still open after {feeds} "
+            f"LEAVESCREEN feed(s) (focus {screen.get('focus')!r})")
+    return ActionResult(
+        ok=True, action="trade_leave",
+        after={"focus": screen.get("focus"), "feeds": feeds},
+        reason=(f"trade screen closed after {feeds} LEAVESCREEN "
+                f"feed(s); focus {screen.get('focus')!r}"),
+        took_ms=round((time.monotonic() - started) * 1000))
+
+
+def trade_confirm(client: DFHackClient, sell: Any = None,
+                  buy: Any = None, offer_approved: bool = False,
+                  timeout: float = 30.0) -> ActionResult:
+    """Confirm the approved offer on the trade screen (game-committing).
+
+    ``sell`` and ``buy`` are the approved offer's item lists (the
+    same shape trade_sell / trade_buy take). The agent must set
+    ``offer_approved`` True: without it the action refuses — the
+    screen is never chosen for the player. Before the confirm key is
+    fed, the screen's own selection must match the approved offer
+    exactly (every approved item selected with exactly its count, no
+    extra selected stack; an empty offer is refused).
+
+    Verification: the game's own ``trade_reply`` must be
+    TradeAccepted; a counteroffer, a refusal or an unattested reply is
+    a named failure. Then the depot read-back must show ownership
+    actually moved: both sides' goods stay in the depot and
+    ``flags.trader`` flips (live-verified 2026-12-12), so every sold
+    item must read trader=true after and every bought item
+    trader=false, stack counts unchanged. A partial-stack trade is
+    not proven by this read-back and fails by name.
+    The harness never seizes and never gifts. A failed confirm leaves
+    the screen up (the agent may change the offer); close it with
+    trade_leave when the agent is done.
+    """
+    started = time.monotonic()
+    sell_specs = _trade_items(sell or [])
+    buy_specs = _trade_items(buy or [])
+    if not isinstance(offer_approved, bool):
+        raise _Fail("precondition", "offer_approved must be a bool")
+    if not offer_approved:
+        raise _Fail(
+            "precondition",
+            "refusing to confirm: the agent has not approved a named "
+            "offer (the trade screen is never chosen for the player)")
+    screen = _trade_screen_state(client, timeout=timeout)
+    try:
+        match = trade_caravan.selection_matches(screen, sell_specs,
+                                                buy_specs)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("precondition",
+                    f"bad approved offer: {exc}") from exc
+    if not match.get("ok"):
+        raise _Fail(
+            "precondition",
+            "the screen selection does not match the approved offer: "
+            + "; ".join(match.get("mismatches") or []))
+    dump_before = _trade_depot_state(client, timeout=timeout)
+    depot_before = _trade_depot_of(dump_before)
+    caravan_before, why = trade_caravan.the_caravan(dump_before)
+    if caravan_before is None:
+        raise _Fail("precondition", why)
+    if screen.get("depot_id") != depot_before["id"] \
+            or screen.get("caravan_entity") != \
+            caravan_before.get("entity"):
+        raise _Fail(
+            "precondition",
+            "the open screen is not this depot/caravan's screen "
+            f"(screen depot #{screen.get('depot_id')!r} entity "
+            f"{screen.get('caravan_entity')!r}; depot "
+            f"#{depot_before['id']} entity "
+            f"{caravan_before.get('entity')}); refusing to confirm "
+            "against an unidentified screen")
+    # Fill each count-less spec with the screen's exact selected
+    # quantity, so the post-trade check is exact end to end: the
+    # approved amount is what the screen showed, no more.
+    def _exact(specs: list[dict[str, Any]],
+               selected: list[dict[str, Any]]
+               ) -> list[dict[str, Any]]:
+        counts = {r["id"]: r.get("count") for r in selected}
+        return [{"item_id": s["item_id"],
+                 "count": s.get("count", counts.get(s["item_id"]))}
+                for s in specs]
+    sell_exact = _exact(sell_specs, match["sell_selected"])
+    buy_exact = _exact(buy_specs, match["buy_selected"])
+    before_items = list(depot_before.get("items") or [])
+    out = _trade_op(client, "confirm", timeout=timeout)
+    if out.get("ok") is not True:
+        _trade_raise(out, "verification", "the confirm failed")
+    try:
+        after_screen = trade_caravan.parse_screen_dump(
+            out.get("screen"))
+    except (TypeError, ValueError) as exc:
+        raise _Fail("verification",
+                    "the game's reply is unreadable: "
+                    f"{exc}") from exc
+    if after_screen.get("trade_reply") in (
+            None, "None", "Unknown", "Welcome") \
+            and not after_screen.get("has_offer"):
+        # TRADE_TRADE processes on the next game tick like the
+        # other trade-screen keys (live-verified 2026-12-12:
+        # reply still Welcome immediately after the feed);
+        # settle before judging the reply.
+        after_screen = _trade_settle(
+            client, timeout,
+            lambda sc: sc.get("trade_reply") not in
+            (None, "None", "Unknown", "Welcome")
+            or bool(sc.get("has_offer")),
+            settle_s=min(5.0, timeout))
+    if after_screen.get("trade_reply") == "Welcome" \
+            and not after_screen.get("has_offer"):
+        # Still Welcome after a settle: DFHack's confirm plugin
+        # is holding a "Confirm trade" dialog over the screen
+        # (live-verified 2026-12-12; the dialog is not a
+        # viewscreen). SELECT is its Ok key. With the plugin
+        # disabled the reply moves on the settle above and this
+        # feed never happens.
+        out = _trade_op(client, "dialog_ok", timeout=timeout)
+        if out.get("ok") is not True:
+            _trade_raise(out, "verification",
+                         "the confirm dialog feed failed")
+        after_screen = _trade_settle(
+            client, timeout,
+            lambda sc: sc.get("trade_reply") not in
+            (None, "None", "Unknown", "Welcome")
+            or bool(sc.get("has_offer")),
+            settle_s=min(5.0, timeout))
+    verdict = trade_caravan.reply_verdict(
+        after_screen.get("trade_reply", "Unknown"))
+    if not verdict.get("accepted"):
+        raise _Fail(
+            "verification",
+            f"the game refused the offer ({verdict['reply']}): "
+            f"{verdict['reason']}",
+            evidence={"trade_reply": verdict["reply"],
+                      "reason": verdict["reason"]})
+    dump_after = _trade_depot_state(client, timeout=timeout)
+    depot_after = _trade_depot_of(dump_after)
+    after_items = list(depot_after.get("items") or [])
+    try:
+        effect = trade_caravan.effect_verdict(
+            before_items, after_items, sell_exact, buy_exact)
+    except (TypeError, ValueError) as exc:
+        raise _Fail("verification",
+                    "the post-trade depot read-back is malformed: "
+                    f"{exc}") from exc
+    if not effect.get("ok"):
+        raise _Fail("verification", str(effect.get("reason")),
+                    evidence={"trade_reply": verdict["reply"],
+                              "effect": effect})
+    return ActionResult(
+        ok=True, action="trade_confirm",
+        before={"reply": screen.get("trade_reply"),
+                "depot_items": len(before_items)},
+        after={"reply": verdict["reply"],
+               "depot_items": len(after_items),
+               "sold": effect["sold"], "bought": effect["bought"],
+               "mismatches": effect["mismatches"]},
+        reason=(f"trade accepted by the game ({verdict['reply']}); "
+                f"the depot read-back shows ownership moved for "
+                f"{len(effect['sold'])} sold and "
+                f"{len(effect['bought'])} bought item(s)"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"sell": sell_specs, "buy": buy_specs,
+                "reply": verdict["reply"],
+                "trade_reply": verdict["reply"],
+                "effect": effect})
+
+
+#: Noble positions ``appoint_noble`` can seat. The names are
+#: ui.appoint_noble's own keys (the nobles screen's rows, found by
+#: position code, never by index).
+APPOINTABLE_NOBLES: frozenset[str] = frozenset({
+    "expedition_leader", "militia_commander", "sheriff", "hammerer",
+    "manager", "chief_medical_dwarf", "broker", "bookkeeper",
+})
+
+
+def appoint_noble(client: DFHackClient, noble: str, unit: Any,
+                  display: Optional[str] = None,
+                  timeout: float = 30.0) -> ActionResult:
+    """Seat a citizen in a noble position through the nobles screen.
+
+    ``noble`` is a position name from :data:`APPOINTABLE_NOBLES`
+    (``manager``, ``broker``, ``bookkeeper``, ...). ``unit`` is the
+    citizen's unit id (the typed ``unit_<n>`` form is coerced by the
+    route). ``display`` is the X display the game window lives on;
+    when it is omitted the ``DF_AGENT_DISPLAY`` environment variable
+    is used. There is no fallback display: an action that guessed
+    ``:99`` would send keystrokes to whatever window is there.
+
+    The mechanism is ``ui.appoint_noble``: the nobles screen is
+    opened with keys, the position row is found by its code, and the
+    chooser is navigated closed-loop until the target unit is
+    selected (verified live 2026-11-26 and 2026-12-04; the Lua-write
+    path does NOT register). This action adds the catalog route and
+    maps every refusal to a named failure; it does not re-open the
+    screen or retry.
+
+    Verification: ``ui.appoint_noble``'s own read-back of the
+    nobles screen (the seat's holder is the target unit; on a
+    replace, the old holder is out). A failed appointment is a
+    failure here too — the action never reports ok on a key feed
+    alone. A refusal before the screen opens sends no keys.
+    """
+    if not isinstance(noble, str) or not noble:
+        raise _Fail("precondition", "noble must be a position name")
+    if noble not in APPOINTABLE_NOBLES:
+        raise _Fail(
+            "precondition",
+            f"unknown noble position {noble!r} "
+            f"(choose from {sorted(APPOINTABLE_NOBLES)})")
+    # No int() coercion: int(15196.9) silently seats unit 15196,
+    # and int(-1) names nobody. An int, or a digit string (the
+    # route's typed-id form already coerced), nothing else.
+    if isinstance(unit, bool):
+        raise _Fail("precondition", f"bad unit {unit!r}")
+    if isinstance(unit, int):
+        unit_id = unit
+    elif isinstance(unit, str) and unit.strip().isdigit():
+        unit_id = int(unit.strip())
+    else:
+        raise _Fail("precondition", f"bad unit {unit!r}")
+    if unit_id < 0:
+        raise _Fail("precondition", f"bad unit {unit!r}")
+    disp = display if display is not None \
+        else os.environ.get("DF_AGENT_DISPLAY")
+    if not isinstance(disp, str) or not disp:
+        raise _Fail(
+            "precondition",
+            "no display configured: pass display or set "
+            "DF_AGENT_DISPLAY (the nobles screen needs the game "
+            "window; no UI action falls back to :99)")
+    started = time.monotonic()
+    # Imported here: ui imports this module for _run_helper/nobles,
+    # so a module-level import would be circular.
+    from . import ui as ui_mod
+    try:
+        out = ui_mod.appoint_noble(client, noble, unit_id, disp,
+                                   timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - a UI run is a result
+        raise _Fail("transport",
+                    f"the nobles screen run failed: {exc}") from exc
+    if not isinstance(out, dict):
+        raise _Fail("transport",
+                    f"the nobles screen returned no result ({out!r})")
+    reason = str(out.get("reason") or "the appointment failed")
+    if not out.get("ok"):
+        raise _Fail("verification", reason)
+    appointed = out.get("appointed")
+    return ActionResult(
+        ok=True, action="appoint_noble",
+        before={"noble": noble, "unit": unit_id, "display": disp},
+        after={"appointed": appointed},
+        reason=reason,
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"noble": noble, "unit": unit_id, "display": disp})
 
 
 #: Every df.unit_labor name (the farming labor is PLANT,
@@ -7184,6 +8018,14 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "create_zone": create_zone,
     "set_coffin_burial": set_coffin_burial,
     "build_well": build_well,
+    "trade_request_trader": trade_request_trader,
+    "trade_move_goods": trade_move_goods,
+    "trade_enter": trade_enter,
+    "trade_leave": trade_leave,
+    "trade_sell": trade_sell,
+    "trade_buy": trade_buy,
+    "trade_confirm": trade_confirm,
+    "appoint_noble": appoint_noble,
     "create_burrow": create_burrow,
     "set_civilian_alert": set_civilian_alert,
 }

@@ -356,7 +356,8 @@ def depot_site_ok(site: Any) -> dict[str, Any]:
 
     ``site`` is a dict: ``pos`` (3 ints), ``free`` (bool —
     the 5x5 rect is clear), ``inside`` (bool — inside the
-    fort, not exposed to the open sky), ``wagon_accessible``
+    fort, not exposed to the open sky; INFORMATIONAL, not a gate —
+    a depot may stand outdoors), ``wagon_accessible``
     (bool — a wagon can reach it from the map edge),
     ``parking_free`` (bool — a 3x4 space next to it is
     clear), ``edge_distance`` (int — tiles to the nearest
@@ -380,8 +381,13 @@ def depot_site_ok(site: Any) -> dict[str, Any]:
     refusals: list[str] = []
     for key, wanted, reason in (
             ("free", True, "the 5x5 rect is not clear"),
-            ("inside", True, "not inside the fort (exposed to the "
-                             "open sky)"),
+            # NOTE (Mikey, 2026-12-09): `inside` is NOT a gate. A trade
+            # depot is legal outdoors in Dwarf Fortress; the only real
+            # wagon rule is a 3-wide clear route from the map edge. The
+            # probe still reports `inside`/`outside_tiles` as
+            # information (thieves follow caravans, so a covered site
+            # is preferred), and a candidate that omits it is not
+            # refused for that reason.
             ("wagon_accessible", True, "no wagon path from the map "
                                        "edge (wagons cannot use "
                                        "stairs; traps, boulders, and "
@@ -2136,7 +2142,7 @@ def trade_snapshot_lines(state: Any, *, buy: Any = None,
     ``caravan`` is a :func:`trade_screen.describe_caravan`
     result (or None when no caravan is present).
     ``broker`` is the broker's name (or None when none is
-    appointed).     ``depot_plan`` is the ``trading.plan_depot``
+    appointed). ``depot_plan`` is the ``trading.plan_depot``
     result from the daemon's depot derivation (or None when
     no plan exists — the line then names why, never a guess).
     ``agreement`` is the ``trading.agreement_presentation``

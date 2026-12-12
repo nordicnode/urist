@@ -1062,7 +1062,9 @@ def test_clean_base_depot_plan_refuses_every_r30_site_by_name():
     refusal = " | ".join(plan["refusals"])
     assert "no legal depot site" in refusal
     assert refusal.count("site at") == 5
-    assert "not inside the fort" in refusal
+    # `inside` is not a gate (Mikey, 2026-12-09: a depot is legal
+    # outdoors), so an open-sky site is refused by the other gates.
+    assert "not inside the fort" not in refusal
     assert "no wagon path from the map edge" in refusal
     assert "near_stockpile unknown" in refusal
     assert "no 3x4 parking space" in refusal
@@ -1087,7 +1089,34 @@ def test_clean_base_r20_sites_are_refused_by_the_same_gates():
                       radius_honored=True, radius_clipped={})
     assert plan["buildable"] is False
     assert plan["site"] is None
-    assert "not inside the fort" in " | ".join(plan["refusals"])
+    # Refused for the wagon path (and the other real gates), not for
+    # standing under the open sky.
+    assert "no wagon path from the map edge" in " | ".join(
+        plan["refusals"])
+    assert "not inside the fort" not in " | ".join(plan["refusals"])
+
+
+def test_outdoor_site_is_legal_when_the_wagon_path_is_real():
+    # Mikey, 2026-12-09: a DF trade depot may stand outdoors. A site
+    # exposed to the open sky, with a real 3-wide wagon route to the
+    # map edge, 3x4 parking, near the stockpile, off the corridor, is
+    # a legal depot site.
+    site = _site(pos=(60, 80, 65), inside=False, wagon_accessible=True,
+                 parking_free=True, edge_distance=40,
+                 near_stockpile=True, blocks_corridor=False)
+    result = depot_site_ok(site)
+    assert result["ok"] is True, result["summary"]
+    assert result["refusals"] == []
+
+
+def test_outdoor_site_without_an_inside_key_is_not_refused_for_it():
+    site = _site(pos=(60, 80, 65), wagon_accessible=True,
+                 parking_free=True, edge_distance=40,
+                 near_stockpile=True, blocks_corridor=False)
+    site.pop("inside", None)
+    result = depot_site_ok(site)
+    assert result["ok"] is True, result["summary"]
+    assert not any("inside" in r for r in result["refusals"])
 
 
 def test_plan_depot_rejects_a_bad_radius():

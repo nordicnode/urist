@@ -548,10 +548,14 @@ the trade worked.
 
 The depot is built by the generic build action once a depot task exists.
 Its site is scored like any other building by the site selection work:
-inside the fort, wagon accessible from the map edge with a 3-tile clear
-path and a 3x4 parking space, at least 10 tiles from the edge, near the
-trade stockpile, not blocking the main corridor, not exposed to the
-open sky. The site is verified before the build is queued (terrain,
+wagon accessible from the map edge with a 3-tile clear path and a 3x4
+parking space, at least 10 tiles from the edge, near the trade
+stockpile, not blocking the main corridor. Being under a roof is NOT a
+gate: a trade depot is legal outdoors in Dwarf Fortress (Mikey,
+2026-12-09). The probe still reports `inside`/`outside_tiles` so a
+covered site is preferred when one is available (thieves follow
+caravans), but an open-sky site with a real wagon path is accepted.
+The site is verified before the build is queued (terrain,
 occupancy, reachability, wagon path), and a failure names a verified
 alternative site. Exactly one depot is ever built.
 

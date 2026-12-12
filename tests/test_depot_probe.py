@@ -157,7 +157,10 @@ def test_assemble_keeps_every_refusal_visible():
     assert cand["problems"] == ["tile 40,40 is WALL"]
     verdict = depot_site_ok(cand)
     assert verdict["ok"] is False
-    assert len(verdict["refusals"]) == 2
+    # `inside` is not a gate (a depot may stand outdoors), so the only
+    # refusal left here is the blocked 5x5 rect.
+    assert len(verdict["refusals"]) == 1
+    assert "not clear" in verdict["refusals"][0]
 
 
 # -- ranking -----------------------------------------------------------------

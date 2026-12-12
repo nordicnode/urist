@@ -24,8 +24,10 @@ Restart=on-failure
 # H3: same as urist-df-main.service — a missing-save exit 2 must
 # fail the unit at once, not burn the restart burst. (The scratch
 # reload never exits 2 today; the directive is harmless there and
-# keeps both DF units under the same rule.)
-RestartPreventExitStatus=2
+# keeps both DF units under the same rule.) Exit 4 is run_df's
+# clean-DF-exit code (fort fell / DF quit): no restart, same as
+# main — a fallen scratch fort must not reload-loop either.
+RestartPreventExitStatus=2 4
 RestartSec=15
 TimeoutStartSec=600
 TimeoutStopSec=30

@@ -73,6 +73,39 @@ def health(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
     # Localhost-only bind; a local caller can read the same from
     # /proc/<pid>/cmdline. A daemon fake without a real state
     # dir reports None, never a stringified mock.
+    # VG-1 startup state: health binds before init finishes
+    # and must say starting honestly (ready/phase/elapsed),
+    # never plain ok-as-ready. No daemon / fake without
+    # startup_status: a standalone server is ready by
+    # construction. A raising/garbage status fails closed
+    # (starting, phase unknown), matching the route gate.
+    startup: dict[str, Any] = {"ready": True, "starting": False,
+                               "phase": "ready", "error": None,
+                               "elapsed_s": None}
+    startup_fn = getattr(ctx.daemon, "startup_status", None) \
+        if ctx.daemon is not None else None
+    if callable(startup_fn):
+        try:
+            got = startup_fn()
+        except Exception:  # noqa: BLE001 - health must answer
+            got = None
+        if isinstance(got, dict):
+            startup = {
+                "ready": got.get("ready") is True,
+                "starting": got.get("starting") is True,
+                "phase": got.get("phase")
+                if isinstance(got.get("phase"), str) else "unknown",
+                "error": got.get("error")
+                if isinstance(got.get("error"), str) else None,
+                "elapsed_s": got.get("elapsed_s")
+                if isinstance(got.get("elapsed_s"), (int, float))
+                and not isinstance(got.get("elapsed_s"), bool)
+                else None,
+            }
+        else:
+            startup = {"ready": False, "starting": True,
+                       "phase": "unknown", "error": None,
+                       "elapsed_s": None}
     raw_state_dir = getattr(ctx.daemon, "state_dir", None) \
         if ctx.daemon is not None else None
     state_dir = str(raw_state_dir) if isinstance(
@@ -91,6 +124,11 @@ def health(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str,
         "tick_guard_engaged": guard_engaged,
         "tick_guard_frozen_tick": guard_frozen_tick,
         "tick_guard_engaged_seconds": guard_engaged_seconds,
+        "ready": startup["ready"],
+        "starting": startup["starting"],
+        "startup_phase": startup["phase"],
+        "startup_error": startup["error"],
+        "startup_elapsed_s": startup["elapsed_s"],
     })
 
 def pause(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:

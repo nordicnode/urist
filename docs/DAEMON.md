@@ -20,6 +20,17 @@ cd ~/workspace/df-agent-harness
   The daemon does NOT launch DF itself — launch DF first
   (`bash scripts/recover.sh` after a VM reboot, or
   `DISPLAY=:99 ./dfhack` from `third_party/df_47_05/`).
+- Startup binds HTTP first (VG-1): `/v1/health` answers during
+  the startup connect/collect/backfill with `ready: false`,
+  `starting: true`, `startup_phase` (`binding_http` /
+  `connecting` / `seeding` / `starting_planner`) and
+  `startup_elapsed_s`; every other route answers
+  `503 DAEMON_STARTING` until init finishes and the planner
+  starts, so pre-init state never serves as fresh. `dfh start`
+  waits for `ready: true`, not just a health answer. A stop
+  during startup aborts init at the next phase checkpoint
+  (before poller/planner start, no stop-time quicksave); a
+  startup failure frees the port again.
 - `dfh stop` is graceful: it quicksaves, stops the poller, publishes
   `daemon_stopped`, pauses the game (a stopped daemon never leaves
   the fort running unsupervised), and shuts down the HTTP server. (A SIGTERM handler

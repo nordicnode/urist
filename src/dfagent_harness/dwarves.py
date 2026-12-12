@@ -59,8 +59,16 @@ def is_minor(sample: dict[str, Any] | None) -> bool:
     prof = sample.get("profession")
     if not isinstance(prof, str):
         return False
-    return prof in _MINOR_PROFESSIONS or prof.endswith(
-        (" Baby", " Child"))
+    # Live spelling is "Dwarven Baby"/"Dwarven Child"; the
+    # normalised compare also catches case/whitespace variants
+    # and a bare "Baby"/"Child" from a malformed collect —
+    # a minor misread as an adult is the LP-8 failure, so the
+    # strip errs toward recognising the minor.
+    norm = " ".join(prof.split()).casefold()
+    return (norm in tuple(x.casefold()
+                          for x in _MINOR_PROFESSIONS)
+            or norm in ("baby", "child")
+            or norm.endswith((" baby", " child")))
 
 # Stress category (dfhack.units.getStressCategory: 0 = most
 # stressed, 6 = least; baseline fort is category 3) in plain
@@ -817,6 +825,12 @@ def record_citizens(store: Any, tick: int,
     for c in _as_list(citizens):
         if not isinstance(c, dict):
             continue
+        # A citizen without a real int id has no identity to
+        # sample under: recording them as unit 0 merged every
+        # malformed record into one phantom dwarf (and a bool
+        # id merged into unit 1). Skip, never guess.
+        if type(c.get("id")) is not int:
+            continue
         # Per-value coercion (events per-value track): a malformed
         # counters / stress dict reads as empty, and a non-int
         # counter reads as 0 — the single mapping from a live
@@ -841,11 +855,16 @@ def record_citizens(store: Any, tick: int,
             sleepiness=_as_int_or_0(counters.get("sleepiness")),
             stress=_as_int_or_0(stress.get("level")),
             wounds=_as_list(c.get("wounds")),
-            name=c.get("name") or "",
-            profession=c.get("profession") or "",
-            mood=c.get("mood") if isinstance(c.get("mood"), int)
+            name=c.get("name") if isinstance(c.get("name"), str)
+            else "",
+            profession=(c.get("profession")
+                        if isinstance(c.get("profession"), str)
+                        else ""),
+            mood=c.get("mood") if type(c.get("mood")) is int
             else -1,
-            mood_name=c.get("mood_name") or "none",
+            mood_name=(c.get("mood_name")
+                       if isinstance(c.get("mood_name"), str)
+                       and c.get("mood_name") else "none"),
             stress_category=cat if isinstance(cat, int) else -1,
             needs=_as_list(c.get("needs")),
             relations=_as_list(c.get("relations")),

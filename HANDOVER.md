@@ -47,6 +47,34 @@ re-run idempotent, malformed 400. Suite 8534 passed + 8 known worktree install-s
 DOWN (teardown+check rc 0); main Zokunthob untouched
 (5000/8766 still listening).
 
+## 2026-12-12 — branch `track/lp8-diary-feed` (LP-8 diary feed residual holes, MERGED)
+
+First LP-8 fixes were already on main (catch-up e9dcd51,
+day-bounded feed 1c5f969); this closes the residuals: daemon
+diary gate dropped every ended day when a tick spanned the
+year boundary into day 0 (year-local tick >= 1200 gate; also
+malformed tick, and bool year_tick crashed the season write
+before the diary block); catch-up back-stamp listed newcomers
+alive on missed days + carried population/buildings backwards
+(now known-citizens only); stale curr record listed as today
+(now in-day curr + in-day relation state; sampled population
+in-day/in-year only); baby mood survived the lite shape in
+feed + open_threads (strip on full-sample profession;
+is_minor normalised); _dead_uids/record_citizens malformed
+identity hardening. Live VM scratch :112/5012/8797: clean base
+125-04-01 tick 101323, real advance +3032 ticks to 04-03,
+catch-up days [04-02, 04-03], missed feed 6 living (dead äs
+absent, newcomer absent, composed baby mood none, pop 6),
+current feed 7 (newcomer present, pop 7), year-boundary
+wiring enqueued [04-01, 04-02] at year_tick=100. Suite 8533
+passed + 8 known worktree install-supervisor failures (10
+passed in main), ruff clean. Proof:
+`proof/lp8-diary-feed/PROOF.md`. Scratch torn down verified
+DOWN (teardown+check rc 0); main Zokunthob untouched
+(5000/8766 still listening, diary still off on live).
+LP-8 rows closable on merge; entry-content bar waits for
+diary cutover.
+
 ## 2026-12-12 — branch `track/next-step5` (R2-28 skill event pre-fetch, UNMERGED; coordinator gates merge/deploy)
 
 Event pre-fetch half of R2-28 offering built + live-proved;

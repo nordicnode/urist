@@ -322,6 +322,15 @@ class RealGame:
         assert self.client is not None
         try:
             from dfagent_harness.actions import get_paused, set_paused
+            if not paused:
+                # A liaison/announcement modal blocks the clock
+                # behind it; advance dialogs first (the daemon's
+                # route), then unpause.
+                try:
+                    from dfagent_harness import dialogs
+                    dialogs.advance(self.client)
+                except Exception:  # noqa: BLE001 - best effort
+                    pass
             set_paused(self.client, paused)
             actual = get_paused(self.client)
         except Exception as exc:  # noqa: BLE001 - RPC death

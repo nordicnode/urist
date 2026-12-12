@@ -237,9 +237,11 @@ class TestHappyPath(unittest.TestCase):
         self.assertEqual(game.stopped, 1)
         self.assertEqual(game.loads, 1)  # the fort is loaded once, first
         # The trader and goods waits ran with the clock running,
-        # re-paused after each.
+        # re-paused after each. Each wait also re-unpauses per
+        # poll (announcement auto-pauses stall a wait that only
+        # unpaused once, live-verified 2026-12-12).
         self.assertEqual(game.clock_calls,
-                         [False, True, False, True])
+                         [False, False, True, False, False, True])
         self.assertEqual(
             [r["step"] for r in steps],
             ["no_trader_refusal", "request_trader",
@@ -848,7 +850,7 @@ def _depot_dump(*, items=None, traders=(5407,), caravans=True,
            "civ_name": "The Mountainhomes", "trade_state": "AtDepot",
            "time_remaining": 3600,
            "merchants": [{"unit_id": 5407, "name": "As",
-                          "at_depot_job": True}]}
+                          "at_depot": True}]}
     return {"ok": True, "depots": [depot],
             "caravans": [car] if caravans else [],
             "traders_at_depot": list(traders)}

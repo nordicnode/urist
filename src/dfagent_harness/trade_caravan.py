@@ -228,7 +228,7 @@ def _parse_depot_dump(data: Any) -> dict[str, Any]:
     trader_requested, anyone_can_trade, times_used?, items: [{id,
     count?}]}], "caravans": [{id, entity, race, civ_name,
     trade_state, time_remaining, merchants: [{unit_id, name,
-    at_depot_job}]}], "traders_at_depot": [unit_id]}``
+    at_depot}]}], "traders_at_depot": [unit_id]}``
 
     Malformed input raises ValueError naming the record. A missing
     optional field is kept as None, never guessed.
@@ -294,9 +294,9 @@ def _parse_depot_dump(data: Any) -> dict[str, Any]:
                                     ".unit_id"),
                 "name": _req_str(m.get("name"),
                                  f"caravans[{i}].merchants[{j}].name"),
-                "at_depot_job": _req_bool(
-                    m.get("at_depot_job"),
-                    f"caravans[{i}].merchants[{j}].at_depot_job"),
+                "at_depot": _req_bool(
+                    m.get("at_depot"),
+                    f"caravans[{i}].merchants[{j}].at_depot"),
             })
             if merchants[-1]["unit_id"] < 0:
                 raise ValueError(

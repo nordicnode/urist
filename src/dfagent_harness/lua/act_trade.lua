@@ -142,7 +142,14 @@ local function caravans()
   return list
 end
 
--- Merchants on the map, and which of them stand at a depot centre.
+-- Merchants on the map, which of them stand at the depot, and
+-- which FORT dwarves hold the TradeAtDepot job (the broker, or
+-- anyone when anyone_can_trade). Live-verified 2026-12-12:
+-- merchants at an AtDepot caravan stand in the depot with NO
+-- job, so a merchant TradeAtDepot job never appears; the job
+-- belongs to the fort trader, and traders_at_depot is that
+-- list. A merchant's at_depot is positional (inside the depot
+-- rect around the centre).
 local function merchants(cx, cy, cz)
   local out = dfh_arr()
   local traders = dfh_arr()
@@ -162,14 +169,22 @@ local function merchants(cx, cy, cz)
       -- the other helpers use. Unreadable stays dead (excluded).
       pcall(function() dead = dfhack.units.isDead(u) and true
                               or false end)
+      local job = u.job ~= nil and u.job.current_job or nil
+      local jt = ""
+      if job ~= nil then
+        pcall(function() jt = df.job_type[job.job_type] end)
+      end
+      if not is_merchant and not dead
+         and jt == "TradeAtDepot" then
+        local citizen = false
+        pcall(function()
+          citizen = dfhack.units.isCitizen(u) and true or false
+        end)
+        if citizen then traders[#traders + 1] = u.id end
+      end
       if is_merchant and not dead then
-        local job = u.job ~= nil and u.job.current_job or nil
-        local jt = ""
-        if job ~= nil then
-          pcall(function() jt = df.job_type[job.job_type] end)
-        end
         local at_depot = false
-        if jt == "TradeAtDepot" and cx ~= nil then
+        if cx ~= nil then
           pcall(function()
             local dx = math.abs(u.pos.x - cx)
             local dy = math.abs(u.pos.y - cy)
@@ -185,9 +200,8 @@ local function merchants(cx, cy, cz)
           if type(u.civ_id) == "number" then entity = u.civ_id end
         end)
         out[#out + 1] = {unit_id = u.id, name = translated(u),
-                         at_depot_job = at_depot and true or false,
+                         at_depot = at_depot and true or false,
                          job = jt, entity = entity}
-        if at_depot then traders[#traders + 1] = u.id end
       end
     end
   end)

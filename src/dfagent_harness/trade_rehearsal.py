@@ -487,6 +487,11 @@ def _step_wait_for_trader(ctx: Ctx) -> dict[str, Any]:
         deadline = ctx.config.get("trader_wait_s", TRADER_WAIT_S)
         step = ctx.config.get("trader_poll_s", TRADER_POLL_S)
         while waited <= deadline:
+            # Announcement auto-pauses stall a wait that only
+            # unpaused once (live-verified 2026-12-12: rain
+            # paused the trader wait for minutes).
+            if ctx.clock is not None:
+                ctx.clock(False)
             traders = depot_view(ctx.probe.depot()).get(
                 "traders_at_depot") or []
             if traders:
@@ -524,6 +529,8 @@ def _step_move_goods(ctx: Ctx) -> dict[str, Any]:
         deadline = ctx.config.get("goods_wait_s", GOODS_WAIT_S)
         step = ctx.config.get("trader_poll_s", TRADER_POLL_S)
         while waited <= deadline:
+            if ctx.clock is not None:
+                ctx.clock(False)
             at = depot_view(ctx.probe.depot()).get("items") or []
             if all(i in at for i in wanted):
                 return {"arrived": wanted,

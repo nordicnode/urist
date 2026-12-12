@@ -57,7 +57,7 @@ def _caravan(**over):
          "civ_name": "The Mountainhomes", "trade_state": "AtDepot",
          "time_remaining": 36000,
          "merchants": [{"unit_id": 5407, "name": "As",
-                        "at_depot_job": True}]}
+                        "at_depot": True}]}
     c.update(over)
     return c
 

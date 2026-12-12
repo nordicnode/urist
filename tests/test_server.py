@@ -757,7 +757,7 @@ class TestTradeActionRoutes(_HttpCase):
                           "time_remaining": 36000,
                           "merchants": [{"unit_id": 5407,
                                          "name": "As",
-                                         "at_depot_job": True}]}],
+                                         "at_depot": True}]}],
             "traders_at_depot": [5407]}
         screen = {
             "ok": True, "is_trade_screen": True,

@@ -20,10 +20,7 @@ adds the stateful parts (backoff after failures, cooldowns,
 already-tried tracking) and executes through ``act()``.
 
 What the planner does NOT do (documented in docs/PLANNER.md):
-military squads (UI-only, unimplemented), burrow-based shelter
-(creation proven live 2026-12-04 — create_burrow +
-set_civilian_alert exist, but no planner rule emits shelter
-steps yet), temple/tavern zones (UI-only,
+military squads (UI-only, unimplemented), temple/tavern zones (UI-only,
 deferred), trade (no caravan on this fort yet), metal industry
 (no ore/forge inputs on this fort yet). Hospital zones ARE built
 by the planner (rule 2e, R2-11: create_zone with zone_type
@@ -165,6 +162,20 @@ _SURVIVAL_GOAL_KEYS = frozenset({
 #: <= near: watch — log, and never send work designations near it.
 THREAT_NEAR_TILES = 15
 THREAT_CRITICAL_TILES = 5
+
+#: Siege-scale hostile count: at/above this the shelter rule
+#: fires regardless of distance. The distance tiers alone read
+#: a siege spawning at the map edge as "far" (no decision), and
+#: the next planner tick can be thousands of game ticks later
+#: (long task waits run unpaused) — Zokunthob 2026-12-12: 28
+#: undead spawned ~99 tiles out at tick 303966, no threat
+#: decision fired, and by the next decide (tick 318224) 8
+#: citizens were dead and the nearest hostile was 9 tiles out.
+#: 3 is ambush scale; 1-2 hostiles keep the watch/hold tiers
+#: (a lone eagle must not confine the fort).
+SHELTER_HOSTILE_COUNT = 3
+SHELTER_BURROW_NAME = "Shelter"
+SHELTER_ALERT_NAME = "Shelter Alert"
 
 #: Farm crops the planner recognises as brewable, keyed by plant
 #: raw id: the seasons the crop grows (0-3 spring..winter) and
@@ -1054,6 +1065,145 @@ def _nearest_hostile_distance(summary: dict[str, Any]) -> Optional[int]:
     return best
 
 
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _pos3_or_none(v: Any) -> Optional[tuple[int, int, int]]:
+    if isinstance(v, (list, tuple)) and len(v) == 3 \
+            and all(_is_int(c) for c in v):
+        return (v[0], v[1], v[2])
+    return None
+
+
+def _shelter_rect(state: dict[str, Any]) -> Optional[list[int]]:
+    """Rect for a new Shelter burrow, from verified state only.
+
+    Bounding box (padded 2, clamped to 25x25 around the median)
+    of building centres on their modal z-level, farm plots
+    excluded (a shelter that includes the fields keeps sending
+    civilians to the field edge); with fewer than two such
+    buildings, the citizens' own positions. None when neither
+    source yields a point — never a blind rect.
+    """
+    points: list[tuple[int, int, int]] = []
+    buildings = state.get("buildings")
+    if isinstance(buildings, dict):
+        for b in buildings.get("list") or []:
+            if not isinstance(b, dict) \
+                    or b.get("type") == "FarmPlot":
+                continue
+            p = _pos3_or_none(b.get("center"))
+            if p is not None:
+                points.append(p)
+    if len(points) < 2:
+        points = []
+        units = state.get("units")
+        if isinstance(units, dict):
+            for c in units.get("citizens") or []:
+                if isinstance(c, dict):
+                    p = _pos3_or_none(c.get("pos"))
+                    if p is not None:
+                        points.append(p)
+    if not points:
+        return None
+    z = max({p[2] for p in points},
+            key=lambda zz: sum(1 for p in points if p[2] == zz))
+    pts = [p for p in points if p[2] == z]
+    xs = sorted(p[0] for p in pts)
+    ys = sorted(p[1] for p in pts)
+    x0, x1 = xs[0] - 2, xs[-1] + 2
+    y0, y1 = ys[0] - 2, ys[-1] + 2
+    if x1 - x0 > 24:
+        mid = xs[len(xs) // 2]
+        x0, x1 = mid - 12, mid + 12
+    if y1 - y0 > 24:
+        mid = ys[len(ys) // 2]
+        y0, y1 = mid - 12, mid + 12
+    return [max(0, x0), max(0, y0), z, x1, y1, z]
+
+
+def _shelter_decisions(state: dict[str, Any],
+                       assessment: dict[str, Any]
+                       ) -> list[Decision]:
+    """Deterministic civilian-shelter rule (siege defense).
+
+    Fires on siege-scale hostiles (>= SHELTER_HOSTILE_COUNT) at
+    ANY distance, and on a near/critical tier with 2+ hostiles:
+    create the Shelter burrow if missing (unassigned — the
+    civilian alert restricts everyone, and a per-citizen
+    assignment would keep restricting jobs after stand-down),
+    then raise the civilian alert on it. When the map is clear
+    and the alert is still up on Shelter, lower it. A missing
+    or malformed burrows section reads as unknown: no decision,
+    never a duplicate create. The burrow is not a fence (it
+    restricts jobs, not movement, and stops no hostile) — it
+    keeps civilians from walking out to gather/haul into the
+    siege and gathers them at the fort core while the seal /
+    muster response runs.
+    """
+    section = state.get("burrows")
+    if not isinstance(section, dict):
+        return []
+    burrows = section.get("burrows")
+    alerts = section.get("alerts")
+    idx = section.get("civ_alert_idx")
+    if not isinstance(burrows, list) \
+            or not isinstance(alerts, list) or not _is_int(idx):
+        return []
+    shelter = next((b for b in burrows if isinstance(b, dict)
+                    and b.get("name") == SHELTER_BURROW_NAME
+                    and _is_int(b.get("id"))), None)
+    active = alerts[idx] if 0 <= idx < len(alerts) else None
+    alert_up = bool(shelter is not None
+                    and isinstance(active, dict)
+                    and isinstance(active.get("burrows"), list)
+                    and shelter["id"] in active["burrows"])
+    hostiles = assessment.get("hostiles") or []
+    count = len(hostiles)
+    if count == 0:
+        if alert_up:
+            return [Decision(
+                3, "threat",
+                "lower the civilian alert: map clear",
+                "No hostiles remain; lift the Shelter alert so "
+                "civilians can work outside the burrow again.",
+                "set_civilian_alert", {"burrow_name": None},
+                goal_key="threat:shelter_stand_down")]
+        return []
+    tier = assessment.get("tier")
+    if count < SHELTER_HOSTILE_COUNT \
+            and not (count >= 2 and tier in ("near", "critical")):
+        return []
+    if alert_up:
+        return []
+    dist = assessment.get("nearest_distance")
+    reason = (
+        f"{count} hostile(s) on the map"
+        + (f", nearest {dist} tiles from a citizen"
+           if _is_int(dist) else "")
+        + "; confine civilians to the Shelter burrow now, "
+        "before outside jobs walk them into the siege.")
+    out: list[Decision] = []
+    if shelter is None:
+        rect = _shelter_rect(state)
+        if rect is None:
+            return []
+        out.append(Decision(
+            1, "threat", "create the Shelter burrow", reason,
+            "create_burrow",
+            {"burrow_name": SHELTER_BURROW_NAME, "rect": rect,
+             "assign_all_citizens": False},
+            goal_key="threat:shelter_burrow"))
+    out.append(Decision(
+        1, "threat", "raise the civilian alert", reason,
+        "set_civilian_alert",
+        {"burrow_name": SHELTER_BURROW_NAME,
+         "alert_name": SHELTER_ALERT_NAME},
+        goal_key="threat:shelter_alert"))
+    return out
+
+
 def _wounded(summary: dict[str, Any]) -> list[dict[str, Any]]:
     return [c for c in summary["citizen_list"]
             if (c.get("wound_count") or 0) > 0]
@@ -1934,6 +2084,14 @@ def decide(state: dict[str, Any],
                         "invasion response locked.",
                         "unlock_door", {"building_id": _bid},
                         goal_key=f"threat:unseal:bldg_{_bid}"))
+            # Shelter half (siege defense, 2026-12-12): the
+            # distance tiers read a map-edge siege as "far" and
+            # proposed nothing while citizens kept gathering
+            # outside; the model improvised a burrow 14k ticks
+            # and 8 deaths later. The deterministic rule raises
+            # the civilian alert on siege-scale hostiles at any
+            # distance and lowers it when the map clears.
+            decisions.extend(_shelter_decisions(state, assessment))
 
     # -- 1b. Labor (survival hands) --------------------------------------
     # LP-3, 2026-11-29: when drink or food is critical, the fort

@@ -32,11 +32,13 @@
 #  1. urist-daemon.service installed (the S2 daemon unit — the
 #     crash path restarts it explicitly; the daemon does NOT
 #     auto-start on a DF restart, VG-10b).
-#  2. The DF unit named below must load the S2 save:
-#     urist-df-main.service's reload-cmd loads
-#     gen2-region7-00332-01-15 --exact. A watcher-triggered
-#     restart loads whatever that unit pins — repoint the unit,
-#     never this watcher, to change the save.
+#  2. The DF unit named below must resolve the S2 live-save
+#     pointer with fallback gen2-region7-00332-01-15 (same
+#     lineage as --save here). A watcher-triggered restart
+#     loads whatever the pointer resolves to; after a crash
+#     restore the watcher repoints it at the restored base.
+#     Change the save via install-supervisor.sh --save,
+#     never by editing this watcher.
 #  3. ~/.config/df-agent-harness-scratch-s2/dead-saves.txt exists
 #     (empty + comments is fine — S2 has no known dead ends yet;
 #     the region2 names 129-07-03 / 129-07-13 and the S1 names do
@@ -47,18 +49,19 @@
 #     restore from. AUTOSAVE stays NONE (LP-22): the harness
 #     saves on demand; never set AUTOSAVE:SEASONAL.
 #
-# KNOWN LIMITATION (2026-12-03, owed to a follow-up track): S2's
-# dated backups are named gen2-region7-00332-0-<date> (e.g.
-# gen2-region7-00332-0-00333-01-01), NOT <save>-<date> — DF
-# derived the backup stem differently for this world — so the
-# shared <base>-YYYYY-MM-DD matching rule in reload_fort.py /
-# fort_watch.py finds NO dated backup for S2 (verified live:
-# newest_intact_backup returns None). The watcher's DF-death
-# crash path therefore refuses loudly ("no dated backup") instead
-# of restoring — fail-safe, never a wrong restore — until that
-# rule learns the S2 stem. The game_over restart path is
-# unaffected: it reloads the pinned base folder via --exact.
-# Do NOT hand-rename the backup folders to fit the rule.
+# LIVE-SAVE POINTER (2026-12-11): --save below is the lineage
+# / base folder, not necessarily the loaded folder. The
+# supervisor loads <state-dir>/live-save.json's folder (see
+# urist-df-main.service); the watcher crash-checks THAT
+# folder (a dated backup played directly leaves it
+# world.dat-only while the base is loadable-but-stale),
+# restores the base from the newest intact dated backup
+# (preserving a stale loadable base aside), repoints the
+# pointer at the restored base, and only then restarts.
+# The dated-backup stem rule DID learn the S2 stem
+# (gen2-region7-00332-0-YYYYY-MM-DD, 20-char truncation) —
+# the old "known limitation" here is resolved; do not
+# hand-rename backup folders.
 [Unit]
 Description=Urist S2 fort watcher (auto-reload + crash restore)
 After=urist-daemon.service

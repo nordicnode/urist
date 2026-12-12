@@ -25,7 +25,25 @@
 # + start just the non-active units), and only a fully inactive
 # target takes the handover path (steps 3-5).
 #
+# Live-save pointer (2026-12-11): the df-main unit no longer
+# pins a save folder; run_df resolves {save} from
+# <state-dir>/live-save.json (daemon quicksave / fort_watch
+# restore write it; see src/dfagent_harness/save_pointer.py).
+# --save <folder> sets that pointer deliberately (validated:
+# the folder must exist, and an older-than-newest-backup
+# rollback needs --allow-older-save). Without --save, a
+# pre-flight resolve runs when the save dir exists and the
+# install REFUSES (exit 7) rather than install a supervisor
+# that would roll the fort back or refuse at boot. The
+# pointer write is timed so a handover's daemon stop-time
+# quicksave cannot overwrite a deliberate --save: validation
+# happens up front, the write lands just before the units
+# start (or, for --install-only / already-healthy, at exit —
+# a still-running daemon's next quicksave may then move it,
+# which is the live fort progressing, as designed).
+#
 # Usage: bash scripts/install-supervisor.sh [--install-only]
+#          [--save <folder>] [--allow-older-save]
 # Must run as root (the runtime user; the whole manual stack runs
 # as root too). Safe to re-run: install is idempotent, and if the
 # units already own the processes the handover is a no-op.
@@ -50,10 +68,73 @@ STACK_UNITS=(
 # guards below still run, against these paths.
 UNIT_DIR="${URIST_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 SYSTEMD_RUN_DIR="${URIST_SYSTEMD_RUN_DIR:-/run/systemd/system}"
+# Live-save pointer paths (test seams like the two above;
+# production defaults are the S2 stack's). FALLBACK_SAVE is
+# the lineage anchor the unit passes to run_df — keep the
+# two in sync (tests/test_supervisor_s2.py pins both).
+STATE_DIR="${URIST_STATE_DIR:-/home/hatch/.config/df-agent-harness-scratch-s2}"
+SAVE_DIR="${URIST_SAVE_DIR:-$HARNESS/third_party/df_47_05/data/save}"
+FALLBACK_SAVE="gen2-region7-00332-01-15"
 INSTALL_ONLY=0
-if [[ "${1:-}" == "--install-only" ]]; then
-  INSTALL_ONLY=1
+REQUESTED_SAVE=""
+ALLOW_OLDER_SAVE=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install-only) INSTALL_ONLY=1; shift ;;
+    --save)
+      [[ $# -ge 2 ]] || { echo "install-supervisor: --save needs a folder name" >&2; exit 2; }
+      REQUESTED_SAVE="$2"; shift 2 ;;
+    --allow-older-save) ALLOW_OLDER_SAVE=1; shift ;;
+    *) echo "install-supervisor: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+# Pointer helper: the resolution/validation logic lives in
+# save_pointer.py (unit-tested), never reimplemented in bash.
+_pointer() {
+  # save_pointer is stdlib-only; fall back to python3 in a
+  # checkout whose .venv has not been built yet.
+  local py="$HARNESS/.venv/bin/python"
+  [[ -x "$py" ]] || py="python3"
+  # Direct file, not -m: the package __init__ pulls the
+  # whole harness (protobuf etc.); save_pointer is stdlib.
+  "$py" "$HARNESS/src/dfagent_harness/save_pointer.py" "$@" \
+    --pointer "$STATE_DIR/live-save.json" \
+    --save-dir "$SAVE_DIR" \
+    --fallback-save "$FALLBACK_SAVE" \
+    --journal-db "$STATE_DIR/journal.db" \
+    --dead-saves "$STATE_DIR/dead-saves.txt"
+}
+# Validate a deliberate --save up front (write deferred, see
+# header); without --save, pre-flight the resolve the unit
+# will perform. Skipped only when neither the fallback save
+# nor a pointer exists yet (fresh clone / partial save dir /
+# offline tests — nothing to resolve, and run_df still
+# refuses loudly at boot if it stays gone). A pointer file
+# with a missing save DOES pre-flight (and refuses).
+if [[ -n "$REQUESTED_SAVE" ]]; then
+  _save_args=(set --save "$REQUESTED_SAVE" --check-only)
+  [[ "$ALLOW_OLDER_SAVE" == "1" ]] && _save_args+=(--allow-older-save)
+  if ! _pointer "${_save_args[@]}"; then
+    echo "install-supervisor: refusing --save $REQUESTED_SAVE (see above); nothing installed" >&2
+    exit 7
+  fi
+elif [[ -d "$SAVE_DIR/$FALLBACK_SAVE" \
+     || -f "$STATE_DIR/live-save.json" ]]; then
+  if ! _pointer resolve; then
+    echo "install-supervisor: save resolution refuses (see above); fix the pointer with --save before installing" >&2
+    exit 7
+  fi
 fi
+_write_requested_pointer() {
+  [[ -n "$REQUESTED_SAVE" ]] || return 0
+  local args=(set --save "$REQUESTED_SAVE")
+  [[ "$ALLOW_OLDER_SAVE" == "1" ]] && args+=(--allow-older-save)
+  if ! _pointer "${args[@]}"; then
+    echo "install-supervisor: could not set save pointer to $REQUESTED_SAVE" >&2
+    exit 7
+  fi
+}
 
 if [[ "$(id -u)" != "0" ]]; then
   echo "install-supervisor: must run as root" >&2
@@ -75,6 +156,7 @@ systemctl enable urist-stack.target >/dev/null
 echo "install-supervisor: units installed, urist-stack.target enabled"
 
 if [[ "$INSTALL_ONLY" == "1" ]]; then
+  _write_requested_pointer
   echo "install-supervisor: --install-only, leaving running processes alone"
   exit 0
 fi
@@ -109,11 +191,14 @@ if systemctl is-active --quiet urist-stack.target; then
     fi
   done
   if [[ "${#non_active[@]}" == "0" ]]; then
+    _write_requested_pointer
+    [[ -n "$REQUESTED_SAVE" ]] && echo "install-supervisor: pointer set to $REQUESTED_SAVE; it takes effect on the next df-main restart"
     echo "install-supervisor: stack already supervised; nothing to hand over"
     systemctl status urist-stack.target --no-pager | head -5
     exit 0
   fi
   echo "install-supervisor: target active but ${#non_active[@]} unit(s) not active: ${non_active[*]} — repairing in place"
+  _write_requested_pointer
   repair_ok=1
   for unit in "${non_active[@]}"; do
     if systemctl is-failed --quiet "$unit"; then
@@ -151,7 +236,7 @@ fi
 # (2026-12-03: two tracks' scratch DFs blocked recovery while
 # nothing was on :99 / RPC 5000 / 8766).
 echo "install-supervisor: stopping the manual stack ..."
-"$HARNESS/.venv/bin/python" "$HARNESS/scripts/dfh.py" stop --state-dir /home/hatch/.config/df-agent-harness-scratch-s2 || true
+"$HARNESS/.venv/bin/python" "$HARNESS/scripts/dfh.py" stop --state-dir "$STATE_DIR" || true
 "$HARNESS/.venv/bin/python" -c "
 import sys
 sys.path.insert(0, '$HARNESS/scripts')
@@ -176,7 +261,7 @@ sleep 2
 # Test seam (cf. URIST_SYSTEMD_UNIT_DIR above): the guard
 # command is overridable so the offline tests can drive step 4
 # with a stub that exits 0/4 without touching live processes.
-HANDOVER_GUARD_CMD="${URIST_HANDOVER_GUARD_CMD:-$HARNESS/.venv/bin/python $HARNESS/scripts/supervisor/handover_guard.py --check --df-dir $HARNESS/third_party/df_47_05 --state-dir /home/hatch/.config/df-agent-harness-scratch-s2}"
+HANDOVER_GUARD_CMD="${URIST_HANDOVER_GUARD_CMD:-$HARNESS/.venv/bin/python $HARNESS/scripts/supervisor/handover_guard.py --check --df-dir $HARNESS/third_party/df_47_05 --state-dir $STATE_DIR}"
 # shellcheck disable=SC2086  # intentional word-splitting: the seam is a command line
 if ! $HANDOVER_GUARD_CMD; then
   echo "install-supervisor: not starting the target; clear the conflicting processes first" >&2
@@ -184,6 +269,10 @@ if ! $HANDOVER_GUARD_CMD; then
 fi
 
 # 5. Start the supervised stack and wait for the daemon to answer.
+# The deliberate --save pointer lands HERE, after the manual
+# daemon's stop-time quicksave, so that quicksave cannot
+# overwrite the operator's choice before df-main reads it.
+_write_requested_pointer
 echo "install-supervisor: starting urist-stack.target ..."
 systemctl start urist-stack.target
 for i in $(seq 1 150); do

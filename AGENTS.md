@@ -97,14 +97,27 @@ Log everything there. GOAL.md in the same goal dir is the design record.
   stack in dependency order (daemon first on stop, so its stop-time
   quicksave lands while DF is still up). The stack is the live S2
   fort only — four units (xvfb-main, df-main, daemon, fort-watch).
-  Main DF loads `gen2-region7-00332-01-15 --exact` (pinned: the
-  live loop runs that base folder, and a bare reload must never
-  silently resolve elsewhere — once the dated-backup rule learns
-  the S2 stem it would resolve to the newest dated backup,
-  00333-01-01, instead of the base);
-  the daemon runs on 8766 with RPC 5000 and state dir
-  `~/.config/df-agent-harness-scratch-s2`; the watcher watches that
-  save/state dir. The scratch units (df-scratch, daemon-scratch,
+  Main DF loads the **live-save pointer**
+  (`~/.config/df-agent-harness-scratch-s2/live-save.json`,
+  2026-12-11): the unit's reload command carries `{save}` and
+  run_df resolves it via `src/dfagent_harness/save_pointer.py`
+  — pointer written by the daemon's verified quicksave,
+  fort_watch restores, and `install-supervisor.sh --save
+  <folder>` (`--allow-older-save` for a deliberate rollback).
+  The old unit pin (`gen2-region7-00332-01-15 --exact`) went
+  stale when the fort was played from the dated backup
+  `gen2-region7-00332-0-00341-04-05` — installing as-is would
+  have rolled back ~9 years. That base name is now only the
+  `--fallback-save` lineage anchor: a missing/lagging pointer
+  advances to the newest intact dated backup the journal
+  proves the fort reached, and a missing/torn pointer save
+  REFUSES (exit 2) — never a silent fallback to the stale
+  base. `install-supervisor.sh` pre-flights the same resolve
+  and refuses (exit 7) before installing a supervisor that
+  would roll back. The daemon runs on 8766 with RPC 5000 and
+  state dir `~/.config/df-agent-harness-scratch-s2`; the
+  watcher watches that save/state dir (crash-checking the
+  pointer folder, restoring into the base). The scratch units (df-scratch, daemon-scratch,
   xvfb-scratch) are NOT in the target — scratch work is manual.
 - **Scratch stacks — record the stack, tear it down (2026-12-06).**
   A scratch stack is a scratch DF + scratch daemon + Xvfb on
@@ -160,12 +173,19 @@ Log everything there. GOAL.md in the same goal dir is the design record.
   temp + rename), then `systemctl restart urist-df-main.service`. run_df
   consumes the request once (delete on read) and ignores it when
   stale (>30 min), so a later crash recovery always falls back to
-  the pinned save. Never kill DF behind the supervisor to load
-  another save: run_df relaunches the pinned save and the daemon
+  the live-save pointer (a requested reload never moves it).
+  Never kill DF behind the supervisor to load
+  another save: run_df relaunches the pointer save and the daemon
   stops while it does (observed 2026-11-28: both eval baselines
   failed that way).
   /etc survives a reboot but NOT a VM replacement: after a replacement,
-  run recover.sh, then install-supervisor.sh. **Verified 2026-11-27
+  run recover.sh, then install-supervisor.sh. (recover.sh's apt
+  step is proxy-aware and time-bounded since 2026-12-11: the
+  environment proxy — sudo strips it, and apt's configured
+  proxy has no credentials, which hung `apt-get update` >7 min
+  at resume — is passed via a 0600 temp apt config, never
+  logged, and each apt call is timeout-bounded so recovery
+  proceeds to the deblibs fallback.) **Verified 2026-11-27
   ~13:09 PT: a real VM replacement wiped /etc/systemd units, /tmp, and
   the running stack; recover.sh + install-supervisor.sh restored it
   end to end in minutes (RECOVER-OK, HANDOVER-OK, fort reloaded at

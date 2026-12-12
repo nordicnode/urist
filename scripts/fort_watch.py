@@ -147,6 +147,7 @@ from typing import Any, Callable, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import fort_reload as fr  # noqa: E402
+from dfagent_harness import save_pointer as sp  # noqa: E402
 
 # run_df.py owns the (process name, cwd) identification of the DF
 # this watcher watches; reuse it rather than duplicating the
@@ -239,6 +240,45 @@ def default_state_dir() -> Path:
 
 def _log(msg: str) -> None:
     print(f"fort_watch: {msg}", flush=True)
+
+
+
+def effective_save(ctx: "WatchContext") -> str:
+    """Folder the supervisor will load: the live-save pointer
+    when present, else the lineage/base ``ctx.save``.
+
+    The fort may be played from a dated backup folder (live
+    2026-12-11: pointer-less manual play at 341, base at
+    332); a DF death then leaves THAT folder world.dat-only
+    while the base sits loadable and stale. Crash detection
+    must look at the loaded folder, not just the base. A
+    malformed pointer reads as the base here (run_df refuses
+    loudly on it at reload; the watcher must not guess a
+    restore target from corruption)."""
+    try:
+        pointer = sp.read_pointer(
+            ctx.state_dir / sp.POINTER_FILENAME)
+    except sp.SavePointerError as exc:
+        _log(f"live-save pointer unreadable ({exc}); "
+             f"watching base save {ctx.save}")
+        return ctx.save
+    return pointer["save"] if pointer else ctx.save
+
+
+def write_restored_pointer(ctx: "WatchContext",
+                           backup: str) -> None:
+    """Point the supervisor at the restored base folder,
+    content-dated by the backup it was restored from.
+    Best effort, loud on failure: without it run_df would
+    reload the fallen pointer folder and refuse."""
+    try:
+        sp.write_pointer(
+            ctx.state_dir / sp.POINTER_FILENAME, ctx.save,
+            source="fort-watch-restore",
+            date=sp.parse_save_date(backup))
+    except Exception as exc:  # noqa: BLE001 - log, continue
+        _log(f"WARNING: live-save pointer write failed "
+             f"({exc}); supervisor may refuse the reload")
 
 
 @dataclass
@@ -735,7 +775,8 @@ def preserve_crash_evidence(df_dir: Path,
 
 def restore_base_from_newest_backup(
         save_dir: Path, save: str, now: Optional[float] = None,
-        denied: frozenset[str] = frozenset()
+        denied: frozenset[str] = frozenset(),
+        allow_loadable_base: bool = False
         ) -> tuple[Optional[str], Optional[str]]:
     """Restore the pinned base folder from its newest dated
     backup — the coordinator's proven manual pattern (4th time
@@ -756,7 +797,14 @@ def restore_base_from_newest_backup(
     fr.validate_save_name(save)
     base = Path(save_dir) / save
     state = base_save_state(save_dir, save)
-    if state not in ("dat_only", "missing"):
+    # allow_loadable_base (live-save pointer, 2026-12-11):
+    # the loaded folder was a dated backup and it fell; the
+    # base is loadable but STALE. Restoring over it (after
+    # preserving it aside, below) is the recovery — refusing
+    # would leave only the stale base to load.
+    if state not in ("dat_only", "missing") and not (
+            allow_loadable_base
+            and state in ("loadable", "both")):
         return None, (f"base save {save} is {state}, not "
                       f"world.dat-only; refusing to restore over it")
     backup = newest_intact_backup(save_dir, save, denied)
@@ -768,7 +816,7 @@ def restore_base_from_newest_backup(
                       f"denylist/integrity checks; a human must "
                       f"pick a save")
     aside = None
-    if state == "dat_only":
+    if state != "missing":
         ts = time.strftime("%Y%m%d-%H%M%S",
                            time.gmtime(now if now is not None
                                        else time.time()))
@@ -1520,10 +1568,15 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
         and now - continuity.df_absent_since >= ctx.poll_interval)
     if not failed and not sustained_absent:
         return None
-    base_state = base_save_state(ctx.save_dir, ctx.save)
+    # The loaded folder is the pointer save when one exists
+    # (a dated backup played directly); its world.dat-only
+    # state is the crash signature even when the base folder
+    # is loadable-but-stale.
+    loaded_save = effective_save(ctx)
+    base_state = base_save_state(ctx.save_dir, loaded_save)
     if base_state not in ("dat_only", "missing"):
         return None
-    signature = crash_signature(ctx.save, ctx.save_dir,
+    signature = crash_signature(loaded_save, ctx.save_dir,
                                 row["tick"])
     if signature == continuity.last_handled_crash_signature:
         return None
@@ -1652,7 +1705,9 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
     if not crash["restored_already"]:
         restored, error = restore_base_from_newest_backup(
             ctx.save_dir, ctx.save, now=now,
-            denied=ctx.denied_saves)
+            denied=ctx.denied_saves,
+            allow_loadable_base=(
+                effective_save(ctx) != ctx.save))
         if restored is None:
             _log(f"crash {signature}: RESTORE FAILED ({error}); "
                  f"will retry after the "
@@ -1684,6 +1739,9 @@ def handle_crash(ctx: WatchContext, state: fr.ResurrectionState,
     # earlier one): a failure is a pending resurrection whose
     # retry restarts only, identified by the restored save's
     # stat (see detect_crash branch A).
+    # The supervisor loads the pointer, not the base pin:
+    # aim it at the restored base before restarting.
+    write_restored_pointer(ctx, restored)
     pending = replace(
         continuity,
         pending_crash={"signature": signature,

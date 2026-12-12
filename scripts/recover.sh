@@ -44,13 +44,68 @@ _main_df_running() {
 #    Non-fatal (2026-11-26): after a cell reboot apt is locked by the
 #    system package replay for ~20 min; a locked apt must not abort
 #    the recovery — the deblibs/tools fallbacks below cover the wait.
-if ! sudo apt-get update -qq 2>/dev/null; then
-  echo "apt update failed (locked by the system replay?) — continuing with cached libs"
+#
+#    Proxy + bound (2026-12-11): on this VM /etc/apt/apt.conf.d
+#    points apt at the egress proxy WITHOUT credentials, while
+#    the working proxy (with auth) lives only in the environment
+#    — and sudo strips it. A bare `sudo apt-get update` therefore
+#    sat retrying the unauthenticated proxy for >7 min at resume
+#    and had to be killed, blocking recovery before the deblibs
+#    fallback that already sufficed. Fix at the root: hand apt
+#    the environment proxy through a 0600 temp config file
+#    (never argv, never echoed — the URL carries credentials),
+#    cap apt's own network/lock waits, and bound the whole step
+#    with timeout(1) so recovery always proceeds to the
+#    fallbacks. Timeouts are overridable for tests/operators:
+#    URIST_APT_UPDATE_TIMEOUT_S / URIST_APT_INSTALL_TIMEOUT_S.
+_apt_get() {
+  local bound="$1"; shift
+  local http_proxy_val="${http_proxy:-${HTTP_PROXY:-}}"
+  local https_proxy_val="${https_proxy:-${HTTPS_PROXY:-$http_proxy_val}}"
+  local conf=""
+  local -a apt_args=(
+    -o Acquire::Retries=1
+    -o Acquire::http::Timeout=15
+    -o Acquire::https::Timeout=15
+    -o DPkg::Lock::Timeout=10
+  )
+  # A proxy value with a quote/backslash/newline cannot be
+  # written into apt config safely; skip the override (apt
+  # then uses its configured proxy) rather than mangle it.
+  case "$http_proxy_val$https_proxy_val" in
+    *'"'*|*'\'*|*$'\n'*) http_proxy_val=""; https_proxy_val="" ;;
+  esac
+  if [ -n "$http_proxy_val" ] || [ -n "$https_proxy_val" ]; then
+    conf="$(mktemp)"
+    chmod 600 "$conf"
+    {
+      [ -n "$http_proxy_val" ] && \
+        printf 'Acquire::http::Proxy "%s";\n' "$http_proxy_val"
+      [ -n "$https_proxy_val" ] && \
+        printf 'Acquire::https::Proxy "%s";\n' "$https_proxy_val"
+    } > "$conf"
+    apt_args=(-c "$conf" "${apt_args[@]}")
+  fi
+  local rc=0
+  timeout --kill-after=10s "${bound}s" \
+    sudo apt-get "${apt_args[@]}" "$@" || rc=$?
+  [ -n "$conf" ] && rm -f "$conf"
+  return "$rc"
+}
+
+# Test seam: sourcing with URIST_RECOVER_SOURCE_ONLY=1 defines
+# the helpers above and stops before any recovery step runs.
+if [[ "${URIST_RECOVER_SOURCE_ONLY:-}" == "1" ]]; then
+  return 0 2>/dev/null || exit 0
 fi
-if ! sudo apt-get install -y xvfb x11-apps imagemagick xdotool \
+
+if ! _apt_get "${URIST_APT_UPDATE_TIMEOUT_S:-90}" update -qq 2>/dev/null; then
+  echo "apt update failed/timed out (locked by the system replay, or proxy unreachable?) — continuing with cached libs"
+fi
+if ! _apt_get "${URIST_APT_INSTALL_TIMEOUT_S:-180}" install -y xvfb x11-apps imagemagick xdotool \
   libsdl1.2debian libsdl-image1.2 libsdl-ttf2.0-0 libgtk2.0-0t64 \
   libglu1-mesa libgl1 2>/dev/null; then
-  echo "apt install failed (locked?) — continuing with cached libs"
+  echo "apt install failed/timed out (locked?) — continuing with cached libs"
 fi
 
 # 1a. xdotool fallback (2026-11-26): if apt could not install

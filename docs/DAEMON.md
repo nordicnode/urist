@@ -217,8 +217,9 @@ deletions authorized under that policy only):
 
 - **The pruner** (`scripts/prune_backups.py`, dry-run by
   default, `--delete` to actually delete). Guards are IN CODE,
-  not policy: never the pinned save folder
-  (`gen2-region7-00332-01-15`), never the newest dated backup,
+  not policy: never the base save folder
+  (`gen2-region7-00332-01-15`), never the live-save pointer's
+  folder (`--save-pointer`), never the newest dated backup,
   never anything younger than `--min-age-days` (default 7, wall
   clock age of `world.sav`), never `dead-*` / `crash*` /
   `damaged` folders (crash evidence — deleted only on Mikey's

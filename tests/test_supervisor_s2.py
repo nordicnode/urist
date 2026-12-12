@@ -4,8 +4,11 @@ After three VM replacements in one day, each costing ~10k game
 ticks plus a manual recovery, the supervisor stack was repointed
 from the retired region2 fort to the live S2 fort (Mörulethad):
 the stack must bring up exactly the live S2 configuration after
-a replacement — Xvfb :99, DF loading gen2-region7-00332-01-15
---exact, daemon on 8766 / RPC 5000 with the scratch-s2 state
+a replacement — Xvfb :99, DF loading the live-save pointer
+({save} --exact, fallback lineage gen2-region7-00332-01-15;
+2026-12-11: the old folder pin went stale at 332 while the
+live fort was the 341 dated backup), daemon on 8766 / RPC
+5000 with the scratch-s2 state
 dir, plus the watcher pointed at S2. These tests pin that
 configuration in the repo files: a future edit that silently
 re-pins the stack to another save, port, or state dir fails
@@ -70,13 +73,36 @@ class TestSupervisorS2Repoint(unittest.TestCase):
         self.assertIn("--display", argv)
         self.assertEqual(argv[argv.index("--display") + 1], ":99")
         reload_cmd = argv[argv.index("--reload-cmd") + 1]
-        self.assertIn(S2_SAVE, reload_cmd)
+        # No folder pin in the reload command any more: {save}
+        # is resolved from the live-save pointer, then loaded
+        # --exact. A hard-coded folder here is the stale-pin
+        # defect (332 pin vs 341 live fort, 2026-12-11).
+        self.assertIn("{save}", reload_cmd.split())
+        self.assertNotIn(S2_SAVE, reload_cmd)
         self.assertIn("--exact", reload_cmd.split())
-        # The pin must be the S2 save and nothing else: no
-        # retired region2 save, no bare region name that would
-        # resolve to the newest dated backup.
         self.assertNotIn("region2", reload_cmd)
         self.assertNotIn("region6", reload_cmd)
+        # Pointer wiring: S2 state dir pointer/journal/denylist,
+        # fallback lineage anchor, S2 reload-request file.
+        self.assertEqual(
+            argv[argv.index("--save-pointer") + 1],
+            f"{S2_STATE_DIR}/live-save.json")
+        self.assertEqual(
+            argv[argv.index("--fallback-save") + 1], S2_SAVE)
+        self.assertEqual(
+            argv[argv.index("--journal-db") + 1],
+            f"{S2_STATE_DIR}/journal.db")
+        self.assertEqual(
+            argv[argv.index("--dead-saves") + 1],
+            f"{S2_STATE_DIR}/dead-saves.txt")
+        self.assertEqual(
+            argv[argv.index("--request-file") + 1],
+            f"{S2_STATE_DIR}/reload-request")
+        # install-supervisor.sh's fallback anchor must match
+        # the unit's, or its pre-flight resolve checks a
+        # different lineage than df-main loads.
+        text = SCRIPT.read_text()
+        self.assertIn(f'FALLBACK_SAVE="{S2_SAVE}"', text)
 
     def test_daemon_serves_s2_on_8766(self):
         argv = _execstart_argv("urist-daemon.service")
@@ -114,8 +140,13 @@ class TestSupervisorS2Repoint(unittest.TestCase):
         # (the retired main fort) and would leave the live S2
         # daemon on 8766 running to fight the supervised one.
         text = SCRIPT.read_text()
-        self.assertIn(f"dfh.py\" stop --state-dir {S2_STATE_DIR}",
+        # The stop names the S2 state dir via $STATE_DIR,
+        # whose production default is the S2 dir.
+        self.assertIn('dfh.py" stop --state-dir "$STATE_DIR"',
                       text)
+        self.assertIn(
+            f'STATE_DIR="${{URIST_STATE_DIR:-{S2_STATE_DIR}}}"',
+            text)
 
     def test_watcher_is_a_vm_system_unit_for_s2(self):
         text = (SYSTEMD / "urist-fort-watch.service").read_text()

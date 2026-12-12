@@ -1,9 +1,10 @@
 # urist-df-main — main DF (S2 Mörulethad) under supervisor control.
 #
-# The wrapper (scripts/supervisor/run_df.py) kills any stale DF in
-# this dir, runs reload_fort.py --exact to launch ./dfhack and load
-# gen2-region7-00332-01-15 with GUARD 1 (pause) verified, then
-# watches the DF pid. The reload carries --force: GUARD 2 (drink
+# The wrapper (scripts/supervisor/run_df.py) resolves the save
+# from the live-save pointer (below), kills any stale DF in
+# this dir, runs reload_fort.py --exact to launch ./dfhack and
+# load that save with GUARD 1 (pause) verified, then watches
+# the DF pid. The reload carries --force: GUARD 2 (drink
 # floor) is deliberately overridden on the supervised path — a
 # refusal is not a crash, so without --force the unit restarts
 # forever on a low-drink save (observed 2026-12-03: drink 0 at
@@ -20,15 +21,30 @@
 # a live fort, not a title screen. If DF dies, the wrapper exits
 # nonzero and systemd restarts the whole reload sequence.
 #
-# The save is pinned --exact on purpose: the live loop runs the
-# 00332-01-15 base folder, and a bare reload must never silently
-# resolve elsewhere. (Note: today the dated-backup rule finds no
-# S2 backups at all — S2's backups use a different stem, see the
-# watcher unit's known limitation — so --exact is also what keeps
-# the load deterministic. Once that rule learns the S2 stem, a
-# bare reload would resolve to the newest dated backup,
-# 00333-01-01, instead of the base.) Change the save here, never
-# by editing the wrapper.
+# The save is NOT pinned in this unit any more (2026-12-11).
+# The old pin (gen2-region7-00332-01-15 --exact) went stale
+# when the fort was played from a dated backup folder: live
+# was gen2-region7-00332-0-00341-04-05, so installing the
+# supervisor would have rolled the fort back ~9 years against
+# the journal. Now --reload-cmd carries {save} and run_df
+# resolves it from the durable pointer
+# ~/.config/df-agent-harness-scratch-s2/live-save.json
+# (written by the daemon's verified quicksave, fort_watch
+# restores, and install-supervisor.sh --save; see
+# src/dfagent_harness/save_pointer.py). --fallback-save is
+# only the lineage anchor for a missing pointer: resolution
+# advances to the newest intact dated backup of that lineage
+# the journal proves the fort reached, and REFUSES (exit 2,
+# RestartPreventExitStatus below) when the pointer save is
+# missing/torn — never a silent fallback to the stale base.
+# --exact still applies to the RESOLVED folder: reload_fort
+# loads exactly that folder, no second resolution. To change
+# the save deliberately: install-supervisor.sh --save <folder>
+# (add --allow-older-save for a rollback), never edit this
+# unit's fallback to chase the fort. --request-file is the S2
+# state dir's reload-request (the eval one-shot), matching
+# fort-watch and AGENTS.md — run_df's default points at the
+# retired main state dir.
 #
 # Repointed 2026-12-03 from the retired region2 Erushtathtat fort
 # to S2: after a VM replacement the supervisor must bring back the
@@ -39,7 +55,7 @@
 # HOME is set explicitly: the daemon state dir and several tools
 # follow $HOME, and systemd would otherwise set HOME=/root.
 [Unit]
-Description=Urist main DF (S2 Mörulethad, gen2-region7-00332-01-15)
+Description=Urist main DF (S2 Mörulethad, live-save pointer)
 Requires=urist-xvfb-main.service
 After=urist-xvfb-main.service
 PartOf=urist-stack.target
@@ -62,9 +78,10 @@ Type=notify
 NotifyAccess=all
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
-ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py gen2-region7-00332-01-15 --exact --force" --name main
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/supervisor/run_df.py --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --display :99 --reload-cmd "/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/reload_fort.py {save} --exact --force" --name main --save-pointer /home/hatch/.config/df-agent-harness-scratch-s2/live-save.json --fallback-save gen2-region7-00332-01-15 --save-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05/data/save --journal-db /home/hatch/.config/df-agent-harness-scratch-s2/journal.db --dead-saves /home/hatch/.config/df-agent-harness-scratch-s2/dead-saves.txt --request-file /home/hatch/.config/df-agent-harness-scratch-s2/reload-request
 Restart=on-failure
-# H3: a missing save exits 2 (reload_fort pre-flight) and must NOT
+# H3: a missing save exits 2 (reload_fort pre-flight, or a
+# save-pointer refusal in run_df) and must NOT
 # burn the restart burst — the unit fails at once, loudly, instead
 # of relaunching 22 times against a save that does not exist
 # (2026-11-30). run_df propagates the reload's exit code so the 2

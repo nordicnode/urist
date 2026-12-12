@@ -344,7 +344,7 @@ class TestCheckRewindFromStatus(unittest.TestCase):
             self.assertIsNone(daemon._farm_plan)
             self.assertEqual(daemon._farm_plan_at, 0.0)
             self.assertIsNone(daemon._item_values_goods)
-            self.assertEqual(daemon._item_values_at, 0.0)
+            self.assertEqual(daemon._item_values_at, float("-inf"))
             self.assertEqual(daemon.server.spatial_cache,
                              {"areas": None, "scan": None,
                               "survey": None})

@@ -44,11 +44,23 @@ Supersedes the Dec 8 wrap-up and every local-machine arrangement. His stack stop
 - vg28-loop-paused MERGED 4d3a6fa (offline, live owed at next stack start): explicit config `loop_paused` now survives daemon start on every reproduced reset path — unhonourable config (malformed JSON / bad `decider`/`diary_writer`) fails closed paused instead of defaulting to running and being overwritten false by the startup save; malformed `loop_paused` values normalise to paused (strict bool); dfh start/daemon reload config at save time so an edit during start checks is not clobbered by a stale copy; `save_config` atomic. Pause/resume API unchanged; fort_watch post-resurrection resume untouched (by design). Live proof owed at next stack start: config true while daemon down → start → config + `/v1/control/daemon` still true, no tick; POST resume → ticks. Proof: `proof/vg28-loop-paused/PROOF.md`.
 - df-clean-exit-classification MERGED (proof/df-clean-exit/PROOF.md; proof/df-clean-exit/PROOF.md on branch): fort-falls loop root cause was DF exiting cleanly on Withered game-over while run_df exited 1, so systemd (15 s) reloaded the doomed save forever ahead of fort_watch (60 s). run_df now classifies death from log tails (signal notice Killed/Aborted/Segfault/Bus wins; onMapUnload + no notice = clean_exit signal 0; watch-start byte offsets + 12-line dfhack window keep a previous launch's stale Killed out), clean exit → wrapper exit 4, both DF units `RestartPreventExitStatus=2 4`, resurrection left to fort_watch; record_df_crash falls back to log-tail signal when coredumpctl missing (absent on VM — why signal was null), record gains exit_class/signal_source/evidence. Live scratch proof (:141/RPC 5019, region5 citizens=1): induced fall → game-over → clean exit, run_df exit 4, record clean_exit/0/log_tail; SIGKILL leg → exit 1, signal 9; 4 preserved 2026-12-12 log pairs all classify clean_exit. Suite 8126 passed + 8 pre-existing worktree-env failures (test_install_supervisor step2, fail on clean base in worktree, pass main checkout), ruff clean, scratch torn down verified. Deploy owed after merge: install-supervisor so units pick up exit 4.
 
-## 2026-12-09 — branch `track/trade-caravan-leg` (offline only, UNMERGED; origin has it through `d764f06`, the 2026-12-11 integration-fix commits on top are local and unpushed)
+## 2026-12-09 — branch `track/trade-caravan-leg` (LIVE-PROVEN 2026-12-12, UNMERGED; rebased onto main `932b83e`, origin has it through `d764f06`, everything on top is local and unpushed — coordinator gates merge/deploy)
 
-Work on this branch, not on main. No game was started: the cloud VM has
-no display and cannot make a fort, so every item below is offline-proven
-and live-unproven. Nothing here is deployed.
+**Live rehearsal passed 10/10** on a VM scratch stack (Xvfb works
+here; the no-display claim below is stale): natural autumn caravan,
+broker arrived in 2 s, goods hauled in 14 s, bad offer refused by
+the game (`HalfEmptyBroker`), real trade `TradeAccepted` with
+ownership-flip proof. Setup (harness-built NW depot, appointed
+broker, caravan stay extended via DFHack) and the live-found fixes
+(menu-toggle trader request — flag writes post no job; screen
+settle on tick; DFHack confirm dialog; char selections; ownership
+effect) are in `proof/trade-caravan-leg/PROOF.md` verdict +
+`live-proof.jsonl`. Partial-stack trades are named unproven.
+`track/depot-plan-radius` remainder is none: proof copied in, only
+the owner's r20->r30 escalation decision remains (r30 still finds
+no legal site on the clean base; the working depot site is ~106
+tiles from fort centre, outside any radius search) — retire the
+branch after this merges. The historical offline record follows.
 
 - **Integration fixes 2026-12-11** (local commits on top of `1412ef8`,
   offline only, coordinator owns the live rehearsal): depot `inside`

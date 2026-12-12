@@ -75,7 +75,7 @@ from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
 from . import farm_plan, observe
 from .lua_source import load_lua_text
-from . import farm_plan, observe, trade_caravan
+from . import trade_caravan
 from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
                     insane_mood_name)
 

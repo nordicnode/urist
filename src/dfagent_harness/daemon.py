@@ -6352,12 +6352,18 @@ class Daemon:
         # timeline's plan until the interval expired, even with the
         # plan objects cleared above.
         for attr in ("_placement_cache_at", "_sites_cache_at",
-                     "_depot_plan_at", "_farm_plan_at",
-                     "_item_values_at"):
+                     "_depot_plan_at", "_farm_plan_at"):
             if getattr(self, attr, 0.0):
                 cleared.append(attr.lstrip("_"))
             if hasattr(self, attr):
                 setattr(self, attr, 0.0)
+        # _item_values_at starts at -inf (never attempted), which
+        # is truthy: only a finite stamp was actually cleared.
+        if getattr(self, "_item_values_at", float("-inf")) \
+                not in (0.0, float("-inf")):
+            cleared.append("item_values_at")
+        if hasattr(self, "_item_values_at"):
+            self._item_values_at = float("-inf")
         # The server's spatial cache (areas/scan/survey) is the
         # same timeline's geography; clear it in place so every
         # holder of the dict sees the void.

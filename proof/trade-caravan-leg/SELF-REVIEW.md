@@ -81,3 +81,23 @@ pushed. Reviewer focus, in order:
 4. **R2-23/R3-P2-5 are offline-closed only.** HANDOVER now says so;
    they close when a live rewind drops the caches and a live run
    earns first-farm/first-trade.
+
+## Live pass 2026-12-12 (pre-push self-review)
+
+Ten steps pass live (PROOF verdict). Reviewer focus now: (1)
+`trade_confirm`'s dialog feed — SELECT is sent only when the reply
+is still Welcome after a settle; with DFHack's confirm plugin
+disabled the reply moves first and no SELECT is fed. The residual
+risk is a stuck-Welcome screen with no dialog, where SELECT would
+toggle the cursor row and the confirm then fails verification by
+name; no trade is made. (2) Partial-stack trades fail the effect
+proof by name (ownership flip only proves whole stacks); the
+selection/confirm path still allows a count, so a partial trade
+would execute in game and then report verification failure — the
+agent must not retry it blind. (3) `trade_leave` clears selections
+(DFHack trade-cancel dialog otherwise blocks Esc); leaving
+discards the selection, as in the game. (4) Settle unpauses the
+game for up to 5 s per screen transition and restores the prior
+pause state; announcement auto-pauses are re-unpaused inside the
+settle. (5) Catalog pins re-measured after rebase (live 46,929 /
+pin 47,000).

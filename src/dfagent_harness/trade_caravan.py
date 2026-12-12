@@ -35,7 +35,7 @@ Ground rules carried over from TRADING.md §11:
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any
 
 #: Plain side name -> the viewscreen list that holds it. The fort's
 #: goods are the broker side (offer); the merchant's are the trader

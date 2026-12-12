@@ -1,11 +1,12 @@
 # Live trade rehearsal — one command to the live proof
 
-The ten trade steps in `proof/trade-caravan-leg/PROOF.md` are offline-
-proven only. This page is the exact route to the live proof: one
-script, run once on a Linux machine with a display and a DF 0.47.05 +
-DFHack install with a fort save. It starts the game itself, drives the
-real actions, and writes a row per step that says what the game read
-back.
+The ten trade steps in `proof/trade-caravan-leg/PROOF.md` are
+live-proven (2026-12-12, VM scratch stack, 10/10; see the PROOF
+verdict). This page is the exact route to re-run that proof: one
+script, run once on a Linux machine with a display (Xvfb works on
+the VM) and a DF 0.47.05 + DFHack install with a fort save. It
+starts the game itself, drives the real actions, and writes a row
+per step that says what the game read back.
 
 The logic (gates, the ten steps, the pass rules, the result file, the
 restart rule) is `src/dfagent_harness/trade_rehearsal.py`, tested
@@ -75,7 +76,8 @@ failure, exit 3 is a lock, 0 is a pass.
    exceptions; the rehearsal turns a named refusal into a row (with the
    action's own evidence, such as the game's `trade_reply`) and keeps a
    dead RPC as a crash to restart. The accepted trade passes only when
-   the depot counts prove the sold and bought quantities moved.
+   the depot read-back proves ownership moved (`flags.trader`
+   flips; both sides' goods stay in the depot).
 
 | # | Step | Action | Passes on |
 |---|---|---|---|
@@ -88,7 +90,7 @@ failure, exit 3 is a lock, 0 is a pass.
 | 7 | a bad offer is refused by the game | `trade_confirm(sell=[], buy=all)` | a `Refused*` / counteroffer reply, screen still up (before the sell selection, so the selection matches the named offer and the game — not the harness — refuses) |
 | 8 | select fort goods | `trade_sell` (all named) | `broker_selected` reads back exactly the ids |
 | 9 | close the screen | `trade_leave` | the focus left the screen |
-| 10 | re-enter, re-select, real trade | `trade_enter` + `trade_sell` + `trade_buy` + `trade_confirm(sell, buy, offer_approved=True)` | `TradeAccepted` **and** the depot counts show exactly every sold quantity left and every bought quantity arrived (`effect.ok`, with `sold`/`bought` rows in the evidence) |
+| 10 | re-enter, re-select, real trade | `trade_enter` + `trade_sell` + `trade_buy` + `trade_confirm(sell, buy, offer_approved=True)` | `TradeAccepted` **and** ownership flipped for every named item (`effect.ok`, with `sold`/`bought` rows in the evidence) |
 
 5. **Cleanup on every exit path.** The game this run started is killed
    by cwd (`kill_df`, never a bare `pkill`), the Xvfb it started is
@@ -140,12 +142,10 @@ removed with a note in the output, so a hard kill never blocks the next
 run. A crash or Ctrl-C leaves no game (killed by cwd), no display (the
 Xvfb this run started is stopped) and no lock.
 
-## What this still cannot prove without a display
+## Live run record
 
-Run here, in this cloud VM, it stops at the display gate: Xvfb dies for
-lack of `/usr/bin/xkbcomp` and there is no root to install it, and
-without a window no fort can be embarked. So the ten steps stay
-**live-unproven** until someone runs the command above on a machine
-with a display and a fort save. Everything up to and including the
-gates, the step logic, the pass rules, the restart and the cleanup is
-proven offline against fake games in `tests/test_trade_rehearsal.py`.
+2026-12-12 on the VM: Xvfb and xdotool work here (the 2026-12-09
+no-display claim is stale). The rehearsal passed 10/10 against a
+natural autumn caravan; setup and live-found fixes are in
+`proof/trade-caravan-leg/PROOF.md`, rows in
+`proof/trade-caravan-leg/live-proof.jsonl`.

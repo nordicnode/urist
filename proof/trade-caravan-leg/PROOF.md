@@ -1,13 +1,48 @@
 # PROOF — caravan leg: request-trader, move-goods, enter, select, buy, sell, confirm
 
-## Verdict: IMPLEMENTED + OFFLINE-TESTED. LIVE PROOF NOT DONE (owed).
+## Verdict: LIVE-PROVEN 2026-12-12 — ten steps pass against the real game.
 
-First written on a machine with no game; the live attempt on 2026-12-09
-reached a running game but not a fort (see "Live attempt" below). No
-trade action has been exercised against a game. Every game-facing claim
-below is a design statement plus an offline test; the live steps that
-would prove it are listed at the end. Do not merge this on the strength
-of this file alone.
+`scripts/rehearse_trade.py` ran the ten steps on a VM scratch stack
+(Xvfb :138, DFHack RPC 5036, save `trade-natural-base`) and passed
+10/10, rc 0, 0 restarts. Rows: `live-proof.jsonl` beside this file.
+Setup, stated plainly: clean base fort, depot built by the harness at
+[32,16,180] (NW wagon-accessible site; the fort-centre sites are
+wagon-refused), broker appointed through the catalog action, meeting
+zone beside the depot, then the clock ran from spring to the natural
+autumn dwarven caravan (Umshadònul, AtDepot, wagons in the depot);
+the liaison meeting was resolved through `dialogs.advance`, and the
+caravan stay was extended with DFHack `caravan extend` (x33, +840
+ticks each, remaining 3245 -> 30918) so the rehearsal waits fit —
+trade mechanics themselves are the game's. Sell: copper battle axe
+#630 (68) + copper pick #629 (44); buy: sandy clay #2475 (3).
+Step evidence: no-trader refusal naming `trade_request_trader`;
+flags read back; broker 5407 at the depot in 2 s; hauling jobs
+[183, 184], goods arrived in 14 s; screen open with traders;
+buy/sell selections read back exact; bad offer refused by the game
+(`HalfEmptyBroker`, screen stayed up); leave closed; re-enter +
+re-select + confirm `TradeAccepted` with ownership proof (sold
+trader false->true, bought true->false, counts unchanged).
+
+Live-found root causes fixed on this branch, each with tests:
+`dfh_arr()` wrapping (JSON dict-vs-array), `caravan_state` has no
+`id`, `unit_flags1` has no `dead`, rehearsal Bridge double client,
+`gui.simulateInput` + `D_BUILDJOB` + reveal-before-cursor,
+`traders_at_depot` is the fort trader (merchants stand jobless),
+waits re-unpause per poll, writing `trade_flags` does NOT post the
+TradeAtDepot job (menu toggle does, <10 s), tradelist->tradegoods
+and LEAVESCREEN process on the next tick (settle: unpause/poll/
+re-pause), Esc will not leave with a selection (DFHack trade-cancel
+dialog; leave clears first), selected/count vectors are char/0,
+DFHack confirm dialog intercepts TRADE_TRADE (SELECT after a
+Welcome settle), and the effect proof is ownership flip, not depot
+counts. Partial-stack trades are named unproven by the read-back.
+
+Teardown: rehearsal stopped its DF; no scratch DF/Xvfb left, ports
+5036/8812 free; diagnostic stacks torn down with
+`teardown_scratch.py` (rc 0 each time).
+
+The sections below are the original offline record, kept as history;
+where they say live proof is owed, the paragraph above supersedes.
 
 A Dwarf Fortress 0.47.05 + DFHack 0.47.05-r8 instance was started for
 the live attempt (headless, `PRINT_MODE:TEXT`, RPC on 5000) and stopped

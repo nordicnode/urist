@@ -93,6 +93,116 @@ class TestDiagnoseSuspended(unittest.TestCase):
         self.assertIsNone(diagnose_job(_job(), _state(), 100))
 
 
+def _logem(**over):
+    """Live-observed VG-49 values (gap register VG-49, LP-26 run
+    2026-12-01): sole citizen, stress 100000 category 0, sane
+    (mood none), idle, holding these labors."""
+    citizen = _citizen(
+        id=5073, name="Logem Uzolònul",
+        labors=["CARPENTER", "STONE_CRAFT", "COOK", "HERBALIST",
+                "BREWER", "PLANT"],
+        stress={"level": 100000, "category": 0},
+        mood=-1, mood_name="none")
+    citizen.update(over)
+    return citizen
+
+
+class TestDiagnoseSuspendedBreaking(unittest.TestCase):
+    """VG-49 residual: a suspended job on an all-blocked fort
+    keeps cause ``suspended`` (the flag is real) but must name
+    the dwarf-side block, and a construction must not get the
+    usual 'Could not find path' assertion on that evidence."""
+
+    def test_suspended_gather_names_breaking_holder(self):
+        # The archived-journal dominant shape: suspended
+        # GatherPlants (3,048 of 4,168 job_stuck rows).
+        state = _state(citizens=[_logem()])
+        out = diagnose_job(
+            _job(id=6002, type="GatherPlants", suspend=True),
+            state, 14132)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertIn("Logem Uzolònul", out["detail"])
+        self.assertIn("breaking point (stress category 0)",
+                      out["detail"])
+        self.assertIn("resuming alone will not", out["detail"])
+        self.assertIn("still sit unworked", out["suggestion"])
+
+    def test_suspended_construction_no_path_claim_when_blocked(self):
+        # Live shape: construction jobs sat unclaimed while
+        # canWalkBetween to the workshop returned TRUE.
+        state = _state(
+            citizens=[_logem()],
+            buildings=[_building(id=25, subtype="Kitchen",
+                                 x1=93, y1=80, x2=95, y2=82,
+                                 z=176)])
+        out = diagnose_job(
+            _job(id=5983, type="ConstructBuilding", suspend=True,
+                 pos=[94, 81, 176]),
+            state, 14132)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertIn("breaking point", out["detail"])
+        self.assertNotIn("Could not find path", out["detail"])
+        self.assertNotIn("no dwarf can reach", out["detail"])
+        self.assertEqual(out["building_id"], 25)
+
+    def test_suspended_construction_reachable_and_blocked(self):
+        state = _state(citizens=[_logem()])
+        out = diagnose_job(
+            _job(id=5983, type="ConstructBuilding", suspend=True),
+            state, 14132, reachable={5983})
+        self.assertEqual(out["cause"], "suspended")
+        self.assertIn("probed reachable", out["detail"])
+        self.assertIn("breaking point", out["detail"])
+        self.assertIn("still sit unworked", out["suggestion"])
+
+    def test_able_holder_keeps_plain_suspended_wording(self):
+        # One able HERBALIST holder: resume is a real fix, no
+        # dwarf-side note.
+        able = _citizen(id=2, name="Able Dwarf",
+                        labors=["HERBALIST"],
+                        stress={"level": 0, "category": 3},
+                        mood=-1, mood_name="none")
+        state = _state(citizens=[_logem(), able])
+        out = diagnose_job(
+            _job(id=6002, type="GatherPlants", suspend=True),
+            state, 14132)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertNotIn("breaking point", out["detail"])
+        self.assertNotIn("still sit unworked", out["suggestion"])
+
+    def test_unknown_holder_keeps_plain_suspended_wording(self):
+        # Positive evidence only: a holder with no stress
+        # record is unknown, never blocked.
+        unknown = _citizen(id=2, name="Unknown Dwarf",
+                           labors=["HERBALIST"])
+        state = _state(citizens=[unknown])
+        out = diagnose_job(
+            _job(id=6002, type="GatherPlants", suspend=True),
+            state, 14132)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertNotIn("unable to work", out["detail"])
+
+    def test_no_citizens_keeps_plain_suspended_wording(self):
+        out = diagnose_job(
+            _job(id=6002, type="GatherPlants", suspend=True),
+            _state(), 14132)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertNotIn("unable to work", out["detail"])
+
+    def test_busy_breaking_holder_is_not_blocked_evidence(self):
+        # VG-34 shape: breaking but busy on a work job — his
+        # queue is the explanation, not a dwarf-side block.
+        busy = _logem(idle=False,
+                      job={"type": "GatherPlants", "id": 9,
+                           "pos": [80, 40, 178]})
+        state = _state(citizens=[busy])
+        out = diagnose_job(
+            _job(id=6002, type="GatherPlants", suspend=True),
+            state, 14132)
+        self.assertEqual(out["cause"], "suspended")
+        self.assertNotIn("unable to work", out["detail"])
+
+
 class TestDiagnoseNoWorker(unittest.TestCase):
     def test_no_miner(self):
         out = diagnose_job(_job(), _state(), _old())

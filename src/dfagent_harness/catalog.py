@@ -562,73 +562,40 @@ NOTES: dict[str, dict[str, Any]] = {
     },
     "set_item_forbidden": {
         "params": {
-            "item_id": "The item's id (e.g. item_101). Item "
-                     "ids are not in the snapshot — "
-                     "probe_picks.lua reports pick ids, and any "
-                     "other loose item's id comes from a "
-                     "read-only probe first.",
+            "item_id": "Item id (item_101); not in snapshot — "
+                     "probe first.",
             "enable": "true forbids the item, false unforbids it.",
         },
         "constraints": [
-            "Forbidding sets item.flags.forbid IN PLACE — wherever "
-            "the item is (on the ground, in a stockpile, held, in "
-            "a building). It does NOT move the item: the VG-35b "
-            "trigger needs a loose item already lying on the "
-            "chosen 3x3 workshop site first, and no action moves "
-            "an item onto a site.",
-            "The item must exist and be IN PLAY — a missing item "
-            "or one outside the in-play set (trader-held, slated "
-            "for removal) is refused before anything is written.",
-            "A forbidden item on a workshop site suspends the "
-            "builder's ConstructBuilding job (the dwarf cannot "
-            "pick it up to clear the tile); unforbidding is the "
-            "reversal that lets the job resume. Forbid only the "
-            "one loose item on the site, and unforbid it once the "
-            "suspension is observed — a forgotten forbid strands "
-            "the item where no dwarf will touch it.",
-            "Idempotent: forbidding an already-forbidden item "
-            "(or unforbidding an unforbidden one) succeeds "
-            "without writing.",
+            "Sets flags.forbid IN PLACE; does NOT move the "
+            "item (VG-35b needs it already on the site). "
+            "Missing/non-IN-PLAY items refused unwritten.",
+            "A forbidden item on a workshop site suspends "
+            "ConstructBuilding; unforbid to resume. Forbid "
+            "only that item, unforbid once observed. "
+            "Idempotent.",
         ],
         "example": {"item_id": "item_101", "enable": True},
     },
     "lock_door": {
         "params": {
-            "building_id": "The door's building id (from the "
-                           "snapshot's Buildings section; bldg_<n>). The "
-                           "building must be a Door.",
+            "building_id": "Door id (bldg_<n>).",
         },
         "constraints": [
-            "One Lua call sets door_flags.forbidden — the "
-            "game's own lock bit, no dwarf labor, no job.",
-            "A locked door stops most creatures, not all: "
-            "thieves pick it, building destroyers smash it, "
-            "ghosts pass through (wiki Door). A captured "
-            "door's lock cannot change until retaken; a door "
-            "propped open by an item on its tile cannot lock "
-            "— both refuse with the cause named.",
-            "Idempotent: locking an already-locked door "
-            "succeeds without writing. The stand-down half is "
-            "unlock_door — the planner only issues it once the "
-            "map is clear of hostiles.",
+            "Sets door_flags.forbidden; no labor/job. Stops "
+            "most, not thieves/destroyers/ghosts. Captured or "
+            "propped-open doors refuse named. Idempotent.",
         ],
         "example": {"building_id": "bldg_41"},
     },
     "unlock_door": {
         "params": {
-            "building_id": "The door's building id (from the "
-                           "snapshot's Buildings section; bldg_<n>). The "
-                           "building must be a Door.",
+            "building_id": "Door id (bldg_<n>).",
         },
         "constraints": [
-            "One Lua call clears door_flags.forbidden — the "
-            "game's own lock bit.",
-            "An unlocked door stops nothing: only the stand-down "
-            "path issues this, once the map is clear of hostiles. "
-            "Never fire it while a threat is on the map.",
-            "A captured door cannot change until retaken. "
-            "Idempotent: unlocking an already-unlocked door "
-            "succeeds without writing.",
+            "Clears door_flags.forbidden. Stand-down only, "
+            "map clear of hostiles. Captured doors refuse. "
+            "Idempotent.",
         ],
         "example": {"building_id": "bldg_41"},
     },
@@ -722,6 +689,17 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"building_id": "bldg_41",
                     "allow_citizens": True},
+    },
+    "build_well": {
+        "params": {
+            "pos": "Verified well site (open space over water).",
+        },
+        "constraints": [
+            "Needs block+empty bucket+chain+mechanism in "
+            "stock; site re-verified over water >=3/7. Well "
+            "rule makes parts/builds automatically.",
+        ],
+        "example": {"pos": [95, 95, 175]},
     },
     "create_burrow": {
         "params": {

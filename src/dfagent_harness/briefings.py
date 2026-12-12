@@ -346,6 +346,15 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                  "frighten and can batter the living, plus "
                  "SawDeadBody unhappy thoughts and miasma."),
     },
+    "no_well": {
+        "what": "No well; drink low or wounded need water.",
+        "matters": "Block/bucket/chain/mechanism stock; "
+                   "verified site over water >=3/7.",
+        "options": "Well rule makes parts, builds over "
+                   "verified water; no site: channel to "
+                   "water, water_source zone stopgap.",
+        "cost": "Thirst deaths; wounded dehydrate.",
+    },
     # R2-16 (justice): one briefing per attention kind. A case
     # with needs_trial is a decision owed to the PLAYER, never
     # the model — the briefings say so, and nothing here appoints,

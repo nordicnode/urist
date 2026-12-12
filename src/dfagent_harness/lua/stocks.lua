@@ -369,6 +369,11 @@ local ok, err = pcall(function()
   -- the same usable-stock rule as stone/wood (in_building never
   -- counts: a block built into a building is not stock).
   local blocks_units, blocks_stacks = 0, 0
+  -- R2-12 wells: loose well components (bed rule: not
+  -- in_building, not in_job). Bucket must be EMPTY (wiki:
+  -- lye/milk-free) via the contained-items read; mechanism
+  -- is TRAPPARTS. UNVERIFIED live (wells PROOF bar).
+  local chain_units, bucket_units, mechanism_units = 0, 0, 0
   -- R2-19 clothing garment accumulators (see the ARMOR split
   -- in the loop below).
   local armor_level_cache = {}
@@ -422,6 +427,16 @@ local ok, err = pcall(function()
       if t == df.item_type.CORPSE
         and not it.flags.in_container then
         corpse_units = corpse_units + qty
+      end
+      if not it.flags.in_job then
+        if t == df.item_type.CHAIN then
+          chain_units = chain_units + qty
+        elseif t == df.item_type.TRAPPARTS then
+          mechanism_units = mechanism_units + qty
+        elseif t == df.item_type.BUCKET
+          and is_empty_barrel(it) then
+          bucket_units = bucket_units + qty
+        end
       end
     end
     if edible_raw_set[it.id] then
@@ -669,6 +684,9 @@ local ok, err = pcall(function()
       -- stone/wood/beds — never the raw by_type sum.
       blocks_units = blocks_units,
       blocks_stacks = blocks_stacks,
+      chain_units = chain_units,
+      bucket_units = bucket_units,
+      mechanism_units = mechanism_units,
       category_stacks = cats,
       by_material = mats,
       -- Walk counters (stocks-probe-timeout): the bound is

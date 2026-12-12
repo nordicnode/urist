@@ -316,6 +316,12 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "construct_quern": [_WOOD_1],
     "construct_millstone": [_WOOD_1],
     "construct_mechanisms": [_WOOD_1],
+    # R2-12 wells: blocks from 1 stone at the mason; a chain
+    # from 1 metal bar + fuel at the forge (bar row is the
+    # token-specific unknown, _BAR_METAL_1 precedent;
+    # manager-order only, actions.JOB_SPECS make_chain).
+    "construct_blocks": [_STONE_1],
+    "make_chain": [_BAR_METAL_1, _FUEL_1],
     # R2-20 industries: one wood log per job at the wood furnace.
     "make_charcoal": [_WOOD_1],
     "make_ash": [_WOOD_1],

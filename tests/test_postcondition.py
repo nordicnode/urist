@@ -2346,6 +2346,7 @@ class TestCoverage(unittest.TestCase):
                           "rect": [90, 88, 175, 95, 93, 175]},
         "set_civilian_alert": {"burrow_name": "Shelter"},
         "set_coffin_burial": {"building_id": 41},
+        "build_well": {"pos": [95, 95, 175]},
         "task:brew": {},
         "task:cook": {},
         "task:smelt_ore": {"ore_token": "NATIVE_GOLD",

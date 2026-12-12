@@ -1328,6 +1328,15 @@ def build_attention(state: dict[str, Any],
             _burial["briefing"] = _briefing_for(_kind) \
                 if _kind else None
             items.append(_burial)
+        # R2-12: urgent water security, no well.
+        from .wells import well_attention_item
+        _well = well_attention_item(_summary)
+        if _well is not None:
+            _kind = _well.pop("briefing_kind", None) \
+                or _well.get("kind")
+            _well["briefing"] = _briefing_for(_kind) \
+                if _kind else None
+            items.append(_well)
     except Exception:  # noqa: BLE001 - attention must not die
         pass
     # New arrivals (priority 2 for visitors and near wildlife, 3 for

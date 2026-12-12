@@ -46,7 +46,8 @@ from dfhack_rpc import DFHackClient
 
 from . import farm_plan, observe, save_pointer
 from .actions import (act, get_paused, pause_owner, pause_rpc_lock,
-                     popup_resolver, repair_itemdef_jobs, set_paused,
+                     popup_resolver, repair_itemdef_jobs,
+                     repair_workshop_jobs, set_paused,
                      space_fallback_count)
 from .blocked_sites import BlockedSites, PickedOutAreas
 from .cancel_names import _cancel_names_job, _display_name_from_code
@@ -2296,6 +2297,13 @@ class Daemon:
         # refuses to unpause. False here: a Daemon that never
         # start()ed has no fort to protect.
         self._itemdef_repair_pending = False
+        # Workshop-poison repair (VG-21): pending until a scan of
+        # the loaded fort proves no building queue is headed by
+        # an unclaimable siege-engine/zombie job. Same lifecycle
+        # as the itemdef repair, but never blocks unpause or
+        # pauses the loop: poison stalls a workshop, it does not
+        # crash the game.
+        self._workshop_repair_pending = False
         self.started_at = time.time()
         self._last_quicksave = time.time()
         # Async quicksave (2026-12-05): the HTTP route used to call
@@ -2994,6 +3002,10 @@ class Daemon:
         # for the tick-end gate.
         self._itemdef_repair_pending = True
         self._repair_itemdef_jobs()
+        # Heal a save carrying a VG-21 poisoned workshop queue
+        # before the planner queues behind the unclaimable head.
+        self._workshop_repair_pending = True
+        self._repair_workshop_jobs()
         self._set_startup_phase("seeding")
         self._check_startup_abort()
         # Events-journal parked-poller fix: a fresh state dir starts
@@ -4051,6 +4063,67 @@ class Daemon:
         self._itemdef_repair_pending = False
         return True
 
+    def _repair_workshop_jobs(self) -> bool:
+        """Scan/repair VG-21 poisoned building queues; True clean.
+
+        Runs at start(), at the planner-tick gate, and at the
+        tick-end unpause gate while pending (fort loaded after
+        start, or a fort change). Unlike the itemdef repair this
+        never pauses the loop and never blocks unpause: a
+        poisoned queue stalls one workshop, it does not crash
+        DF, so a failed scan journals loudly and stays pending
+        for the next gate. Removals journal with building/job
+        ids. A scan with nothing loaded (0 buildings) does NOT
+        clear pending. Never raises.
+        """
+        if self.client is None:
+            return False
+        try:
+            with self.lock:
+                report = repair_workshop_jobs(self.client)
+        except Exception as exc:  # noqa: BLE001 - journal, retry
+            # Journal once per distinct failure: the gate retries
+            # every tick while pending, and a down RPC must not
+            # spam the journal at tick rate.
+            sig = f"failed:{exc}"
+            if getattr(self, "_workshop_repair_sig", None) != sig:
+                self._workshop_repair_sig = sig
+                self.journal.log_event(
+                    "workshop_repair_failed",
+                    f"workshop job repair could not run ({exc}); "
+                    f"a VG-21 poisoned queue may still block its "
+                    f"workshop, retrying at the next gate")
+                print(f"dfh workshop repair failed: {exc}",
+                      flush=True)
+            return False
+        removed = report.get("removed") or []
+        unrepairable = report.get("unrepairable") or []
+        if removed:
+            self.journal.log_event(
+                "workshop_jobs_repaired",
+                f"removed {len(removed)} unclaimable head "
+                f"job(s) blocking building queues (VG-21) "
+                f"{[(e.get('building_id'), e.get('job_id'), e.get('job_type')) for e in removed]}")
+        if unrepairable:
+            sig = "unrepairable:" + ",".join(
+                str(e.get("job_id")) for e in unrepairable)
+            if getattr(self, "_workshop_repair_sig", None) != sig:
+                self._workshop_repair_sig = sig
+                self.journal.log_event(
+                    "workshop_jobs_unrepairable",
+                    f"{len(unrepairable)} poisoned building job(s) "
+                    f"claimed, left untouched (VG-21) "
+                    f"{[(e.get('building_id'), e.get('job_id'), e.get('job_type'), e.get('reason')) for e in unrepairable]}; "
+                    f"retrying at the next gate")
+            return False
+        self._workshop_repair_sig = None
+        if not report.get("scanned_buildings"):
+            # Nothing loaded to scan: stay pending, do not
+            # claim clean (same rule as the itemdef scan).
+            return True
+        self._workshop_repair_pending = False
+        return True
+
     def _unpause_at_tick_end(self) -> None:
         """Leave the game running between planner ticks.
 
@@ -4184,6 +4257,10 @@ class Daemon:
                 # paused and pauses the loop.
                 if not self._repair_itemdef_jobs():
                     return
+            if getattr(self, "_workshop_repair_pending", False):
+                # VG-21 scan before unpause (fort loaded after
+                # start); non-blocking either way.
+                self._repair_workshop_jobs()
             if get_paused(self.client):
                 try:
                     set_paused(self.client, False, send_space=False)
@@ -4497,6 +4574,11 @@ class Daemon:
                       "repair not clean; game left paused)",
                       flush=True)
                 return
+        if getattr(self, "_workshop_repair_pending", False):
+            # VG-21: heal a poisoned workshop queue before
+            # collect/actions queue behind its unclaimable head.
+            # Never blocks the tick (see _repair_workshop_jobs).
+            self._repair_workshop_jobs()
         # A modal dialog freezes the tick even when the pause flag is
         # clear (verified live: the outpost liaison meeting left the
         # fort at tick 225920 for 20+ minutes while the planner kept
@@ -6734,6 +6816,7 @@ class Daemon:
         # previous fort's scan never saw: re-pend the repair so
         # the next tick-end unpause re-scans first.
         self._itemdef_repair_pending = True
+        self._workshop_repair_pending = True
         _write_fort_identity(
             self.state_dir / FORT_IDENTITY_FILE, new)
         self.journal.log_event(
@@ -10874,8 +10957,8 @@ class Daemon:
             # Recovery: suspend each stuck job — the established
             # way to stop a job (the dwarf abandons it, the job
             # stays listed and resumable). NEVER removeJob: it
-            # leaves a zombie listing that poisons dispatch
-            # (VG-21). act() never raises for a failed action, so
+            # does not remove an unclaimed job (VG-21, proven
+            # 2026-12-12). act() never raises for a failed action, so
             # a job that finished in the gap just lands in
             # suspend_failed. The task then proceeds to the plant
             # check for whatever did grow, and fails below with

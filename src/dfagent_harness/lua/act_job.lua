@@ -35,6 +35,26 @@ local ok, err = pcall(function()
   if b.jobs == nil then error('building #' .. tostring(bid) .. ' takes no jobs') end
   local jt = PARAMS.job_type
   if type(jt) ~= 'number' then error('job_type must be an int (df.job_type value)') end
+  -- VG-21 guard: a siege-engine job (Load/Fire Catapult/Ballista)
+  -- queued on a non-SiegeEngine building dispatches only to a
+  -- SIEGEOPERATE dwarf, and workshop dispatch is head-of-line,
+  -- so with no siege operator it permanently blocks
+  -- every job behind it (proven live 2026-12-12: FireCatapult
+  -- head blocked make_bed 9,124 ticks; removeJob did not remove
+  -- it). Refuse before creating anything. The daemon's
+  -- repair_workshop_jobs scan heals saves already carrying one.
+  local SIEGE_JOB_TYPES = {
+    [df.job_type.LoadCatapult] = true,
+    [df.job_type.LoadBallista] = true,
+    [df.job_type.FireCatapult] = true,
+    [df.job_type.FireBallista] = true}
+  if SIEGE_JOB_TYPES[jt]
+      and b:getType() ~= df.building_type.SiegeEngine then
+    error('job_type ' .. tostring(df.job_type[jt])
+          .. ' is a siege-engine job and building #' .. tostring(bid)
+          .. ' is not a SiegeEngine: it would block the '
+          .. 'building queue (VG-21)')
+  end
   local count = PARAMS.count or 1
   if count < 1 then error('count must be >= 1') end
   -- Product item of a plain Make* job (see the header). Both fields or

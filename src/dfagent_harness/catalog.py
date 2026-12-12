@@ -453,7 +453,7 @@ NOTES: dict[str, dict[str, Any]] = {
             "abandons the job and goes idle, and the job stays "
             "listed so resume_job can clear it later. It is NOT "
             "a removal — never remove a job (VG-21: removeJob "
-            "zombies poison workshop dispatch). The VG-23 use is "
+            "does not remove it). The VG-23 use is "
             "a hungry dwarf mid-PickupEquipment: suspend at hunger "
             "30000 so he goes idle and Eat fires, resume below "
             "hunger 10000 after the meal. VG-29 widens the rule "

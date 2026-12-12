@@ -612,10 +612,20 @@ Set / clear a job's suspend flag (`job.flags.suspend`) by job id
 (VG-23). Suspending is the harness's established way to stop a job:
 the dwarf abandons it and goes idle, and the job itself is
 untouched, so it can be resumed later. It is NOT a removal:
-`dfhack.job.removeJob` leaves a zombie listing that poisons
-workshop dispatch (VG-21, proven live 2026-11-30), and a manual
-unlink+delete of a job struct crashed the game once — neither is
-ever used here. `unit` is planner bookkeeping (the citizen the job
+`dfhack.job.removeJob` does not remove an unclaimed job at all
+(VG-21, proven live 2026-12-12: it is the cancel vmethod — it
+detaches attached items but leaves the job in both
+`building.jobs` and `world.jobs.list`, still dispatchable), and
+a manual unlink+delete of a job struct crashed the game once —
+neither is ever used here. Workshop dispatch is head-of-line:
+a head job nobody present can claim (e.g. a FireCatapult job
+on a Mechanics workshop with no SIEGEOPERATE dwarf, the
+original VG-21 shape) blocks every job behind it indefinitely;
+a suspended head does not block. The daemon's
+`repair_workshop_jobs` scan heals such queues (erase the
+building entry + unlink the world node, struct not deleted),
+and `act_job.lua` refuses to queue a siege-engine job on a
+non-SiegeEngine building. `unit` is planner bookkeeping (the citizen the job
 was suspended for); it is validated and carried in the result, and
 on suspend it is also the re-verification subject (VG-26 below).
 
@@ -841,8 +851,8 @@ job differs by type — verified repeatedly, 2026-11-25/26:
   (the sanctioned path, mirroring DFHack's own `unmarkPlant`) is all
   this layer uses. Manually unlinking the list node and deleting the
   job struct removed one Dig job cleanly, then **crashed the game**
-  when applied to three FellTree jobs (probable double-free of a
-  struct `removeJob` had already deleted). The game was recovered
+  when applied to three FellTree jobs (probable double-free of an
+  already-freed struct). The game was recovered
   from its 01:01 save; nothing else was lost. Manual job deletion is
   not used anywhere in this layer.
 

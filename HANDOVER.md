@@ -24,6 +24,29 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/vg21-zombie` (VG-21 mechanism proven + repair, UNMERGED; coordinator gates merge/deploy)
+
+VG-21 is not a zombie: workshop dispatch is head-of-line, and
+`dfhack.job.removeJob` does not remove an unclaimed job (cancel
+vmethod — items detach, listing/dispatch remain; zero scalar
+diff live). FireCatapult head at Carpenters #7 blocked make_bed
+9,124 ticks before removeJob and 9,077 after, carpenter idle,
+no SIEGEOPERATE citizen; erase head → bed claimed/completed.
+Suspended head does not block; mismatched claimable head clears
+itself; a SIEGEOPERATE migrant claimed three heads (labor-gated
+dispatch). Fix: `repair_workshop_jobs` scan (strict poison
+only: siege-engine job on non-SiegeEngine building, or
+building job absent from world list; claimed poison untouched;
+erase + world-node unlink, struct never deleted) wired into
+daemon start/planner/tick-end gates (never pauses loop),
+act_job.lua siege guard, false zombie claims corrected.
+Live: shipped repair removed 3 heads, bed dispatched; daemon
+restart startup scan removed poison head, journaled
+`workshop_jobs_repaired`, bed completed. VG-21 closable
+pending gate. Full numbers: proof/vg21-zombie/PROOF.md.
+Scratch stack :98/5001/8770 torn down verified DOWN; main fort
+untouched.
+
 ## 2026-12-12 — branch `track/thr-measure` (THR-B/D/E measurement pass, UNMERGED; coordinator gates merge/deploy)
 
 Measured the throughput steps from actual journals (Zokunthob

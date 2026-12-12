@@ -5,8 +5,9 @@
 -- harness's established way to stop a job: the dwarf abandons it
 -- and goes idle, and the job itself is untouched — it can be
 -- resumed later with suspend=false. NEVER remove the job:
--- dfhack.job.removeJob leaves a zombie listing that poisons
--- workshop dispatch (VG-21, proven live 2026-11-30), and a
+-- dfhack.job.removeJob does not remove an unclaimed job
+-- (VG-21, proven live 2026-12-12: items detach, listing and
+-- dispatch remain), and a
 -- manual unlink+delete of a job struct crashed the game once.
 -- Prints one JSON object.
 local ok, err = pcall(function()

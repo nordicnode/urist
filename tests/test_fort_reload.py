@@ -688,7 +688,11 @@ class TestHandleEvent(unittest.TestCase):
                    restarter=lambda unit: calls.append(unit) or True)
         state = fr.ResurrectionState(save=SAVE)
         new = fw.handle_event(ctx, state, {"id": 1, "detail": "fall"})
-        self.assertEqual(calls, [fr.DEFAULT_DF_UNIT])
+        # DF first, then the daemon explicitly: restarting
+        # df-main stops the daemon via Requires= and does not
+        # bring it back (VG-10b; live again 2026-12-11).
+        self.assertEqual(calls, [fr.DEFAULT_DF_UNIT,
+                                 fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(new.resurrections, 1)
         self.assertEqual(new.last_handled_event_id, 1)
         self.assertIsNone(new.pending_event_id)
@@ -781,19 +785,27 @@ class TestPollOnce(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def test_first_run_baselines_without_restarting(self):
+    def test_first_run_fresh_fall_resurrects(self):
+        # No state file and no live evidence after the fall:
+        # the fall is still the fort's latest chapter, so a
+        # first-start watcher resurrects it (2026-12-11: blanket
+        # first-run baselining is gone; only stale falls seed
+        # the watermark — see TestStaleGameOver). The earlier of
+        # two falls is stale by the later fall itself.
         db = _make_journal(self.tmp, [("game_over", "old fall"),
-                                      ("game_over", "older fall")])
+                                      ("game_over", "newer fall")])
+        get, post = _healthy_http()
         calls = []
-        ctx = _ctx(self.tmp, db,
+        ctx = _ctx(self.tmp, db, http_get=get, http_post=post,
                    restarter=lambda unit: calls.append(unit) or True)
         state = fw.poll_once(ctx)
-        self.assertEqual(calls, [])
+        self.assertEqual(calls, [fr.DEFAULT_DF_UNIT,
+                                 fw.DEFAULT_DAEMON_UNIT])
         self.assertEqual(state.last_handled_event_id, 2)
-        self.assertEqual(state.resurrections, 0)
+        self.assertEqual(state.resurrections, 1)
         # Second poll sees nothing new.
         state = fw.poll_once(ctx)
-        self.assertEqual(calls, [])
+        self.assertEqual(len(calls), 2)
 
     def test_corrupt_state_baselines_without_restarting(self):
         db = _make_journal(self.tmp, [("game_over", "old fall")])
@@ -806,11 +818,12 @@ class TestPollOnce(unittest.TestCase):
         self.assertEqual(state.last_handled_event_id, 1)
         self.assertEqual(state.resurrections, 0)
 
-    def test_new_fall_after_baseline_resurrects(self):
+    def test_new_fall_after_handled_watermark_resurrects(self):
         db = _make_journal(self.tmp, [("game_over", "old fall")])
         get, post = _healthy_http()
         ctx = _ctx(self.tmp, db, http_get=get, http_post=post)
-        fw.poll_once(ctx)  # baseline
+        fr.ResurrectionState(save=SAVE, last_handled_event_id=1
+                             ).save_to(fr.state_path(self.tmp, SAVE))
         conn = sqlite3.connect(str(db))
         conn.execute(
             "INSERT INTO daemon_events (at, tick, kind, detail) "
@@ -828,7 +841,8 @@ class TestPollOnce(unittest.TestCase):
         calls = []
         ctx = _ctx(self.tmp, db, http_get=get, http_post=post,
                    restarter=lambda unit: calls.append(unit) or True)
-        fw.poll_once(ctx)  # baseline
+        fr.ResurrectionState(save=SAVE, last_handled_event_id=1
+                             ).save_to(fr.state_path(self.tmp, SAVE))
         conn = sqlite3.connect(str(db))
         conn.execute(
             "INSERT INTO daemon_events (at, tick, kind, detail) "
@@ -837,7 +851,7 @@ class TestPollOnce(unittest.TestCase):
         conn.commit()
         conn.close()
         state = fw.poll_once(ctx)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)  # DF + daemon, once
         self.assertEqual(state.resurrections, 1)
         # A second fall 45 min later: two resurrections within
         # an hour -> no second restart, escalation tripped.
@@ -850,7 +864,7 @@ class TestPollOnce(unittest.TestCase):
         conn.commit()
         conn.close()
         state = fw.poll_once(ctx)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)  # DF + daemon, once
         self.assertEqual(state.resurrections, 1)
         self.assertTrue(state.escalation_tripped)
         conn = sqlite3.connect(str(db))
@@ -868,7 +882,7 @@ class TestPollOnce(unittest.TestCase):
         conn.commit()
         conn.close()
         state = fw.poll_once(ctx)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)  # DF + daemon, once
         conn = sqlite3.connect(str(db))
         kinds = [r[0] for r in conn.execute(
             "SELECT kind FROM daemon_events ORDER BY id").fetchall()]
@@ -881,7 +895,8 @@ class TestPollOnce(unittest.TestCase):
         calls = []
         ctx = _ctx(self.tmp, db, http_get=get, http_post=post,
                    restarter=lambda unit: calls.append(unit) or True)
-        fw.poll_once(ctx)  # baseline
+        fr.ResurrectionState(save=SAVE, last_handled_event_id=1
+                             ).save_to(fr.state_path(self.tmp, SAVE))
         conn = sqlite3.connect(str(db))
         conn.execute(
             "INSERT INTO daemon_events (at, tick, kind, detail) "
@@ -890,7 +905,7 @@ class TestPollOnce(unittest.TestCase):
         conn.commit()
         conn.close()
         state = fw.poll_once(ctx)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)  # DF + daemon
         # A second fall 61 min later is outside the window.
         ctx._clock[0] += 61 * 60
         conn = sqlite3.connect(str(db))
@@ -901,7 +916,7 @@ class TestPollOnce(unittest.TestCase):
         conn.commit()
         conn.close()
         state = fw.poll_once(ctx)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 4)  # DF + daemon, twice
         self.assertEqual(state.resurrections, 2)
         self.assertFalse(state.escalation_tripped)
 

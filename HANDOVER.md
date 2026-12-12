@@ -24,6 +24,27 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/next-step3` (R2-27 general question retrieval, UNMERGED; coordinator gates merge/deploy)
+
+Retrieval half of R2-27 built + live-proved; row stays OPEN
+(full causal linking remains). `history.search_history` +
+`GET /v1/history?q=` answer general questions deterministically
+from season records: stopwords dropped, accents folded, plurals
+stripped, synonyms mapped to record vocabulary (die→death),
+every term must match, hits carry matched_terms/matched_in/
+evidence events+buildings, no-match is empty, malformed and
+q+kind/dwarf/summary are 400 (blank query values now reach
+validation via keep_blank_values). Live VM scratch
+:98/5001/8770: clean base 125-04-01 citizens 7 drink 38, q
+empty before any record, run-end partial Summer 125 (30
+arrivals, unit_id not dwarf name), restarted daemon's
+"When did arrivals happen in Summer 125?" hits exactly that
+record with its 30 arrival events, no-match empty, bad combos
+400. Suite 8494 passed + 8 known worktree install-supervisor
+failures (10 passed in main), ruff clean. Proof:
+`proof/next-step3-r2-27/PROOF.md`. Scratch torn down verified
+DOWN; main Zokunthob untouched.
+
 ## 2026-12-12 — branch `track/next-step2` (R2-27 yearly rolling summaries, UNMERGED; coordinator gates merge/deploy)
 
 Yearly half of R2-27 built + live-proved; row stays OPEN

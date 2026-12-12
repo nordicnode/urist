@@ -135,7 +135,8 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
     # validation message, not a 500. A missing history dir returns
     # an empty list (query_history's contract).
     from ..daemon import default_state_dir
-    from ..history import query_history, query_year_summaries
+    from ..history import (
+        query_history, query_year_summaries, search_history)
     state_dir = ctx.daemon.state_dir if ctx.daemon is not None \
         else default_state_dir()
     try:
@@ -149,6 +150,7 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
         kind = query.get("kind", [None])[0]
         dwarf_raw = query.get("dwarf", [None])[0]
         summary = query.get("summary", [None])[0]
+        question = query.get("q", [None])[0]
         if summary is not None:
             # Yearly rolling summaries (R2-27): derived from the
             # season records at query time. Only year/limit narrow
@@ -159,13 +161,27 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
                 raise ValueError(
                     f"bad summary: {summary!r} (want 'year')")
             if season is not None or kind is not None \
-                    or dwarf_raw is not None:
+                    or dwarf_raw is not None \
+                    or question is not None:
                 raise ValueError(
                     "summary=year takes only year/limit filters")
             summaries = query_year_summaries(
                 state_dir, year=year, limit=limit)
             _json(handler, 200, {"summaries": summaries,
                                  "count": len(summaries)})
+            return
+        if question is not None:
+            # General question retrieval (R2-27): every term must
+            # appear in the record; hits carry their evidence.
+            # kind/dwarf would narrow events a second way, so
+            # they are a 400 with q, never silently ignored.
+            if kind is not None or dwarf_raw is not None:
+                raise ValueError(
+                    "q takes only year/season/limit filters")
+            hits = search_history(state_dir, question, year=year,
+                                  season=season, limit=limit)
+            _json(handler, 200, {"query": question, "hits": hits,
+                                 "count": len(hits)})
             return
         dwarf: Any = None
         if dwarf_raw is not None:

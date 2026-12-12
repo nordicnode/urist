@@ -209,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
     def do_GET(self) -> None:  # noqa: N802 - http.server naming
                 parsed = urlparse(self.path)
-                query = parse_qs(parsed.query)
+                query = parse_qs(parsed.query, keep_blank_values=True)
                 path = unquote(parsed.path).rstrip("/") or "/"
                 if not self._auth_ok(path):
                     _error(self, 401, "UNAUTHORIZED",

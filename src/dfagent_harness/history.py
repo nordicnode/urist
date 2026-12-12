@@ -30,6 +30,8 @@ corrupt history file is an error on read, never a silent skip.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -897,3 +899,167 @@ def query_year_summaries(state_dir: str | Path, *,
     if limit is not None:
         out = out[-limit:]
     return out
+
+
+# ----------------------------------------------------------------------
+# General question retrieval (R2-27 remainder, retrieval half)
+# ----------------------------------------------------------------------
+
+#: Words that carry no retrieval signal in a question ("when did
+#: Moldath die?" -> moldath + death). Dropped before matching; a
+#: question of only stopwords is malformed, never "match all".
+_QUESTION_STOPWORDS = frozenset({
+    "a", "an", "the", "and", "or", "of", "in", "on", "at", "to",
+    "for", "from", "with", "was", "were", "is", "are", "did", "do",
+    "does", "when", "what", "who", "where", "why", "how", "which",
+    "any", "there", "have", "has", "had", "been", "it", "its",
+    "this", "that", "ever", "happen", "happened",
+})
+
+#: Question words mapped to the record's own vocabulary, so "die"
+#: finds the death event even when its detail says "bled out".
+#: Applied to query terms and indexed tokens alike.
+_TERM_SYNONYMS = {
+    "die": "death", "died": "death", "dead": "death",
+    "killed": "death", "arrive": "arrival", "arrived": "arrival",
+    "migrant": "arrival", "born": "birth", "baby": "birth",
+    "left": "departure", "departed": "departure",
+    "sieged": "siege", "invasion": "siege", "attacked": "siege",
+    "traded": "trade", "trading": "trade",
+    "cancelled": "cancellation", "canceled": "cancellation",
+    "finished": "completion", "completed": "completion",
+}
+
+_MAX_QUESTION_CHARS = 500
+_MAX_QUESTION_TERMS = 20
+
+
+def _search_tokens(text: str) -> list[str]:
+    """Normalised tokens: accent-folded, case-folded, split on
+    non-alphanumerics, naive plural strip, synonym-canonicalised.
+    The same normalisation runs on the question and on the record,
+    so "Uzolònul" and "uzolonul" meet, and "arrivals" meets the
+    arrival kind."""
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", text)
+        if not unicodedata.combining(ch)).casefold()
+    tokens = []
+    for raw in re.findall(r"[a-z0-9]+", folded):
+        token = raw
+        if len(token) > 3 and token.endswith("s") \
+                and not token.endswith("ss"):
+            token = token[:-1]
+        tokens.append(_TERM_SYNONYMS.get(token, token))
+    return tokens
+
+
+def _question_terms(question: Any) -> list[str]:
+    if not isinstance(question, str):
+        raise TypeError(
+            "question must be a string, got "
+            f"{type(question).__name__}")
+    if len(question) > _MAX_QUESTION_CHARS:
+        raise ValueError(
+            f"question too long (>{_MAX_QUESTION_CHARS} chars)")
+    terms: list[str] = []
+    for token in _search_tokens(question):
+        if token in _QUESTION_STOPWORDS or token in terms:
+            continue
+        terms.append(token)
+    if not terms:
+        raise ValueError(
+            "question has no searchable terms: " f"{question!r}")
+    if len(terms) > _MAX_QUESTION_TERMS:
+        raise ValueError(
+            f"question has too many terms (>{_MAX_QUESTION_TERMS})")
+    return terms
+
+
+def search_history(state_dir: str | Path, question: Any, *,
+                   year: Optional[int] = None,
+                   season: Optional[str] = None,
+                   limit: Optional[int] = None
+                   ) -> list[dict[str, Any]]:
+    """Answer a general question from the season records (R2-27).
+
+    Deterministic retrieval, no model and no guessing: the
+    question is tokenised (stopwords dropped, synonyms mapped to
+    the record vocabulary, accents folded) and a season record
+    is a hit only when EVERY term appears somewhere in it --
+    summary, season/year, an event's kind/dwarf/detail, a
+    building kind, a job type, or a stock/population field that
+    actually has evidence (a null stock never matches its name).
+    Hits are chronological, ``limit`` keeps the last N, and each
+    hit carries its evidence: the matched terms, which fields
+    matched, and the events/buildings that matched at least one
+    term. A question nothing matches returns [], never a
+    near-miss dressed as an answer. Malformed questions and
+    filters raise TypeError/ValueError.
+    """
+    terms = _question_terms(question)
+    if year is not None:
+        _require_int("year", year, 1, None)
+    if season is not None and season not in SEASONS:
+        raise ValueError(f"unknown season: {season!r}")
+    if limit is not None:
+        _require_int("limit", limit, 1, None)
+    wanted = set(terms)
+    hits: list[dict[str, Any]] = []
+    for record in list_season_records(state_dir):
+        if year is not None and record["year"] != year:
+            continue
+        if season is not None and record["season"] != season:
+            continue
+        fields: dict[str, set[str]] = {
+            "season": set(_search_tokens(
+                f"{record['season']} {record['year']}")),
+            "summary": set(_search_tokens(record["summary"])),
+            "jobs": set(_search_tokens(
+                " ".join(record["jobs"]["by_type"]))),
+        }
+        stocks = [name for name in STOCK_FIELDS
+                  if record["stocks"]["start"][name] is not None
+                  or record["stocks"]["end"][name] is not None]
+        fields["stocks"] = set(stocks)
+        if record["population"]["start"] is not None \
+                or record["population"]["end"] is not None:
+            fields["population"] = {"population", "citizen"}
+        event_tokens = [
+            set(_search_tokens(" ".join(
+                str(event.get(key) or "")
+                for key in ("kind", "dwarf", "detail"))))
+            for event in record["events"]]
+        building_tokens = [
+            set(_search_tokens(building["kind"]))
+            for building in record["buildings"]]
+        present = set().union(*fields.values(), *event_tokens,
+                              *building_tokens) \
+            if (fields or event_tokens or building_tokens) else set()
+        if not wanted <= present:
+            continue
+        matched_in = sorted(
+            name for name, tokens in fields.items()
+            if wanted & tokens)
+        events = [event for event, tokens
+                  in zip(record["events"], event_tokens)
+                  if wanted & tokens]
+        if events:
+            matched_in.append("events")
+        buildings = [building for building, tokens
+                     in zip(record["buildings"], building_tokens)
+                     if wanted & tokens]
+        if buildings:
+            matched_in.append("buildings")
+        hits.append({
+            "year": record["year"],
+            "season": record["season"],
+            "partial": record["partial"],
+            "summary": record["summary"],
+            "matched_terms": list(terms),
+            "matched_in": sorted(matched_in),
+            "events": events,
+            "buildings": buildings,
+        })
+    if limit is not None:
+        hits = hits[-limit:]
+    return hits

@@ -24,6 +24,7 @@ from dfagent_harness.history import (  # noqa: E402
     query_year_summaries,
     read_season_record,
     render_season_markdown,
+    search_history,
     season_filename,
     season_index,
     season_key,
@@ -614,6 +615,109 @@ class TestYearSummary(unittest.TestCase):
                            (state / "history").glob("*.json"))
             self.assertEqual(len(names), 5)
             self.assertEqual(len(list_season_records(state)), 5)
+
+
+class TestSearchHistory(unittest.TestCase):
+    """General question retrieval (R2-27 retrieval half)."""
+
+    def _state(self, tmp):
+        state = Path(tmp)
+        write_season_record(state, _spring_125())
+        write_season_record(state, build_season_record(
+            125, "Summer",
+            events=[{"kind": "siege", "tick": 150000,
+                     "detail": "A siege arrived"},
+                    {"kind": "arrival", "tick": 151000,
+                     "dwarf": "Logem Uzol\u00f2nul",
+                     "detail": "Logem arrived"}],
+            jobs={"completed": 3, "failed": 0,
+                  "by_type": {"make_bed": 3}}))
+        write_season_record(state, build_season_record(126, "Spring"))
+        return state
+
+    def test_question_finds_event_with_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            hits = search_history(state, "When did Urist die?")
+            self.assertEqual(len(hits), 1)
+            self.assertEqual((hits[0]["year"], hits[0]["season"]),
+                             (125, "Spring"))
+            self.assertEqual(hits[0]["matched_terms"],
+                             ["urist", "death"])
+            self.assertIn("events", hits[0]["matched_in"])
+            self.assertEqual(
+                [e["kind"] for e in hits[0]["events"]], ["death"])
+
+    def test_every_term_must_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            # Moldath and siege live in different seasons: no hit,
+            # never a near-miss dressed as an answer.
+            self.assertEqual(
+                search_history(state, "Moldath siege"), [])
+            self.assertEqual(
+                search_history(state, "Nobody died"), [])
+
+    def test_accents_plurals_synonyms_and_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            hits = search_history(state, "uzolonul arrivals")
+            self.assertEqual([(h["year"], h["season"]) for h in hits],
+                             [(125, "Summer")])
+            # Building + job-type vocabulary.
+            hits = search_history(state, "still brew")
+            self.assertEqual([(h["year"], h["season"]) for h in hits],
+                             [(125, "Spring")])
+            self.assertIn("buildings", hits[0]["matched_in"])
+            self.assertEqual(
+                [b["kind"] for b in hits[0]["buildings"]], ["Still"])
+            hits = search_history(state, "make bed")
+            self.assertEqual([(h["year"], h["season"]) for h in hits],
+                             [(125, "Summer")])
+            self.assertIn("jobs", hits[0]["matched_in"])
+
+    def test_null_stock_never_matches_its_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            write_season_record(state, build_season_record(
+                125, "Spring", population_end=7))
+            # Summary says "drink unknown", so drink honestly
+            # matches there; food/wood are null and unmentioned.
+            self.assertEqual(search_history(state, "food"), [])
+            self.assertEqual(
+                len(search_history(state, "citizens")), 1)
+
+    def test_filters_and_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            self.assertEqual(
+                len(search_history(state, "spring")), 2)
+            self.assertEqual(
+                len(search_history(state, "spring", year=126)), 1)
+            hits = search_history(state, "spring", limit=1)
+            self.assertEqual([(h["year"], h["season"]) for h in hits],
+                             [(126, "Spring")])
+            self.assertEqual(
+                search_history(state, "spring", season="Summer"), [])
+
+    def test_malformed_questions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            for bad, exc in [(None, TypeError), (42, TypeError),
+                             (["death"], TypeError),
+                             ("", ValueError), ("   ", ValueError),
+                             ("when did it happen?", ValueError),
+                             ("x " * 300, ValueError),
+                             (" ".join(f"t{i}" for i in range(21)),
+                              ValueError)]:
+                with self.assertRaises(exc, msg=repr(bad)[:50]):
+                    search_history(state, bad)
+            for kwargs, exc in [({"year": 0}, ValueError),
+                                ({"year": True}, TypeError),
+                                ({"season": "Monsoon"}, ValueError),
+                                ({"limit": 0}, ValueError)]:
+                with self.assertRaises(exc, msg=repr(kwargs)):
+                    search_history(state, "death", **kwargs)
 
 
 if __name__ == "__main__":

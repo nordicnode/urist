@@ -154,6 +154,28 @@ class TestServer(unittest.TestCase):
                     "/v1/history?summary=year&year=999")
                 self.assertEqual(status, 200)
                 self.assertEqual(data["count"], 0)
+                # General question retrieval (R2-27): q finds the
+                # season by its summary vocabulary, evidence
+                # attached; ambiguous combos are 400s.
+                status, data = _get(
+                    "/v1/history?q=when+did+citizens+drink")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 1)
+                self.assertEqual(data["hits"][0]["year"], 125)
+                self.assertEqual(data["hits"][0]["matched_terms"],
+                                 ["citizen", "drink"])
+                status, data = _get("/v1/history?q=siege")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 0)
+                for bad in ("/v1/history?q=",
+                            "/v1/history?q=when+did+it+happen",
+                            "/v1/history?q=death&kind=death",
+                            "/v1/history?q=death&dwarf=Urist",
+                            "/v1/history?q=death&summary=year"):
+                    status, data = _get(bad)
+                    self.assertEqual(status, 400, bad)
+                    self.assertEqual(data["error"]["code"],
+                                     "BAD_REQUEST", bad)
                 for bad in ("/v1/history?summary=month",
                             "/v1/history?summary=year&season=Spring",
                             "/v1/history?summary=year&kind=death",

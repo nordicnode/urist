@@ -587,8 +587,15 @@ class DaemonClient:
         return self.post(f"/v1/actions/{name}", kwargs,
                          timeout=timeout)
 
-    def run_task(self, name: str) -> dict:
-        return self.post(f"/v1/tasks/{name}", {},
+    def run_task(self, name: str,
+                 kwargs: dict | None = None) -> dict:
+        # The model's task kwargs ride along (count, and the
+        # smelt/weapon tokens the catalog lists) — dropping
+        # them made task:smelt_ore / task:make_weapon refuse
+        # for a missing kwarg the model did supply (G6 audit).
+        # The server validates types (400 on malformed).
+        body = kwargs if isinstance(kwargs, dict) else {}
+        return self.post(f"/v1/tasks/{name}", body,
                          timeout=ACTION_POST_TIMEOUT_S)
 
     def memory_summary(self) -> dict:
@@ -2406,7 +2413,8 @@ class M1Driver:
                     try:
                         if a["action"].startswith("task:"):
                             res = self.daemon.run_task(
-                                a["action"][len("task:"):])
+                                a["action"][len("task:"):],
+                                a.get("kwargs") or {})
                         else:
                             res = self.daemon.do_action(
                                 a["action"], a.get("kwargs") or {})

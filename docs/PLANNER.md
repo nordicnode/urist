@@ -651,6 +651,20 @@ the end effect. Single-action tasks (brew, cook, make_bed,
 make_barrel, gather, farm) queue one job and wait for it to leave
 the job list; a cancelled job is a failure, not a success.
 
+In the live loop (decider=llm, G6) a catalog `task:<name>` proposal
+is a first-class decision: the validator accepts it (kwargs
+normalised to `count` 1–20 plus the task's catalog params —
+`smelt_ore`/`make_weapon` name their required tokens), the planner
+routes it to `daemon.run_task` like `drain_flood`, and the outcome
+journals under the model's decider credit — executed, or failed
+with the runner's have/need reason. It never rejects the whole
+tick to rule fallback; only an unknown task name rejects. The live
+catalog lists the tasks (no query routes). UNVERIFIED live: stub-
+model/stub-runner tests only so far; the scratch proof (stub model
+proposing `task:brew` on a real fort, drink delta or have/need
+failure in the journal, no rule row) is owed before this is proven
+— see `proof/task-actions-live-loop/PROOF.md`.
+
 A recipe is a task whose spec carries `steps`: an ordered list run
 in sequence, each step verified, a failed step stopping the recipe
 with a diagnosis naming the step, why it failed, and the fix

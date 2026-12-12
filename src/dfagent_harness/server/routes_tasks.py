@@ -47,6 +47,25 @@ def task_run(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             kwargs["plant"] = str(body["plant"])
         if body.get("season") is not None:
             kwargs["season"] = _req_int(body["season"], "season")
+        # The catalog task params (catalog.TASK_PARAMS): without
+        # forwarding these, task:smelt_ore / task:make_weapon
+        # could never run over HTTP or from the M1 driver — the
+        # runner fail-fasts on the missing token every time
+        # (G6 audit). Types validate here (400, never a 502);
+        # the runner cross-checks the pairing itself.
+        for _key in ("ore_token", "product", "mat_token"):
+            if body.get(_key) is not None:
+                if not isinstance(body[_key], str) \
+                        or not body[_key].strip():
+                    raise ValueError(
+                        f"bad {_key}: want a non-empty string")
+                kwargs[_key] = body[_key]
+        if body.get("item_subtype") is not None:
+            kwargs["item_subtype"] = _req_int(
+                body["item_subtype"], "item_subtype")
+            if kwargs["item_subtype"] < 0:
+                raise ValueError(
+                    "bad item_subtype: want int >= 0")
         out = ctx.daemon.run_task(name, wait=wait, count=count,
                               **kwargs)
     except ValueError as exc:

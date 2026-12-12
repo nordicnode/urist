@@ -2291,7 +2291,12 @@ def model_survival_families(decisions: Any) -> set[str]:
     """The need families the model's decisions address, by the
     ACTION (never the goal_key — the decider derives a digest
     goal_key when the model omits one, so a model brew carries
-    no "drink:brew" key to match on). queue_job brew,
+    no "drink:brew" key to match on). queue_job brew, the
+    composed survival tasks (task:brew / task:stock_drink are
+    drink, task:cook is food, task:gather / task:farm either —
+    G6: a model that proposes the task has addressed the need
+    exactly as the raw action would, and the ladder must not
+    escalate a duplicate brew beside it),
     manager_order_create PrepareMeal, designate_gather (either
     need), a Still/Kitchen build, the survival labor enables,
     and an eat-boundary suspend/resume named as such. A
@@ -2342,6 +2347,12 @@ def model_survival_families(decisions: Any) -> set[str]:
                 families.add("food")
             elif labor in ("HERBALIST", "PLANT"):
                 families.add("both")
+        elif action in ("task:brew", "task:stock_drink"):
+            families.add("drink")
+        elif action == "task:cook":
+            families.add("food")
+        elif action in ("task:gather", "task:farm"):
+            families.add("both")
         elif action in ("suspend_job", "resume_job"):
             if isinstance(goal_key, str) and goal_key.startswith(
                     "needs:eat-"):

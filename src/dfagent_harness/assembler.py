@@ -3458,9 +3458,9 @@ def _rejected_guidance(why: str,
     if why.startswith(
             "query actions are not available in live play"):
         return " Use a catalog action instead."
-    if why.startswith(
-            "composed tasks are not runnable in the live loop"):
-        return ""
+    if why.startswith("unknown composed task"):
+        return (" Use a task name from the catalog tasks "
+                "list, e.g. task:brew.")
     if why == "unknown action":
         return (" Use only the catalog actions listed in the "
                 "prompt.")
@@ -3868,8 +3868,9 @@ def _material_blocker_suggestion(
     None when the materials are covered (or unknown).
     General material awareness (2026-11-27): the model must know it
     needs more materials BEFORE it acts, not after a failure.
-    ``live`` names the catalog action (queue_job) instead of the
-    composed task — the live loop cannot run tasks (G6)."""
+    ``live`` names the catalog action (queue_job) instead of
+    the composed task (both run in live play since G6; the
+    suggestion keeps the explicit workshop form)."""
     from . import materials as _materials_mod
     stocks = state.get("stocks")
     buildings = state.get("buildings")
@@ -3923,8 +3924,8 @@ def _still_build_suggestion(
     """The still-build suggestion text (shared by the low-drink
     branch and the proactive fallback). Names a concrete free site
     when one is known. ``live`` names the catalog action
-    (queue_job) after the build instead of the composed task —
-    the live loop cannot run tasks (G6)."""
+    (queue_job) after the build instead of the composed task
+    (both run in live play since G6)."""
     site = _free_workshop_site(sites)
     at = (f" at {site[0]}, {site[1]}, {site[2]}"
           if site else "")
@@ -4251,10 +4252,10 @@ def suggest(state: dict[str, Any],
     2026-12-02): the suggestion names catalog actions
     (queue_job brew/cook at the workshop's id, set_farm_crop
     on the new plot) instead of the composed tasks, and never
-    names a query — the live loop can run neither (G6), and
-    the old text told the model to "run the brew task" on
-    every low-drink tick, which is exactly the proposal the
-    live validator then rejected. The M1 driver keeps the
+    names a query — live play has no query route. Composed
+    tasks DO run in live play since G6 (the catalog lists
+    them and the validator accepts them); the suggestion
+    keeps the explicit catalog form. The M1 driver keeps the
     task/POST text (live=False): its stall fallback parses
     "run the X task" and its query route exists.
 
@@ -4698,8 +4699,8 @@ def assemble(state: dict[str, Any],
     decisions fetch.
     ``live`` is the live-loop variant:
     the suggestion names catalog actions instead of composed
-    tasks and never names a query (G6) — the M1 driver keeps
-    live=False.
+    tasks (both runnable since G6) and never names a query —
+    the M1 driver keeps live=False.
     ``farm_plan`` is the daemon's season plan
     (farm_plan.compute_season_plan output, the previous tick's
     — the same convention as dig_site): the Affordances

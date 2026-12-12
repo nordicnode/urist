@@ -564,7 +564,9 @@ class TestModelDeciderValidation(unittest.TestCase):
         self.assertEqual(len(rejected), 1)
         self.assertIn("teleport_dwarves", rejected[0]["detail"])
 
-    def test_query_and_task_actions_rejected(self):
+    def test_query_rejected_task_accepted(self):
+        # G6: query still rejects (no query route live); a
+        # catalog task validates beside the raw action.
         journal = FakeJournal()
         attempt, _j, _t = self._decide(_reply(
             _action("query", kwargs={"route": "/v1/stocks"},
@@ -576,9 +578,10 @@ class TestModelDeciderValidation(unittest.TestCase):
                     priority=2, domain="needs",
                     goal_key="drink:brew")), journal=journal)
         self.assertEqual(
-            [d.action for d in attempt.decisions], ["queue_job"])
+            sorted(d.action for d in attempt.decisions),
+            ["queue_job", "task:brew"])
         self.assertEqual(
-            len(journal.kinds("model_action_rejected")), 2)
+            len(journal.kinds("model_action_rejected")), 1)
 
     def test_drain_flood_accepted_as_live_action(self):
         # S2, 2026-12-04 (journal 3783-3784): the model proposed
@@ -624,10 +627,9 @@ class TestModelDeciderValidation(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn("ignores model kwargs", notes[0]["detail"])
 
-    def test_drain_flood_survives_alongside_rejected_task(self):
-        # The S2 shape: one drain proposal plus a task proposal
-        # — the drain validates and the task rejects, so the tick
-        # runs the drain instead of falling back to rule.
+    def test_drain_flood_and_task_both_validate(self):
+        # The S2 shape, post-G6: one drain proposal plus a task
+        # proposal — both validate and run, no rule fallback.
         journal = FakeJournal()
         attempt, _j, _t = self._decide(_reply(
             _action("drain_flood", kwargs={}, reason="drain it"),
@@ -635,9 +637,10 @@ class TestModelDeciderValidation(unittest.TestCase):
                     domain="needs", goal_key="t")),
             journal=journal)
         self.assertEqual(
-            [d.action for d in attempt.decisions], ["drain_flood"])
+            sorted(d.action for d in attempt.decisions),
+            ["drain_flood", "task:brew"])
         self.assertEqual(
-            len(journal.kinds("model_action_rejected")), 1)
+            journal.kinds("model_action_rejected"), [])
 
     def test_unknown_kwarg_rejected(self):
         journal = FakeJournal()
@@ -775,58 +778,57 @@ class TestDerivationTable(unittest.TestCase):
 
 
 class TestLiveCatalogScoping(unittest.TestCase):
-    """G6: the LIVE catalog contains no task:* or query routes
-    — the live execute loop can run neither, and a model that
-    sees them proposes them (12 rule rows, decisions 390-394
-    and 401-407). The exclusion is live-scoped: the M1
+    """G6: the LIVE catalog contains the composed tasks (the
+    live loop runs them via the task runner) and no query
+    routes (no query feedback in live play). Before G6 the
+    tasks were excluded because every task proposal was
+    rejected and the whole tick fell back to rule (12 rule
+    rows, decisions 390-394 and 401-407); now the proposal
+    executes or fails with its have/need reason. The M1
     driver's catalog is unchanged."""
 
-    def test_live_catalog_has_no_tasks_or_queries(self):
+    def test_live_catalog_has_tasks_no_queries(self):
         text, omitted = compact_catalog_text(
-            include_tasks=False, include_query_routes=False)
+            include_tasks=True, include_query_routes=False)
         payload = json.loads(text)
-        self.assertNotIn("tasks", payload)
+        self.assertIn("tasks", payload)
         self.assertNotIn("query_routes", payload)
-        self.assertNotIn("task:", text)
-        self.assertNotIn("query", text.lower())
-        self.assertNotIn("Prefer a composed task", text)
+        self.assertIn("task:brew",
+                      [t["name"] for t in payload["tasks"]])
+        self.assertIn("Prefer a composed task", payload["note"])
         self.assertEqual(omitted, [])
         names = {a["name"] for a in payload["actions"]}
         from dfagent_harness.actions import ACTIONS
         self.assertEqual(names, set(ACTIONS))
 
     def test_live_catalog_size_measured(self):
-        text, _omitted = compact_catalog_text(
-            include_tasks=False, include_query_routes=False)
-        # 36,772 chars measured on the merged tree (2026-12-04
-        # gate: R2-19 + cook + flood notes, then the smelt-ore
-        # track's ensure_manager_office action + SmeltOre
-        # manager-order notes); the make_weapon track's
-        # manager-order param docs landed it at 37191 after
-        # dropping a redundant constraint line (its teaching
-        # already sat in the make_weapon task note), against the
-        # 37500 pin: stripping tasks + query routes bought
-        # headroom over the driver catalog.
-        # build-farm-plot-plant re-measured 2026-12-06 at
-        # 37561 (same PLANT note in build_farm_plot); the live
-        # pin moves one +100 step, 37500 -> 37600.
-        # build-workshop-timeout re-measured 2026-12-06 at
-        # 37615 (the clothier/forge own-labor gate in the
-        # build_workshop constraint, its prose tightened twice
-        # to stay under the full catalog's cap); the live pin
-        # moves one +100 step, 37600 -> 37700.
-        self.assertLess(len(text), 38400)  # burial live 38272
+        text, omitted = compact_catalog_text(
+            include_tasks=True, include_query_routes=False)
+        # 43,248 measured 2026-12-11 (G6: tasks back in the
+        # live catalog, task params truthful — count plus
+        # smelt/weapon required kwargs — after tightening the
+        # long task abouts; full catalog 44,071, omitted []).
+        # Under the 44,300 cap with no action omitted: the cap
+        # did not move for this track.
+        self.assertLess(len(text), 43400)
         self.assertGreater(len(text), 20000)
+        self.assertEqual(omitted, [])
+
+    def test_taskless_catalog_still_scoped(self):
+        # include_tasks=False remains for callers that cannot
+        # run tasks: no tasks, no prefer-a-task prose.
+        text, omitted = compact_catalog_text(
+            include_tasks=False, include_query_routes=False)
+        payload = json.loads(text)
+        self.assertNotIn("tasks", payload)
+        self.assertNotIn("task:", text)
+        self.assertNotIn("Prefer a composed task", text)
+        self.assertEqual(omitted, [])
 
     def test_driver_catalog_unchanged(self):
         text, omitted = compact_catalog_text()
         payload = json.loads(text)
         self.assertIn("tasks", payload)
-        # 24 tasks measured on the merged tree (2026-12-04 gate:
-        # 19 clothing-base tasks + drain_flood from R2-14 +
-        # make_charcoal + make_ash from R2-20 + smelt_ore from
-        # the smelt-ore track + make_weapon from the
-        # full-industry-chain track).
         self.assertEqual(len(payload["tasks"]), 24)
         self.assertIn("query_routes", payload)
         self.assertEqual(len(payload["query_routes"]), 1)
@@ -838,21 +840,26 @@ class TestLiveCatalogScoping(unittest.TestCase):
 
     def test_decider_sends_live_catalog(self):
         # The ModelDecider's prompt carries the live-scoped
-        # catalog: no task:*, no query routes, all actions.
+        # catalog: composed tasks in, no query routes, all
+        # actions, and the addendum teaches task:* instead of
+        # forbidding it.
         journal = FakeJournal()
         seen = {}
 
         def capture(provider, messages, timeout):
+            seen["system"] = messages[0]["content"]
             seen["text"] = messages[1]["content"]
             return _reply()
 
         decider = _decider(journal, FakeTransport(capture),
                            FakeClock())
         decider.decide(SNAPSHOT, tick=1)
-        self.assertNotIn("task:", seen["text"])
+        self.assertIn("task:brew", seen["text"])
         self.assertNotIn("query_routes", seen["text"])
         self.assertIn("queue_job", seen["text"])
         self.assertIn("set_farm_crop", seen["text"])
+        self.assertIn("Prefer a composed task", seen["system"])
+        self.assertNotIn('do NOT use "task:', seen["system"])
 
 
 class TestBuildingIdVerification(unittest.TestCase):
@@ -2233,6 +2240,305 @@ class TestPlannerHook(unittest.TestCase):
             self.assertEqual(records[0]["status"], "failed")
             self.assertFalse(records[0]["ok"])
             self.assertIn("raised: boom", records[0]["result"])
+            journal.close()
+
+
+class TestTaskActionsLiveLoop(unittest.TestCase):
+    """G6: a decider=llm tick proposing a catalog composed task
+    (task:brew) executes it through the task runner or fails
+    with the runner's have/need reason in the journal — never
+    a whole-tick rule fallback for the single proposal. Stub
+    model (FakeTransport) + stub runner throughout."""
+
+    def _journal(self, tmp):
+        return Journal(Path(tmp) / "journal.db")
+
+    def _state(self):
+        return json.loads(FIXTURE.read_text())
+
+    def _tick(self, tmp, reply, runner):
+        journal = self._journal(tmp)
+        decider = _decider(journal, FakeTransport(reply),
+                           FakeClock())
+        planner = Planner(client=object(), journal=journal,
+                          model_decider=decider,
+                          task_runner=runner)
+        records = planner.tick(self._state(),
+                               snapshot_text=SNAPSHOT)
+        return journal, records
+
+    def test_single_task_brew_executes_no_rule_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+
+            def runner(name, **kw):
+                calls.append((name, kw))
+                return {"ok": True, "action": "task:brew",
+                        "reason": "brew x2 completed on "
+                                  "building #5",
+                        "evidence": {"job_ids": [11, 12]},
+                        "took_ms": 42}
+
+            journal, records = self._tick(
+                tmp, _reply(_action(
+                    "task:brew", kwargs={"count": 2},
+                    reason="drink low")), runner)
+            self.assertEqual(calls, [("brew", {"count": 2})])
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["action"], "task:brew")
+            self.assertEqual(records[0]["status"], "executed")
+            self.assertTrue(records[0]["ok"])
+            rows = journal.recent_decisions(limit=10)
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0]["decider"].startswith("llm:"))
+            self.assertIsNone(rows[0]["fallback_reason"])
+            journal.close()
+
+    def test_single_task_brew_shortage_journals_have_need(self):
+        # The have/need failure shape run_task returns for a
+        # material shortage (materials.format_shortage): the
+        # tick's one decision fails with that reason, credited
+        # to the model — not a rule row.
+        with tempfile.TemporaryDirectory() as tmp:
+            def runner(name, **kw):
+                return {
+                    "ok": False, "action": "task:brew",
+                    "reason": ("cannot brew: material shortage "
+                               "— need 1 empty barrel, have 0 "
+                               "— make a barrel first"),
+                    "fix": "Fix: need 1 empty barrel, have 0.",
+                    "evidence": None, "took_ms": 3}
+
+            journal, records = self._tick(
+                tmp, _reply(_action(
+                    "task:brew", kwargs={},
+                    reason="drink low")), runner)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["status"], "failed")
+            self.assertFalse(records[0]["ok"])
+            self.assertIn("need 1 empty barrel, have 0",
+                          records[0]["result"])
+            rows = journal.recent_decisions(limit=10)
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0]["decider"].startswith("llm:"))
+            self.assertIsNone(rows[0]["fallback_reason"])
+            journal.close()
+
+    def test_task_defaults_pin_every_task(self):
+        from dfagent_harness.daemon import TASK_DEFS
+        from dfagent_harness.decision_llm import TASK_DEFAULTS
+        self.assertEqual(set(TASK_DEFAULTS), set(TASK_DEFS))
+        for name, (domain, priority) in TASK_DEFAULTS.items():
+            self.assertIn(domain, ("threat", "needs", "nobles",
+                                   "production", "expansion"),
+                          name)
+            self.assertTrue(1 <= priority <= 5, name)
+
+    def test_survival_tasks_address_their_family(self):
+        # The escalation ladder must credit a task proposal
+        # (and its landing) like the raw action, or it counts
+        # the need ignored and escalates a duplicate brew.
+        from dfagent_harness.survival import \
+            model_survival_families
+        for action, family in (("task:brew", "drink"),
+                               ("task:stock_drink", "drink"),
+                               ("task:cook", "food"),
+                               ("task:gather", "both"),
+                               ("task:farm", "both"),
+                               ("task:make_bed", None)):
+            got = model_survival_families(
+                [{"action": action, "kwargs": {},
+                  "goal_key": "x"}])
+            self.assertEqual(
+                got, {family} if family else set(), action)
+
+    def test_catalog_task_params_agree_with_validator(self):
+        # The catalog's per-task params are the validator's
+        # legal kwargs: a proposal using exactly the catalog
+        # kwargs validates clean, for every task.
+        from dfagent_harness.catalog import describe_tasks
+        for task in describe_tasks():
+            kwargs = {}
+            for key in task["params"]:
+                if key == "count":
+                    kwargs[key] = 1
+                elif key == "item_subtype":
+                    kwargs[key] = 3
+                else:
+                    kwargs[key] = "GOLD"
+            journal = FakeJournal()
+            decider = _decider(
+                journal,
+                FakeTransport(_reply(_action(
+                    task["name"], kwargs=kwargs))),
+                FakeClock())
+            attempt = decider.decide(SNAPSHOT, tick=1)
+            self.assertIsNotNone(attempt.decisions, task["name"])
+            self.assertEqual(len(attempt.decisions), 1,
+                             task["name"])
+            self.assertEqual(attempt.decisions[0].kwargs, kwargs,
+                             task["name"])
+            self.assertEqual(
+                journal.kinds("model_action_rejected"), [],
+                task["name"])
+
+    def test_malformed_task_kwargs_normalised_not_rejected(self):
+        # Malformed-input table (standing rule): every shape
+        # still yields the one Decision (the tick never falls
+        # back for kwargs shape), with the bad value dropped
+        # and a model_validation note journaled.
+        cases = [
+            # (action, kwargs, expected clean kwargs)
+            ("task:brew", {"count": True}, {}),
+            ("task:brew", {"count": 0}, {}),
+            ("task:brew", {"count": 21}, {}),
+            ("task:brew", {"count": "2"}, {}),
+            ("task:brew", {"count": 2.5}, {}),
+            ("task:brew", {"count": None}, {}),
+            ("task:brew", {"building_id": "bldg_3"}, {}),
+            ("task:brew", {"wait": 9999, "_depth": 0}, {}),
+            ("task:brew", {"frobnicate": [1, {"x": 2}]}, {}),
+            ("task:brew", {"count": 3, "building_id": 3},
+             {"count": 3}),
+            # Missing required kwargs stand: the runner fails
+            # fast naming them, journaled — not a rejection.
+            ("task:smelt_ore", {}, {}),
+            ("task:smelt_ore", {"ore_token": "GOLD"},
+             {"ore_token": "GOLD"}),
+            ("task:smelt_ore",
+             {"ore_token": "", "product": 7}, {}),
+            ("task:smelt_ore",
+             {"ore_token": " GOLD ", "product": "GOLD"},
+             {"ore_token": " GOLD ", "product": "GOLD"}),
+            ("task:make_weapon",
+             {"mat_token": "GOLD", "product": "GOLD",
+              "item_subtype": True},
+             {"mat_token": "GOLD", "product": "GOLD"}),
+            ("task:make_weapon",
+             {"mat_token": "GOLD", "product": "GOLD",
+              "item_subtype": -1},
+             {"mat_token": "GOLD", "product": "GOLD"}),
+            ("task:make_weapon",
+             {"mat_token": "GOLD", "product": "GOLD",
+              "item_subtype": "3"},
+             {"mat_token": "GOLD", "product": "GOLD"}),
+            # Envelope keys nested in kwargs promote, as for
+            # catalog actions.
+            ("task:brew",
+             {"count": 1, "priority": 1, "domain": "needs",
+              "goal_key": "drink:brew"},
+             {"count": 1}),
+        ]
+        for action, kwargs, clean in cases:
+            journal = FakeJournal()
+            decider = _decider(
+                journal,
+                FakeTransport(_reply(_action(
+                    action, kwargs=kwargs))),
+                FakeClock())
+            attempt = decider.decide(SNAPSHOT, tick=1)
+            self.assertIsNotNone(attempt.decisions,
+                                 (action, kwargs))
+            self.assertEqual(len(attempt.decisions), 1,
+                             (action, kwargs))
+            self.assertEqual(attempt.decisions[0].action, action)
+            self.assertEqual(attempt.decisions[0].kwargs, clean,
+                             (action, kwargs))
+            self.assertIsNone(attempt.fallback_reason,
+                              (action, kwargs))
+            self.assertEqual(
+                journal.kinds("model_action_rejected"), [],
+                (action, kwargs))
+
+    def test_unknown_task_rejected_by_catalog_gate(self):
+        # A task name outside the catalog is still a validator
+        # rejection (journaled, naming the catalog list) —
+        # only catalog tasks execute.
+        journal = FakeJournal()
+        decider = _decider(
+            journal,
+            FakeTransport(_reply(_action(
+                "task:breww", kwargs={}))),
+            FakeClock())
+        attempt = decider.decide(SNAPSHOT, tick=1)
+        self.assertIsNone(attempt.decisions)
+        self.assertEqual(attempt.fallback_reason,
+                         "all_actions_invalid")
+        rejected = journal.kinds("model_action_rejected")
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("unknown composed task 'task:breww'",
+                      rejected[0]["detail"])
+
+    def test_planner_task_malformed_decision_fails_loud(self):
+        # Decisions built outside the validator (rule/HAL):
+        # malformed kwargs fail the one action with the cause
+        # named, never reach the runner, never kill the tick.
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self._journal(tmp)
+            calls = []
+            planner = Planner(
+                client=object(), journal=journal,
+                task_runner=lambda name, **kw: calls.append(name))
+            for kwargs in ({"count": 0}, {"count": "2"},
+                           {"count": True}, {"count": 21},
+                           ["not", "a", "dict"]):
+                d = Decision(2, "needs", "brew", "drink low",
+                             "task:brew", kwargs, "drink:brew")
+                result = planner._run_task_action(d)
+                self.assertFalse(result.ok, kwargs)
+                self.assertEqual(result.action, "task:brew")
+                self.assertIn("task:brew", result.reason)
+            self.assertEqual(calls, [])
+            journal.close()
+
+    def test_planner_task_reserved_kwargs_not_forwarded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self._journal(tmp)
+            seen = {}
+
+            def runner(name, **kw):
+                seen.update(name=name, kw=kw)
+                return {"ok": True, "reason": "done",
+                        "took_ms": 1}
+
+            planner = Planner(client=object(), journal=journal,
+                              task_runner=runner)
+            d = Decision(2, "needs", "brew", "drink low",
+                         "task:brew",
+                         {"count": 2, "wait": 9999, "_depth": 9},
+                         "drink:brew")
+            result = planner._run_task_action(d)
+            self.assertTrue(result.ok)
+            self.assertEqual(seen, {"name": "brew",
+                                    "kw": {"count": 2}})
+            journal.close()
+
+    def test_planner_task_no_runner_raises_nondict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = self._journal(tmp)
+            d = Decision(2, "needs", "brew", "drink low",
+                         "task:brew", {}, "drink:brew")
+            planner = Planner(client=object(), journal=journal)
+            result = planner._run_task_action(d)
+            self.assertFalse(result.ok)
+            self.assertIn("no task runner", result.reason)
+
+            def boom(name, **kw):
+                raise RuntimeError("boom")
+
+            planner = Planner(client=object(), journal=journal,
+                              task_runner=boom)
+            result = planner._run_task_action(d)
+            self.assertFalse(result.ok)
+            self.assertIn("task:brew task raised: boom",
+                          result.reason)
+
+            planner = Planner(
+                client=object(), journal=journal,
+                task_runner=lambda name, **kw: ["not", "dict"])
+            result = planner._run_task_action(d)
+            self.assertFalse(result.ok)
+            self.assertIn("non-dict", result.reason)
             journal.close()
 
 

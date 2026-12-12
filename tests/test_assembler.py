@@ -1566,11 +1566,10 @@ class TestSuggest(unittest.TestCase):
 
 class TestSuggestLive(unittest.TestCase):
     """The live-loop suggestion variant (decider information,
-    2026-12-02): catalog actions with real ids, never a
-    composed task or a query — the live loop can run neither
-    (G6), and the old text told the model to "run the brew
-    task" on every low-drink tick, which the live validator
-    then rejected. The driver text is pinned by TestSuggest."""
+    2026-12-02): catalog actions with real ids, never a query
+    (no query route in live play). Composed tasks run live
+    since G6; the suggestion keeps the explicit catalog form.
+    The driver text is pinned by TestSuggest."""
 
     def _drink_item(self):
         return [{"priority": 2, "kind": "low_drink",
@@ -4444,11 +4443,12 @@ class TestRejectedActions(unittest.TestCase):
              "query actions are not available in live play",
              "query actions are not available in live play. "
              "Use a catalog action instead."),
-            ("task:brew",
-             "composed tasks are not runnable in the live loop "
-             "— use the catalog action",
-             "composed tasks are not runnable in the live loop "
-             "— use the catalog action"),
+            ("task:breww",
+             "unknown composed task 'task:breww' — use a task "
+             "from the catalog tasks list",
+             "unknown composed task 'task:breww' — use a task "
+             "from the catalog tasks list. Use a task name "
+             "from the catalog tasks list, e.g. task:brew."),
             ("teleport", "unknown action",
              "unknown action. Use only the catalog actions "
              "listed in the prompt."),

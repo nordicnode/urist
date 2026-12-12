@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .actions import ACTIONS
-from .catalog import catalog
+from .catalog import TASK_PARAMS, catalog
 from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
 from .freepi import MAX_COMPLETION_TOKENS
 from .planner import Decision
@@ -77,6 +77,7 @@ __all__ = [
     "NO_HAL_DECISION",
     "SYSTEM_PROMPT",
     "SYSTEM_PROMPT_KNOWLEDGE",
+    "TASK_DEFAULTS",
     "_PARSE_RETRY_PROMPT",
     "compact_catalog_text",
     "parse_model_reply",
@@ -157,15 +158,17 @@ def system_prompt_for(group: str | None) -> str:
 # loop's cap, not the driver's 6), it cannot query (there is no
 # next-tick query feedback in the live loop — the observation
 # already carries what it needs), and it cannot run composed
-# tasks (the live execute loop runs catalog actions through act();
-# ``task:brew`` is the driver's route — in live play brew with
-# ``queue_job``). Every action carries priority / domain /
+# tasks: the live execute loop runs catalog actions through
+# act() and composed ``task:*`` proposals through the daemon's
+# task runner (G6 — before that, a task proposal was rejected
+# and the whole tick fell back to rule). Every action carries
+# priority / domain /
 # goal_key, which the driver does not ask for.
 # ----------------------------------------------------------------------
 LIVE_PLAY_ADDENDUM = """
 LIVE PLAY — you are playing the live fort, one decision per tick:
 - Reply with at most 2 actions. You may reply with zero actions if nothing needs doing.
-- Use ONLY the actions in the catalog below. Do NOT use "query" actions (you cannot query in live play — the observation already has what you need) and do NOT use "task:..." actions (use the catalog action directly, e.g. queue_job to brew).
+- Use ONLY the actions and composed tasks in the catalog below. Do NOT use "query" actions (you cannot query in live play — the observation already has what you need). Prefer a composed task when one exists for the goal (task:brew runs the whole brew and waits; queue_job only queues it): {"action": "task:brew", "kwargs": {"count": 2}}. A task takes only the kwargs its catalog entry lists; an unmet precondition fails with the have/need reason.
 - You MAY include "priority" (1-5, 1 = act now), "domain" (threat, needs, nobles, production, expansion), and "goal_key" (a short stable slug like "drink:brew" — reuse the same goal_key when you repeat the same job) on each action, BESIDE "kwargs", never inside it: {"action": "<name>", "kwargs": {...}, "priority": 2, "domain": "needs", "goal_key": "drink:brew", "reason": "<why>"}. "kwargs" holds only the catalog parameters for that action. If you omit them the harness derives them from the action itself, so do not guess them.
 - Build ONLY on a site listed in the Placement section of the observation. A site that is not listed is not verified — do not guess coordinates, and do not build on a tile a building, shrub, or dwarf already occupies. A failed build names a verified alternative: use it.
 - Ids are typed: buildings are bldg_<n>, jobs job_<n>, items item_<n>, dwarves unit_<n>, manager orders order_<n>. Copy the typed id exactly as the observation shows it — a bare number is rejected. Building ids come ONLY from the Buildings section of the observation. NEVER guess a building id: a workshop, farm plot, or stockpile id you invent does not exist. queue_job needs a workshop id, set_farm_crop needs the farm plot's id.
@@ -433,17 +436,17 @@ def compact_catalog_text(cat: dict[str, Any] | None = None, *,
     ``include_tasks`` / ``include_query_routes`` scope the
     catalog to the consumer. The M1 driver needs both (the
     composed tasks are its preferred route and queries are its
-    detail channel); the LIVE loop can run neither — its
-    execute loop runs catalog actions through act(), and a
-    model that sees task:* proposes them, every proposal is
-    rejected, and the whole tick falls back to rule (G6: 12
-    rule rows over decisions 390-394 and 401-407). The live
-    decider therefore passes both False. The exclusion is
-    live-scoped only: the driver's catalog is byte-identical
-    to before. Dropping the tasks also drops the catalog
+    detail channel). The LIVE loop runs composed tasks too
+    (G6: the validator accepts catalog task:* and the planner
+    routes it to daemon.run_task, so a task proposal executes
+    or fails with its have/need reason instead of rejecting
+    the whole tick to rule — 12 rule rows over decisions
+    390-394 and 401-407 before), but it still cannot query, so
+    the live decider passes include_tasks=True,
+    include_query_routes=False. Dropping the tasks (kept for
+    callers that cannot run them) also drops the catalog
     note's "Prefer a composed task" line and the how_to_call
-    task paragraph — a live catalog must not tell the model
-    to prefer a route that does not exist for it."""
+    task paragraph."""
     if cat is None:
         cat = catalog()
     for a in cat.get("actions", []):
@@ -582,6 +585,123 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "drain_flood": ("threat", 2),
 }
 
+#: Priority / domain per composed task (G6), same derivation
+#: contract as ACTION_DEFAULTS: drink/food tasks are survival
+#: (needs, 2) like their queue_job forms, slab tasks are ghost
+#: prevention (needs, 3, like set_coffin_burial), the drain is
+#: the threat row, the rest routine production. The test pins
+#: every daemon.TASK_DEFS name to a row, so a new task without
+#: one fails loudly in CI instead of silently taking the
+#: neutral default live.
+TASK_DEFAULTS: dict[str, tuple[str, int]] = {
+    "brew": ("needs", 2),
+    "cook": ("needs", 2),
+    "stock_drink": ("needs", 2),
+    "farm": ("needs", 2),
+    "gather": ("needs", 2),
+    "drain_flood": ("threat", 2),
+    "make_slab": ("needs", 3),
+    "engrave_slab": ("needs", 3),
+    "smelt_ore": ("production", 3),
+    "make_weapon": ("production", 3),
+    "make_bed": ("production", 4),
+    "make_barrel": ("production", 3),
+    "weave_cloth": ("production", 4),
+    "make_shoes": ("production", 4),
+    "make_shirt": ("production", 4),
+    "make_trousers": ("production", 4),
+    "make_gloves": ("production", 4),
+    "make_helm": ("production", 4),
+    "make_shoes_from_thread": ("production", 4),
+    "make_charcoal": ("production", 3),
+    "make_ash": ("production", 4),
+    "construct_quern": ("production", 4),
+    "construct_millstone": ("production", 4),
+    "construct_mechanisms": ("production", 4),
+}
+
+#: Largest count one composed-task proposal may ask for. The
+#: task waits (bounded) for the whole count to finish inside
+#: the tick, so an unbounded model count is a tick-length
+#: denial of service; 20 is past any single-tick need (the
+#: next tick can propose more). A malformed / out-of-range
+#: count is dropped with a journal note and the task runs
+#: once — never a whole-tick rejection (G6).
+TASK_COUNT_MAX = 20
+
+
+def _known_task(name: Any) -> str | None:
+    """The task name for a ``task:<name>`` proposal naming a
+    catalog task, else None. The registry is daemon.TASK_DEFS
+    (the catalog is built from it, so the two cannot disagree);
+    the import is lazy like catalog.describe_task's — daemon is
+    heavy and imports this module's consumers."""
+    if not isinstance(name, str) or not name.startswith("task:"):
+        return None
+    task = name[len("task:"):]
+    from .daemon import TASK_DEFS
+    return task if task in TASK_DEFS else None
+
+
+def _clean_task_kwargs(task: str, kwargs: dict[str, Any]
+                       ) -> tuple[dict[str, Any], list[str]]:
+    """One composed task's kwargs, normalised for the runner.
+
+    Returns (clean kwargs, notes). Only ``count`` plus the
+    task's catalog TASK_PARAMS survive; anything else (a
+    guessed building_id, a reserved wait/_depth, an envelope
+    straggler) is dropped with a note, like drain_flood's
+    model kwargs — the task picks its own workshop, so a
+    model-supplied one is never trusted. A malformed value
+    (count not an int in 1..TASK_COUNT_MAX, a blank/non-string
+    token, a negative item_subtype) is dropped the same way.
+    A MISSING required kwarg (smelt_ore's ore_token) is NOT
+    invented or rejected here: the Decision stands and the
+    runner fails fast naming it, journaled — rejecting it in
+    the validator would send the whole tick to rule fallback,
+    which is the G6 failure this path exists to end."""
+    legal = {"count"} | set(TASK_PARAMS.get(task, {}))
+    clean: dict[str, Any] = {}
+    notes: list[str] = []
+    for key in sorted(kwargs):
+        value = kwargs[key]
+        if key not in legal:
+            notes.append(
+                f"task:{task} ignores kwarg {key}={value!r} — "
+                f"legal kwargs: {', '.join(sorted(legal))}")
+            continue
+        if key == "count":
+            if (isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and 1 <= value <= TASK_COUNT_MAX):
+                clean[key] = value
+            else:
+                notes.append(
+                    f"task:{task} count {value!r} invalid "
+                    f"(want int 1-{TASK_COUNT_MAX}), runs once")
+            continue
+        if key == "item_subtype":
+            if (isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and value >= 0):
+                clean[key] = value
+            else:
+                notes.append(
+                    f"task:{task} item_subtype {value!r} "
+                    f"invalid (want int >= 0), dropped")
+            continue
+        # Token kwargs (ore_token / product / mat_token): a
+        # non-empty string or dropped — the runner cross-checks
+        # the pairing and fails naming a mismatch, so no
+        # case-folding or guessing happens here.
+        if isinstance(value, str) and value.strip():
+            clean[key] = value
+        else:
+            notes.append(
+                f"task:{task} {key} {value!r} invalid "
+                f"(want a non-empty string), dropped")
+    return clean, notes
+
 #: queue_job jobs that are survival (drink/food) rather than
 #: routine production — the derivation refines by job, not just
 #: by action: brew/cook are (needs, 2), everything else takes
@@ -605,7 +725,11 @@ def _derive_priority_domain(name: str, kwargs: dict[str, Any]
     old neutral default (production, 3) instead of raising —
     a new action must not kill every model tick until its row
     lands; the test pins every ACTIONS name to a row, so the
-    gap fails loudly in CI, not live."""
+    gap fails loudly in CI, not live. A composed task derives
+    from TASK_DEFAULTS by its bare task name."""
+    if isinstance(name, str) and name.startswith("task:"):
+        return TASK_DEFAULTS.get(name[len("task:"):],
+                                 ("production", 3))
     row = ACTION_DEFAULTS.get(name)
     if row is None:
         return "production", 3
@@ -1226,14 +1350,14 @@ class ModelDecider:
     def _catalog(self) -> tuple[str, list[str]]:
         """The compact catalog text + omitted list, built once
         and cached (the catalog is static per code version).
-        Live-scoped (G6): no composed tasks, no query routes —
-        the live execute loop can run neither, and a model that
-        sees them proposes them. The M1 driver builds its own
-        catalog from compact_catalog_text() with the defaults,
-        so its task:* / query routes are untouched."""
+        Live-scoped (G6): composed tasks included (the live
+        loop runs them via the task runner), no query routes
+        (no query feedback in live play). The M1 driver builds
+        its own catalog from compact_catalog_text() with the
+        defaults, so its task:* / query routes are untouched."""
         if self._catalog_text is None:
             text, omitted = compact_catalog_text(
-                include_tasks=False, include_query_routes=False)
+                include_tasks=True, include_query_routes=False)
             self._catalog_text = text
             self._catalog_omitted = omitted
         return self._catalog_text, self._catalog_omitted or []
@@ -1582,8 +1706,14 @@ class ModelDecider:
                   dig_site: dict[str, Any] | None,
                   buildings: Any,
                   jobs: Any = None) -> list[Decision]:
-        """Parsed model actions into Decision objects. Unknown
-        actions, unknown / missing kwargs, dig actions with no
+        """Parsed model actions into Decision objects. A
+        catalog composed task (task:brew) validates like
+        drain_flood: it is not an act() name, its kwargs are
+        normalised by _clean_task_kwargs, and the planner
+        routes it to the daemon's task runner — it executes or
+        fails with the runner's have/need reason, never a
+        whole-tick rule fallback for the proposal itself (G6).
+        Unknown actions, unknown / missing kwargs, dig actions with no
         site, and building ids that do not exist (or are the
         wrong type for the action) are dropped with a
         model_action_rejected event; priority / domain are
@@ -1605,7 +1735,23 @@ class ModelDecider:
             name = raw["action"]
             kwargs = dict(raw.get("kwargs") or {})
             reason = raw.get("reason", "") or ""
-            if name == "drain_flood":
+            task_name = _known_task(name)
+            if task_name is not None:
+                # G6: a catalog composed task is runnable in
+                # the live loop (planner -> daemon.run_task).
+                # Kwargs normalise (unknown/malformed dropped
+                # with a note, never a rejection); a missing
+                # required kwarg reaches the runner, which
+                # fails fast naming it. The rest of validation
+                # below (priority/domain/goal_key derivation)
+                # applies unchanged; the act()-only checks
+                # (params, typed ids, building/job ids) are
+                # skipped via the params={} path below.
+                kwargs, _notes = _clean_task_kwargs(
+                    task_name, kwargs)
+                for _note_text in _notes:
+                    self._note(_note_text, tick)
+            elif name == "drain_flood":
                 # The flood drain IS runnable in the live loop:
                 # the planner routes it to the daemon's drain
                 # task (the cached detection + planned channel).
@@ -1632,8 +1778,9 @@ class ModelDecider:
                            "live play")
                 elif (isinstance(name, str)
                         and name.startswith("task:")):
-                    why = ("composed tasks are not runnable in "
-                           "the live loop — use the catalog action")
+                    why = (f"unknown composed task {name!r} — "
+                           f"use a task from the catalog tasks "
+                           f"list")
                 else:
                     why = "unknown action"
                 self._reject(name, why, tick)
@@ -1692,14 +1839,21 @@ class ModelDecider:
             # and kill the tick, so it rejects the action here.
             # act() itself pops state/placement/from_pos/
             # entrance/buildings before calling the function,
-            # so those are legal keys too. drain_flood has no
-            # act() signature — its kwargs were already dropped
-            # to {} above — so there is nothing to check.
-            params = ({} if name == "drain_flood" else
+            # so those are legal keys too. drain_flood and a
+            # composed task have no act() signature — their
+            # kwargs were already normalised above — so there
+            # is nothing to check.
+            params = ({} if name == "drain_flood"
+                      or task_name is not None else
                       inspect.signature(ACTIONS[name]).parameters)
             legal = {p for p in params if p != "client"} | {
                 "state", "placement", "from_pos", "entrance",
                 "buildings"}
+            if task_name is not None:
+                # The cleaned task kwargs are the legal set —
+                # _clean_task_kwargs already dropped (with a
+                # note) everything outside count + TASK_PARAMS.
+                legal |= set(kwargs)
             unknown = sorted(set(kwargs) - legal)
             if unknown:
                 self._reject(

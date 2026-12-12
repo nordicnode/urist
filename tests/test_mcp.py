@@ -247,11 +247,14 @@ class TestObserveAndAct:
                 {"job": "MakeBed", "building_id": 7}) in fake_daemon.hits
 
     def test_act_task_goes_to_tasks_route(self, client, fake_daemon):
-        result = dispatch(client, "act", {"action": "task:brew"})
+        result = dispatch(client, "act", {
+            "action": "task:brew", "parameters": {"count": 2}})
         assert result["isError"] is False
         assert json.loads(_text(result))["action"] == "task:brew"
-        assert any(m == "POST" and p == "/v1/tasks/brew"
-                   for m, p, _ in fake_daemon.hits)
+        # Parameters ride along (G6 audit: posting {} dropped
+        # count and the smelt/weapon tokens).
+        assert ("POST", "/v1/tasks/brew",
+                {"count": 2}) in fake_daemon.hits
 
     def test_act_unknown_name_names_legal_values(self, client):
         result = dispatch(client, "act", {"action": "nope"})

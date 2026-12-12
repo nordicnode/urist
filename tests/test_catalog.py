@@ -254,13 +254,14 @@ class TestCatalogOffline(unittest.TestCase):
 
 class TestLiveCatalogNoQueryRoute(unittest.TestCase):
     def test_live_catalog_names_no_query_route(self):
-        # Audit finding #9: the live catalog (no tasks, no query
-        # routes) must not tell the model to GET a query route —
-        # the action param descriptions used to.
+        # Audit finding #9: the live catalog (composed tasks in
+        # since G6, no query routes) must not tell the model to
+        # GET a query route — the action param descriptions
+        # used to.
         from dfagent_harness.decision_llm import \
             compact_catalog_text
         text, omitted = compact_catalog_text(
-            include_tasks=False, include_query_routes=False)
+            include_tasks=True, include_query_routes=False)
         self.assertEqual(omitted, [])
         self.assertNotIn("/v1/sites", text)
         self.assertNotIn("/v1/trading", text)
@@ -289,8 +290,23 @@ class TestCatalogTasks(unittest.TestCase):
         for task in catalog.catalog()["tasks"]:
             self.assertGreater(len(task["about"]), 10, task["name"])
             self.assertIn("params", task)
-            self.assertEqual(task["params"], {},
-                             task["name"])
+            # count on every task; smelt_ore / make_weapon also
+            # name the kwargs their runner requires (G6: params
+            # {} claimed no kwargs while those two tasks fail
+            # fast without them).
+            self.assertIn("count", task["params"], task["name"])
+            if task["name"] == "task:smelt_ore":
+                self.assertEqual(
+                    set(task["params"]),
+                    {"count", "ore_token", "product"})
+            elif task["name"] == "task:make_weapon":
+                self.assertEqual(
+                    set(task["params"]),
+                    {"count", "mat_token", "product",
+                     "item_subtype"})
+            else:
+                self.assertEqual(set(task["params"]), {"count"},
+                                 task["name"])
             # The precondition names what the task needs, so the
             # model can check it before acting (material awareness).
             self.assertTrue(task["constraints"], task["name"])

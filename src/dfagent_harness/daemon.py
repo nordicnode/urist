@@ -3057,10 +3057,11 @@ class Daemon:
             # when the flag says llm — with the flag on rule the
             # Planner is exactly the rule engine it was before.
             model_decider=self._model_decider(),
-            # The flood drain (R2-14): the planner routes a
-            # drain_flood decision to run_task, so the live loop
-            # can run the drain it proposes instead of answering
-            # "unknown action".
+            # Composed tasks (R2-14 drain, G6 task:*): the
+            # planner routes drain_flood / task:<name> decisions
+            # to run_task, so the live loop runs what the model
+            # proposes instead of answering "unknown action"
+            # and falling the whole tick back to rule.
             task_runner=self.run_task)
         self._check_startup_abort()
         self.poller.start()
@@ -6789,7 +6790,7 @@ class Daemon:
             # mislead — and every build action re-verifies its
             # site at build time anyway. live=True makes the
             # suggestion name catalog actions (queue_job) instead
-            # of the composed tasks the live loop cannot run (G6).
+            # of the composed tasks (runnable live since G6).
             # R3-P2-2: the Journal's durable death refutations
             # for the SURVIVAL block's recent-death line (the
             # same reader the planner tick uses below) — a

@@ -1,0 +1,30 @@
+{
+ "target": {
+  "tick_timing_id": 1885,
+  "game_tick": 106574,
+  "deferred": 1,
+  "max_age": 0,
+  "rows": [
+   {
+    "id": 345,
+    "tick": 106574,
+    "priority": 4,
+    "domain": "needs",
+    "goal_key": "needs:craft",
+    "decision": "make a wood craft (craft relief)",
+    "detail": "{\"age_ticks\": 0, \"effective_priority\": 4, \"budget\": \"other\"}"
+   }
+  ]
+ },
+ "snapshot_meta": {
+  "fresh": false,
+  "snapshot_tick": 109733,
+  "loop_tick": 11,
+  "snapshot_age_s": 38.2,
+  "tokens": 5850
+ },
+ "workqueue_section": "Work queue: 1 pending across 1 domains (oldest 0 ticks).\n  needs: 1 pending, oldest 0 ticks \u2014 make a wood craft (craft relief) (P4)",
+ "jobs_section": "Jobs: 5 active.\n  By type: Drink2 3 (oldest 0 ticks), Fish 2 (oldest 3159 ticks).",
+ "blocked_section": "Blocked: nothing in backoff.",
+ "stuck_section": "Stuck jobs: none \u2014 no job has sat unassigned past the stuck threshold."
+}

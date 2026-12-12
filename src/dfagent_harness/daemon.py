@@ -2818,6 +2818,15 @@ class Daemon:
         # no diary/season record exists to void (R2-23): the caches
         # still describe the abandoned timeline.
         self._last_rewind_tick: Optional[int] = None
+        # LP-25: whether this run's rewind check has scanned
+        # the bus journal file for future residue yet. The
+        # first check of a run always scans (a restart after a
+        # rewind has no backward-clock memory and the diary/
+        # season future may already be voided, leaving Store/
+        # bus residue as the only proof); later checks scan
+        # only on a proven rewind or ring/store residue, so
+        # the file is not re-read every planner tick.
+        self._bus_residue_checked = False
 
     # -- lifecycle -------------------------------------------------------
     #: Phases in which HTTP is bound but init has not finished:
@@ -6371,6 +6380,19 @@ class Daemon:
         keys), or None when the status clock is missing or
         malformed (deferred: void nothing, the next tick
         re-checks).
+
+        LP-25: the Store and the bus journal are voided on the
+        same path. Residue past the fort's clock is itself
+        proof of a rewind — a restart after the diary/season
+        future was already voided (or with the diary off)
+        still finds the run-A samples/events, and they would
+        otherwise leak into a re-reached day's diary feed,
+        the death backfill and the restart seeds. The Store
+        check is a cheap EXISTS probe every call; the bus
+        file is scanned on the first check of a run, on any
+        proven rewind, and whenever the ring or Store shows
+        residue. Each side fails safe on its own and a failed
+        void leaves its residue for the next check to retry.
         """
         from .clock import absolute_tick, parse_clock
         from .diary import (date_str as _diary_date_str,
@@ -6433,9 +6455,66 @@ class Daemon:
         last_tick = getattr(self, "_last_rewind_tick", None)
         clock_rewound = last_tick is not None and abs_tick < last_tick
         self._last_rewind_tick = abs_tick
-        report["rewound"] = bool(
+        rewound = bool(
             clock_rewound or report["voided_diary"]
             or report["voided_seasons"])
+        # LP-25: Store/bus residue past the fort's clock.
+        store_residue = False
+        try:
+            store_residue = self.store.has_future_residue(abs_tick)
+        except Exception as exc:  # noqa: BLE001 - fail safe
+            self.journal.log_event(
+                "rewind_error",
+                f"store residue check failed: {exc}")
+        bus = getattr(self, "bus", None)
+        ring_residue = False
+        if bus is not None:
+            try:
+                ring_residue = bus.has_future_in_ring(abs_tick)
+            except Exception as exc:  # noqa: BLE001 - fail safe
+                self.journal.log_event(
+                    "rewind_error",
+                    f"bus residue check failed: {exc}")
+        report["voided_store"] = {}
+        report["voided_bus"] = 0
+        # Residue past the clock is a proven rewind even if a
+        # void side then fails (the failure journals and the
+        # residue retries on the next check).
+        rewound = rewound or store_residue or ring_residue
+        if rewound or store_residue or ring_residue \
+                or not getattr(self, "_bus_residue_checked", False):
+            try:
+                if bus is not None:
+                    report["voided_bus"] = bus.void_after(
+                        abs_tick, marker_tick=year_tick,
+                        marker_year=year)
+                else:
+                    from .events import void_bus_journal
+                    removed, _marker = void_bus_journal(
+                        self.state_dir / "events.jsonl", abs_tick,
+                        marker_tick=year_tick, marker_year=year)
+                    report["voided_bus"] = removed
+                self._bus_residue_checked = True
+            except Exception as exc:  # noqa: BLE001 - retry next
+                self.journal.log_event(
+                    "rewind_error",
+                    f"bus journal voiding failed: {exc}")
+            if report["voided_bus"]:
+                rewound = True
+            if rewound or store_residue:
+                try:
+                    report["voided_store"] = \
+                        self.store.void_after(abs_tick)
+                except Exception as exc:  # noqa: BLE001 - retry
+                    self.journal.log_event(
+                        "rewind_error",
+                        f"store voiding failed: {exc}")
+                if any(isinstance(v, int) and v
+                       for v in report["voided_store"].values()):
+                    rewound = True
+                self._prune_rewind_memory(
+                    abs_tick, report["voided_store"])
+        report["rewound"] = rewound
         if report["rewound"]:
             # R2-23: the caches built on the old timeline are void
             # here too — on ANY rewind, not only one that voided a
@@ -6449,14 +6528,63 @@ class Daemon:
             seasons = ", ".join(
                 f"{s} {y}" for y, s in report["voided_seasons"]) \
                 or "none"
+            store_counts = ", ".join(
+                f"{k}={v}" for k, v
+                in sorted(report["voided_store"].items())
+                if isinstance(v, int) and v) or "none"
             self.journal.log_event(
                 "rewind_void",
                 f"fort rewound to {fort_date} "
                 f"({fort_season} {year}): voided diary entries "
                 f"{report['voided_diary'] or 'none'}; voided "
-                f"season records {seasons}; cleared caches "
+                f"season records {seasons}; voided store "
+                f"residue {store_counts}; voided bus journal "
+                f"rows {report['voided_bus']}; cleared caches "
                 f"{', '.join(cleared) or 'none'}")
         return report
+
+    def _prune_rewind_memory(self, abs_tick: int,
+                             voided_store: dict[str, Any]) -> None:
+        """Drop in-memory state derived from the voided
+        Store/bus residue (LP-25), so voiding the files is
+        not undone by memory: recent bus events past the
+        rewound clock (the snapshot's events section reads
+        them), recorded-death unit ids whose death rows were
+        voided (a genuine later death for the same unit must
+        record — ``_deaths_recorded`` is keyed by unit alone),
+        refuted-death pairs dated in the void span, and ghost
+        names (re-seeded from the voided journal, so a ghost
+        that only rose in run A stops naming the slab route;
+        at daemon start the set is still empty and the normal
+        seed after the rewind check reads the voided file).
+        Best-effort throughout: a failure journals and the
+        rewind check still completes.
+        """
+        try:
+            from .events import event_absolute_tick
+            self._recent_events = [
+                event for event in self._recent_events
+                if (dated := event_absolute_tick(event)) is None
+                or dated <= abs_tick]
+            voided_units = voided_store.get("death_unit_ids") \
+                if isinstance(voided_store, dict) else None
+            if voided_units:
+                surviving = {
+                    row.get("unit_id")
+                    for row in self.store.deaths()}
+                for uid in voided_units:
+                    if uid not in surviving:
+                        self._deaths_recorded.discard(uid)
+            self._deaths_refuted = {
+                pair for pair in self._deaths_refuted
+                if pair[1] <= abs_tick}
+            if self._ghost_names:
+                self._ghost_names = set()
+                self._seed_ghost_names()
+        except Exception as exc:  # noqa: BLE001 - never kill check
+            self.journal.log_event(
+                "rewind_error",
+                f"rewind memory prune failed: {exc}")
 
     def _invalidate_timeline_caches(self) -> list[str]:
         """Drop every cache derived from the timeline the rewind
@@ -6469,9 +6597,11 @@ class Daemon:
         cleared for the same reason (a 600 s max age would otherwise
         serve the void timeline for up to ten minutes).
 
-        Only caches are cleared: the diary's season tracker re-seeds
-        from the surviving records above, and the Store keeps its
-        history on purpose (it is the year tier's evidence).
+        Only caches are cleared here: the diary's season tracker
+        re-seeds from the surviving records above, and the Store/
+        bus residue is voided scoped to the rewound clock by the
+        rewind check itself (LP-25) — the pre-rewind Store
+        history stays, it is the year tier's evidence.
         """
         cleared: list[str] = []
         for attr in ("_placement_cache", "_sites_cache", "_moods_cache",

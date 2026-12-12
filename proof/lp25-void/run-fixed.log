@@ -1,0 +1,58 @@
+start year=125 tick=101323 abs=50501323 population={'ghosts': 0, 'citizens': 7, 'jobless': 2, 'total_active_units': 37, 'animals': 25, 'dead': 0, 'threats': 0}
+[A0] loop resume code=200
+[A0] loop pause code=200
+A0 clock 125/101323 store={'trends_future': 0, 'trends_total': 5, 'unit_history_future': 0, 'unit_history_total': 7, 'deaths_future': 0, 'deaths_total': 0, 'job_first_seen_future': 0, 'job_first_seen_total': 5, 'building_future': 0, 'building_total': 1, 'snapshots_total': 28, 'areas_total': 0, 'survey_total': 0, 'job_accounting_total': 2, 'trend_ticks': [50501323]} bus=31
+PASS A0_ancestor_sample: trend_ticks=[50501323] abs0=50501323
+[A] advance slice 1: code=200 before=101323 after=104377
+[A] advance slice 2: code=200 before=104377 after=107380
+[A] loop resume code=200
+[A] loop pause code=200
+run A 125/107494 store_future={'trends_future': 25, 'unit_history_future': 35, 'deaths_future': 8, 'job_first_seen_future': 1, 'building_future': 2} bus_future=25
+PASS run_a_advanced: tick 101323 -> 107494
+PASS run_a_store_residue_exists: trends_future=25 unit_future=35
+PASS run_a_bus_residue_exists: bus_future=25 types=['dwarf_distress', 'job_completed', 'new_arrival', 'report', 'unit_death']
+reload: --exact, loading lp25-clean as given
+reload: crash evidence preserved to logs/df-crashes/ (*-20261212-160445.log)
+killing DF ...
+reload: leaving other DF processes alone: [23269]
+reload: killed DF pids [40995] in /home/hatch/workspace/df-agent-harness/scratch/lp25-void/df
+launching ./dfhack ...
+RPC up; waiting for the title screen before skipping the intro ...
+loading save lp25-clean ...
+loaded: focus=dwarfmode/Default date=125-04-01 paused=True citizens=7 drink=38 food=32 wood=123
+reload: GUARD 1 OK — post-load pause state verified: paused=True
+reload: GUARD 2 OK — drink 38 >= 10 floor (date 125-04-01, 7 citizens)
+
+[16:05:40] teardown_scratch: stack recorded: /home/hatch/workspace/df-agent-harness/scratch/lp25-void/stack.json
+teardown_scratch:   daemon: 41028
+teardown_scratch:   df: 41370
+teardown_scratch:   xvfb: 40981
+rewound 125/101323 abs=50501323
+PASS world_rewound: tick 107494 -> 101323
+B store={'trends_future': 0, 'trends_total': 5, 'unit_history_future': 0, 'unit_history_total': 7, 'deaths_future': 0, 'deaths_total': 0, 'job_first_seen_future': 0, 'job_first_seen_total': 5, 'building_future': 0, 'building_total': 1, 'snapshots_total': 0, 'areas_total': 0, 'survey_total': 0, 'job_accounting_total': 2, 'trend_ticks': [50501323]} bus_future=0 markers=[{'seq': 57, 'id': 'evt-57', 'type': 'timeline_void', 'severity': 'notice', 'urgency': 'routine', 'tick': 101323, 'year': 125, 'at': 1797091539, 'source': 'daemon', 'data': {'voided_after_absolute_tick': 50501323, 'removed': 25}}]
+B journal: [{'id': 70, 'kind': 'pause_guard', 'detail': 'loop paused but game was running; re-paused'}, {'id': 71, 'kind': 'pause_guard', 'detail': 'loop paused but game was running; re-paused'}, {'id': 72, 'kind': 'rewind_void', 'detail': 'fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue building_history=1, building_history_clamped=1, deaths=8, job_accounting=2, job_first_seen=1, snapshots=28, trends=25, unit_history=35; voided bus journal rows 25; cleared caches place'}]
+PASS B_store_future_voided_paused: {'trends_future': 0, 'unit_history_future': 0, 'deaths_future': 0, 'job_first_seen_future': 0, 'building_future': 0}
+PASS B_ancestor_preserved: trend_ticks=[50501323] abs_b=50501323
+PASS B_bus_future_voided_paused: bus_future=0
+PASS B_timeline_void_marker_seq: markers=[{'seq': 57, 'id': 'evt-57', 'type': 'timeline_void', 'severity': 'notice', 'urgency': 'routine', 'tick': 101323, 'year': 125, 'at': 1797091539, 'source': 'daemon', 'data': {'voided_after_absolute_tick': 50501323, 'removed': 25}}] run_a_max_seq=56
+PASS B_rewind_void_journaled_by_poller: ['fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue building_history=1, building_history_clamped=1, deaths=8, job_accounting=2, job_first_seen=1, snapshots=28, trends=25, unit_history=35; voided bus journal rows 25; cleared caches placement_cache, sites_cache, trading_cache, last_http_snapshot, last_full_state, score_ctx, nobles_cac
+PASS B_run_a_day_feed_clean: day=103200 has_events=False reports=[] completions=0
+PASS B_status_rewound: status tick=101323 direct=101323
+[C] loop resume code=200
+[C] loop pause code=200
+PASS C_ancestor_survives_tick: trend_ticks=[50501323]
+PASS C_snapshot_rewound_timeline: code=200 snapshot_tick=101323 direct=101323
+D seeded future store/bus rows abs=50508523 seq=157 (disclosed fixture)
+[16:07:30] daemon pid 41612 on 8835
+[16:07:58] daemon ready
+[16:07:59] teardown_scratch: stack recorded: /home/hatch/workspace/df-agent-harness/scratch/lp25-void/stack.json
+teardown_scratch:   daemon: 41612
+teardown_scratch:   df: 41370
+teardown_scratch:   xvfb: 40981
+D clock 125/101973 store_future={'trends_future': 0, 'unit_history_future': 0, 'deaths_future': 0, 'job_first_seen_future': 0, 'building_future': 0} bus_future=0 markers=[{'seq': 57, 'id': 'evt-57', 'type': 'timeline_void', 'severity': 'notice', 'urgency': 'routine', 'tick': 101323, 'year': 125, 'at': 1797091539, 'source': 'daemon', 'data': {'voided_after_absolute_tick': 50501323, 'removed': 25}}, {'seq': 158, 'id': 'evt-158', 'type': 'timeline_void', 'severity': 'notice', 'urgency': 'routine', 'tick': 101973, 'year': 125, 'at': 1797091652, 'source': 'daemon', 'data': {'voided_after_absolute_tick': 50501973, 'removed': 1}}]
+PASS D_start_half_voids_residue: trends_future=0 deaths_future=0 bus_future=0
+PASS D_marker_and_journal: markers=2 journal=['fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue deaths=1, job_accounting=2, snapshots=28, trends=1; voided bus journal rows 1; cleared caches none']
+[E] advance slice 1: code=200 before=101973 after=104977
+[E] advance slice 2: code=200 before=104977 after=107980
+[E] loop resume code=200
+[E] loop pause code=200

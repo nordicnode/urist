@@ -24,6 +24,30 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/lp25-void` (LP-25 Store/bus voiding, UNMERGED; coordinator gates merge/deploy)
+
+Store/bus-journal residue past the rewound clock is now voided
+on the rewind path (poller/tick/start halves), scoped so the
+ancestor timeline survives: Store tick rows deleted past the
+tick (spanning building clamped, snapshot/areas/survey/
+job-accounting caches cleared whole), bus journal rows removed
+by atomic rewrite with ring/dedup prune and a `timeline_void`
+marker keeping seq monotonic; residue alone proves a rewind
+(restart after diary/season already voided); derived memory
+(recent events, recorded deaths, ghost names, detector seeds)
+prunes/re-bases with the files. Live VM scratch :135/5035/8835:
+run A tick 107494 residue (trends 25, unit 35, deaths 8, bus
+25) voided by the poller with loop paused, ancestor sample
+preserved, run-A day feed clean, tick + restart-seed legs
+voided, re-reach span rows all new-timeline (VM replacement
+killed the driver during the E tick wait after B/C/D passed;
+E verified from preserved state). Suite 8422 passed + 8 known
+worktree install-supervisor failures (10 passed in main),
+ruff clean. LP-25 closable pending gate. Proof:
+`proof/lp25-void/PROOF.md`. Scratch torn down verified DOWN;
+main Zokunthob untouched by the track (down after the VM
+replacement — coordinator recovery).
+
 ## 2026-12-12 — branch `track/r2-23-rewind` (R2-23 live rewind proof + poller half, UNMERGED; coordinator gates merge/deploy)
 
 Live rewind on VM scratch :134/5034/8834 (clean base, run A tick

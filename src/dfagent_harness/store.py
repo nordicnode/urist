@@ -187,6 +187,19 @@ CREATE TABLE IF NOT EXISTS job_accounting (
     rendered_cancelled INTEGER NOT NULL DEFAULT 0,
     rendered_vanished INTEGER NOT NULL DEFAULT 0
 );
+-- LP-25: the rewind residue probe (has_future_residue) runs on
+-- every planner tick; without tick indexes it full-scans
+-- unit_history/trends (their PKs lead with unit/metric).
+CREATE INDEX IF NOT EXISTS trends_tick ON trends(tick);
+CREATE INDEX IF NOT EXISTS unit_history_tick
+    ON unit_history(tick);
+CREATE INDEX IF NOT EXISTS deaths_tick ON deaths(tick);
+CREATE INDEX IF NOT EXISTS building_history_first_seen
+    ON building_history(first_seen_tick);
+CREATE INDEX IF NOT EXISTS building_history_last_seen
+    ON building_history(last_seen_tick);
+CREATE INDEX IF NOT EXISTS job_first_seen_first
+    ON job_first_seen(first_tick);
 """
 
 
@@ -589,6 +602,112 @@ class Store:
         self.conn.execute("DELETE FROM deaths")
         self.conn.execute("DELETE FROM building_history")
         self.conn.commit()
+
+    @staticmethod
+    def _require_absolute_tick(absolute_tick: Any) -> int:
+        if isinstance(absolute_tick, bool) \
+                or not isinstance(absolute_tick, int):
+            raise TypeError(
+                "absolute_tick must be an int, got "
+                f"{type(absolute_tick).__name__}")
+        if absolute_tick < 0:
+            raise ValueError(
+                f"absolute_tick must be >= 0, got {absolute_tick}")
+        return absolute_tick
+
+    @_locked
+    def has_future_residue(self, absolute_tick: int) -> bool:
+        """True when a tick-stamped Store row sits past
+        ``absolute_tick`` — residue of a timeline the fort no
+        longer has (LP-25). The daemon's rewind check consults
+        this so residue alone proves a rewind even when the
+        diary/season records were already voided (or never
+        existed) and the in-memory backward-clock memory is
+        gone (daemon restart). Only the absolute-tick tables
+        are consulted: snapshots/areas/survey carry year-local
+        ticks and job_accounting carries no tick, so none of
+        them can prove a future on their own — ``void_after``
+        clears them once a rewind is proven some other way.
+        Pre-LP-14 rows (bare year_ticks, < 403200) sit below
+        any real absolute tick and never read as residue:
+        their year is unrecorded, so no future can be proven
+        from them. A malformed tick raises — voiding on bad
+        input is never an option, and the caller fails safe.
+        """
+        tick = self._require_absolute_tick(absolute_tick)
+        row = self.conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM trends WHERE tick > ?) "
+            "OR EXISTS(SELECT 1 FROM unit_history WHERE tick > ?) "
+            "OR EXISTS(SELECT 1 FROM deaths WHERE tick > ?) "
+            "OR EXISTS(SELECT 1 FROM building_history "
+            "          WHERE first_seen_tick > ? "
+            "             OR last_seen_tick > ?) "
+            "OR EXISTS(SELECT 1 FROM job_first_seen "
+            "          WHERE first_tick > ?)",
+            (tick, tick, tick, tick, tick, tick)).fetchone()
+        return bool(row[0]) if row is not None else False
+
+    @_locked
+    def void_after(self, absolute_tick: int) -> dict[str, Any]:
+        """Void the Store residue of a rewound timeline (LP-25).
+
+        A rewind to ``absolute_tick`` abandons every fact dated
+        after it: trend/unit samples, deaths, buildings first
+        seen in the void span, and job first-seen rows from it
+        are deleted. Rows AT or before the tick are the shared
+        ancestor timeline and stay — unlike ``clear_timeline``
+        (the sample path's safety net), the scoped void keeps
+        the pre-rewind history the diary, the death diagnosis
+        and the year tier still read. A building first seen
+        before the tick but last seen after it keeps its row
+        with ``last_seen_tick`` clamped to the tick: it existed
+        in the ancestor timeline, and the next daily sample
+        re-extends it if the rewound fort still has it.
+
+        The single-row caches go whole: snapshot baselines,
+        areas and survey carry year-local ticks (no absolute
+        comparison is possible) and describe the void fort's
+        geography/text, and job_accounting is cumulative with
+        no tick at all — its unrendered delta is run-A jobs,
+        and only a reset lets the rewound baseline re-seed
+        live types so the window reconciles. All four are
+        re-derived/re-seeded on the next tick; none is
+        history evidence.
+
+        Returns per-table counts (``building_history_clamped``
+        for the clamped rows, ``death_unit_ids`` for the units
+        whose death rows were voided, so the daemon can drop
+        them from its in-memory recorded set). The tick-scoped
+        deletes are idempotent at the same tick; the cache
+        tables clear on every call, so callers invoke this
+        only on a proven rewind/residue, never per tick. A
+        malformed tick raises and voids nothing.
+        """
+        tick = self._require_absolute_tick(absolute_tick)
+        counts: dict[str, Any] = {}
+        death_units = [r[0] for r in self.conn.execute(
+            "SELECT DISTINCT unit_id FROM deaths WHERE tick > ?",
+            (tick,)).fetchall()]
+        for table, where in (
+                ("trends", "tick > ?"),
+                ("unit_history", "tick > ?"),
+                ("deaths", "tick > ?"),
+                ("building_history", "first_seen_tick > ?"),
+                ("job_first_seen", "first_tick > ?")):
+            cur = self.conn.execute(
+                f"DELETE FROM {table} WHERE {where}", (tick,))
+            counts[table] = cur.rowcount
+        cur = self.conn.execute(
+            "UPDATE building_history SET last_seen_tick = ? "
+            "WHERE last_seen_tick > ?", (tick, tick))
+        counts["building_history_clamped"] = cur.rowcount
+        for table in ("snapshots", "areas", "survey",
+                      "job_accounting"):
+            cur = self.conn.execute(f"DELETE FROM {table}")
+            counts[table] = cur.rowcount
+        self.conn.commit()
+        counts["death_unit_ids"] = death_units
+        return counts
 
     @_locked
     def earliest_unit_z(self) -> Optional[int]:

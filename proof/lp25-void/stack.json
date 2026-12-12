@@ -1,0 +1,13 @@
+{
+  "track": "lp25-void",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/lp25-void/df",
+  "state_dir": "/home/hatch/workspace/df-agent-harness/scratch/lp25-void/state",
+  "display": ":135",
+  "http_port": 8835,
+  "df_port": 5035,
+  "pids": {
+    "daemon": 41612,
+    "df": 41370,
+    "xvfb": 40981
+  }
+}

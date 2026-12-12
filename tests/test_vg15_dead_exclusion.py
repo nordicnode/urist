@@ -494,7 +494,7 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(set(by_goal),
                          {"food:gather", "needs:distress",
                           "expansion:dig:held",
-                          "burial:order"})  # G1 burial route
+                          "burial:order", "well:site:held"})  # G1+R2-12
         self.assertEqual(by_goal["food:gather"].action,
                          "designate_gather")
         self.assertNotIn("survival:last-dwarf-insane", by_goal)

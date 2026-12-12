@@ -1264,6 +1264,18 @@ ITEM_VALUES_SLOW_FACTOR = 6.0
 THREAD_REACH_CACHE_TICKS = 3
 THREAD_REACH_CACHE_MAX_AGE_S = 1800.0
 
+#: Nobles cache (flood-probe-latency): the probe is trivial Lua
+#: but cost 5867 ms live (RPC + pause round-trip) and ran every
+#: planner tick. Appointments change only via ui:appoint_noble
+#: (which invalidates this cache — see _ui_appoint_noble) or a
+#: holder dying / leaving, which the tick+wall TTL bounds: a
+#: dead manager reads present for at most this many ticks,
+#: the same staleness shape as THREAD_REACH_CACHE_*. A FAILED
+#: probe is still cached only within its tick (next tick
+#: retries), never across ticks.
+NOBLES_CACHE_TICKS = 3
+NOBLES_CACHE_MAX_AGE_S = 600.0
+
 #: Column classes a dig-site stair tile may stand on (dig-ok1,
 #: 2026-12-04): the ground a dwarf stands on to dig a down-stair,
 #: or the already-dug stair itself ("passage"). The vocabulary is
@@ -2450,6 +2462,14 @@ class Daemon:
         self._flood_scan_due: bool = False
         self._flood_no_areas_journaled: bool = False
         self._flood_bbox_refused: set[tuple[int, ...]] = set()
+        # Rising/plan caches (flood-probe-latency): _detect_flood
+        # runs every tick on the cached scan, but diff_scans over
+        # two unchanged scans and plan_response over an unchanged
+        # detection are pure recomputation (diff alone measured
+        # ~200 ms at 15k tiles). Both entries hold scan refs and
+        # compare by identity, so a new scan always misses.
+        self._flood_rising_entry: Optional[tuple] = None
+        self._flood_plan_entry: Optional[tuple] = None
         # Trading cache (TRADING.md phases 1-3): the buy list, depot
         # state, caravan state, broker, and liaison agreement plan,
         # computed once per planner tick from the full paused collect
@@ -2580,6 +2600,7 @@ class Daemon:
         # re-ran the identical failed probe within one tick.
         self._nobles_cache: tuple[int, Optional[dict[str, Any]]] = (
             -1, None)
+        self._nobles_cache_at: float = 0.0
         # The last surfaced liaison meeting (focus string): a
         # surfaced meeting is journaled once, not every tick it
         # stays up (it blocks the clock until a human acts).
@@ -3100,7 +3121,7 @@ class Daemon:
             max_other_actions_per_tick=
             self.config.planner_other_actions,
             display=self.config.display,
-            ui_appoint=ui_appoint_noble,
+            ui_appoint=self._ui_appoint_noble,
             ui_stockpile=ui_create_stockpile,
             lock=self.lock,
             # LLM live play (step 2): the model decider, only
@@ -9100,11 +9121,17 @@ class Daemon:
         return probe
 
     def _nobles(self) -> Optional[dict[str, Any]]:
-        """The nobles probe (probe_nobles.lua), cached per planner
-        tick. One probe per tick serves _manager_present (manager),
-        _compute_trading (broker, expedition leader), and the
-        liaison surfacing. None when the probe failed (the caller
-        treats that as unknown, never as \"no noble\")."""
+        """The nobles probe (probe_nobles.lua), cached across
+        planner ticks (flood-probe-latency; see
+        NOBLES_CACHE_*). One probe serves _manager_present
+        (manager), _compute_trading (broker, expedition
+        leader), and the liaison surfacing. A successful probe
+        is reused while both TTLs hold — appointments only
+        change via ui:appoint_noble, which invalidates the
+        cache (_ui_appoint_noble), or a holder dying/leaving,
+        bounded by the TTL. None when the probe failed (the
+        caller treats that as unknown, never as "no noble");
+        a failure is cached only within its tick."""
         if self.client is None:
             return None
         tick = self.planner.ticks if self.planner is not None else 0
@@ -9117,6 +9144,12 @@ class Daemon:
             # manager, and broker-present. The next tick
             # retries. (-1, None) at init never matches.
             return cached
+        if cached is not None and cached_tick >= 0 \
+                and 0 <= tick - cached_tick < NOBLES_CACHE_TICKS \
+                and time.monotonic() - getattr(
+                    self, "_nobles_cache_at", 0.0) \
+                < NOBLES_CACHE_MAX_AGE_S:
+            return cached
         started = time.monotonic()
         try:
             from .actions import nobles as probe_nobles
@@ -9127,12 +9160,24 @@ class Daemon:
                 self._nobles_cache = (tick, None)
                 return None
             self._nobles_cache = (tick, probe)
+            self._nobles_cache_at = time.monotonic()
             return probe
         except Exception:  # noqa: BLE001 - probe failure is "unknown"
             self._nobles_cache = (tick, None)
             return None
         finally:
             self._record_probe_ms("nobles", started)
+
+    def _ui_appoint_noble(self, *args: Any, **kwargs: Any) -> Any:
+        """ui:appoint_noble through the daemon, invalidating
+        the cross-tick nobles cache: an appointment (or a
+        failed attempt that half-wrote one) must be visible to
+        the very next nobles read, never TTL-delayed."""
+        try:
+            return ui_appoint_noble(*args, **kwargs)
+        finally:
+            self._nobles_cache = (-1, None)
+            self._nobles_cache_at = 0.0
 
     def _manager_present(self) -> Optional[bool]:
         """True when a manager is appointed, False when not, None
@@ -12190,6 +12235,84 @@ class Daemon:
             return False
         return self._run_water_scan(state, bbox) is not None
 
+    def _flood_plan_cached(
+            self, detection: dict[str, Any],
+            state: dict[str, Any],
+            outlets: list[list[int]],
+            map_size: Optional[tuple[int, int, int]],
+            normal: list[dict[str, Any]]) -> dict[str, Any]:
+        """plan_response, cached across ticks on an unchanged
+        scan (flood-probe-latency).
+
+        plan_response revalidates every cluster tile twice
+        (identify_source + plan_drain_channel) — ~90 ms at a
+        5.7k-tile cluster, every tick, for a plan that cannot
+        change while its inputs hold. The key is everything the
+        plan reads: the scan object (identity — cluster tile
+        sets are a deterministic function of scan + normal
+        rects), each lived cluster's signature + tile count,
+        the normal rects, the building rects (drain clearance),
+        floodgate/hatch/grate ids (isolate step), outlets,
+        map_size, and the detection's severity/summary +
+        in-flood dwarf ids (rescue step) — the citizen-varying
+        parts, so a dwarf entering the water still re-plans the
+        same tick. Any malformed key part computes fresh and
+        does not store (fail open, the sites/gather shape).
+        Returns a copy: callers hold the plan on state and the
+        drain task reads it; the cached entry must not mutate.
+        ValueError propagates exactly as plan_response raises.
+        """
+        from .flood import plan_response
+        building_rects = _building_rects(state)
+        key = None
+        try:
+            clusters = detection.get("clusters") or []
+            sigs = tuple(
+                (_flood_cluster_signature(c), c.get("tile_count"))
+                for c in clusters if isinstance(c, dict))
+            if len(sigs) != len(clusters) \
+                    or any(sig is None for sig, _n in sigs):
+                raise ValueError("unkeyable cluster")
+            gates = tuple(
+                b.get("id")
+                for b in (state.get("buildings") or {}).get(
+                    "list") or []
+                if isinstance(b, dict) and b.get("type") in (
+                    "Floodgate", "Hatch", "Grate"))
+            at_risk = detection.get("at_risk") or {}
+            in_flood = tuple(
+                d.get("id") for d in at_risk.get("dwarves") or []
+                if isinstance(d, dict)
+                and d.get("status") == "in_flood")
+            key = (
+                sigs,
+                tuple((r["x1"], r["y1"], r["x2"], r["y2"], r["z"])
+                      for r in normal),
+                tuple((r["x1"], r["y1"], r["x2"], r["y2"], r["z"])
+                      for r in building_rects),
+                gates,
+                tuple(tuple(o) for o in outlets),
+                map_size,
+                detection.get("severity"),
+                detection.get("summary"),
+                in_flood,
+            )
+            hash(key)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            key = None
+        entry = getattr(self, "_flood_plan_entry", None)
+        if key is not None and entry is not None \
+                and entry[0] is self._flood_scan \
+                and entry[1] == key:
+            return copy.deepcopy(entry[2])
+        plan = plan_response(
+            detection, state=state, outlets=outlets or None,
+            fort_areas=building_rects, map_size=map_size)
+        if key is not None:
+            self._flood_plan_entry = (
+                self._flood_scan, key, copy.deepcopy(plan))
+        return plan
+
     def _detect_flood(self, state: dict[str, Any]) -> None:
         """Per-tick flood detection (R2-14 wiring points 2 + 3).
 
@@ -12206,8 +12329,7 @@ class Daemon:
         Best-effort: a failure degrades to no flood section, never
         a dead tick.
         """
-        from .flood import (detect_flood, diff_scans, flood_event,
-                            plan_response)
+        from .flood import detect_flood, diff_scans, flood_event
         from .planner import state_summary
         try:
             self._maybe_water_scan(state)
@@ -12233,12 +12355,22 @@ class Daemon:
             # between-scans distance for the rise rate.
             span = self._flood_scan_tick - self._flood_prev_scan_tick
             if isinstance(span, int) and span > 0:
-                try:
-                    rising = diff_scans(
+                entry = getattr(self, "_flood_rising_entry", None)
+                if entry is not None \
+                        and entry[0] is self._flood_prev_scan \
+                        and entry[1] is self._flood_scan \
+                        and entry[2] == span:
+                    rising = entry[3]
+                else:
+                    try:
+                        rising = diff_scans(
+                            self._flood_prev_scan, self._flood_scan,
+                            ticks=span)["rising"]
+                    except Exception:  # noqa: BLE001
+                        rising = False
+                    self._flood_rising_entry = (
                         self._flood_prev_scan, self._flood_scan,
-                        ticks=span)["rising"]
-                except Exception:  # noqa: BLE001 - not rising then
-                    rising = False
+                        span, rising)
         try:
             lived_blocks, map_blocks = \
                 self._spatial_lived_blocks()
@@ -12346,10 +12478,8 @@ class Daemon:
         outlets = _flood_outlets(state, detection)
         map_size = _flood_map_size(state)
         try:
-            plan = plan_response(
-                detection, state=state, outlets=outlets or None,
-                fort_areas=_building_rects(state),
-                map_size=map_size)
+            plan = self._flood_plan_cached(
+                detection, state, outlets, map_size, normal)
         except ValueError as exc:
             self.journal.log_event(
                 "flood_error", f"plan_response failed: {exc}")

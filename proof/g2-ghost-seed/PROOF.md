@@ -1,14 +1,14 @@
-# g2-ghost-seed (G2) — proof prep
+# g2-ghost-seed (G2) — proof
 
-Track `track/g2-ghost-seed`, base main `f8120b9`, worktree
+Track `track/g2-ghost-seed`, worktree
 `~/workspace/df-agent-harness-worktrees/g2-ghost-seed`.
-VM only. **No DF/daemon/scratch stack was started for this track**
-(assignment: trade scratch busy, main stopped after fort fall;
-offline audit/prep only) — so there is nothing to tear down, and
-the fresh-state-dir live proof is still OWED. The exact sequence
-to run it is below, ready to execute. G2 stays OPEN until that
-run lands; do not close it on the offline tests alone (uniform
-bar — the 2026-12-12 flip was rejected for exactly this).
+VM only. Prep (offline audit + non-dict-`data` fix) landed on
+main; the fresh-state-dir live proof was run 2026-12-12 on main
+`37abcae` following the sequence below exactly — **PASS**, both
+halves (fresh start silent; seeded restart seeds). Evidence in
+"Live proof — run 2026-12-12" below. Scratch stack torn down
+and verified (teardown rc 0, check rc 0). G2 is closable on
+this evidence; the gap-register flip is the coordinator's.
 
 ## The gap (G2)
 
@@ -134,7 +134,7 @@ missing files, or unreadable files (directory in place of
 - Ruff: `ruff check src/dfagent_harness/daemon.py
   tests/test_daemon.py` — clean.
 
-## Live proof — OWED, exact sequence (ready to run)
+## Live proof — exact sequence (as run 2026-12-12)
 
 Preconditions: VM only; a scratch DF that is **free** (no other
 daemon attached — do not share the trade scratch fort; a second
@@ -272,6 +272,104 @@ verification (PIDs gone, ports/display free), then flip G2 in
 the gap register citing the journal dump. Keep `$STATE` (do
 not delete) until the flip is gated.
 
+## Live proof — run 2026-12-12 (main 37abcae)
+
+Scratch stack: Xvfb `:98` pid 40287, scratch DF pid 40381
+(`scratch/m2-embark/df`, RPC 5001), daemon HTTP 8770. Main
+stack untouched (stopped; :99/5000/8766 never used).
+`reload_fort.py region5 --exact`: loaded `date=245-06-25
+paused=True citizens=1`, GUARD 1/2 OK.
+`PROBE-OK df=v0.47.05 linux64 dfhack=0.47.05-r8`.
+
+State dir (brand-new, kept for the gate):
+`~/.config/df-agent-harness-scratch-g2-20261212065640`.
+BEFORE: `config.json` only (187 bytes, `loop_paused: true`,
+`diary_enabled: false`); `events.jsonl` and `journal.db`
+absent — `FRESH-DIR-OK`.
+
+Daemon pid 40699, health `ready: true`, `startup_phase:
+"ready"`, `startup_error: null`, `startup_elapsed_s: 19.0`,
+`df_reachable: true`. Stack recorded to `$STATE/stack.json`
+via `teardown_scratch.py record` (rc 0).
+
+`daemon_events` rows 1–9, exactly as expected (row 3 detail
+abbreviated; full dump in `$STATE/journal.db`):
+
+```
+1|d_init_settings|AUTOSAVE=NONE AUTOBACKUP=YES (…/d_init.txt)
+2|autosave_request_initial|autosave_request initial value: false
+3|save_dir_baseline|save dir baseline: world.sav mtime …; backups: region5, …
+4|watcher_continuity|restored=False offset=0 last_tick=None seen=0
+5|arrivals_seeded|0 known arrival ids from journal
+6|deaths_backfilled|0 deaths backfilled from journal
+7|accounting_seeded|0 live job ids, 0 completed pairs from journal; fort region5
+8|daemon_started|pid 40699
+9|job_suppressed_reset|suppression registry reset on daemon start …
+```
+
+No ghost-seed row between 6 and 7 — the silence is the proof.
+Rows 10–102 are baseline `new_arrival` rows, 103
+`areas_warmed|29 areas cached at start`; no other kinds.
+
+Assertions (read before stopping):
+
+```
+ghost-seed-failed|0     (kind='daemon_error' AND detail LIKE 'ghost seed failed%')
+daemon_error-total|0
+ghosts_seeded|0
+decisions|0
+grep -c daemon_started events.jsonl  →  1
+events.jsonl seq 1 = {"type": "daemon_started", … "pid": 40699}
+```
+
+All five pass criteria hold.
+
+Optional second half (seeded restart), also run: graceful
+stop (pid 40699, rows 104–108; quicksave skipped, dated
+backup `region5-00245-06-25` already exists), appended the
+live-grounded ghost report line for Lòr Mebzuthkin to
+`events.jsonl`, restarted on the same state dir (pid 41054,
+health ready, `startup_elapsed_s: 11.8`):
+
+```
+113|arrivals_seeded|93 known arrival ids from journal
+114|deaths_backfilled|0 deaths backfilled from journal
+115|ghosts_seeded|1 ghost name(s) from journal: Lòr Mebzuthkin
+116|accounting_seeded|37 live job ids, 0 completed pairs from journal; fort region5
+117|daemon_started|pid 41054
+ghost-seed-failed|0   daemon_error-total|0   ghosts_seeded|1   decisions|0
+```
+
+Exactly one `ghosts_seeded` row, still zero ghost-seed
+failures — the seed works when there IS a journal.
+
+Teardown: stack re-recorded with daemon pid 41054, graceful
+`scratch_daemon stop` (rc 0), then
+`teardown_scratch.py teardown --stack $STATE/stack.json`
+**rc 0** (daemon already gone, DF 40381 SIGKILLed after
+cwd/display verification, Xvfb 40287 SIGTERM exited, "stack
+'g2-ghost-seed' is DOWN (all pids gone, ports free)") and
+`teardown_scratch.py check` **rc 0**. Ports 5001/8770 free,
+`/tmp/.X98-lock` gone, no pids remain. `$STATE` kept (not
+deleted) until the G2 flip is gated.
+
+## HANDOVER
+
+- G2 live proof PASS on main `37abcae`, both halves; evidence
+  above, journal at
+  `~/.config/df-agent-harness-scratch-g2-20261212065640/journal.db`
+  (kept). Coordinator: flip G2 in the gap register citing
+  rows 1–9 (ghost silence) + row 115 (seeded restart).
+- This commit is proof-only (PROOF.md); the code fix and tests
+  are already on main (prep commit merged; rebase onto
+  `37abcae` dropped it as patch-identical).
+- Scratch stack DOWN, verified rc 0 / check rc 0; merge gate
+  `teardown_scratch.py check --stack
+  ~/.config/df-agent-harness-scratch-g2-20261212065640/stack.json`.
+- Main stack was not started; region5 scratch fort left
+  paused on shutdown, save untouched except the pre-existing
+  dated backup noted in row 106.
+
 ## Self-review
 
 Pre-push self-review gate (critic read of the diff): the change
@@ -281,5 +379,6 @@ are covered by the 17-shape table plus empty/blank/symlink/
 directory cases; error paths unchanged (missing = silent,
 unreadable = one `daemon_error`, corrupt line = skipped); no
 new endpoint, no duplicated block, docstring already states
-the per-line-skip contract the fix now honours. No live claim
-is made anywhere in this proof.
+the per-line-skip contract the fix now honours. (Prep-time
+note; the live claim now rests on the 2026-12-12 run above,
+not on the offline tests.)

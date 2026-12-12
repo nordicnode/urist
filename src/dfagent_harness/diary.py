@@ -1148,14 +1148,15 @@ def write_ai_body(state_dir: str | Path, summary: dict[str, Any],
     return _store_entry(state_dir, summary, body)
 
 
-# GLM Tier 2: every diary.md write goes through _store_entry,
-# which is read-modify-write (read the whole file, replace or
-# append one entry, write it back). Two concurrent writers can
-# clobber each other — the bounded diary writer (daemon
-# _write_diary_entry) leaves a timed-out write running in the
-# background while a later day's write proceeds, so all stores
-# serialize here. Markers go through write_ai_body -> this
-# function too, so the lock covers every diary.md write.
+# Every diary.md write goes through _store_entry, which is
+# read-modify-write (read the whole file, replace or append
+# one entry, write it back). Two concurrent writers can
+# clobber each other — the async diary worker (LP-18, daemon
+# _diary_worker_main) is single-threaded FIFO, but the HTTP
+# diary route and the rebuild/retry scripts can still write
+# concurrently with it, so all stores serialize here. Markers
+# go through write_ai_body -> this function too, so the lock
+# covers every diary.md write.
 _STORE_LOCK = threading.Lock()
 
 

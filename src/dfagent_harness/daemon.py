@@ -26,6 +26,7 @@ Lifecycle: ``dfh start`` (background, writes pid file),
 
 from __future__ import annotations
 
+import collections
 import copy
 import faulthandler
 import json
@@ -2245,6 +2246,32 @@ class Daemon:
         self._quicksave_started_at: Optional[float] = None
         self._quicksave_finished_at: Optional[float] = None
         self._quicksave_error: Optional[str] = None
+        # LP-18 diary fully async: the planner tick only ENQUEUES
+        # a built feed; one FIFO worker thread owns every diary
+        # model call, so a slow/streaming writer can never block
+        # a tick or daemon stop. Each dated job is persisted to
+        # diary-pending/<date>.json BEFORE it queues and deleted
+        # only after its entry (or failure marker) lands, so a
+        # stop/crash mid-write loses nothing: start() recovers
+        # the pending files in date order. _diary_pending_keys
+        # dedupes queued + in-flight dates (the store also
+        # replaces by date, so an entry can never duplicate).
+        self._diary_cond = threading.Condition()
+        self._diary_queue: collections.deque = collections.deque()
+        self._diary_pending_keys: set[str] = set()
+        self._diary_current_key: Optional[str] = None
+        self._diary_worker: Optional[threading.Thread] = None
+        self._diary_stopping = False
+        self._diary_seq = 0
+        # LP-24: latest fort date the rewind check proved; a
+        # queued/in-flight diary job dated after it is void
+        # (the fort was rewound past it) and must not land.
+        self._diary_void_after: Optional[str] = None
+        # Set when start() could not read the fort clock (rewind
+        # check deferred): pending diary recovery then waits
+        # for the first tick's rewind check, so a void future
+        # day is never written before the bound is known.
+        self._diary_recovery_deferred = False
         # NB: initialised to "now", not 0.0 — with 0.0 the first
         # planner tick thinks a quicksave is ~1.7e9 s overdue and
         # fires one immediately (observed live 2026-11-26: a save
@@ -2929,6 +2956,29 @@ class Daemon:
         # not-future bound below (None when unreadable — the
         # continuity last_tick is the fallback there).
         start_tick = self._check_rewind_at_start()
+        # LP-18: recover diary days persisted by a previous run
+        # (stop/crash mid-write), after the rewind check so a
+        # void future day is dropped, never resurrected. The
+        # worker writes them async, oldest first, ahead of any
+        # day this run enqueues. Best-effort: recovery failure
+        # journals and startup continues.
+        if start_tick is None:
+            self._diary_recovery_deferred = True
+            pending_dir = self._diary_pending_dir()
+            if pending_dir.is_dir() and any(
+                    pending_dir.glob("*.json")):
+                self.journal.log_event(
+                    "diary_pending",
+                    "diary pending recovery deferred until the "
+                    "first tick's rewind check proves the fort "
+                    "date")
+        else:
+            try:
+                self._recover_diary_pending()
+            except Exception as exc:  # noqa: BLE001 - startup goes on
+                self.journal.log_event(
+                    "diary_error",
+                    f"diary pending recovery failed: {exc}")
         # Fortress history (LP-8): seed the season tracker from
         # the latest partial record, so a restart across a season
         # boundary still closes the ended season on the first
@@ -3175,6 +3225,13 @@ class Daemon:
         stop_started = time.monotonic()
         self.journal.log_event("daemon_stopping",
                                "graceful stop started")
+        # LP-18: signal the diary worker WITHOUT joining it — a
+        # writer call in flight (streaming runaway included)
+        # must never delay stop. Outstanding days stay
+        # persisted and recover on next start. Signalled before
+        # the planner join so a tick racing stop persists its
+        # day instead of starting new writer work.
+        self._stop_diary_worker()
         # GLM Tier 1: stop() owns the loop it stops. Join the
         # planner + tick-watch threads BEFORE the quicksave, so no
         # in-flight tick can unpause the game after the stop-time
@@ -6092,6 +6149,25 @@ class Daemon:
             return None
         year, year_tick = parsed
         fort_date = _diary_date_str(year_tick, year)
+        # LP-18/LP-24: the async diary worker consults this
+        # before writing — a queued day after the fort's date
+        # is void future and must not land after a rewind.
+        # Monotonic within a run only in the sense that each
+        # check overwrites it with the fort's current date; a
+        # forward run simply moves the bound forward.
+        self._diary_void_after = fort_date
+        if self._diary_recovery_deferred:
+            # First proven fort date after a deferred start:
+            # recover persisted diary days now (enqueue only —
+            # the worker writes async, this never blocks a tick
+            # on the model).
+            self._diary_recovery_deferred = False
+            try:
+                self._recover_diary_pending()
+            except Exception as exc:  # noqa: BLE001 - never kill tick
+                self.journal.log_event(
+                    "diary_error",
+                    f"diary pending recovery failed: {exc}")
         fort_season = _season_key(year, year_tick)[1]
         report: dict[str, Any] = {
             "fort_date": fort_date, "fort_season": fort_season,
@@ -6542,62 +6618,380 @@ class Daemon:
             self.store.record_death(dtick, uid, cause, ref,
                                     fort=fort)
 
-    # GLM Tier 2: one diary write is bounded to this long on the
-    # tick thread. The model call runs in a short-lived daemon
-    # thread and the tick joins it for at most this long: a
-    # streaming runaway (a live call streamed 1501 s under a 20 s
-    # timeout — the timeout is per-read, max_tokens is the only
-    # total bound) used to freeze the game clock for hours with a
-    # healthy daemon. On timeout the tick journals the failure and
-    # writes the gap marker exactly as for a model error; the
-    # orphaned thread keeps running in the background (it cannot
-    # be killed mid-HTTP) and its late entry, if it ever lands,
-    # replaces the marker — diary writes serialize on
-    # diary._STORE_LOCK, so the late write cannot clobber a
-    # later day's entry.
-    _DIARY_WRITE_TIMEOUT_S = 120.0
+    # LP-18 diary fully async (supersedes the GLM Tier 2 bounded
+    # 120 s tick-thread join, which still froze a planner tick
+    # for up to 120 s per ended day and orphaned the writer on
+    # timeout): the tick only enqueues the built feed; ONE FIFO
+    # worker thread owns every diary model call, in enqueue
+    # order (catch-up days enqueue oldest first, recovered
+    # pending days sort by date), so ordering is preserved and
+    # no two writer calls ever race. A streaming runaway (a
+    # live call streamed 1501 s under a 20 s per-read timeout)
+    # now stalls only the diary queue — never a tick, never
+    # daemon stop (stop() signals and does not join the
+    # worker). Durability: a dated job is persisted to
+    # diary-pending/<date>.json before it queues and the file
+    # is deleted only after the entry — or, on writer failure,
+    # the dated failure marker — lands; a stop/crash mid-write
+    # therefore loses nothing, start() recovers the pending
+    # files, and the store's replace-by-date plus the pending
+    # key set mean a recovered day can never duplicate an
+    # entry. Failures journal diary_error with the traceback
+    # and write the same failure marker the synchronous path
+    # wrote; a marker that itself fails keeps the pending file
+    # so the next start retries the day instead of losing it.
+    _DIARY_SLOW_WARN_S = 300.0
+    _DIARY_BACKLOG_WARN = 8
+
+    def _diary_journal(self, kind: str, detail: str) -> None:
+        """Journal from the diary worker/enqueue paths. Never
+        raises: after stop() closes the journal a late worker
+        must still land its entry/marker and clear its pending
+        file — a journal error there is not a diary failure."""
+        try:
+            self.journal.log_event(kind, detail)
+        except Exception:  # noqa: BLE001 - journal may be closed
+            pass
+
+    @staticmethod
+    def _diary_date_key(date: str) -> tuple[int, int, int]:
+        parts = date.split("-")
+        try:
+            return (int(parts[0]), int(parts[1]), int(parts[2]))
+        except (ValueError, IndexError):
+            return (0, 0, 0)
+
+    def _diary_pending_dir(self) -> Path:
+        return self.state_dir / "diary-pending"
+
+    def _persist_diary_job(self, date: str,
+                           feed: dict[str, Any]) -> Optional[Path]:
+        """Persist one dated feed for restart recovery (atomic
+        tmp + rename). Returns the pending path, or None when
+        the feed cannot be persisted (not JSON-serializable, or
+        the write failed) — the job still queues in memory and
+        the failure is journaled, never silent."""
+        pending_dir = self._diary_pending_dir()
+        path = pending_dir / f"{date}.json"
+        try:
+            payload = json.dumps({"date": date, "feed": feed})
+            pending_dir.mkdir(parents=True, exist_ok=True)
+            tmp = pending_dir / f".{date}.tmp"
+            tmp.write_text(payload)
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001 - journaled below
+            self._diary_journal(
+                "diary_error",
+                f"diary pending persist failed for {date}: {exc} "
+                "(queued in memory only; a restart before the "
+                "write lands loses this day to its gap marker "
+                "path)")
+            return None
+        return path
+
+    def _enqueue_diary_entry(self, feed: dict[str, Any],
+                             *, persisted: Optional[Path] = None,
+                             recovered: bool = False) -> bool:
+        """Queue one built feed for the diary worker. Returns
+        True when queued (or persisted for the next start while
+        stopping), False when the date is already queued or
+        in flight — a duplicate enqueue is journaled and
+        dropped, never a second writer call for the same day.
+        Never blocks on the model: persist (one small file) +
+        queue append only."""
+        summary = feed.get("summary") \
+            if isinstance(feed, dict) else None
+        date = summary.get("date") \
+            if isinstance(summary, dict) else None
+        if not isinstance(date, str) or not date:
+            date = None
+        with self._diary_cond:
+            if date is not None and date in self._diary_pending_keys:
+                duplicate = True
+                key = date
+            else:
+                duplicate = False
+                if date is not None:
+                    key = date
+                else:
+                    # Undated feed (never a real build_diary_feed
+                    # output): no dedupe, no persistence — queue
+                    # it under a unique key so it still writes.
+                    self._diary_seq += 1
+                    key = f"undated-{self._diary_seq}"
+                self._diary_pending_keys.add(key)
+        if duplicate:
+            self._diary_journal(
+                "diary_error",
+                f"diary write for {date} already queued or in "
+                "flight; duplicate enqueue dropped")
+            return False
+        pending_path = persisted
+        if date is not None and pending_path is None:
+            pending_path = self._persist_diary_job(date, feed)
+        job = {"key": key, "date": date, "feed": feed,
+               "pending_path": pending_path}
+        with self._diary_cond:
+            self._diary_queue.append(job)
+            depth = len(self._diary_queue)
+            self._diary_cond.notify_all()
+            if not self._diary_stopping:
+                self._ensure_diary_worker_locked()
+        if depth >= self._DIARY_BACKLOG_WARN:
+            self._diary_journal(
+                "diary_error",
+                f"diary queue backlog: {depth} days waiting "
+                f"behind the writer (latest {date or key}); "
+                "ticks are unaffected, entries land in order")
+        if recovered:
+            self._diary_journal(
+                "diary_recovered",
+                f"diary write for {date} recovered from pending "
+                "and queued")
+        return True
+
+    def _ensure_diary_worker_locked(self) -> None:
+        """Start the FIFO worker if it is not running. Caller
+        holds _diary_cond."""
+        if self._diary_worker is not None \
+                and self._diary_worker.is_alive():
+            return
+        worker = threading.Thread(
+            target=self._diary_worker_main, daemon=True,
+            name="dfh-diary-write")
+        self._diary_worker = worker
+        worker.start()
+
+    def _diary_drain(self, timeout: float = 30.0) -> bool:
+        """Wait until the queue is empty and no write is in
+        flight. Test/shutdown-diagnostic helper only — the tick
+        and stop() never call it. Returns True when drained."""
+        deadline = time.monotonic() + timeout
+        with self._diary_cond:
+            while self._diary_queue \
+                    or self._diary_current_key is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._diary_cond.wait(timeout=remaining)
+            return True
+
+    def _diary_pending_count(self) -> int:
+        with self._diary_cond:
+            return len(self._diary_queue) + (
+                1 if self._diary_current_key is not None else 0)
+
+    def _stop_diary_worker(self) -> None:
+        """Signal the diary worker to stop WITHOUT joining it:
+        a writer call in flight must never delay daemon stop.
+        Queued jobs stay persisted for the next start; the
+        in-flight job either lands (and clears its pending
+        file) or is recovered next start. Journaled when
+        anything is outstanding."""
+        with self._diary_cond:
+            self._diary_stopping = True
+            outstanding = len(self._diary_queue) + (
+                1 if self._diary_current_key is not None else 0)
+            self._diary_cond.notify_all()
+        if outstanding:
+            self._diary_journal(
+                "diary_pending",
+                f"daemon stopping with {outstanding} diary "
+                "write(s) outstanding; persisted pending days "
+                "recover on next start, stop does not wait")
+
+    def _recover_diary_pending(self) -> int:
+        """Queue persisted pending diary days from a previous
+        run, oldest date first. Called at start() after the
+        rewind check. Skipped entirely while the diary is
+        disabled or externally written (the pending files are
+        left untouched for a later llm-mode start — the daemon
+        must never race the external writer). A pending day
+        dated after the rewind check's fort date is void: its
+        file is deleted and the drop journaled. A corrupt
+        pending file is renamed aside (.bad) and journaled,
+        never silently dropped and never re-journaled every
+        start. Returns how many days queued."""
+        pending_dir = self._diary_pending_dir()
+        if not pending_dir.is_dir():
+            return 0
+        files = sorted(
+            pending_dir.glob("*.json"),
+            key=lambda p: self._diary_date_key(p.stem))
+        if not files:
+            return 0
+        if not self.config.diary_enabled \
+                or self.config.diary_writer != "llm":
+            self._diary_journal(
+                "diary_pending",
+                f"{len(files)} persisted diary day(s) left "
+                "pending: diary disabled or externally written")
+            return 0
+        queued = 0
+        for path in files:
+            date = path.stem
+            if self._diary_void_after is not None \
+                    and self._diary_date_key(date) \
+                    > self._diary_date_key(self._diary_void_after):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                self._diary_journal(
+                    "diary_error",
+                    f"pending diary day {date} voided: fort "
+                    f"rewound to {self._diary_void_after}")
+                continue
+            try:
+                payload = json.loads(path.read_text())
+                feed = payload["feed"]
+                if not isinstance(feed, dict) \
+                        or payload.get("date") != date \
+                        or (feed.get("summary") or {}).get("date") \
+                        != date:
+                    raise ValueError("pending feed date mismatch")
+            except Exception as exc:  # noqa: BLE001 - journaled
+                try:
+                    os.replace(path, path.with_suffix(".json.bad"))
+                except OSError:
+                    pass
+                self._diary_journal(
+                    "diary_error",
+                    f"pending diary day {date} unreadable "
+                    f"({exc}); renamed aside, day not written")
+                continue
+            if self._enqueue_diary_entry(
+                    feed, persisted=path, recovered=True):
+                queued += 1
+        return queued
+
+    def _diary_worker_main(self) -> None:
+        """The single diary writer thread: FIFO, one model call
+        at a time, oldest enqueued day first. Exits when
+        stopping (queued jobs stay persisted) or when the queue
+        drains and a later enqueue restarts it. Every job ends
+        exactly one way: entry landed, failure marker landed,
+        voided by a rewind, or pending file kept for recovery —
+        never silently lost, never written twice."""
+        while True:
+            with self._diary_cond:
+                while not self._diary_queue \
+                        and not self._diary_stopping:
+                    self._diary_cond.wait()
+                if self._diary_stopping:
+                    self._diary_cond.notify_all()
+                    return
+                job = self._diary_queue.popleft()
+                self._diary_current_key = job["key"]
+            try:
+                self._run_diary_job(job)
+            except Exception:  # noqa: BLE001 - worker must live
+                # _run_diary_job handles writer/marker failures
+                # itself; anything escaping it is journaled by
+                # the job path already or is a bug — the worker
+                # still clears the job below and takes the next.
+                self._diary_journal(
+                    "diary_error",
+                    f"diary worker error on {job['key']}:\n"
+                    f"{traceback.format_exc()}")
+            finally:
+                with self._diary_cond:
+                    self._diary_current_key = None
+                    self._diary_pending_keys.discard(job["key"])
+                    self._diary_cond.notify_all()
+
+    def _run_diary_job(self, job: dict[str, Any]) -> None:
+        date = job["date"]
+        # LP-24: a rewind proved the fort is before this day —
+        # the entry would resurrect a void future. Drop it
+        # (journaled) instead of writing.
+        if date is not None and self._diary_void_after is not None \
+                and self._diary_date_key(date) \
+                > self._diary_date_key(self._diary_void_after):
+            self._clear_diary_pending(job)
+            self._diary_journal(
+                "diary_error",
+                f"diary write for {date} voided: fort rewound "
+                f"to {self._diary_void_after}")
+            return
+        warn = threading.Timer(
+            self._DIARY_SLOW_WARN_S, self._diary_slow_warn,
+            args=(job["key"], date))
+        warn.daemon = True
+        warn.start()
+        try:
+            self._write_diary_entry(job["feed"])
+        except Exception as exc:  # noqa: BLE001 - per-day failure
+            warn.cancel()
+            self._diary_journal(
+                "diary_error",
+                f"diary write failed: {exc}\n"
+                f"{traceback.format_exc()}")
+            # The dated failure marker is the day's record (the
+            # synchronous path's semantics): once it lands the
+            # pending file clears. A marker failure keeps the
+            # pending file so the next start retries the day.
+            try:
+                from .diary import (failure_reason,
+                                    write_failure_marker)
+                write_failure_marker(
+                    self.state_dir,
+                    job["feed"].get("summary") or {},
+                    failure_reason(exc, "write"))
+            except Exception as exc2:  # noqa: BLE001
+                self._diary_journal(
+                    "diary_error",
+                    f"gap marker write failed: {exc2}; pending "
+                    f"diary day {date or job['key']} kept for "
+                    "recovery on next start")
+                return
+            self._clear_diary_pending(job)
+            return
+        warn.cancel()
+        self._clear_diary_pending(job)
+
+    def _diary_slow_warn(self, key: str,
+                         date: Optional[str]) -> None:
+        with self._diary_cond:
+            if self._diary_current_key != key:
+                return
+            depth = len(self._diary_queue)
+        self._diary_journal(
+            "diary_error",
+            f"diary write for {date or key} still running after "
+            f"{self._DIARY_SLOW_WARN_S:.0f}s; planner tick and "
+            f"daemon stop are unaffected, {depth} day(s) queued "
+            "behind it in order")
+
+    def _clear_diary_pending(self, job: dict[str, Any]) -> None:
+        path = job.get("pending_path")
+        if path is None:
+            return
+        try:
+            Path(path).unlink()
+        except OSError:
+            pass
 
     def _write_diary_entry(self, feed: dict[str, Any]) -> None:
-        """Write one day's AI diary entry, bounded.
-
-        Runs diary.write_ai_entry (model call + store) in a
-        daemon thread and joins it for at most
-        _DIARY_WRITE_TIMEOUT_S. Raises TimeoutError when the
-        join expires, or the writer's own exception — the caller
-        (the per-day except path in _record_snapshot) journals
-        the failure and writes the gap marker either way.
-        """
-        result: dict[str, Any] = {}
-
-        def _run() -> None:
-            try:
-                from .diary import write_ai_entry
-                from .freeinference import FreeInferenceClient
-                # Diary model is DeepSeek, not the client's
-                # qwen3.6-35b default (Mikey 2026-12-03:
-                # re-enabled the diary to see how DeepSeek
-                # handles it). It stays deepseek-v4-flash even
-                # though the decider's primary leg is now
-                # qwen4-35b-a3b (2026-12-11) — a separate
-                # choice; note it draws on the same shared
-                # $2/day FreeInference quota as both decider
-                # legs.
-                result["path"] = write_ai_entry(
-                    FreeInferenceClient("deepseek-v4-flash"),
-                    feed, self.state_dir)
-            except Exception as exc:  # noqa: BLE001 - relayed
-                result["error"] = exc
-
-        thread = threading.Thread(target=_run, daemon=True,
-                                  name="dfh-diary-write")
-        thread.start()
-        thread.join(timeout=self._DIARY_WRITE_TIMEOUT_S)
-        if thread.is_alive():
-            raise TimeoutError(
-                "diary write did not finish within "
-                f"{self._DIARY_WRITE_TIMEOUT_S:.0f}s")
-        if "error" in result:
-            raise result["error"]
+        """Write one day's AI diary entry (model call + store).
+        Runs ONLY on the diary worker thread — never on a
+        planner tick, never joined by stop(). Raises the
+        writer's exception; _run_diary_job journals it and
+        writes the failure marker."""
+        from .diary import write_ai_entry
+        from .freeinference import FreeInferenceClient
+        # Diary model is DeepSeek, not the client's
+        # qwen3.6-35b default (Mikey 2026-12-03:
+        # re-enabled the diary to see how DeepSeek
+        # handles it). It stays deepseek-v4-flash even
+        # though the decider's primary leg is now
+        # qwen4-35b-a3b (2026-12-11) — a separate
+        # choice; note it draws on the same shared
+        # $2/day FreeInference quota as both decider
+        # legs.
+        write_ai_entry(
+            FreeInferenceClient("deepseek-v4-flash"),
+            feed, self.state_dir)
 
     def _record_snapshot(self, state: dict[str, Any]
                          ) -> Optional[str]:
@@ -7008,7 +7402,8 @@ class Daemon:
                 # writes failed every tick with an SSL
                 # WRONG_VERSION_NUMBER error (live, 2026-11-29).
                 # The model call itself lives in _write_diary_entry
-                # (bounded thread); this block only builds feeds.
+                # on the async diary worker (LP-18); this block
+                # only builds feeds and enqueues them.
                 from .clock import year_tick_of
                 from .store import TICKS_PER_YEAR
                 # LP-8: days are absolute day starts and INCLUDE
@@ -7101,15 +7496,17 @@ class Daemon:
                                 self.state_dir, feed["summary"],
                                 feed_gap_detail(feed))
                         else:
-                            # Bounded (GLM Tier 2): the model call
-                            # runs in a daemon thread the tick
-                            # joins for at most
-                            # _DIARY_WRITE_TIMEOUT_S — a streaming
-                            # runaway no longer freezes the game
-                            # clock. Timeout and model errors alike
-                            # land in the per-day except path below
-                            # (diary_error + gap marker).
-                            self._write_diary_entry(feed)
+                            # LP-18 fully async: the tick only
+                            # enqueues the built feed (persisted
+                            # first for restart recovery); the
+                            # single FIFO diary worker owns the
+                            # model call, so a slow/streaming
+                            # writer never blocks this tick.
+                            # Writer failures journal + mark on
+                            # the worker, exactly as the old
+                            # per-day except path did; feed-build
+                            # failures still land below.
+                            self._enqueue_diary_entry(feed)
                     except Exception as exc:  # noqa: BLE001 - per-day
                         # LP-15: log the traceback, not just the
                         # message — "tuple index out of range"

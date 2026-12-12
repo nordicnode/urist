@@ -5511,7 +5511,25 @@ class Daemon:
         # degrades to "?MB", never a crash.
         _stamp("tail_ms")
         tick_ms = int((time.monotonic() - tick_start) * 1000)
-        self._journal_tick_timing(_phase, tick_ms)
+        self._journal_tick_timing(
+            _phase, tick_ms,
+            # Year-local tick, the decisions.tick unit (not
+            # _collect_tick, which is absolute for the watch).
+            tick=(state.get("status") or {}).get("year_tick")
+            if isinstance(state.get("status"), dict) else None,
+            counts={
+                "planner_ticks": self.planner.ticks,
+                "decisions": len(records),
+                "executed": sum(
+                    1 for r in records
+                    if r.get("status") == "executed"),
+                "failed": sum(
+                    1 for r in records
+                    if r.get("status") == "failed"),
+                "deferred": sum(
+                    1 for r in records
+                    if r.get("status") == "deferred"),
+            })
         self._probe_timing_sink = None
         rss = _rss_mb()
         rss_text = f"{rss}MB" if rss is not None else "?MB"
@@ -5584,12 +5602,29 @@ class Daemon:
             errors = [e.get("section") for e in
                       (state.get("errors") or [])
                       if isinstance(e, dict)]
+            # THR measurement pass (2026-12-12): carry the game
+            # tick (event column + detail) so a collect split can
+            # be joined to the decisions/snapshot of the same
+            # tick — every collect_timing/tick_timing row in both
+            # live journals had tick NULL, joinable only by
+            # timestamp proximity. Year-local (status year_tick),
+            # the same unit decisions.tick / snapshot events use;
+            # the absolute tick would not join. Malformed status
+            # -> None, never a guessed tick.
+            status = state.get("status")
+            game_tick = status.get("year_tick") \
+                if isinstance(status, dict) else None
+            if isinstance(game_tick, bool) \
+                    or not isinstance(game_tick, int):
+                game_tick = None
             self.journal.log_event(
                 "collect_timing",
                 json.dumps({"took_ms": meta.get("took_ms"),
                             "section_ms": clean,
-                            "errors": errors},
-                           sort_keys=True))
+                            "errors": errors,
+                            "game_tick": game_tick},
+                           sort_keys=True),
+                tick=game_tick)
         except Exception:  # noqa: BLE001 - advisory only
             pass
 
@@ -5619,9 +5654,23 @@ class Daemon:
             self._record_probe_ms(name, started)
 
     def _journal_tick_timing(self, phase: Any,
-                             total_ms: int) -> None:
+                             total_ms: int,
+                             tick: Any = None,
+                             counts: Any = None) -> None:
         """Journal one planner tick's phase split (tick_timing,
-        JSON detail). Best-effort, like _journal_collect_timing."""
+        JSON detail). Best-effort, like _journal_collect_timing.
+
+        THR measurement pass (2026-12-12): ``tick`` is the game
+        tick of the tick's collect and ``counts`` the planner
+        tick's record counts (planner_ticks / decisions /
+        executed / failed / deferred) — both journaled so the
+        phase split joins to the tick's decision rows. Before
+        this every tick_timing row had tick NULL and no counts,
+        so planner_ms could not be attributed to a tick's
+        actions except by timestamp proximity, and consecutive
+        planner ticks on a frozen game tick were
+        indistinguishable in the journal. Malformed tick/counts
+        degrade to absent, never a guessed number."""
         try:
             if not isinstance(phase, dict) or not phase:
                 return
@@ -5644,8 +5693,19 @@ class Daemon:
                 if clean_probes:
                     clean["probe_ms"] = clean_probes  # type: ignore[assignment]
             clean["total_ms"] = int(total_ms)
+            game_tick = tick if isinstance(tick, int) \
+                and not isinstance(tick, bool) else None
+            clean["game_tick"] = game_tick  # type: ignore[assignment]
+            if isinstance(counts, dict):
+                for _k in ("planner_ticks", "decisions",
+                           "executed", "failed", "deferred"):
+                    _v = counts.get(_k)
+                    if isinstance(_v, int) \
+                            and not isinstance(_v, bool) and _v >= 0:
+                        clean[_k] = _v
             self.journal.log_event(
-                "tick_timing", json.dumps(clean, sort_keys=True))
+                "tick_timing", json.dumps(clean, sort_keys=True),
+                tick=game_tick)
         except Exception:  # noqa: BLE001 - advisory only
             pass
 

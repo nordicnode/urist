@@ -43,11 +43,16 @@ LUA = (Path(__file__).resolve().parent.parent / "src"
 
 class TestStocksLuaBoulderGate(unittest.TestCase):
     def _gate(self):
-        # The add_mat gate: the if-chain naming the item types
-        # whose materials land in by_material, up to the call.
-        start = LUA.index("if t == df.item_type.DRINK")
-        end = LUA.index("add_mat(t, it)", start)
-        return LUA[start:end]
+        # The add_mat gate: since stocks-probe-timeout it is a
+        # set built once before the IN_PLAY loop (one hash
+        # lookup per item instead of a 15-way df.item_type
+        # chain), consulted as mat_gate[t] at the call. The
+        # gated type list lives in the set construction.
+        start = LUA.index("local mat_gate = {}")
+        end = LUA.index("mat_gate[gated] = true", start)
+        gate = LUA[start:end]
+        self.assertIn("if mat_gate[t] then", LUA)
+        return gate
 
     def test_gate_includes_boulder_and_rough(self):
         gate = self._gate()

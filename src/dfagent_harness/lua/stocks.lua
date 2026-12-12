@@ -96,26 +96,122 @@ local ok, err = pcall(function()
     end
     return cached
   end
-  local function is_trader_held(it)
+  -- Stocks-probe-timeout walk bound (stocks.lua 20756-30080 ms
+  -- live on the year-341 fort, erroring stocks+items at the
+  -- 30 s RPC timeout): the trader walk above ran 3-5 DFHack
+  -- general-ref walks (getContainer / getHolderUnit /
+  -- getHolderBuilding) for EVERY IN_PLAY item. Two bounds,
+  -- both verdict-identical, plus explicit walk counters in
+  -- the result (stocks.walk) so the bound is never silent:
+  --
+  -- 1. Container verdict cache: thousands of items share a
+  --    handful of barrels/bins. The container-side verdicts
+  --    (holder state, wagon) are pure functions of the
+  --    container within one collect — the same assumption the
+  --    citizen/wagon caches above already make — so they are
+  --    computed once per container id. Item-side reads that
+  --    can differ per item are kept per item: the item's own
+  --    holder (only when the container has none, exactly as
+  --    before) and the item's own holder building (which can
+  --    be set independently of the container's — seeds in a
+  --    box inside a building, header above — so the cached
+  --    container wagon verdict only answers when the item
+  --    has no holder building of its own, exactly as before).
+  -- 2. Flag fast path: an item with neither in_inventory
+  --    (held by a unit or inside a container — the seeds
+  --    signature in the header) nor in_building (built into
+  --    or contained in a building, wagon included) has no
+  --    container, holder unit, or holder building for the
+  --    walk to find, so it cannot be trader-held. This is
+  --    the on-ground majority on a mature fort. Because the
+  --    invariant is flag semantics, not construction, it
+  --    self-verifies: every 64th fast-path item still runs
+  --    the full walk, a mismatch is counted in
+  --    stocks.walk.fast_path_mismatches, that item takes the
+  --    full verdict, and the fast path disables itself for
+  --    the rest of the collect. A broken invariant therefore
+  --    surfaces in the snapshot instead of silently counting
+  --    trader goods as the fort's.
+  local walk_in_play, walk_trader_excluded = 0, 0
+  local walk_fast_path, walk_full = 0, 0
+  local walk_container_hits = 0
+  local walk_fast_checked, walk_fast_mismatches = 0, 0
+  local fast_path_disabled = false
+  local container_cache = {}
+  local function container_verdict(cont)
+    local cached = container_cache[cont.id]
+    if cached ~= nil then
+      walk_container_hits = walk_container_hits + 1
+      return cached
+    end
+    -- holder_state: 0 = no holder, 1 = citizen, 2 = trader.
+    local holder = dfhack.items.getHolderUnit(cont)
+    local holder_state = 0
+    if holder ~= nil then
+      holder_state = holder_is_citizen(holder) and 1 or 2
+    end
+    local hb = dfhack.items.getHolderBuilding(cont)
+    cached = {
+      holder_state = holder_state,
+      wagon = hb ~= nil and building_is_wagon(hb) or false,
+    }
+    container_cache[cont.id] = cached
+    return cached
+  end
+  local function trader_held_full(it)
+    walk_full = walk_full + 1
     local cont = dfhack.items.getContainer(it)
-    local holder = nil
     if cont ~= nil then
-      holder = dfhack.items.getHolderUnit(cont)
+      local cv = container_verdict(cont)
+      if cv.holder_state == 2 then
+        return true
+      end
+      if cv.holder_state == 0 then
+        local holder = dfhack.items.getHolderUnit(it)
+        if holder ~= nil and not holder_is_citizen(holder) then
+          return true
+        end
+      end
+      local hb = dfhack.items.getHolderBuilding(it)
+      if hb ~= nil then
+        return building_is_wagon(hb)
+      end
+      return cv.wagon
     end
-    if holder == nil then
-      holder = dfhack.items.getHolderUnit(it)
-    end
+    local holder = dfhack.items.getHolderUnit(it)
     if holder ~= nil and not holder_is_citizen(holder) then
       return true
     end
     local hb = dfhack.items.getHolderBuilding(it)
-    if hb == nil and cont ~= nil then
-      hb = dfhack.items.getHolderBuilding(cont)
-    end
     if hb ~= nil and building_is_wagon(hb) then
       return true
     end
     return false
+  end
+  local function is_trader_held(it)
+    walk_in_play = walk_in_play + 1
+    local verdict
+    if not fast_path_disabled
+      and not it.flags.in_inventory
+      and not it.flags.in_building then
+      walk_fast_path = walk_fast_path + 1
+      if walk_fast_path % 64 == 0 then
+        walk_fast_checked = walk_fast_checked + 1
+        verdict = trader_held_full(it)
+        if verdict then
+          walk_fast_mismatches = walk_fast_mismatches + 1
+          fast_path_disabled = true
+        end
+      else
+        verdict = false
+      end
+    else
+      verdict = trader_held_full(it)
+    end
+    if verdict then
+      walk_trader_excluded = walk_trader_excluded + 1
+    end
+    return verdict
   end
   -- Tick-collect-latency memoisation: brewability is a pure
   -- function of the plant raw index, and this was re-walking
@@ -279,6 +375,22 @@ local ok, err = pcall(function()
   local garments_upper_clothes, garments_upper_armor = 0, 0
   local garments_lower, garments_footwear = 0, 0
   local garments_hand, garments_head = 0, 0
+  -- by_material gate as a set (stocks-probe-timeout): the old
+  -- 15-way df.item_type comparison chain ran per IN_PLAY item
+  -- (all 15 lookups for the ungated majority). One hash lookup
+  -- now; the gated type list is unchanged — see the gate
+  -- comments at the add_mat call in the loop.
+  local mat_gate = {}
+  for _, gated in ipairs({
+    df.item_type.DRINK, df.item_type.FOOD, df.item_type.MEAT,
+    df.item_type.FISH, df.item_type.PLANT, df.item_type.SEEDS,
+    df.item_type.BAR, df.item_type.WOOD, df.item_type.CLOTH,
+    df.item_type.THREAD, df.item_type.SKIN_TANNED,
+    df.item_type.POWDER_MISC, df.item_type.BOULDER,
+    df.item_type.ROUGH, df.item_type.WEAPON,
+  }) do
+    mat_gate[gated] = true
+  end
   for _, it in ipairs(df.global.world.items.other.IN_PLAY) do
     if is_trader_held(it) then
       goto continue
@@ -361,15 +473,7 @@ local ok, err = pcall(function()
     -- (IN_PLAY, token INORGANIC:NATIVE_GOLD, verified live). The
     -- "ore before smelter" planner rule could never fire, and no
     -- smelt rule keyed on ore_on_hand could either.
-    if t == df.item_type.DRINK or t == df.item_type.FOOD
-      or t == df.item_type.MEAT or t == df.item_type.FISH
-      or t == df.item_type.PLANT or t == df.item_type.SEEDS
-      or t == df.item_type.BAR or t == df.item_type.WOOD
-      or t == df.item_type.CLOTH or t == df.item_type.THREAD
-      or t == df.item_type.SKIN_TANNED
-      or t == df.item_type.POWDER_MISC
-      or t == df.item_type.BOULDER or t == df.item_type.ROUGH
-      or t == df.item_type.WEAPON then
+    if mat_gate[t] then
       -- WEAPON is in the gate so a forged weapon reads back as
       -- WEAPON|INORGANIC:<metal> (make_weapon postcondition, live
       -- 2026-12-04: a gold short sword forged at the forge, but
@@ -567,6 +671,28 @@ local ok, err = pcall(function()
       blocks_stacks = blocks_stacks,
       category_stacks = cats,
       by_material = mats,
+      -- Walk counters (stocks-probe-timeout): the bound is
+      -- explicit, never silent. in_play = every IN_PLAY item
+      -- seen; trader_excluded = skipped as trader-held;
+      -- fast_path = flag-classified without the ref walk
+      -- (includes the sampled checks); full_walk = items that
+      -- ran the full walk (non-fast-path + sampled checks, so
+      -- in_play = fast_path + full_walk - fast_path_checked);
+      -- container_cache_hits = contained items served from
+      -- the per-container verdict cache; fast_path_checked /
+      -- fast_path_mismatches = sampled verification of the
+      -- flag invariant (a mismatch also disabled the fast
+      -- path for the rest of the collect). No truncation:
+      -- every IN_PLAY item is classified and counted.
+      walk = {
+        in_play = walk_in_play,
+        trader_excluded = walk_trader_excluded,
+        fast_path = walk_fast_path,
+        full_walk = walk_full,
+        container_cache_hits = walk_container_hits,
+        fast_path_checked = walk_fast_checked,
+        fast_path_mismatches = walk_fast_mismatches,
+      },
     },
     items = {
       total_stacks = total_stacks, total_units = total_units,

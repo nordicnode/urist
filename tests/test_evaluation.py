@@ -194,6 +194,18 @@ class TestManifest(unittest.TestCase):
         self.assertAlmostEqual(m["score_v1"]["composite"], 93.7,
                                places=1)
 
+    def test_manifest_qwen4_is_freeinference(self):
+        # qwen4-35b-a3b joined the FreeInference registry
+        # 2026-12-11 (decider fallback leg): a run on it
+        # manifests as freeinference, never free-pi/unknown.
+        with tempfile.TemporaryDirectory() as d:
+            log = _synthetic_log(Path(d), model="qwen4-35b-a3b")
+            m = build_manifest(log, scenario_id="S0", tier="day",
+                               repeat=1)
+        self.assertEqual(m["model"], "qwen4-35b-a3b")
+        self.assertEqual(m["provider"], "freeinference")
+        self.assertIsNone(m["model_resolved"])
+
     def test_manifest_with_model_call_records(self):
         with tempfile.TemporaryDirectory() as d:
             log = _synthetic_log(Path(d))

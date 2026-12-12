@@ -398,13 +398,89 @@ class TestCost(unittest.TestCase):
 
     def test_glm_with_cache(self):
         # glm-5.3-flash joined the key 2026-12-03 (rates: input
-        # $0.30, output $1.00, cache hit $0.06): 10,000 in, 4,000
-        # cached, 500 out.
+        # $0.30, output $1.00, cache hit $0.06, cache write
+        # $0.30): 10,000 in, 4,000 cached, 500 out. No verified
+        # write count, so every uncached prompt token is
+        # assumed written — an upper bound, never understated.
         self.assertAlmostEqual(
             freeinference.cost_usd("glm-5.3-flash", 10000, 500,
                                    4000),
-            (6000 * 0.30 + 4000 * 0.06 + 500 * 1.00) / 1_000_000,
+            (6000 * 0.30 + 4000 * 0.06 + 6000 * 0.30
+             + 500 * 1.00) / 1_000_000,
             places=7)
+
+    def test_qwen4_registered_with_rates(self):
+        # qwen4-35b-a3b (2026-12-11, the decider fallback leg):
+        # input $0.08, output $0.28, cache hit $0.02, cache
+        # write $0.02 per million tokens.
+        self.assertIn("qwen4-35b-a3b",
+                      freeinference.FREEINFERENCE_MODEL_IDS)
+        self.assertEqual(
+            freeinference.RATES["qwen4-35b-a3b"],
+            {"prompt": 0.08, "cache_read": 0.02,
+             "cache_write": 0.02, "completion": 0.28})
+
+    def test_qwen4_unknown_write_count_is_upper_bound(self):
+        # 10,000 in, 4,000 cached, 500 out, write count
+        # unverified: the 6,000 uncached tokens are assumed
+        # written at $0.02/M on top of the prompt rate.
+        self.assertAlmostEqual(
+            freeinference.cost_usd("qwen4-35b-a3b", 10000, 500,
+                                   4000),
+            (6000 * 0.08 + 4000 * 0.02 + 6000 * 0.02
+             + 500 * 0.28) / 1_000_000,
+            places=7)
+
+    def test_qwen4_explicit_write_count_is_exact_term(self):
+        self.assertAlmostEqual(
+            freeinference.cost_usd("qwen4-35b-a3b", 10000, 500,
+                                   4000, cache_write_tokens=1000),
+            (6000 * 0.08 + 4000 * 0.02 + 1000 * 0.02
+             + 500 * 0.28) / 1_000_000,
+            places=7)
+        # A verified zero writes nothing.
+        self.assertAlmostEqual(
+            freeinference.cost_usd("qwen4-35b-a3b", 10000, 500,
+                                   4000, cache_write_tokens=0),
+            (6000 * 0.08 + 4000 * 0.02
+             + 500 * 0.28) / 1_000_000,
+            places=7)
+
+    def test_malformed_write_count_falls_back_to_upper_bound(self):
+        # Malformed-input table for the write count: bool,
+        # float, string, negative — none is a count, so the
+        # conservative assumption applies, never a coerced 0/1.
+        upper = freeinference.cost_usd("qwen4-35b-a3b", 10000,
+                                       500, 4000)
+        for bad in (True, 1.5, "1000", -1):
+            with self.subTest(bad=bad):
+                self.assertAlmostEqual(
+                    freeinference.cost_usd(
+                        "qwen4-35b-a3b", 10000, 500, 4000,
+                        cache_write_tokens=bad),
+                    upper, places=7)
+
+    def test_write_count_over_prompt_clamps(self):
+        self.assertAlmostEqual(
+            freeinference.cost_usd("qwen4-35b-a3b", 100, 10, 0,
+                                   cache_write_tokens=500),
+            freeinference.cost_usd("qwen4-35b-a3b", 100, 10, 0,
+                                   cache_write_tokens=100),
+            places=7)
+
+    def test_total_qwen4_without_write_count_not_exact(self):
+        recs = [{"model": "qwen4-35b-a3b", "prompt_tokens": 1000,
+                 "completion_tokens": 100, "cached_tokens": 400}]
+        total, exact = freeinference.total_cost_usd(recs)
+        self.assertFalse(exact)
+        self.assertAlmostEqual(
+            total,
+            freeinference.cost_usd("qwen4-35b-a3b", 1000, 100,
+                                   400),
+            places=7)
+        recs[0]["cache_write_tokens"] = 600
+        total, exact = freeinference.total_cost_usd(recs)
+        self.assertTrue(exact)
 
     def test_unknown_model_is_none(self):
         self.assertIsNone(

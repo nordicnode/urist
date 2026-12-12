@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness import decision_llm, freeinference, freepi  # noqa: E402
 from dfagent_harness.decision_llm import (  # noqa: E402
     FREEINFERENCE_PROVIDER,
-    FREEPI_PROVIDER,
+    QWEN4_PROVIDER,
     MAX_COMPLETION_TOKENS,
     ModelCallError,
     ModelDecider,
@@ -305,7 +305,7 @@ class TestRunawayBounded(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             token = self._token_file(tmp)
             for provider in (FREEINFERENCE_PROVIDER,
-                             FREEPI_PROVIDER):
+                             QWEN4_PROVIDER):
                 leg = _Provider(provider.name, provider.model,
                                 provider.base, token,
                                 provider.user_agent,
@@ -461,18 +461,18 @@ class TestChatOnceTransport(unittest.TestCase):
             # (status, detail, provider, error_class, breaker)
             (401, "bad key", FREEINFERENCE_PROVIDER,
              "http_401", "auth"),
-            (401, "bad key", FREEPI_PROVIDER,
+            (401, "bad key", QWEN4_PROVIDER,
              "http_401", "auth"),
             (429, "rate limit", FREEINFERENCE_PROVIDER,
              "http_429", "rate_limited"),
-            (429, "rate limit", FREEPI_PROVIDER,
-             "http_429", "transport"),
+            (429, "rate limit", QWEN4_PROVIDER,
+             "http_429", "rate_limited"),
             (429, "too many concurrent requests",
              FREEINFERENCE_PROVIDER, "http_429_concurrent",
              "transport"),
             (500, "boom", FREEINFERENCE_PROVIDER,
              "http_500", "transport"),
-            (502, "boom", FREEPI_PROVIDER,
+            (502, "boom", QWEN4_PROVIDER,
              "http_502", "transport"),
             (418, "teapot", FREEINFERENCE_PROVIDER,
              "http_418", "model"),

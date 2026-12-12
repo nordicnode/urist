@@ -69,31 +69,46 @@ DEFAULT_MODEL = "qwen3.6-35b"
 #: Per-model rates in $ per million tokens, from GET /v1/models
 #: ``pricing`` (qwen/deepseek verified live 2026-11-28; glm
 #: verified live 2026-12-03: input $0.30, output $1.00, cache
-#: hit $0.06, cache write $0.30). Cache writes are $0 on qwen
-#: and deepseek (input_cache_writes "0"), so there is no write
-#: term for them: a cached prompt token costs the read rate, an
-#: uncached prompt token the prompt rate. Glm's write is $0.30
-#: but is likewise not modelled — the cost path carries no write
-#: count, so no write term exists for any model. Mikey's
-#: qwen numbers (input $0.08, output $0.28, cache hit $0.01)
-#: match the API; his cache-write $0.08 does not — the API says
-#: $0, and the dashboard's per-request costs confirm it: the
+#: hit $0.06, cache write $0.30; qwen4-35b-a3b verified
+#: 2026-12-11: input $0.08, output $0.28, cache hit $0.02,
+#: cache write $0.02, context 1,048,576). Cache writes are $0
+#: on qwen3.6-35b and deepseek (input_cache_writes "0"): a
+#: cached prompt token costs the read rate, an uncached prompt
+#: token the prompt rate. Mikey's qwen3.6 numbers (input $0.08,
+#: output $0.28, cache hit $0.01) match the API; his
+#: cache-write $0.08 does not — the API says $0, and the
+#: dashboard's per-request costs confirm it: the
 #: comparison-day call with 8,159 prompt tokens, 5,400 cached,
 #: 107 out priced $0.0003, which is the read-rate formula, not a
 #: write charge.
+#:
+#: glm ($0.30) and qwen4 ($0.02) DO charge cache writes, and no
+#: usage field carrying a cache-write count has been verified
+#: live (the recorded usage carries ``cached_tokens`` only), so
+#: :func:`cost_usd` models the write term conservatively: with
+#: no verified write count it assumes every uncached prompt
+#: token was written — an upper bound, never a silent
+#: understatement. A caller that later verifies a write count
+#: passes it explicitly and the term becomes exact.
 RATES = {
     "qwen3.6-35b": {"prompt": 0.08, "cache_read": 0.01,
-                    "completion": 0.28},
+                    "cache_write": 0.0, "completion": 0.28},
     "deepseek-v4-flash": {"prompt": 0.44, "cache_read": 0.014,
+                          "cache_write": 0.0,
                           "completion": 1.32},
     "glm-5.3-flash": {"prompt": 0.30, "cache_read": 0.06,
-                      "completion": 1.00},
+                      "cache_write": 0.30, "completion": 1.00},
+    "qwen4-35b-a3b": {"prompt": 0.08, "cache_read": 0.02,
+                      "cache_write": 0.02, "completion": 0.28},
 }
 
 #: Model ids with known rates (the models this key can use for
 #: chat). glm-5.3-flash joined the list 2026-12-03, when it
 #: appeared on the key; it was the live decider for ~35 minutes
 #: that day before the switch back to deepseek-v4-flash.
+#: qwen4-35b-a3b joined 2026-12-11 as the live decider's
+#: fallback leg (decision_llm.QWEN4_PROVIDER), replacing the
+#: Free Pi leg on Mikey's call.
 FREEINFERENCE_MODEL_IDS = frozenset(RATES)
 
 
@@ -108,13 +123,20 @@ def _token_count(value: object) -> int | None:
 
 def cost_usd(model: object, prompt_tokens: object,
              completion_tokens: object,
-             cached_tokens: object = 0) -> float | None:
+             cached_tokens: object = 0,
+             cache_write_tokens: object = None) -> float | None:
     """$ cost of one chat call, or None when it cannot be known.
     ``cached_tokens`` is the API's usage count (top-level
     ``cached_tokens`` or ``prompt_tokens_details.cached_tokens``);
     None means the log did not record it, so it is treated as 0
     and the result is an upper bound — the caller says so. A
     cached count larger than the prompt is clamped to the prompt.
+    ``cache_write_tokens`` is a verified cache-write count when
+    the caller has one; None (or malformed) means unverified, so
+    for a model with a nonzero write rate every uncached prompt
+    token is assumed written — again an upper bound, never a
+    silent understatement (see :data:`RATES`). A supplied write
+    count larger than the prompt is clamped to the prompt.
     Unknown model or missing/negative tokens -> None, never an
     invented number."""
     if not isinstance(model, str) or model not in RATES:
@@ -126,17 +148,25 @@ def cost_usd(model: object, prompt_tokens: object,
     cached = _token_count(cached_tokens)
     cached = 0 if cached is None else min(cached, prompt)
     rates = RATES[model]
+    writes = _token_count(cache_write_tokens)
+    if writes is None:
+        writes = prompt - cached
+    else:
+        writes = min(writes, prompt)
     return (((prompt - cached) * rates["prompt"]
              + cached * rates["cache_read"]
+             + writes * rates["cache_write"]
              + completion * rates["completion"]) / 1_000_000)
 
 
 def total_cost_usd(call_records: list[dict]) -> tuple[float | None,
                                                      bool]:
     """(cost, exact) for a run's model_call records. Exact is
-    False when any record lacks cached_tokens (the cost is then
-    an upper bound). None when there are no records, a record
-    lacks tokens, or a record's model has no known rate."""
+    False when any record lacks cached_tokens, or lacks
+    cache_write_tokens for a model with a nonzero write rate
+    (the cost is then an upper bound). None when there are no
+    records, a record lacks tokens, or a record's model has no
+    known rate."""
     if not call_records:
         return None, True
     total = 0.0
@@ -146,13 +176,21 @@ def total_cost_usd(call_records: list[dict]) -> tuple[float | None,
             return None, True
         cost = cost_usd(rec.get("model"), rec.get("prompt_tokens"),
                         rec.get("completion_tokens"),
-                        rec.get("cached_tokens"))
+                        rec.get("cached_tokens"),
+                        rec.get("cache_write_tokens"))
         if cost is None:
             return None, True
         total += cost
         cached = rec.get("cached_tokens")
-        if not isinstance(cached, int) or isinstance(cached, bool):
+        if (not isinstance(cached, int)
+                or isinstance(cached, bool) or cached < 0):
             exact = False
+        rates = RATES.get(rec.get("model")) or {}
+        if rates.get("cache_write"):
+            writes = rec.get("cache_write_tokens")
+            if (not isinstance(writes, int)
+                    or isinstance(writes, bool) or writes < 0):
+                exact = False
     return total, exact
 
 #: FreeInference sits behind Cloudflare, which answers 403

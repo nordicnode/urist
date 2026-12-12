@@ -2929,10 +2929,27 @@ class Daemon:
                 # tick-end unpause uses, instead of failing the
                 # action's wait. Scoped here, not global — concurrent
                 # HTTP task/action threads install their own.
-                with popup_resolver(self._resolve_announcement_popup), \
-                        pause_owner("tick"), \
-                        pause_rpc_lock(self.lock):
-                    self._planner_tick()
+                # Tick-collect-latency: suppress background poller
+                # collects for the tick (one detector sample per
+                # episode still runs; the watcher drain always
+                # runs). Without this the poller lite-collected
+                # every 10 s through a minutes-long paused tick,
+                # queueing on DF's single RPC thread against the
+                # tick's own collect/probes/actions.
+                _poller = getattr(self, "poller", None)
+                _suppress = getattr(
+                    _poller, "set_collect_suppressed", None)
+                if callable(_suppress):
+                    _suppress(True)
+                try:
+                    with popup_resolver(
+                            self._resolve_announcement_popup), \
+                            pause_owner("tick"), \
+                            pause_rpc_lock(self.lock):
+                        self._planner_tick()
+                finally:
+                    if callable(_suppress):
+                        _suppress(False)
             except Exception as exc:  # noqa: BLE001 - loop must not die
                 # LP-20 (2026-11-29): the bare "{exc}" hid the
                 # failing site — every tick died with "'NoneType'
@@ -4174,6 +4191,23 @@ class Daemon:
         # below (after goals + quicksave). The guards above are
         # not timed — a skipped tick prints no duration.
         tick_start = time.monotonic()
+        # Tick-collect-latency phase stamps (journaled as
+        # tick_timing at the tick-done print): collect /
+        # pre_snapshot (flood, trading, mood/thread/stairwell
+        # probes, dig/gather warm-up) / snapshot / derive
+        # (sites, diagnose, gather, farm) / planner (model +
+        # actions) / tail (goals, quicksave). The journal had
+        # model_call_timing but nothing splitting the other
+        # ~350 s of a fort-341 tick.
+        _phase: dict[str, int] = {}
+        _phase_at = tick_start
+
+        def _stamp(name: str) -> None:
+            nonlocal _phase_at
+            now = time.monotonic()
+            _phase[name] = round((now - _phase_at) * 1000)
+            _phase_at = now
+
         try:
             with self.lock:
                 from .read_safety import ReadRefused, paused_read
@@ -4190,6 +4224,8 @@ class Daemon:
             print(f"dfh planner: full collect failed: {exc}",
                   flush=True)
             return
+        _stamp("collect_ms")
+        self._journal_collect_timing(state)
         if not state.get("status"):
             print(f"dfh planner: tick skipped (no status section); "
                   f"errors={state.get('errors')}",
@@ -4434,7 +4470,9 @@ class Daemon:
         # its token count is logged so the budget is visible. The
         # returned text is the model decider's prompt input (LLM
         # live play, step 2) — the decider never re-assembles.
+        _stamp("pre_snapshot_ms")
         snapshot_text = self._record_snapshot(state)
+        _stamp("snapshot_ms")
         # Threat hold (2026-12-02, S1 freeze): a hostile within
         # 5 tiles of a citizen journals threat_hold and the tick
         # stays paused through decide — but the hold NEVER skips
@@ -4706,6 +4744,7 @@ class Daemon:
         # and deciding resumes on the next tick. Records stay []
         # so the tail (goals, quicksave, tick-done print, post-tick
         # sample) runs exactly as on a no-decision tick.
+        _stamp("derive_ms")
         if self._tw_guard_engaged:
             print(f"dfh planner: frozen-tick guard engaged "
                   f"(tick {self._tw_last_tick}) — no decisions "
@@ -4750,6 +4789,7 @@ class Daemon:
                     and "floods the fort" in _reason:
                 self._flood_scan_due = True
                 break
+        _stamp("planner_ms")
         self._check_goals(state)
         self._quicksave_if_due()
         # R2-8 tick timing: the "tick done" line carries the
@@ -4758,7 +4798,9 @@ class Daemon:
         # goals + quicksave so both are inside the timed span;
         # the unpause below is not timed. An unreadable RSS
         # degrades to "?MB", never a crash.
+        _stamp("tail_ms")
         tick_ms = int((time.monotonic() - tick_start) * 1000)
+        self._journal_tick_timing(_phase, tick_ms)
         rss = _rss_mb()
         rss_text = f"{rss}MB" if rss is not None else "?MB"
         print(f"dfh planner: tick {self.planner.ticks} done: "
@@ -4807,6 +4849,56 @@ class Daemon:
         # the capture above for why the timestamp lives here).
         self._tick_watch_note_tick(_collect_tick)
 
+    def _journal_collect_timing(self, state: Any) -> None:
+        """Journal one collect's per-section split
+        (collect_timing, JSON detail — the model_call_timing
+        shape). Best-effort: timing must never kill a tick, and
+        a malformed state/meta journals nothing rather than a
+        guessed split."""
+        try:
+            if not isinstance(state, dict):
+                return
+            meta = state.get("meta")
+            if not isinstance(meta, dict):
+                return
+            section_ms = meta.get("section_ms")
+            if not isinstance(section_ms, dict) or not section_ms:
+                return
+            clean = {str(k): int(v) for k, v in section_ms.items()
+                     if isinstance(v, (int, float))
+                     and not isinstance(v, bool)}
+            if not clean:
+                return
+            errors = [e.get("section") for e in
+                      (state.get("errors") or [])
+                      if isinstance(e, dict)]
+            self.journal.log_event(
+                "collect_timing",
+                json.dumps({"took_ms": meta.get("took_ms"),
+                            "section_ms": clean,
+                            "errors": errors},
+                           sort_keys=True))
+        except Exception:  # noqa: BLE001 - advisory only
+            pass
+
+    def _journal_tick_timing(self, phase: Any,
+                             total_ms: int) -> None:
+        """Journal one planner tick's phase split (tick_timing,
+        JSON detail). Best-effort, like _journal_collect_timing."""
+        try:
+            if not isinstance(phase, dict) or not phase:
+                return
+            clean = {str(k): int(v) for k, v in phase.items()
+                     if isinstance(v, (int, float))
+                     and not isinstance(v, bool)}
+            if not clean:
+                return
+            clean["total_ms"] = int(total_ms)
+            self.journal.log_event(
+                "tick_timing", json.dumps(clean, sort_keys=True))
+        except Exception:  # noqa: BLE001 - advisory only
+            pass
+
     def _post_tick_sample(self, records: Any) -> None:
         """One poller pass after a planner tick, while the game is
         still paused: the post-action world becomes a detector
@@ -4823,7 +4915,10 @@ class Daemon:
                    for r in records):
             return
         try:
-            poller.poll_once()
+            # force: background collects are suppressed for the
+            # tick (tick-collect-latency); this explicit sample
+            # is the post-action detector read and always runs.
+            poller.poll_once(force=True)
         except Exception as exc:  # noqa: BLE001 - never kill the
             # tick for a post-tick sample.
             print(f"dfh planner: post-tick sample failed: {exc}",

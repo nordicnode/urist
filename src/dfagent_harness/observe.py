@@ -41,6 +41,8 @@ from typing import Any, Optional
 
 from dfhack_rpc import DFHackClient
 
+from .lua_source import load_lua_text
+
 __all__ = [
     "SECTIONS",
     "FAST_SECTIONS",
@@ -131,9 +133,12 @@ SCHEMA_VERSION = 1
 
 
 def _load_lua(name: str) -> str:
-    """Shared JSON prelude + one helper, as a single Lua chunk."""
-    prelude = (_LUA_DIR / "json.lua").read_text()
-    helper = (_LUA_DIR / name).read_text()
+    """Shared JSON prelude + one helper, as a single Lua chunk.
+    Source text is cached (lua_source, mtime-checked): the chunk
+    is byte-identical to a fresh read, an edited helper is still
+    picked up on the next call."""
+    prelude = load_lua_text(_LUA_DIR / "json.lua")
+    helper = load_lua_text(_LUA_DIR / name)
     return prelude + "\n" + helper
 
 
@@ -443,7 +448,7 @@ def run_fort_water_scan(client: DFHackClient,
         # at module level (actions imports observe), so the
         # encoder is imported lazily, like the other probes here.
         from .actions import _lua_literal
-        prelude = (_LUA_DIR / "json.lua").read_text()
+        prelude = load_lua_text(_LUA_DIR / "json.lua")
         params = {"x1": x1, "y1": y1, "z1": z1,
                   "x2": x2, "y2": y2, "z2": z2}
         code = (prelude + "\nPARAMS = " + _lua_literal(params)
@@ -555,7 +560,7 @@ def run_flood_connectivity(client: DFHackClient,
         # at module level (actions imports observe), so the
         # encoder is imported lazily, like the other probes here.
         from .actions import _lua_literal
-        prelude = (_LUA_DIR / "json.lua").read_text()
+        prelude = load_lua_text(_LUA_DIR / "json.lua")
         params = {"starts": starts, "rects": clean_rects,
                   "citizens": citizens, "max_visited": max_visited}
         code = (prelude + "\nPARAMS = " + _lua_literal(params)
@@ -574,7 +579,7 @@ def run_flood_connectivity(client: DFHackClient,
 def _load_lua_text(text: str) -> str:
     """Shared JSON prelude + an embedded Lua chunk (the caravan
     dump is owned by trade_screen.py, not a file in lua/)."""
-    prelude = (_LUA_DIR / "json.lua").read_text()
+    prelude = load_lua_text(_LUA_DIR / "json.lua")
     return prelude + "\n" + text
 
 
@@ -684,13 +689,25 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
 
     state: dict[str, Any] = {"meta": meta, "errors": []}
     ran: dict[str, dict[str, Any]] = {}
+    # Per-helper wall time (tick-collect-latency): meta.took_ms
+    # alone could not say WHICH section ate a 300 s tick, and the
+    # journal carried model_call_timing but no collect split.
+    # Keyed by Lua file (stocks.lua serves stocks+items in one
+    # call — one entry, counted once) plus the embedded
+    # caravans/water probes by section name. Additive meta only:
+    # no section content changes.
+    section_ms: dict[str, int] = {}
+    meta["section_ms"] = section_ms
     for section in wanted:
         if section == "caravans":
             # R2-5: the caravan dump is an embedded Lua probe
             # (trade_screen.CARAVAN_DUMP_LUA), not a file-backed
             # section — run it and parse it here. A dump failure
             # is a collect error, not a silent empty list.
+            _t0 = time.monotonic()
             out = run_caravan_dump(client, timeout=timeout)
+            section_ms[section] = round(
+                (time.monotonic() - _t0) * 1000)
             if not out.get("ok", False):
                 state["errors"].append(
                     {"section": section,
@@ -711,8 +728,11 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
                               "(x1, y1, z1, x2, y2, z2) — refusing "
                               "rather than scanning full-map"})
                 continue
+            _t0 = time.monotonic()
             out = run_fort_water_scan(client, water_bbox,
                                       timeout=timeout)
+            section_ms[section] = round(
+                (time.monotonic() - _t0) * 1000)
             if not out.get("ok", False):
                 state["errors"].append(
                     {"section": section,
@@ -728,8 +748,11 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
         if lua_file in ran:
             out = ran[lua_file]
         else:
+            _t0 = time.monotonic()
             out = run_section(client, section, timeout=timeout,
                               lite_units=lite_units)
+            section_ms[lua_file] = round(
+                (time.monotonic() - _t0) * 1000)
             ran[lua_file] = out
         if not out.get("ok", False):
             state["errors"].append(

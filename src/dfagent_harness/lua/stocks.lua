@@ -91,6 +91,12 @@ local ok, err = pcall(function()
     end
     return false
   end
+  -- Tick-collect-latency memoisation: brewability is a pure
+  -- function of the plant raw index, and this was re-walking
+  -- the raw's material list for every PLANT stack (plus once
+  -- per by_material entry). Cache per collect; the verdict is
+  -- identical by construction.
+  local brewable_cache = {}
   local function plant_is_brewable(it)
     -- A PLANT item is brewable iff its plant raw defines a DRINK
     -- material (verified live 2026-11-27: plump helmet, pig tail,
@@ -105,7 +111,9 @@ local ok, err = pcall(function()
     local idx = dfh_try(function() return it:getMaterialIndex() end,
                         nil)
     if idx == nil then return false end
-    return dfh_try(function()
+    local cached = brewable_cache[idx]
+    if cached ~= nil then return cached end
+    local verdict = dfh_try(function()
       local raw = df.global.world.raws.plants.all[idx]
       if raw == nil then return false end
       for _, m in ipairs(raw.material) do
@@ -113,7 +121,16 @@ local ok, err = pcall(function()
       end
       return false
     end, false)
+    brewable_cache[idx] = verdict
+    return verdict
   end
+  -- Tick-collect-latency memoisation: the material token is a
+  -- pure function of (item type, material, material index) —
+  -- the BOULDER/ROUGH prefix strip depends only on itype — yet
+  -- matinfo.decode + getToken ran for every gated stack
+  -- (thousands on a mature fort). Cache per collect, false =
+  -- decode failed (the old early return). Identical output.
+  local mat_token_cache = {}
   local function add_mat(itype, it)
     -- A rotten/forbidden PLANT is not brewable stock (the game
     -- cancels its brew with "Needs unrotten DRINK_MAT-producing
@@ -126,26 +143,39 @@ local ok, err = pcall(function()
       and (it.flags.rotten or it.flags.forbid) then
       return
     end
-    local decoded = dfh_try(function()
-      return dfhack.matinfo.decode(it:getMaterial(), it:getMaterialIndex())
-    end, nil)
-    if decoded == nil then return end
-    local mi = dfh_try(function()
-      return dfhack.matinfo.getToken(decoded)
-    end, tostring(decoded))
-    if mi then
-      -- BOULDER / ROUGH: the planner (industries.py) reads these
-      -- rows by bare raw id (BOULDER|LIMESTONE, ROUGH|WHITE JADE),
-      -- but getToken returns the INORGANIC:-prefixed token for
-      -- stone and gems (verified live 2026-12-04: a limestone
-      -- boulder decodes to INORGANIC:LIMESTONE). Boulder and
-      -- rough-gem materials are always inorganic, so strip the
-      -- prefix here; it carries no information. Every other
-      -- type keeps the full token (BAR|INORGANIC:GOLD is what
-      -- the fuel/soap readers match).
-      if itype == df.item_type.BOULDER or itype == df.item_type.ROUGH then
+    -- Guarded like the decode below: a material read that
+    -- raises skips this stack, never the whole section.
+    local mat = dfh_try(function() return it:getMaterial() end, nil)
+    local mat_idx = dfh_try(
+      function() return it:getMaterialIndex() end, nil)
+    if mat == nil or mat_idx == nil then return end
+    local mat_key = itype .. '|' .. tostring(mat)
+      .. '|' .. tostring(mat_idx)
+    local mi = mat_token_cache[mat_key]
+    if mi == nil then
+      local decoded = dfh_try(function()
+        return dfhack.matinfo.decode(mat, mat_idx)
+      end, nil)
+      if decoded == nil then
+        mat_token_cache[mat_key] = false
+        return
+      end
+      mi = dfh_try(function()
+        return dfhack.matinfo.getToken(decoded)
+      end, tostring(decoded))
+      -- The prefix strip is part of the cached value (itype is
+      -- in the key, so a BOULDER token never serves a BAR).
+      if mi and (itype == df.item_type.BOULDER
+                 or itype == df.item_type.ROUGH) then
         mi = string.gsub(mi, '^INORGANIC:', '')
       end
+      mat_token_cache[mat_key] = mi or false
+    end
+    if mi then
+      -- BOULDER / ROUGH tokens arrive here already stripped of
+      -- the INORGANIC: prefix (see the cache fill above; the
+      -- planner reads BOULDER|LIMESTONE, every other type keeps
+      -- the full token, e.g. BAR|INORGANIC:GOLD).
       local key = tostring(df.item_type[itype]) .. '|' .. mi
       local e = mat_breakdown[key]
       if e == nil then

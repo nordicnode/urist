@@ -490,7 +490,7 @@ class _RecordingPoller:
         self.calls = 0
         self.fail = fail
 
-    def poll_once(self):
+    def poll_once(self, force=False):
         self.calls += 1
         if self.fail:
             raise RuntimeError("poller exploded")

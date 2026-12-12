@@ -196,7 +196,8 @@ class TestManifest(unittest.TestCase):
 
     def test_manifest_qwen4_is_freeinference(self):
         # qwen4-35b-a3b joined the FreeInference registry
-        # 2026-12-11 (decider fallback leg): a run on it
+        # 2026-12-11 (decider leg, primary since that evening):
+        # a run on it
         # manifests as freeinference, never free-pi/unknown.
         with tempfile.TemporaryDirectory() as d:
             log = _synthetic_log(Path(d), model="qwen4-35b-a3b")

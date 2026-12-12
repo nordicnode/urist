@@ -5874,7 +5874,12 @@ class Daemon:
                 # Diary model is DeepSeek, not the client's
                 # qwen3.6-35b default (Mikey 2026-12-03:
                 # re-enabled the diary to see how DeepSeek
-                # handles it).
+                # handles it). It stays deepseek-v4-flash even
+                # though the decider's primary leg is now
+                # qwen4-35b-a3b (2026-12-11) — a separate
+                # choice; note it draws on the same shared
+                # $2/day FreeInference quota as both decider
+                # legs.
                 result["path"] = write_ai_entry(
                     FreeInferenceClient("deepseek-v4-flash"),
                     feed, self.state_dir)

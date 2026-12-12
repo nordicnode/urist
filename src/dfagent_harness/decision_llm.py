@@ -779,26 +779,42 @@ class _Provider:
 #:
 #: Fallback leg switched 2026-12-11 on Mikey's call: Free Pi
 #: (deepseek-v4.1-flash-1017) is OUT of the live chain; the
-#: fallback is FreeInference qwen4-35b-a3b (context 1,048,576;
-#: rates in freeinference.RATES). Do not reintroduce Free Pi
-#: here. CAVEAT: both legs share the one FreeInference account
-#: quota ($2/day), so a quota 429 takes out BOTH legs — unlike
-#: the old Free Pi leg, the fallback is not an independent
-#: allowance. ModelDecider handles that honestly: a primary
-#: 429 tries the qwen4 leg once (the limit may be
-#: model-specific), and a 429 from both legs suspends model
-#: calls until 00:05 UTC instead of burning a doomed call
-#: every tick. HANDOVER note for the coordinator: record the
-#: shared-quota caveat there at merge; this comment is the
-#: in-code record until then.
-FREEINFERENCE_PROVIDER = _Provider(
-    "freeinference", "deepseek-v4-flash", FREEINFERENCE_BASE,
-    API_KEY_PATH,
-    USER_AGENT, "llm:deepseek-v4-flash")
-QWEN4_PROVIDER = _Provider(
+#: fallback became FreeInference qwen4-35b-a3b (context
+#: 1,048,576; rates in freeinference.RATES). Do not
+#: reintroduce Free Pi here.
+#:
+#: Roles swapped later the same day (Mikey, 2026-12-11
+#: 18:13 PT): qwen4-35b-a3b is now the PRIMARY leg and
+#: deepseek-v4-flash the FALLBACK. Basis: ~330 calls/day at
+#: ~13k prompt tokens/call prices qwen4 at ~$0.44/day
+#: uncached (~$0.23/day with a cached prefix) against
+#: deepseek's ~$2.32/day, on the one shared $2/day
+#: FreeInference quota — deepseek as primary could exhaust
+#: the quota alone, qwen4 cannot. CAVEAT, recorded not
+#: fixed: that same arithmetic means a day served by the
+#: deepseek fallback leg runs at a ~$2.32/day pace and will
+#: likely exhaust the shared quota and quota-suspend before
+#: 00:05 UTC. The fix is NOT reintroducing Free Pi.
+#: CAVEAT: both legs share the one account quota, so a
+#: quota 429 takes out BOTH legs — the fallback is not an
+#: independent allowance. ModelDecider handles that
+#: honestly: a primary (qwen4) 429 tries the deepseek leg
+#: once (the limit may be model-specific), suspends qwen4
+#: until 00:05 UTC so ticks start on deepseek, and a 429
+#: from both legs suspends model calls until 00:05 UTC
+#: (rule ticks journal http_429) instead of burning a
+#: doomed call every tick. HANDOVER note for the
+#: coordinator: record the swap and the fallback-pace
+#: caveat there at merge; this comment is the in-code
+#: record until then.
+PRIMARY_PROVIDER = _Provider(
     "freeinference", "qwen4-35b-a3b", FREEINFERENCE_BASE,
     API_KEY_PATH,
     USER_AGENT, "llm:qwen4-35b-a3b")
+FALLBACK_PROVIDER = _Provider(
+    "freeinference", "deepseek-v4-flash", FREEINFERENCE_BASE,
+    API_KEY_PATH,
+    USER_AGENT, "llm:deepseek-v4-flash")
 
 #: The sampling temperature sent on every decision call, same as
 #: both clients (0.2) so live decisions stay comparable with M1.
@@ -1080,7 +1096,8 @@ class ModelDecider:
     #:   :func:`_chat_once` and the standalone clients'
     #:   ``chat_full`` (freepi / freeinference, which the M1
     #:   driver and diary use) — same constant, same value, on
-    #:   the primary leg and the qwen4 fallback leg alike.
+    #:   the qwen4 primary leg and the deepseek fallback
+    #:   leg alike.
     #:
     #: Total budget per tick (design §2.5, raised from 30 on
     #: 2026-12-02 by the runaway guard): the whole attempt,
@@ -1177,16 +1194,16 @@ class ModelDecider:
             self._quota_suspended_until = None
 
     def _primary_provider(self) -> _Provider:
-        """The leg to start a tick on: deepseek-v4-flash unless
-        a 429 suspended it for the day, then qwen4-35b-a3b.
+        """The leg to start a tick on: qwen4-35b-a3b unless
+        a 429 suspended it for the day, then deepseek-v4-flash.
         Both legs are FreeInference on the one account quota
-        (see QWEN4_PROVIDER); when both legs have 429'd the
+        (see PRIMARY_PROVIDER); when both legs have 429'd the
         quota suspension short-circuits decide() before this
         is consulted for a call."""
         self._refresh_suspensions()
         if self._primary_suspended_until is not None:
-            return QWEN4_PROVIDER
-        return FREEINFERENCE_PROVIDER
+            return FALLBACK_PROVIDER
+        return PRIMARY_PROVIDER
 
     def _next_reprobe_utc(self) -> datetime:
         """The next 00:05 UTC (allowance renews 00:00 UTC)."""
@@ -1198,9 +1215,12 @@ class ModelDecider:
         return target
 
     def _suspend_primary(self) -> None:
-        """429 on the primary leg: start ticks on the qwen4
-        leg for the rest of the day; re-probe the primary at
-        00:05 UTC."""
+        """429 on the primary (qwen4) leg: start ticks on the
+        deepseek fallback leg for the rest of the day;
+        re-probe qwen4 at 00:05 UTC. A fallback-serving day
+        runs at deepseek's ~$2.32/day pace against the shared
+        $2/day quota, so it will likely quota-suspend before
+        then — recorded at PRIMARY_PROVIDER, not fixed here."""
         self._primary_suspended_until = self._next_reprobe_utc()
 
     def _suspend_quota(self) -> None:
@@ -1782,25 +1802,27 @@ class ModelDecider:
         except ModelCallError as exc:
             if exc.breaker != "rate_limited":
                 return self._fail(exc, tick)
-            if provider is QWEN4_PROVIDER:
+            if provider is FALLBACK_PROVIDER:
                 # The fallback leg 429'd as the tick's starting
-                # leg: both legs have now hit the limit, so the
-                # shared account quota is spent.
+                # leg (qwen4 already suspended): both legs have
+                # now hit the limit, so the shared account
+                # quota is spent.
                 self._suspend_quota()
                 return self._fail(exc, tick)
-            # Primary 429: suspend it for the day and try the
-            # qwen4 leg in this same attempt while the budget
-            # allows (the limit may be model-specific; if it is
-            # the shared quota, the qwen4 429 suspends both).
+            # Primary (qwen4) 429: suspend it for the day and
+            # try the deepseek leg once in this same attempt
+            # while the budget allows (the limit may be
+            # model-specific; if it is the shared quota, the
+            # deepseek 429 suspends both).
             self._suspend_primary()
             if deadline - self._clock() \
                     < self.MIN_SWITCH_REMAINING_S:
                 return self._fail(exc, tick)
             try:
                 _reasoning, actions = self._attempt(
-                    QWEN4_PROVIDER, messages, deadline,
+                    FALLBACK_PROVIDER, messages, deadline,
                     tick=tick, leg="fallback")
-                provider = QWEN4_PROVIDER
+                provider = FALLBACK_PROVIDER
             except ModelCallError as exc2:
                 if exc2.breaker == "rate_limited":
                     self._suspend_quota()

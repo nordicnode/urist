@@ -472,8 +472,8 @@ class TestChatOnceMismatch(unittest.TestCase):
     """decision_llm._chat_once: neither FreeInference leg
     fails on a served-id mismatch. The mismatch guard was
     Free Pi-only and Free Pi left the live chain 2026-12-11
-    (fallback is now qwen4-35b-a3b); the FreeInference
-    served-id shape is unverified, so a different served id is
+    (primary is now qwen4-35b-a3b, fallback deepseek); the
+    FreeInference served-id shape is unverified, so a different served id is
     never failed here. freepi's own client keeps its guard
     (pinned above) for the M1/eval paths."""
 
@@ -497,7 +497,7 @@ class TestChatOnceMismatch(unittest.TestCase):
                          "https://freeinference.org", key,
                          None, f"llm:{model}")
 
-    def test_primary_leg_never_fails_on_mismatch(self):
+    def test_fallback_leg_never_fails_on_mismatch(self):
         provider = self._provider("deepseek-v4-flash")
         payload = {"model": "some-other-model",
                    "id": "resp-1",
@@ -505,7 +505,7 @@ class TestChatOnceMismatch(unittest.TestCase):
         text, _ = self._chat_once(provider, payload)
         self.assertEqual(text, "hello")
 
-    def test_qwen4_leg_never_fails_on_mismatch(self):
+    def test_primary_qwen4_leg_never_fails_on_mismatch(self):
         provider = self._provider("qwen4-35b-a3b")
         payload = {"model": "some-other-model",
                    "id": "resp-2",

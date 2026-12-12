@@ -115,8 +115,9 @@ DEFAULT_MODEL = "deepseek-v4.1-flash"
 #: deepseek-v4-flash, bge-m3; glm chat answered 404) — that
 #: limitation is gone: glm has been on the key since
 #: 2026-12-03 (see freeinference.py, which carries the full
-#: record; the live decider passes deepseek-v4-flash
-#: explicitly and does not use this default).
+#: record; the live decider's primary leg is qwen4-35b-a3b
+#: since 2026-12-11 18:13 PT, deepseek-v4-flash fallback —
+#: neither uses this default).
 FREEINFERENCE_DEFAULT_MODEL = "qwen3.6-35b"
 
 TICKS_PER_DAY = 1200

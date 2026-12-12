@@ -222,12 +222,25 @@ continues with demands unknown.
 
 ### `justice` (fast section, R2-16)
 
-From `lua/probe_justice.lua` (one Lua call, three small vectors).
-`{justice_active, crimes, incidents, punishments, officers, guard}`.
+From `lua/probe_justice.lua` (one Lua call, bounded — see below).
+`{justice_active, crimes, incidents, punishments, officers, guard,
+counts}`.
 `justice_active` is `df.global.ui.justice_active` (false with no
-sheriff appointed). `crimes` is `world.crimes.all` (a
-`crime_handlerst`; `.all` is the list — `.order_load` does NOT exist
-in r8): each `{id, mode, mode_name, punishment, criminal, accused,
+sheriff appointed). `crimes` / `incidents` are bounded windows over
+`world.crimes.all` (a `crime_handlerst`; `.all` is the list —
+`.order_load` does NOT exist in r8) and `world.incidents.all`:
+those vectors are unbounded history and the unbounded probe hit
+the 30 s RPC timeout on the year-341 fort (2026-12-11), so the
+probe full-records only the last 100 OPEN crimes
+(`flags.sentenced` not true) plus the last 50 crimes overall,
+only incidents linked to a shown crime, and the first 200 active
+punishments; per-record witnesses/victims cap at 20 with the true
+total in `witness_count` / `victim_count`. `counts` carries every
+total, shown count, and truncation flag (`crimes_total`,
+`crimes_open_total`, `crimes_shown`, `incidents_total`,
+`incidents_matched`, `incidents_shown`, `punishments_total`,
+`punishments_shown`, `*_truncated`) — dropped history is explicit,
+never silent. Each crime record: `{id, mode, mode_name, punishment, criminal, accused,
 victim, criminal_hf, accused_hf, victim_hf, flags, incident_id,
 event_year, event_time, discovered_year, discovered_time, site,
 entity, item_id, witnesses, agreement_id, raw}` — `mode` is the raw
@@ -241,15 +254,15 @@ victim unit id comes from the linked incident), `flags` is the
 decided by `sentenced`), `witnesses` is the
 `witness_reportst` list (no readable `type` field), `raw` is
 the generic scalar dump.
-`incidents` is `world.incidents.all`: each `{id, type, type_name,
-witnesses, victim, criminal, victim_hf, criminal_hf, victim_race,
+Each incident record: `{id, type, type_name,
+witnesses, witness_count, victim, criminal, victim_hf, criminal_hf, victim_race,
 victim_caste, criminal_race, criminal_caste, crime_id, site, entity,
 event_year, event_time, flags, death_cause, conflict_level, world_x,
 world_y, world_z, raw}` — type 0 is Death, type 1 is Crime, and a
 Crime incident links to its crime by `crime_id`. `punishments` is
 `ui.punishments`, the ACTIVE sentences queue: each `{criminal,
 officer, beating, hammer_strikes, prison_counter, time_to_assign,
-chain, victims, raw}` — `chain` is the restraint building id.
+chain, victims, victim_count, raw}` — `chain` is the restraint building id.
 A record appears on the run after conviction and clears
 once delivered; a prison sentence with no valid jail
 downgrades to a beating (live 2026-12-04: Avuz's 1-month

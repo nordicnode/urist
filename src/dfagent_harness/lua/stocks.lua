@@ -70,6 +70,32 @@ local ok, err = pcall(function()
     local ok, cont = pcall(dfhack.items.getContainedItems, it)
     return ok and cont ~= nil and #cont == 0
   end
+  -- Justice-probe-timeout memoisation (stocks.lua 23 s on the
+  -- year-341 fort): isCitizen is a pure function of the holder
+  -- unit and the wagon verdict a pure function of the holder
+  -- building, within one collect — yet both ran per IN_PLAY
+  -- item (thousands of items share a handful of holders).
+  -- Cache by holder/building id; verdicts identical by
+  -- construction. The container/holder walks themselves are
+  -- per-item and stay.
+  local citizen_cache = {}
+  local function holder_is_citizen(holder)
+    local cached = citizen_cache[holder.id]
+    if cached == nil then
+      cached = dfhack.units.isCitizen(holder) and true or false
+      citizen_cache[holder.id] = cached
+    end
+    return cached
+  end
+  local wagon_cache = {}
+  local function building_is_wagon(hb)
+    local cached = wagon_cache[hb.id]
+    if cached == nil then
+      cached = hb:getType() == df.building_type.Wagon
+      wagon_cache[hb.id] = cached
+    end
+    return cached
+  end
   local function is_trader_held(it)
     local cont = dfhack.items.getContainer(it)
     local holder = nil
@@ -79,14 +105,14 @@ local ok, err = pcall(function()
     if holder == nil then
       holder = dfhack.items.getHolderUnit(it)
     end
-    if holder ~= nil and not dfhack.units.isCitizen(holder) then
+    if holder ~= nil and not holder_is_citizen(holder) then
       return true
     end
     local hb = dfhack.items.getHolderBuilding(it)
     if hb == nil and cont ~= nil then
       hb = dfhack.items.getHolderBuilding(cont)
     end
-    if hb ~= nil and hb:getType() == df.building_type.Wagon then
+    if hb ~= nil and building_is_wagon(hb) then
       return true
     end
     return false
@@ -244,6 +270,7 @@ local ok, err = pcall(function()
   local blocks_units, blocks_stacks = 0, 0
   -- R2-19 clothing garment accumulators (see the ARMOR split
   -- in the loop below).
+  local armor_level_cache = {}
   local garments_upper_clothes, garments_upper_armor = 0, 0
   local garments_lower, garments_footwear = 0, 0
   local garments_hand, garments_head = 0, 0
@@ -349,9 +376,23 @@ local ok, err = pcall(function()
     -- clothing: an unknown ARMOR item must not read as a
     -- shirt the fort can hand out.
     if t == df.item_type.ARMOR then
-      local lvl = dfh_try(function()
-        return df.global.world.raws.itemdefs.armor[it:getSubtype()].armorlevel
-      end, nil)
+      -- Armor level is a pure function of the subtype (raws
+      -- do not change mid-collect); memoise instead of a
+      -- dfh_try closure + raw walk per armor item. false =
+      -- lookup failed (counts as armor, as before).
+      local subtype = dfh_try(
+        function() return it:getSubtype() end, nil)
+      local lvl = nil
+      if subtype ~= nil then
+        lvl = armor_level_cache[subtype]
+        if lvl == nil then
+          lvl = dfh_try(function()
+            return df.global.world.raws.itemdefs.armor[subtype].armorlevel
+          end, false)
+          armor_level_cache[subtype] = lvl
+        end
+        if lvl == false then lvl = nil end
+      end
       if lvl == 0 then
         garments_upper_clothes = garments_upper_clothes + qty
       else

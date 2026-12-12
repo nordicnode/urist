@@ -1,6 +1,6 @@
 -- probe_justice.lua — observe reader: justice state (R2-16).
 -- Prints JSON {ok, section='justice', justice={justice_active,
--- crimes, incidents, punishments, officers, guard}}.
+-- crimes, incidents, punishments, officers, guard, counts}}.
 -- Route facts (verified live 2026-12-04, scratch fort, r8):
 --   * df.global.ui.justice_active reads (false on a fort with no
 --     sheriff); df.global.world.crimes is a crime_handlerst whose
@@ -25,21 +25,63 @@
 -- — count and iterate with ipairs, guarding the length first.
 -- Every step is pcall-guarded; a failed read reports ok=false,
 -- never a partial list presented as complete.
+--
+-- BOUNDED (justice-probe-timeout, 2026-12-11): crimes.all and
+-- incidents.all are unbounded history (year-341 fort: this probe
+-- hit the 30 s RPC timeout in the full collect AND the poller
+-- lite collect). No consumer reads history: attention/snapshot
+-- read OPEN crimes (flags.sentenced ~= true) + their linked
+-- incidents, the event detector diffs crime ids (a new crime is
+-- at the END of the vector, sentenced or not), sheriff/jail read
+-- officers + justice_active + the ACTIVE punishments queue. So:
+--   * crimes: one lean pass reading only flags.sentenced per
+--     crime; full records only for the last MAX_OPEN_CRIMES open
+--     crimes plus the last MAX_RECENT_CRIMES crimes overall (the
+--     recent window is what lets a crime created AND sentenced
+--     between polls still fire the new-crime event).
+--   * incidents: one lean pass reading only id + crime_id; full
+--     records only for incidents linked to a shown crime (by
+--     crime_id, or by the crime's incident_id — summarize_case
+--     joins on either), capped at MAX_INCIDENTS.
+--   * punishments: full records for the first MAX_PUNISHMENTS
+--     of the active queue (queue order: earliest sentence first,
+--     the downgrade-urgent end).
+--   * witnesses/victims per record capped at MAX_WITNESSES with
+--     the true total in witness_count / victim_count.
+-- Dropped history is EXPLICIT, never silent: justice.counts
+-- carries {crimes_total, crimes_open_total, crimes_shown,
+-- incidents_total, incidents_matched, incidents_shown,
+-- punishments_total, punishments_shown, crimes_truncated,
+-- incidents_truncated, punishments_truncated}. The lean passes
+-- still walk both vectors (one pcall + one/two field reads per
+-- element, no closures, no dfh_dump, no JSON) — that walk is the
+-- floor until a live-verified length/index read exists for
+-- these vectors; the expensive per-record work is bounded.
+local MAX_OPEN_CRIMES = 100
+local MAX_RECENT_CRIMES = 50
+local MAX_INCIDENTS = 300
+local MAX_PUNISHMENTS = 200
+local MAX_WITNESSES = 20
 local out = {ok = true, section = 'justice',
   justice = {justice_active = nil, crimes = dfh_arr(),
     incidents = dfh_arr(), punishments = dfh_arr(),
-    officers = {}, guard = {squad_count = nil}}}
+    officers = {}, guard = {squad_count = nil},
+    counts = {crimes_total = 0, crimes_open_total = 0,
+      crimes_shown = 0, incidents_total = 0,
+      incidents_matched = 0, incidents_shown = 0,
+      punishments_total = 0, punishments_shown = 0,
+      crimes_truncated = false, incidents_truncated = false,
+      punishments_truncated = false}}}
 local ok, err = pcall(function()
   local world = df.global.world
   local ui = df.global.ui
+  local counts = out.justice.counts
   out.justice.justice_active = dfh_try(
     function() return ui.justice_active end, nil)
 
-  -- Crimes: world.crimes.all (crime_handlerst). One record per
-  -- crime: named fields best-effort plus the raw scalar dump, so
-  -- the first live crime's mode number is visible even before
-  -- any name is mapped.
-  for _, c in ipairs(world.crimes.all) do
+  -- One full crime record (the pre-bound shape, plus
+  -- witness_count). Only ever called for selected crimes.
+  local function crime_record(c)
     local mode_name = dfh_try(function()
       return tostring(df.crime_type[c.mode]) end, nil)
     local pun = {}
@@ -50,26 +92,30 @@ local ok, err = pcall(function()
     end)
     local flags = dfh_try(function() return dfh_dump(c.flags) end, nil)
     local wits = dfh_arr()
+    local witness_count = 0
     pcall(function()
       for _, w in ipairs(c.witnesses) do
-        local wtype = dfh_try(function()
-          return tostring(df.witness_type[w.type]) end, nil)
-        wits[#wits + 1] = {
-          incident_id = dfh_try(function() return w.incident_id end, nil),
-          crime_id = dfh_try(function() return w.crime_id end, nil),
-          type = wtype,
-          year = dfh_try(function() return w.year end, nil),
-          year_tick = dfh_try(function() return w.year_tick end, nil),
-          witness_id = dfh_try(function() return w.witness_id end, nil),
-          accused_id = dfh_try(function() return w.accused_id end, nil),
-          reported_year = dfh_try(function() return w.reported_year end, nil),
-          reported_year_tick = dfh_try(
-            function() return w.reported_year_tick end, nil),
-          raw = dfh_dump(w),
-        }
+        witness_count = witness_count + 1
+        if witness_count <= MAX_WITNESSES then
+          local wtype = dfh_try(function()
+            return tostring(df.witness_type[w.type]) end, nil)
+          wits[#wits + 1] = {
+            incident_id = dfh_try(function() return w.incident_id end, nil),
+            crime_id = dfh_try(function() return w.crime_id end, nil),
+            type = wtype,
+            year = dfh_try(function() return w.year end, nil),
+            year_tick = dfh_try(function() return w.year_tick end, nil),
+            witness_id = dfh_try(function() return w.witness_id end, nil),
+            accused_id = dfh_try(function() return w.accused_id end, nil),
+            reported_year = dfh_try(function() return w.reported_year end, nil),
+            reported_year_tick = dfh_try(
+              function() return w.reported_year_tick end, nil),
+            raw = dfh_dump(w),
+          }
+        end
       end
     end)
-    out.justice.crimes[#out.justice.crimes + 1] = {
+    return {
       id = dfh_try(function() return c.id end, nil),
       mode = dfh_try(function() return c.mode end, nil),
       mode_name = mode_name,
@@ -90,26 +136,105 @@ local ok, err = pcall(function()
       entity = dfh_try(function() return c.entity end, nil),
       item_id = dfh_try(function() return c.item_id end, nil),
       witnesses = wits,
+      witness_count = witness_count,
       agreement_id = dfh_try(function() return c.agreement_id end, nil),
       raw = dfh_dump(c),
     }
   end
 
-  -- Incidents: world.incidents.all — the case record behind a
-  -- crime (type 1 = Crime, linked by crime_id). Verified live on
-  -- a real Death incident (type 0, crime_id -1).
+  -- Crimes selection: lean pass. A crime whose sentenced flag
+  -- cannot be read counts as OPEN (crime_is_open's rule: unknown
+  -- is surfaced, never assumed closed). Queues keep the LAST N
+  -- refs with a head pointer (no table.remove shifting, no #
+  -- on a holed table — head/tail are tracked explicitly).
+  local function read_sentenced(c) return c.flags.sentenced end
+  -- Parallel refs/idxs arrays: no per-crime table allocation
+  -- in the lean pass.
+  local open_q = {head = 1, tail = 0, refs = {}, idxs = {}}
+  local recent_q = {head = 1, tail = 0, refs = {}, idxs = {}}
+  local function queue_push(q, cap, idx, ref)
+    q.tail = q.tail + 1
+    q.refs[q.tail] = ref
+    q.idxs[q.tail] = idx
+    if q.tail - q.head + 1 > cap then
+      q.refs[q.head] = nil
+      q.idxs[q.head] = nil
+      q.head = q.head + 1
+    end
+  end
+  for _, c in ipairs(world.crimes.all) do
+    counts.crimes_total = counts.crimes_total + 1
+    local idx = counts.crimes_total
+    queue_push(recent_q, MAX_RECENT_CRIMES, idx, c)
+    local read_ok, sentenced = pcall(read_sentenced, c)
+    if not (read_ok and sentenced == true) then
+      counts.crimes_open_total = counts.crimes_open_total + 1
+      queue_push(open_q, MAX_OPEN_CRIMES, idx, c)
+    end
+  end
+  -- Merge the two ascending queues, dedup by vector index, so
+  -- shown crimes stay in vector (chronological) order.
+  local selected = {}
+  local seen_idx = {}
+  for _, q in ipairs({open_q, recent_q}) do
+    for i = q.head, q.tail do
+      local idx = q.idxs[i]
+      if idx ~= nil and not seen_idx[idx] then
+        seen_idx[idx] = true
+        selected[#selected + 1] = {idx = idx, ref = q.refs[i]}
+      end
+    end
+  end
+  table.sort(selected, function(a, b) return a.idx < b.idx end)
+  local shown_crime_ids = {}
+  local shown_incident_ids = {}
+  for _, entry in ipairs(selected) do
+    local record = crime_record(entry.ref)
+    out.justice.crimes[#out.justice.crimes + 1] = record
+    if record.id ~= nil then shown_crime_ids[record.id] = true end
+    if record.incident_id ~= nil then
+      shown_incident_ids[record.incident_id] = true
+    end
+  end
+  counts.crimes_shown = #out.justice.crimes
+  counts.crimes_truncated = counts.crimes_shown < counts.crimes_total
+
+  -- Incidents: lean pass (id + crime_id only), full records
+  -- only for incidents linked to a shown crime. An incident
+  -- whose link fields cannot be read is not matched (it cannot
+  -- be joined to a case anyway) but still counted in the total.
+  local function read_link(inc) return inc.id, inc.crime_id end
+  local matched = {}
   for _, inc in ipairs(world.incidents.all) do
+    counts.incidents_total = counts.incidents_total + 1
+    local read_ok, inc_id, crime_id = pcall(read_link, inc)
+    if read_ok and ((crime_id ~= nil and shown_crime_ids[crime_id])
+        or (inc_id ~= nil and shown_incident_ids[inc_id])) then
+      counts.incidents_matched = counts.incidents_matched + 1
+      if #matched < MAX_INCIDENTS then
+        matched[#matched + 1] = inc
+      end
+    end
+  end
+  for _, inc in ipairs(matched) do
     local itype = dfh_try(function()
       return tostring(df.incident_type[inc.type]) end, nil)
     local iwits = dfh_arr()
+    local witness_count = 0
     pcall(function()
-      for _, w in ipairs(inc.witnesses) do iwits[#iwits + 1] = w end
+      for _, w in ipairs(inc.witnesses) do
+        witness_count = witness_count + 1
+        if witness_count <= MAX_WITNESSES then
+          iwits[#iwits + 1] = w
+        end
+      end
     end)
     out.justice.incidents[#out.justice.incidents + 1] = {
       id = dfh_try(function() return inc.id end, nil),
       type = dfh_try(function() return inc.type end, nil),
       type_name = itype,
       witnesses = iwits,
+      witness_count = witness_count,
       last_witness_year = dfh_try(
         function() return inc.last_witness_year end, nil),
       last_witness_year_tick = dfh_try(
@@ -139,27 +264,44 @@ local ok, err = pcall(function()
       raw = dfh_dump(inc),
     }
   end
+  counts.incidents_shown = #out.justice.incidents
+  counts.incidents_truncated =
+    counts.incidents_shown < counts.incidents_total
 
   -- Punishments: ui.punishments — the ACTIVE sentences queue
   -- (lawactionst): who is about to be punished, by whom, how,
-  -- and at which restraint (chain = building id).
+  -- and at which restraint (chain = building id). First
+  -- MAX_PUNISHMENTS shown; the total is always counted.
   for _, p in ipairs(ui.punishments) do
-    local victims = dfh_arr()
-    pcall(function()
-      for _, v in ipairs(p.victims) do victims[#victims + 1] = v end
-    end)
-    out.justice.punishments[#out.justice.punishments + 1] = {
-      criminal = dfh_try(function() return p.criminal end, nil),
-      officer = dfh_try(function() return p.officer end, nil),
-      beating = dfh_try(function() return p.beating end, nil),
-      hammer_strikes = dfh_try(function() return p.hammer_strikes end, nil),
-      prison_counter = dfh_try(function() return p.prison_counter end, nil),
-      time_to_assign = dfh_try(function() return p.time_to_assign end, nil),
-      chain = dfh_try(function() return p.chain end, nil),
-      victims = victims,
-      raw = dfh_dump(p),
-    }
+    counts.punishments_total = counts.punishments_total + 1
+    if counts.punishments_total <= MAX_PUNISHMENTS then
+      local victims = dfh_arr()
+      local victim_count = 0
+      pcall(function()
+        for _, v in ipairs(p.victims) do
+          victim_count = victim_count + 1
+          if victim_count <= MAX_WITNESSES then
+            victims[#victims + 1] = v
+          end
+        end
+      end)
+      out.justice.punishments[#out.justice.punishments + 1] = {
+        criminal = dfh_try(function() return p.criminal end, nil),
+        officer = dfh_try(function() return p.officer end, nil),
+        beating = dfh_try(function() return p.beating end, nil),
+        hammer_strikes = dfh_try(function() return p.hammer_strikes end, nil),
+        prison_counter = dfh_try(function() return p.prison_counter end, nil),
+        time_to_assign = dfh_try(function() return p.time_to_assign end, nil),
+        chain = dfh_try(function() return p.chain end, nil),
+        victims = victims,
+        victim_count = victim_count,
+        raw = dfh_dump(p),
+      }
+    end
   end
+  counts.punishments_shown = #out.justice.punishments
+  counts.punishments_truncated =
+    counts.punishments_shown < counts.punishments_total
 
   -- Officers: LAW_ENFORCEMENT (sheriff / captain of the guard)
   -- and EXECUTIONS (hammerer), from the fortress entity's

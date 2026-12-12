@@ -18,8 +18,12 @@
 --   move_goods      mark items for hauling to the depot by creating
 --                   the game's own BringItemToDepot jobs (the recipe
 --                   DFHack's 0.47 autotrade plugin uses).
---   request_trader  set the depot's trader_requested flag
---                   (building_tradedepotst.trade_flags).
+--   request_trader  toggle trader request through the depot
+--                   menu keys. Writing trade_flags directly does
+--                   NOT post the TradeAtDepot job (live-verified
+--                   2026-12-12, forced and natural caravans:
+--                   flags read back set, no job for minutes; the
+--                   menu toggle posted it in <10s).
 --
 -- Mechanism notes:
 -- * Keys are fed with gui.simulateInput (in-game interface
@@ -27,10 +31,11 @@
 -- * DFHack Lua vectors are 0-based; ipairs yields the real index.
 -- * Every field read is inside pcall: a structure that does not
 --   match the expected shape fails the op by name, it never guesses.
--- * This helper was NOT run against a live game in the worktree that
---   wrote it (no game there). The live steps are in
---   proof/trade-caravan-leg/PROOF.md; until they run, every result is
---   "the code says so", not "the game confirmed it".
+-- * Screen transitions after a key feed (tradelist -> tradegoods,
+--   LEAVESCREEN out of tradegoods) process on the next game tick,
+--   not while paused (live-verified 2026-12-12); ops that feed
+--   such keys return pending and the Python wrapper unpauses,
+--   polls the read-back, and re-pauses.
 
 local op = PARAMS.op
 
@@ -217,14 +222,22 @@ local function side_rows(items, selected, counts)
       -- it): unreadable is an error, never a default false. The
       -- count may honestly be nil; the Python verdict refuses an
       -- unread count instead of assuming one.
+      -- The selected vectors are vector<char>: 0/1 numbers live
+      -- (2026-12-12), never booleans. Anything else is a shape
+      -- mismatch, not a default false.
       local sel = selected[i]
-      if type(sel) ~= "boolean" then
+      if type(sel) == "number" and (sel == 0 or sel == 1) then
+        sel = sel == 1
+      elseif type(sel) ~= "boolean" then
         error("selected flag for item " .. tostring(item.id)
-              .. " is not a boolean")
+              .. " is not a boolean or 0/1")
       end
       local cnt = nil
       pcall(function() cnt = counts[i] end)
-      if cnt ~= nil and type(cnt) ~= "number" then cnt = nil end
+      -- The count vectors read 0 for an untouched row live
+      -- (2026-12-12): 0 is "no quantity chosen", reported nil,
+      -- never a count of zero items.
+      if type(cnt) ~= "number" or cnt < 1 then cnt = nil end
       rows[#rows + 1] = {id = item.id, count = cnt,
                          selected = sel}
     end
@@ -400,13 +413,21 @@ elseif op == "probe_screen" then
   result = screen_dump(top())
 
 elseif op == "leave" then
+  -- One LEAVESCREEN per call: the feed processes on the next
+  -- game tick (paused, the focus does not move), so feeding
+  -- more here only queues blind keys. The wrapper unpauses,
+  -- polls, and calls again if another layer is up
+  -- (tradegoods -> QueryBuilding -> Default live).
   local n = 0
-  while trade_screen(top()) and n < 3 do
+  local f = focus()
+  if trade_screen(top()) or f:find("tradelist") ~= nil
+     or f:find("QueryBuilding") ~= nil then
     send(top(), "LEAVESCREEN")
-    n = n + 1
+    n = 1
   end
   result = {ok = true, focus = focus(),
-            is_trade_screen = trade_screen(top()), feeds = n}
+            is_trade_screen = trade_screen(top()), feeds = n,
+            pending = n == 1}
 
 elseif op == "enter" then
   local vs = top()
@@ -472,6 +493,15 @@ elseif op == "enter" then
         local opened = menu_focus:find("QueryBuilding") ~= nil
         if opened then
           send(top(), "BUILDJOB_DEPOT_TRADE")
+        end
+        -- BUILDJOB_DEPOT_TRADE opens viewscreen_tradelistst;
+        -- tradegoods replaces it on the next game tick
+        -- (live-verified 2026-12-12). Report pending; the
+        -- wrapper unpauses and polls probe_screen.
+        if opened and focus():find("tradelist") ~= nil then
+          result = {ok = true, pending = "tradelist",
+                    menu_focus = menu_focus, focus = focus()}
+          return result
         end
         local after = top()
         local d = screen_dump(after)
@@ -615,8 +645,18 @@ elseif op == "select" then
         local written = dfh_arr()
         local wok, werr = pcall(function()
           for _, tg in ipairs(targets) do
-            selvec[tg.i] = (mode == "select")
-            if tg.count ~= nil then cntvec[tg.i] = tg.count end
+            selvec[tg.i] = (mode == "select") and 1 or 0
+            if tg.count ~= nil then
+              cntvec[tg.i] = tg.count
+            elseif mode == "select" then
+              -- A count-less select means the whole stack; the
+              -- count vector otherwise stays 0 (no quantity),
+              -- which the confirm gate rightly refuses.
+              local stack = stack_count(list[tg.i])
+              if stack ~= nil and stack >= 1 then
+                cntvec[tg.i] = stack
+              end
+            end
             if tg.id ~= nil then
               written[#written + 1] = tg.id
             end
@@ -655,13 +695,16 @@ elseif op == "confirm" then
     -- refuse before the key feed, not after it.
     local selected = 0
     local sok = pcall(function()
+      -- vector<char>: 0 is truthy in Lua, so test the value.
       for i = 0, #vs.broker_items - 1 do
-        if vs.broker_selected[i] then
+        local sel = vs.broker_selected[i]
+        if sel == true or sel == 1 then
           selected = selected + 1
         end
       end
       for i = 0, #vs.trader_items - 1 do
-        if vs.trader_selected[i] then
+        local sel = vs.trader_selected[i]
+        if sel == true or sel == 1 then
           selected = selected + 1
         end
       end
@@ -835,33 +878,71 @@ elseif op == "request_trader" then
     result = {ok = false, kind = "precondition",
               error = "PARAMS.broker_only must be a boolean, got "
                       .. tostring(PARAMS.broker_only)}
+  elseif not focus():find("^dwarfmode") then
+    result = {ok = false, kind = "precondition", focus = focus(),
+              error = "another screen is up (" .. focus()
+                      .. "); close it before requesting a trader"}
   else
+    -- The menu toggle posts the TradeAtDepot job; writing
+    -- trade_flags directly does not (live-verified 2026-12-12).
+    -- Drive the depot menu keys and verify the flags read back.
     local broker_only = PARAMS.broker_only
-    local old_requested = depot.trade_flags.trader_requested
-    local old_anyone = depot.trade_flags.anyone_can_trade
-    local wok, werr = pcall(function()
-      depot.trade_flags.trader_requested = true
-      depot.trade_flags.anyone_can_trade = not broker_only
+    local want_anyone = not broker_only
+    local x, y, z = centre(depot)
+    local cursor_ok = pcall(function()
+      dfhack.gui.revealInDwarfmodeMap({x = x, y = y, z = z}, true)
+      df.global.cursor.x = x
+      df.global.cursor.y = y
+      df.global.cursor.z = z
     end)
-    local read_requested =
-      depot.trade_flags.trader_requested and true or false
-    local read_anyone =
-      depot.trade_flags.anyone_can_trade and true or false
-    if not wok or not read_requested
-       or read_anyone ~= (not broker_only) then
-      pcall(function()
-        depot.trade_flags.trader_requested = old_requested
-        depot.trade_flags.anyone_can_trade = old_anyone
-      end)
-      result = {ok = false, kind = "verification",
-                error = "the trader request flags did not read "
-                        .. "back as set ("
-                        .. tostring(werr) .. "); restored the "
-                        .. "previous flags"}
+    if not cursor_ok then
+      result = {ok = false, kind = "precondition",
+                error = "the cursor did not move to depot #"
+                        .. tostring(depot.id) .. "; no keys sent"}
     else
-      result = {ok = true, depot_id = depot.id,
-                trader_requested = read_requested,
-                anyone_can_trade = read_anyone}
+      send(top(), "D_BUILDJOB")
+      local menu_focus = focus()
+      if menu_focus:find("QueryBuilding") == nil then
+        result = {ok = false, kind = "verification",
+                  focus = menu_focus,
+                  error = "the depot menu did not open (focus "
+                          .. menu_focus .. ")"}
+      else
+        local feeds = dfh_arr()
+        local function flag(name)
+          return depot.trade_flags[name] and true or false
+        end
+        if flag("anyone_can_trade") ~= want_anyone then
+          send(top(), "BUILDJOB_DEPOT_BROKER_ONLY")
+          feeds[#feeds + 1] = "BUILDJOB_DEPOT_BROKER_ONLY"
+        end
+        -- Cycle the request off/on when it was already set: a
+        -- flag left set by a direct write has no job behind it,
+        -- and only the toggle event posts one.
+        if flag("trader_requested") then
+          send(top(), "BUILDJOB_DEPOT_REQUEST_TRADER")
+          feeds[#feeds + 1] = "BUILDJOB_DEPOT_REQUEST_TRADER(off)"
+        end
+        send(top(), "BUILDJOB_DEPOT_REQUEST_TRADER")
+        feeds[#feeds + 1] = "BUILDJOB_DEPOT_REQUEST_TRADER"
+        send(top(), "LEAVESCREEN")
+        local read_requested = flag("trader_requested")
+        local read_anyone = flag("anyone_can_trade")
+        if not read_requested or read_anyone ~= want_anyone then
+          result = {ok = false, kind = "verification",
+                    focus = focus(), feeds = feeds,
+                    error = "the trader request flags did not read "
+                            .. "back as set (trader_requested "
+                            .. tostring(read_requested)
+                            .. ", anyone_can_trade "
+                            .. tostring(read_anyone) .. ")"}
+        else
+          result = {ok = true, depot_id = depot.id,
+                    trader_requested = read_requested,
+                    anyone_can_trade = read_anyone,
+                    feeds = feeds, focus = focus()}
+        end
+      end
     end
   end
 

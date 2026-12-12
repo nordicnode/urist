@@ -93,6 +93,17 @@ class FakeTrade:
     def __init__(self, *responses):
         self.responses = list(responses)
         self.calls = 0
+        self.paused = True
+
+    def call(self, method, msg, _out):
+        # Pause reads/writes (the trade settle unpauses to let a
+        # fed screen transition process, live-verified shape).
+        if method == "SetPauseState":
+            self.paused = bool(msg.Value)
+            return None, ""
+        if method == "GetPauseState":
+            return type("S", (), {"Value": self.paused})(), ""
+        raise AssertionError(f"unexpected call {method}")
 
     def run_lua_json(self, code, timeout=None):
         self.calls += 1
@@ -697,30 +708,47 @@ class TestTradeActions(unittest.TestCase):
         assert "not the requested 5" in caught.value.reason
 
     def test_leave_closes_the_screen(self):
-        client = FakeTrade({"ok": True, "feeds": 1,
-                            "is_trade_screen": False,
-                            "focus": "dwarfmode/Default"})
+        # Probe (open), one LEAVESCREEN feed, settle probe
+        # (closed): the feed processes on the next game tick.
+        client = FakeTrade(
+            _screen(),
+            {"ok": True, "written": [], "screen": _screen()},
+            {"ok": True, "written": [], "screen": _screen()},
+            {"ok": True, "feeds": 1, "pending": True,
+             "is_trade_screen": True,
+             "focus": "tradegoods/Trading"},
+            {"ok": True, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
         out = actions.trade_leave(client)
         assert out.ok is True
         assert "closed after 1 LEAVESCREEN" in out.reason
         assert out.after["focus"] == "dwarfmode/Default"
+        assert client.paused is True  # settle re-paused
 
     def test_leave_when_no_screen_is_open(self):
-        client = FakeTrade({"ok": True, "feeds": 0,
-                            "is_trade_screen": False,
+        client = FakeTrade({"ok": True, "is_trade_screen": False,
                             "focus": "dwarfmode/Default"})
         out = actions.trade_leave(client)
         assert out.ok is True
         assert "nothing to close" in out.reason
 
     def test_leave_that_does_not_close_is_a_failure(self):
-        client = FakeTrade({"ok": True, "feeds": 3,
-                            "is_trade_screen": True,
-                            "focus": "tradegoods/Trading"})
+        responses = [_screen(),
+                     {"ok": True, "written": [],
+                      "screen": _screen()},
+                     {"ok": True, "written": [],
+                      "screen": _screen()}]
+        for _ in range(4):
+            responses.append({"ok": True, "feeds": 1,
+                              "pending": True,
+                              "is_trade_screen": True,
+                              "focus": "tradegoods/Trading"})
+            responses.extend([_screen()] * 2)
+        client = FakeTrade(*responses)
         with pytest.raises(actions._Fail) as caught:
-            actions.trade_leave(client)
+            actions.trade_leave(client, timeout=0.2)
         assert caught.value.kind == "verification"
-        assert "still open after 3 LEAVESCREEN" in caught.value.reason
+        assert "still open after 4 LEAVESCREEN" in caught.value.reason
 
 
     def test_enter_wrong_depot_screen_is_closed(self):
@@ -731,7 +759,10 @@ class TestTradeActions(unittest.TestCase):
             {"ok": True, "already_open": True,
              "screen": _screen(depot_id=99)},
             _screen(depot_id=99),
-            {"ok": True, "feeds": 1, "is_trade_screen": False,
+            {"ok": True, "feeds": 1, "pending": True,
+             "is_trade_screen": True,
+             "focus": "tradegoods/Trading"},
+            {"ok": True, "is_trade_screen": False,
              "focus": "dwarfmode/Default"})
         with pytest.raises(actions._Fail) as caught:
             actions.trade_enter(client)
@@ -744,7 +775,10 @@ class TestTradeActions(unittest.TestCase):
             {"ok": True, "screen": {"ok": True,
                                     "is_trade_screen": True}},
             _screen(),
-            {"ok": True, "feeds": 1, "is_trade_screen": False,
+            {"ok": True, "feeds": 1, "pending": True,
+             "is_trade_screen": True,
+             "focus": "tradegoods/Trading"},
+            {"ok": True, "is_trade_screen": False,
              "focus": "dwarfmode/Default"})
         with pytest.raises(actions._Fail) as caught:
             actions.trade_enter(client)
@@ -756,7 +790,10 @@ class TestTradeActions(unittest.TestCase):
             _depot_dump(),
             {"ok": True, "screen": _screen(has_traders=False)},
             _screen(has_traders=False),
-            {"ok": True, "feeds": 1, "is_trade_screen": False,
+            {"ok": True, "feeds": 1, "pending": True,
+             "is_trade_screen": True,
+             "focus": "tradegoods/Trading"},
+            {"ok": True, "is_trade_screen": False,
              "focus": "dwarfmode/Default"})
         with pytest.raises(actions._Fail) as caught:
             actions.trade_enter(client)
@@ -774,11 +811,13 @@ class TestTradeActions(unittest.TestCase):
         assert caught.value.kind == "precondition"
 
     def test_leave_missing_readback_field_fails(self):
-        client = FakeTrade({"ok": True, "feeds": 0,
+        # A screen probe missing is_trade_screen is malformed,
+        # never read as "closed".
+        client = FakeTrade({"ok": True,
                             "focus": "dwarfmode/Default"})
         with pytest.raises(actions._Fail) as caught:
             actions.trade_leave(client)
-        assert caught.value.kind == "verification"
+        assert caught.value.kind == "transport"
         assert "malformed" in caught.value.reason
 
     def test_broker_only_must_be_bool(self):

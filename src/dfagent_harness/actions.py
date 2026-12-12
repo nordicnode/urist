@@ -4089,6 +4089,40 @@ def _trade_screen_state(client: DFHackClient,
                     f"{exc}") from exc
 
 
+def _trade_settle(client: DFHackClient, timeout: float,
+                  want: Callable[[dict[str, Any]], bool],
+                  settle_s: float = 5.0) -> dict[str, Any]:
+    """Let a fed screen transition process, then read the screen.
+
+    Tradelist -> tradegoods and LEAVESCREEN out of tradegoods
+    process on the next game tick, not while paused
+    (live-verified 2026-12-12). Unpause, poll probe_screen
+    until ``want`` holds or the budget runs out, and restore
+    the prior pause state either way. Returns the last screen
+    read; the caller judges it.
+    """
+    was_paused = get_paused(client)
+    screen = _trade_screen_state(client, timeout=timeout)
+    if want(screen):
+        return screen
+    deadline = time.monotonic() + settle_s
+    try:
+        if was_paused:
+            set_paused(client, False)
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            screen = _trade_screen_state(client, timeout=timeout)
+            if want(screen):
+                break
+            # Announcement auto-pauses stall the transition.
+            if was_paused and get_paused(client):
+                set_paused(client, False)
+    finally:
+        if was_paused:
+            set_paused(client, True)
+    return screen
+
+
 def _trade_items(items: Any) -> list[dict[str, Any]]:
     try:
         return trade_caravan.normalise_items(items)
@@ -4131,18 +4165,27 @@ def _trade_close_best_effort(client: DFHackClient,
     except Exception as exc:  # noqa: BLE001 - note, never mask
         return (f"; cleanup could not read the screen ({exc}), so "
                 "a trade screen may still be up — call trade_leave")
-    if not screen.get("is_trade_screen"):
+    def _closed(sc: dict[str, Any]) -> bool:
+        focus = str(sc.get("focus"))
+        return (not sc.get("is_trade_screen")
+                and "tradelist" not in focus
+                and "QueryBuilding" not in focus)
+    if _closed(screen):
         return "; no trade screen was left up"
     try:
-        out = _trade_op(client, "leave", timeout=timeout)
+        for _ in range(4):
+            out = _trade_op(client, "leave", timeout=timeout)
+            if out.get("ok") is not True:
+                break
+            screen = _trade_settle(client, timeout, _closed,
+                                   settle_s=min(5.0, timeout))
+            if _closed(screen):
+                return "; the screen it opened was closed again"
     except Exception as exc:  # noqa: BLE001 - note, never mask
-        return (f"; cleanup leave failed ({exc}) — the trade "
-                "screen may still be up; call trade_leave")
-    if out.get("ok") is True and out.get("is_trade_screen") is False:
-        return "; the screen it opened was closed again"
+        return (f"; cleanup leave failed ({exc}) \u2014 the trade "
+                f"screen may still be up; call trade_leave")
     return ("; cleanup leave did not verify the screen closed "
-            f"({out.get('error')!r}, focus {out.get('focus')!r}) — "
-            "call trade_leave")
+            f"(focus {screen.get('focus')!r}) \u2014 call trade_leave")
 
 
 def trade_request_trader(client: DFHackClient,
@@ -4150,14 +4193,18 @@ def trade_request_trader(client: DFHackClient,
                          timeout: float = 30.0) -> ActionResult:
     """Request a trader at the depot (the depot's 'request trader' option).
 
-    Sets the depot's own ``trade_flags.trader_requested`` (and
-    ``anyone_can_trade`` when ``broker_only`` is False) — the flag the
-    game's 'Trader requested at depot' toggle writes. The game then
-    posts a Trade at Depot job; the dwarf must still walk there, so
-    this action verifies the flag, not an arrival. Call trade_enter
-    after a trader reaches the depot; it refuses until one does.
+    Drives the depot menu's own toggles (request trader, and
+    broker-only when ``broker_only`` is False). Writing
+    ``trade_flags`` directly does NOT post the TradeAtDepot job
+    (live-verified 2026-12-12 on forced and natural caravans:
+    flags read back set, no job for minutes; the menu toggle
+    posted it in under 10s). The dwarf must still walk there,
+    so this action verifies the flags, not an arrival. Call
+    trade_enter after a trader reaches the depot; it refuses
+    until one does.
 
-    Verification: the flags read back from the depot after the write.
+    Verification: the flags read back from the depot after the
+    menu toggles.
     """
     if not isinstance(broker_only, bool):
         raise _Fail("precondition",
@@ -4316,6 +4363,16 @@ def trade_enter(client: DFHackClient,
             "one with trade_request_trader and wait for it to arrive")
     out = _trade_op(client, "enter", timeout=timeout,
                     depot_id=depot["id"])
+    if out.get("ok") is True and out.get("pending"):
+        # Tradelist is up; tradegoods replaces it on the next
+        # game tick. Unpause, poll, re-pause. The settled screen
+        # is already strictly parsed.
+        screen = _trade_settle(
+            client, timeout,
+            lambda sc: bool(sc.get("is_trade_screen")),
+            settle_s=min(5.0, timeout))
+        out = {"ok": True, "screen": screen, "settled": True,
+               "menu_focus": out.get("menu_focus")}
     if out.get("ok") is not True:
         # The Lua cleanup is best-effort too; verify from here that
         # no modal was left blocking the clock, whatever it said.
@@ -4327,13 +4384,17 @@ def trade_enter(client: DFHackClient,
         raise _Fail(kind, (error if isinstance(error, str) and error
                            else "the trade screen did not open")
                     + note)
-    try:
-        screen = trade_caravan.parse_screen_dump(out.get("screen"))
-    except (TypeError, ValueError) as exc:
-        note = _trade_close_best_effort(client, timeout)
-        raise _Fail("transport",
-                    f"the trade screen read-back is malformed: "
-                    f"{exc}{note}") from exc
+    if out.get("settled"):
+        screen = out["screen"]
+    else:
+        try:
+            screen = trade_caravan.parse_screen_dump(
+                out.get("screen"))
+        except (TypeError, ValueError) as exc:
+            note = _trade_close_best_effort(client, timeout)
+            raise _Fail("transport",
+                        f"the trade screen read-back is malformed: "
+                        f"{exc}{note}") from exc
     problems = []
     if not screen.get("is_trade_screen"):
         problems.append("the read-back is not a trade screen")
@@ -4480,41 +4541,63 @@ def trade_leave(client: DFHackClient,
 
     A failed confirm leaves the screen up, and the game's screens take
     the input feed: leaving it open would block every later UI action.
-    Verification: the focus read-back after the feed is no longer a
-    trade screen. If no trade screen was open this succeeds and says
-    so (nothing to close).
+    LEAVESCREEN out of tradegoods processes on the next game tick,
+    not while paused (live-verified 2026-12-12), and the layers are
+    tradegoods -> depot menu -> Default, so this feeds one key,
+    unpauses to let it process, re-pauses, and repeats until the
+    focus read-back is clean. Any selection is cleared first:
+    Esc does not leave with one up, and leaving discards it.
+    If no trade screen was open this succeeds and says so
+    (nothing to close).
     """
     started = time.monotonic()
-    out = _trade_op(client, "leave", timeout=timeout)
-    if out.get("ok") is not True:
-        _trade_raise(out, "verification", "the leave failed")
-    feeds = out.get("feeds")
-    if isinstance(feeds, bool) or not isinstance(feeds, int) \
-            or feeds < 0 or not isinstance(out.get("focus"), str) \
-            or not isinstance(out.get("is_trade_screen"), bool):
-        raise _Fail(
-            "verification",
-            "the leave read-back is malformed (feeds "
-            f"{feeds!r}, focus {out.get('focus')!r}, "
-            f"is_trade_screen {out.get('is_trade_screen')!r}); "
-            "the screen state is unproven")
-    if out.get("is_trade_screen"):
+
+    def _closed(sc: dict[str, Any]) -> bool:
+        focus = str(sc.get("focus"))
+        return (not sc.get("is_trade_screen")
+                and "tradelist" not in focus
+                and "QueryBuilding" not in focus)
+
+    screen = _trade_screen_state(client, timeout=timeout)
+    if _closed(screen):
+        return ActionResult(
+            ok=True, action="trade_leave",
+            after={"focus": screen.get("focus")},
+            reason=(f"no trade screen was open (focus "
+                    f"{screen.get('focus')!r}); nothing to close"),
+            took_ms=round((time.monotonic() - started) * 1000))
+    if screen.get("is_trade_screen"):
+        # Esc does not leave tradegoods with a selection up
+        # (live-verified 2026-12-12: four feeds, focus unmoved;
+        # clearing both sides first, leave closed in two).
+        # Leaving discards the selection, as it does in the game.
+        for side in ("sell", "buy"):
+            out = _trade_op(client, "select", timeout=timeout,
+                            side=side, items=[], mode="clear")
+            if out.get("ok") is not True:
+                _trade_raise(out, "verification",
+                             "clearing the selection before "
+                             "leaving failed")
+    feeds = 0
+    for _ in range(4):
+        out = _trade_op(client, "leave", timeout=timeout)
+        if out.get("ok") is not True:
+            _trade_raise(out, "verification", "the leave failed")
+        feeds += 1
+        screen = _trade_settle(client, timeout, _closed,
+                                   settle_s=min(5.0, timeout))
+        if _closed(screen):
+            break
+    if not _closed(screen):
         raise _Fail(
             "verification",
             f"the trade screen is still open after {feeds} "
-            f"LEAVESCREEN feed(s) (focus {out.get('focus')!r})")
-    if not feeds:
-        return ActionResult(
-            ok=True, action="trade_leave",
-            after={"focus": out.get("focus")},
-            reason=(f"no trade screen was open (focus "
-                    f"{out.get('focus')!r}); nothing to close"),
-            took_ms=round((time.monotonic() - started) * 1000))
+            f"LEAVESCREEN feed(s) (focus {screen.get('focus')!r})")
     return ActionResult(
         ok=True, action="trade_leave",
-        after={"focus": out.get("focus"), "feeds": feeds},
+        after={"focus": screen.get("focus"), "feeds": feeds},
         reason=(f"trade screen closed after {feeds} LEAVESCREEN "
-                f"feed(s); focus {out.get('focus')!r}"),
+                f"feed(s); focus {screen.get('focus')!r}"),
         took_ms=round((time.monotonic() - started) * 1000))
 
 
@@ -4603,6 +4686,16 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
         raise _Fail("verification",
                     "the game's reply is unreadable: "
                     f"{exc}") from exc
+    if after_screen.get("trade_reply") in (None, "None", "Unknown") \
+            and not after_screen.get("has_offer"):
+        # TRADE_TRADE may process on the next game tick like the
+        # other trade-screen keys (live-verified for enter/leave
+        # 2026-12-12); settle before judging the reply.
+        after_screen = _trade_settle(
+            client, timeout,
+            lambda sc: sc.get("trade_reply") not in
+            (None, "None", "Unknown") or bool(sc.get("has_offer")),
+            settle_s=min(5.0, timeout))
     verdict = trade_caravan.reply_verdict(
         after_screen.get("trade_reply", "Unknown"))
     if not verdict.get("accepted"):

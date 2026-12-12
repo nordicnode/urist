@@ -434,6 +434,24 @@ def _apply_persisted_flags(args: argparse.Namespace,
     return config
 
 
+def _reload_and_save_config(args: argparse.Namespace,
+                            state_dir: Path) -> DaemonConfig:
+    """Re-read config.json, apply the persisted CLI flags, save.
+
+    VG-28: startup used to save the config object loaded at
+    entry, so an operator edit landing between that load and
+    the save (the pid/port checks in _cmd_start take a network
+    round-trip) was overwritten by the stale copy — an explicit
+    ``loop_paused: true`` set while the daemon was down read
+    back False after the start and the loop ran. Reloading at
+    save time makes the file on disk the source of truth; only
+    the persisted CLI flags (ports/display) override it.
+    """
+    config = _apply_persisted_flags(args, load_config(state_dir))
+    save_config(state_dir, config)
+    return config
+
+
 def _apply_runtime_flags(args: argparse.Namespace,
                          config: DaemonConfig) -> DaemonConfig:
     """Apply the CLI flags that are runtime-only and must NEVER be
@@ -485,7 +503,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
               f"already answers /v1/health — another daemon owns "
               f"this port; refusing to start", file=sys.stderr)
         return 1
-    save_config(state_dir, config)
+    config = _reload_and_save_config(args, state_dir)
     config = _apply_runtime_flags(args, config)
     token = load_or_create_token(state_dir, config.no_auth)
     log_path = state_dir / "daemon.log"
@@ -669,8 +687,7 @@ class _TimestampedWriter:
 
 def _cmd_daemon(args: argparse.Namespace) -> int:
     state_dir = _state_dir(args)
-    config = _apply_persisted_flags(args, load_config(state_dir))
-    save_config(state_dir, config)
+    config = _reload_and_save_config(args, state_dir)
     config = _apply_runtime_flags(args, config)
     sys.stdout = _TimestampedWriter(sys.stdout)
     sys.stderr = _TimestampedWriter(sys.stderr)

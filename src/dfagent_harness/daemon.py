@@ -719,6 +719,12 @@ class DaemonConfig:
     # in a row during M1 run #12 attempts. A restart must not reset
     # the loop to running; once the driver pauses the loop, restarts
     # start paused. Default False preserves fresh-daemon behaviour.
+    # VG-28: only a real JSON bool is honoured. A malformed value
+    # ("false", null, 0, []) used to pass through from_dict
+    # untouched — falsy shapes silently ran the loop, truthy
+    # shapes reported a non-bool status — so __post_init__
+    # normalises anything non-bool to True (fail closed: an
+    # unclear operator intent must never unpause into a fort).
     loop_paused: bool = False
     # Poll load measured 2026-11-26 (game paused): lite collect
     # ~1.6s every 2.0s + planner ~3s/30s + slow ~5s/30s = ~98% RPC
@@ -796,6 +802,8 @@ class DaemonConfig:
     decider: str = "rule"
 
     def __post_init__(self) -> None:
+        if not isinstance(self.loop_paused, bool):
+            self.loop_paused = True
         if self.decider not in ("rule", "llm", "external"):
             raise ValueError(
                 f"bad decider: {self.decider!r} "
@@ -861,22 +869,56 @@ class DaemonConfig:
 
 
 def load_config(state_dir: Path) -> DaemonConfig:
-    """Load ``config.json`` from the state dir (defaults when absent
-    or malformed)."""
+    """Load ``config.json`` from the state dir.
+
+    An absent file is a fresh daemon: plain defaults
+    (``loop_paused`` False). A file that exists but cannot be
+    honoured — malformed JSON, a non-object document, an
+    unreadable file, or a value ``DaemonConfig`` rejects (bad
+    ``decider``/``diary_writer``) — falls back to defaults with
+    ``loop_paused`` True (VG-28, fail closed). The old fallback
+    returned plain defaults, so an operator's explicit
+    ``"loop_paused": true`` next to one bad value silently
+    became False, and the startup ``save_config`` then wrote
+    False over the file: the restart unpaused into the fort.
+    """
     path = state_dir / "config.json"
     try:
-        data = json.loads(path.read_text())
+        raw = path.read_text()
+    except FileNotFoundError:
+        return DaemonConfig()
+    except OSError:
+        return DaemonConfig(loop_paused=True)
+    try:
+        data = json.loads(raw)
         if isinstance(data, dict):
             return DaemonConfig.from_dict(data)
-    except (OSError, ValueError):
+    except ValueError:
         pass
-    return DaemonConfig()
+    return DaemonConfig(loop_paused=True)
 
 
 def save_config(state_dir: Path, config: DaemonConfig) -> None:
+    """Write ``config.json`` atomically (temp file + rename).
+
+    A torn write (SIGKILL at the stop timeout landing inside
+    ``set_loop_paused``'s save) used to leave truncated JSON
+    behind; the next start read it as malformed and reset
+    ``loop_paused`` to the default. Rename is atomic on the
+    same filesystem, so readers only ever see the old file or
+    the new one, never a half-written mix (VG-28).
+    """
     state_dir.mkdir(parents=True, exist_ok=True)
-    (state_dir / "config.json").write_text(
-        json.dumps(config.to_dict(), indent=2))
+    tmp = state_dir / (f".config.json.tmp-{os.getpid()}"
+                       f"-{threading.get_ident()}")
+    try:
+        tmp.write_text(json.dumps(config.to_dict(), indent=2))
+        os.replace(tmp, state_dir / "config.json")
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 def load_or_create_token(state_dir: Path,
@@ -14465,6 +14507,12 @@ class Daemon:
         }
 
     def set_loop_paused(self, paused: bool) -> None:
+        # VG-28: a non-bool is a malformed request, not a resume.
+        # The HTTP routes pass literal True/False, so this only
+        # guards internal callers; fail closed (pause), matching
+        # the config normalisation in DaemonConfig.__post_init__.
+        if not isinstance(paused, bool):
+            paused = True
         self._loop_paused = paused
         # Persist the loop state: a daemon restart must start with
         # the same loop state it stopped with (see the

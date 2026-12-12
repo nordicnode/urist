@@ -330,6 +330,125 @@ class TestCmdDaemonOrdering(unittest.TestCase):
             self.assertTrue(seen["config"].allow_raw_actions)
 
 
+class TestLoopPausedSurvivesStart(unittest.TestCase):
+    """VG-28: an explicit loop_paused in config.json must
+    survive a daemon start — including an edit that lands
+    after dfh's first load, during the start checks. Startup
+    used to save its stale in-memory copy over the file."""
+
+    def _write_config(self, state_dir, loop_paused):
+        (state_dir / "config.json").write_text(json.dumps(
+            {"loop_paused": loop_paused, "display": ":98",
+             "http_port": 18766, "df_port": 5001}))
+
+    def test_start_preserves_loop_paused_true_and_false(self):
+        for want in (True, False):
+            with self.subTest(want=want):
+                with tempfile.TemporaryDirectory() as tmp:
+                    state_dir = Path(tmp)
+                    self._write_config(state_dir, want)
+
+                    class _Proc:
+                        pid = 1234
+
+                    with mock.patch.object(
+                            dfh, "_state_dir",
+                            return_value=state_dir), \
+                         mock.patch.object(
+                            dfh.subprocess, "Popen",
+                            return_value=_Proc()), \
+                         mock.patch.object(
+                            dfh, "_wait_healthy",
+                            return_value=True), \
+                         mock.patch.object(
+                            dfh, "_http_get", return_value=None), \
+                         mock.patch.object(
+                            dfh, "load_or_create_token",
+                            return_value="tok"):
+                        rc = dfh._cmd_start(_args())
+                    self.assertEqual(rc, 0)
+                    saved = json.loads(
+                        (state_dir / "config.json").read_text())
+                    self.assertIs(saved["loop_paused"], want)
+
+    def test_start_edit_during_checks_survives(self):
+        # The operator edit lands after _cmd_start's first
+        # load, while the port check is in flight: the save
+        # must reload, not clobber with the stale copy.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            self._write_config(state_dir, False)
+
+            def _edit_then_free(config):
+                self._write_config(state_dir, True)
+                return False
+
+            class _Proc:
+                pid = 1234
+
+            with mock.patch.object(
+                    dfh, "_state_dir", return_value=state_dir), \
+                 mock.patch.object(
+                    dfh, "_port_has_live_daemon",
+                    side_effect=_edit_then_free), \
+                 mock.patch.object(
+                    dfh.subprocess, "Popen",
+                    return_value=_Proc()), \
+                 mock.patch.object(
+                    dfh, "_wait_healthy", return_value=True), \
+                 mock.patch.object(
+                    dfh, "load_or_create_token",
+                    return_value="tok"):
+                rc = dfh._cmd_start(_args())
+            self.assertEqual(rc, 0)
+            saved = json.loads(
+                (state_dir / "config.json").read_text())
+            self.assertIs(saved["loop_paused"], True)
+
+    def test_daemon_preserves_loop_paused(self):
+        for want in (True, False):
+            with self.subTest(want=want):
+                with tempfile.TemporaryDirectory() as tmp:
+                    state_dir = Path(tmp)
+                    self._write_config(state_dir, want)
+                    seen = {}
+
+                    class _Daemon:
+                        def __init__(self, config, state_dir):
+                            seen["config"] = config
+                            self.token = None
+                            self.server = None
+                            self._stop = mock.Mock()
+
+                        def start(self):
+                            pass
+
+                        def serve_forever(self):
+                            pass
+
+                        def stop(self):
+                            pass
+
+                    old_out, old_err = sys.stdout, sys.stderr
+                    try:
+                        with mock.patch.object(
+                                dfh, "_state_dir",
+                                return_value=state_dir), \
+                             mock.patch.object(
+                                dfh, "Daemon", _Daemon), \
+                             mock.patch.object(
+                                dfh.signal, "signal"):
+                            rc = dfh._cmd_daemon(_args())
+                    finally:
+                        sys.stdout, sys.stderr = old_out, old_err
+                    self.assertEqual(rc, 0)
+                    self.assertIs(
+                        seen["config"].loop_paused, want)
+                    saved = json.loads(
+                        (state_dir / "config.json").read_text())
+                    self.assertIs(saved["loop_paused"], want)
+
+
 class TestWaitHealthyTimeout(unittest.TestCase):
     """H11-further-raise: _wait_healthy must wait 600 s, not
     240 s. H11's 240 s covered the design's backfill worst case

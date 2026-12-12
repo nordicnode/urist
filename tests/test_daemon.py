@@ -107,6 +107,88 @@ class ConfigTests(unittest.TestCase):
             save_config(state_dir, cfg)
             self.assertTrue(load_config(state_dir).loop_paused)
 
+    def test_loop_paused_value_table(self):
+        # VG-28 regression table: explicit true/false and a
+        # missing key keep their meaning; every malformed value
+        # fails closed (paused, strict bool) instead of passing
+        # through — falsy shapes (null/0/[]) used to run the
+        # loop, "false" used to pause it with a non-bool status.
+        table = [
+            ({"loop_paused": True}, True),
+            ({"loop_paused": False}, False),
+            ({}, False),
+            ({"loop_paused": "true"}, True),
+            ({"loop_paused": "false"}, True),
+            ({"loop_paused": 1}, True),
+            ({"loop_paused": 0}, True),
+            ({"loop_paused": None}, True),
+            ({"loop_paused": []}, True),
+            ({"loop_paused": {}}, True),
+            ({"loop_paused": ""}, True),
+        ]
+        for data, want in table:
+            with self.subTest(data=data):
+                with tempfile.TemporaryDirectory() as tmp:
+                    state_dir = Path(tmp)
+                    (state_dir / "config.json").write_text(
+                        json.dumps(data))
+                    cfg = load_config(state_dir)
+                    self.assertIs(cfg.loop_paused, want)
+                    # The startup save must not flip it either.
+                    save_config(state_dir, cfg)
+                    saved = json.loads(
+                        (state_dir / "config.json").read_text())
+                    self.assertIs(saved["loop_paused"], want)
+                    self.assertIs(
+                        load_config(state_dir).loop_paused, want)
+
+    def test_unhonourable_config_fails_closed_paused(self):
+        # VG-28: a config file that exists but cannot be
+        # honoured must not reset loop_paused to the running
+        # default — the old fallback returned plain defaults,
+        # so "loop_paused": true beside one bad value became
+        # False and the startup save wrote False over the file.
+        raws = [
+            "{not json",
+            '{"loop_paused": true,}',
+            '{"loop_paused": True}',
+            "[1, 2]",
+            '"just a string"',
+            '{"loop_paused": true, "decider": "bogus"}',
+            '{"loop_paused": false, "decider": "bogus"}',
+            '{"loop_paused": true, "diary_writer": "bogus"}',
+        ]
+        for raw in raws:
+            with self.subTest(raw=raw):
+                with tempfile.TemporaryDirectory() as tmp:
+                    state_dir = Path(tmp)
+                    (state_dir / "config.json").write_text(raw)
+                    cfg = load_config(state_dir)
+                    self.assertIs(cfg.loop_paused, True)
+                    # Other defaults still apply.
+                    self.assertEqual(cfg.http_port, 8765)
+                    save_config(state_dir, cfg)
+                    saved = json.loads(
+                        (state_dir / "config.json").read_text())
+                    self.assertIs(saved["loop_paused"], True)
+
+    def test_absent_config_is_fresh_defaults(self):
+        # No file at all is a fresh daemon, not a malformed
+        # one: loop_paused keeps the running default.
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIs(
+                load_config(Path(tmp)).loop_paused, False)
+
+    def test_save_config_atomic_no_leftovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            save_config(state_dir, DaemonConfig(loop_paused=True))
+            self.assertEqual(
+                [p.name for p in state_dir.iterdir()],
+                ["config.json"])
+            self.assertIs(
+                load_config(state_dir).loop_paused, True)
+
 
 class LoopPausedTests(unittest.TestCase):
     def _daemon(self, tmp, **cfg_kw):
@@ -127,6 +209,47 @@ class LoopPausedTests(unittest.TestCase):
             self.assertTrue(load_config(state_dir).loop_paused)
             daemon.set_loop_paused(False)
             self.assertFalse(load_config(state_dir).loop_paused)
+
+    def test_restart_simulation_config_edit_survives(self):
+        # VG-28 proof shape, offline: operator sets
+        # loop_paused true in config.json while the daemon is
+        # down; the next start (load + startup save + Daemon
+        # construction) must come up paused with the file still
+        # reading true. Explicit false likewise starts running,
+        # and the pause/resume API still flips and persists.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "config.json").write_text(json.dumps(
+                {"loop_paused": True, "display": ":98"}))
+            cfg = load_config(state_dir)
+            save_config(state_dir, cfg)  # dfh startup save
+            daemon = Daemon(config=load_config(state_dir),
+                            state_dir=state_dir)
+            self.assertIs(daemon._loop_paused, True)
+            self.assertIs(json.loads(
+                (state_dir / "config.json").read_text()
+            )["loop_paused"], True)
+            # Resume API unchanged: flips in memory + persists,
+            # and a restart after it starts running.
+            daemon.set_loop_paused(False)
+            self.assertIs(daemon._loop_paused, False)
+            restarted = Daemon(config=load_config(state_dir),
+                               state_dir=state_dir)
+            self.assertIs(restarted._loop_paused, False)
+            restarted.set_loop_paused(True)
+            self.assertIs(Daemon(
+                config=load_config(state_dir),
+                state_dir=state_dir)._loop_paused, True)
+
+    def test_set_loop_paused_malformed_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            for bad in ("false", 0, None, []):
+                with self.subTest(bad=bad):
+                    daemon.set_loop_paused(bad)
+                    self.assertIs(daemon._loop_paused, True)
+                    self.assertIs(
+                        load_config(Path(tmp)).loop_paused, True)
 
     def test_first_planner_tick_waits_one_interval(self):
         # A fresh daemon must not fire a planner tick (which

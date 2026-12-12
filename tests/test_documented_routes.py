@@ -27,6 +27,8 @@ WIRED = [
     ("GET", "/v1/trading"),      # docs/TRADING.md §13.2
     ("GET", "/v1/history"),      # docs/HISTORY.md, endpoint + wiring
     ("GET", "/v1/wealth"),       # docs/EVALUATION.md wealth dimension
+    ("GET", "/v1/skills"),       # docs/SKILLS.md, offering
+    ("POST", "/v1/skills"),      # docs/SKILLS.md, capture
 ]
 
 #: Routes the docs still describe as not built. If one lands, the doc

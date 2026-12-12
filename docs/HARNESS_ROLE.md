@@ -271,9 +271,11 @@ gain in the ablation or go.
 ### 2.8 What is not built yet
 
 - **Skill library** (GOAL.md step 6, remaining work item 5):
-  verified reusable action sequences, entering the library only
-  after a live verified success, as DATA, never runtime codegen.
-  Not built.
+  first slice built (docs/SKILLS.md): candidate capture with
+  mechanical evidence, promotion only after a second live
+  verified success, failed candidates dropped, on-demand
+  offering at GET /v1/skills. Automatic deviation detection
+  and event pre-fetch are not built.
 - **Reflection / dreaming** (GOAL.md step 6): periodic synthesis
   over the causal journal, triggered by an importance sum. Not
   built.

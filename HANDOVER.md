@@ -24,6 +24,32 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/next-step4` (R2-28 skill library first slice, UNMERGED; coordinator gates merge/deploy)
+
+Skill-library capture/promotion/offering built + live-proved;
+R2-28 stays OPEN (remainder: automatic deviation detection,
+reflection/dreaming, event pre-fetch). `skills.py` store at
+`<state_dir>/skills.json`: candidate = catalog-validated action
+sequence + preconditions + verification (metric/direction) +
+verbatim reason + mechanical before/after evidence;
+non-improving success evidence refused; promotion only on a
+second distinct (fort, tick_start) success; failed re-test
+drops a candidate, promoted skill keeps failures; corrupt/
+inconsistent store fails loudly. Routes GET/POST /v1/skills,
+GET /v1/skills/<name>, POST .../success|failure (400/404/409,
+never 500); offering on demand only, nothing in the snapshot.
+Live VM scratch :98/5001/8770: clean base 125-04-01 tick
+101323, queue_job make_barrel on Carpenters #7 (job 87, barrel
+jobs 0->1 read back) captured candidate 201, same success 400
+(no promotion), game advanced to tick 101367, sequence re-run
+(job 88, 1->2) promoted to skill with 2 successes, failed-
+retest candidate dropped (GET 404), malformed legs 400/409.
+Suite 8522 passed + 8 known worktree install-supervisor
+failures (10 passed in main), ruff clean. Proof:
+`proof/next-step4-r2-28/PROOF.md`. Scratch torn down verified
+DOWN (teardown+check rc 0); main Zokunthob untouched
+(loop_paused, 5000/8766 still listening).
+
 ## 2026-12-12 — branch `track/sealable-shelter` (sealable shelter route, UNMERGED; coordinator gates merge/deploy)
 
 Planner builds the seal before any siege (P2, regardless of

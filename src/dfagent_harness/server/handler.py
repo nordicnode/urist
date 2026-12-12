@@ -18,6 +18,7 @@ from .routes_goals import goal_create, goal_delete, goal_done, goal_get, goals_l
 from .routes_health import health, pause, state, status
 from .routes_journal import decisions, decisions_html, diary_html, diary_read, diary_write, history_read, journal, memory_summary, memory_why, spectator_html
 from .routes_observe import attention, clothing, cursor, industries, snapshot, trading
+from .routes_skills import skill_create, skill_failure, skill_get, skill_success, skills_list
 from .routes_spatial import area, areas, column, overview, path, sites, slice_, survey
 from .routes_tasks import task_plan, task_run, tasks_list
 from .routes_units import section, unit, units
@@ -75,10 +76,15 @@ ROUTES: list[tuple[str, Callable[[str], bool],
     ("GET", _exact("/v1/goals"), goals_list),
     ("GET", _prefix("/v1/goals/"), goal_get),
     ("GET", _exact("/v1/tasks"), tasks_list),
+    ("GET", _exact("/v1/skills"), skills_list),
+    ("GET", _prefix("/v1/skills/"), skill_get),
     ("GET", _prefix_suffix("/v1/tasks/", "/plan"), task_plan),
     ("POST", _prefix("/v1/actions/"), action),
     ("POST", _prefix("/v1/tasks/"), task_run),
     ("POST", _exact("/v1/goals"), goal_create),
+    ("POST", _exact("/v1/skills"), skill_create),
+    ("POST", _prefix_suffix("/v1/skills/", "/success"), skill_success),
+    ("POST", _prefix_suffix("/v1/skills/", "/failure"), skill_failure),
     ("POST", _prefix_suffix("/v1/goals/", "/done"), goal_done),
     ("POST", _exact("/v1/control/quicksave"), quicksave),
     ("POST", _exact("/v1/control/advance"), advance),

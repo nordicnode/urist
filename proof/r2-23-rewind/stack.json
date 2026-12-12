@@ -1,0 +1,13 @@
+{
+  "track": "r2-23-rewind",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-23-rewind/df",
+  "state_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-23-rewind/state",
+  "display": ":134",
+  "http_port": 8834,
+  "df_port": 5034,
+  "pids": {
+    "daemon": 35585,
+    "df": 35348,
+    "xvfb": 35024
+  }
+}

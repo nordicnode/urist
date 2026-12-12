@@ -1,0 +1,489 @@
+{
+  "checks": [
+    {
+      "name": "run_a_advanced",
+      "ok": true,
+      "detail": "tick 107403 -> 113437"
+    },
+    {
+      "name": "A_snapshot_names_run_a",
+      "ok": true,
+      "detail": "snapshot_tick=113546 tick=113546 start=107403"
+    },
+    {
+      "name": "A_status_names_run_a",
+      "ok": true,
+      "detail": "status tick=113546 direct=113546"
+    },
+    {
+      "name": "world_rewound",
+      "ok": true,
+      "detail": "tick 113546 -> 101323"
+    },
+    {
+      "name": "B_status_not_void_timeline",
+      "ok": true,
+      "detail": "status tick=101323 direct=101323 void was 113546"
+    },
+    {
+      "name": "B_snapshot_not_void_timeline",
+      "ok": false,
+      "detail": "code=200 snapshot_tick=113546 tick=113546 direct=101323 void was 113546"
+    },
+    {
+      "name": "C_rewind_void_journaled",
+      "ok": true,
+      "detail": "[\"fort rewound to 125-04-01 (Summer 125): voided diary entries ['125-04-03']; voided season records Summer 125, Autumn 125; cleared caches placement_cache, sites_cache, trading_cache, last_http_snapshot, last_full_state, nobles_cache, placement_cache_at, sites_cache_at, spatial_cache\"]"
+    },
+    {
+      "name": "C_diary_future_voided",
+      "ok": true,
+      "detail": "future present=False"
+    },
+    {
+      "name": "C_season_future_voided",
+      "ok": true,
+      "detail": "summer=gone autumn=gone"
+    },
+    {
+      "name": "C_snapshot_not_void_timeline",
+      "ok": true,
+      "detail": "snapshot_tick=101323 rewound=101323 direct=101323 void was 113546"
+    },
+    {
+      "name": "C_status_consistent",
+      "ok": true,
+      "detail": "status tick=101323 direct=101323 pop=7 start citizens=7"
+    },
+    {
+      "name": "D_start_half_voids_before_tick",
+      "ok": true,
+      "detail": "future present=False rewind rows=[\"fort rewound to 125-04-01 (Summer 125): voided diary entries ['125-04-03']; voided season records Summer 125, Autumn 125; cleared caches none\"]"
+    },
+    {
+      "name": "D_status_consistent",
+      "ok": true,
+      "detail": "status tick=101962 direct=101962"
+    }
+  ],
+  "start": {
+    "year": 125,
+    "tick": 107403,
+    "citizens": 7
+  },
+  "run_a": {
+    "year": 125,
+    "tick": 113546
+  },
+  "A_run_a": {
+    "status": {
+      "code": 200,
+      "tick": 113546,
+      "year": 125,
+      "population": 7,
+      "drink": 32,
+      "freshness": {
+        "polled_at": 1797089224.1260664,
+        "age_s": 4.2,
+        "sections": {
+          "status": 4.2,
+          "units": 4.2,
+          "jobs": 4.2,
+          "reports": 4.2,
+          "justice": 4.2,
+          "stocks": 4.2,
+          "mandates": 4.2
+        },
+        "stocks": "fresh"
+      }
+    },
+    "snapshot": {
+      "code": 200,
+      "fresh": false,
+      "snapshot_tick": 113546,
+      "tick": 113546,
+      "age_s": 1.4,
+      "head": "Erushtathtat, 125-04-11 (tick 113546) paused: True focus: dwarfmode/Default.\n\nSuggested action: NO STILL EXISTS, so brewing is impossible until you build one. Build a still FIRST: build_workshop kind=still at 97, 104, 175 (a probe-verified free 3x3 site). If the build reports 'site not free', gather"
+    },
+    "health": {
+      "code": 200,
+      "tick_stagnant_last_tick": 50513546,
+      "ready": true
+    }
+  },
+  "A_journal": {
+    "decisions": 16,
+    "events": 92,
+    "last_event_id": 92,
+    "kinds_tail": [
+      "pause_guard",
+      "daemon_loop_resumed",
+      "pause_guard",
+      "collect_timing",
+      "rewind_void",
+      "snapshot",
+      "derive_sites_cache",
+      "gather_box_diag",
+      "tick_timing",
+      "collect_timing",
+      "daemon_loop_paused",
+      "snapshot",
+      "derive_sites_cache",
+      "gather_box_diag",
+      "tick_timing"
+    ]
+  },
+  "rewound": {
+    "year": 125,
+    "tick": 101323
+  },
+  "B_immediate_paused": {
+    "status": {
+      "code": 200,
+      "tick": 101323,
+      "year": 125,
+      "population": 7,
+      "drink": 38,
+      "freshness": {
+        "polled_at": 1797089277.328095,
+        "age_s": 6.1,
+        "sections": {
+          "status": 6.1,
+          "units": 6.1,
+          "jobs": 6.1,
+          "reports": 6.1,
+          "justice": 6.1,
+          "stocks": 6.1,
+          "mandates": 6.1
+        },
+        "stocks": "fresh"
+      }
+    },
+    "snapshot": {
+      "code": 200,
+      "fresh": false,
+      "snapshot_tick": 113546,
+      "tick": 113546,
+      "age_s": 56.5,
+      "head": "Erushtathtat, 125-04-11 (tick 113546) paused: True focus: dwarfmode/Default.\n\nSuggested action: NO STILL EXISTS, so brewing is impossible until you build one. Build a still FIRST: build_workshop kind=still at 97, 104, 175 (a probe-verified free 3x3 site). If the build reports 'site not free', gather"
+    },
+    "health": {
+      "code": 200,
+      "tick_stagnant_last_tick": 50513546,
+      "ready": true
+    }
+  },
+  "B_after_poller_paused": {
+    "status": {
+      "code": 200,
+      "tick": 101323,
+      "year": 125,
+      "population": 7,
+      "drink": null,
+      "freshness": {
+        "polled_at": 1797089290.8162582,
+        "age_s": 0.6,
+        "sections": {
+          "status": 0.6,
+          "units": 0.6,
+          "jobs": 0.6,
+          "reports": 0.6,
+          "justice": 0.6,
+          "stocks": 14.1,
+          "mandates": 14.1
+        },
+        "stocks": "fresh"
+      }
+    },
+    "snapshot": {
+      "code": 200,
+      "fresh": false,
+      "snapshot_tick": 113546,
+      "tick": 113546,
+      "age_s": 64.5,
+      "head": "Erushtathtat, 125-04-11 (tick 113546) paused: True focus: dwarfmode/Default.\n\nSuggested action: NO STILL EXISTS, so brewing is impossible until you build one. Build a still FIRST: build_workshop kind=still at 97, 104, 175 (a probe-verified free 3x3 site). If the build reports 'site not free', gather"
+    },
+    "health": {
+      "code": 200,
+      "tick_stagnant_last_tick": 50513546,
+      "ready": true
+    }
+  },
+  "B_new_events": [
+    {
+      "id": 93,
+      "kind": "pause_guard",
+      "detail": "loop paused but game was running; re-paused"
+    },
+    {
+      "id": 94,
+      "kind": "pause_guard",
+      "detail": "loop paused but game was running; re-paused"
+    },
+    {
+      "id": 95,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5488)"
+    },
+    {
+      "id": 96,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5489)"
+    },
+    {
+      "id": 97,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5492)"
+    },
+    {
+      "id": 98,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5493)"
+    },
+    {
+      "id": 99,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5494)"
+    },
+    {
+      "id": 100,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5501)"
+    },
+    {
+      "id": 101,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5502)"
+    },
+    {
+      "id": 102,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5511)"
+    },
+    {
+      "id": 103,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5512)"
+    },
+    {
+      "id": 104,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5497)"
+    },
+    {
+      "id": 105,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5498)"
+    },
+    {
+      "id": 106,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5499)"
+    },
+    {
+      "id": 107,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5500)"
+    }
+  ],
+  "B_diary_has_future": true,
+  "after_tick": {
+    "year": 125,
+    "tick": 101323
+  },
+  "C_after_tick": {
+    "status": {
+      "code": 200,
+      "tick": 101323,
+      "year": 125,
+      "population": 7,
+      "drink": null,
+      "freshness": {
+        "polled_at": 1797089341.1265852,
+        "age_s": 0.9,
+        "sections": {
+          "status": 0.9,
+          "units": 0.9,
+          "jobs": 0.9,
+          "reports": 0.9,
+          "justice": 0.9,
+          "stocks": 3.9,
+          "mandates": 3.9
+        },
+        "stocks": "fresh"
+      }
+    },
+    "snapshot": {
+      "code": 200,
+      "fresh": false,
+      "snapshot_tick": 101323,
+      "tick": 101323,
+      "age_s": 41.8,
+      "head": "Erushtathtat, 125-04-01 (tick 101323) paused: True focus: dwarfmode/Default.\n\nSuggested action: NO STILL EXISTS, so brewing is impossible until you build one. Build a still FIRST: build_workshop kind=still (a probe-verified free 3x3 site). If the build reports 'site not free', gather the blocking pl"
+    },
+    "health": {
+      "code": 200,
+      "tick_stagnant_last_tick": 50501323,
+      "ready": true
+    }
+  },
+  "C_new_events": [
+    {
+      "id": 93,
+      "kind": "pause_guard",
+      "detail": "loop paused but game was running; re-paused"
+    },
+    {
+      "id": 94,
+      "kind": "pause_guard",
+      "detail": "loop paused but game was running; re-paused"
+    },
+    {
+      "id": 95,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5488)"
+    },
+    {
+      "id": 96,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5489)"
+    },
+    {
+      "id": 97,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5492)"
+    },
+    {
+      "id": 98,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5493)"
+    },
+    {
+      "id": 99,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5494)"
+    },
+    {
+      "id": 100,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5501)"
+    },
+    {
+      "id": 101,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5502)"
+    },
+    {
+      "id": 102,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5511)"
+    },
+    {
+      "id": 103,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5512)"
+    },
+    {
+      "id": 104,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5497)"
+    },
+    {
+      "id": 105,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5498)"
+    },
+    {
+      "id": 106,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5499)"
+    },
+    {
+      "id": 107,
+      "kind": "new_arrival",
+      "detail": "a newcomer arrived (unit 5500)"
+    },
+    {
+      "id": 108,
+      "kind": "daemon_loop_resumed",
+      "detail": "loop_paused=False"
+    },
+    {
+      "id": 109,
+      "kind": "collect_timing",
+      "detail": "{\"errors\": [], \"game_tick\": 101323, \"section_ms\": {\"buildings.lua\": 18, \"caravans\": 7, \"jobs.lua\": 154, \"kitchen.lua\": 37, \"map.lua\": 46, \"probe_burrows.lua\": 22, \"probe_justice.lua\": 46, \"reports.lua"
+    },
+    {
+      "id": 110,
+      "kind": "rewind_void",
+      "detail": "fort rewound to 125-04-01 (Summer 125): voided diary entries ['125-04-03']; voided season records Summer 125, Autumn 125; cleared caches placement_cache, sites_cache, trading_cache, last_http_snapshot"
+    },
+    {
+      "id": 111,
+      "kind": "snapshot",
+      "detail": "tick 101323: 2775 tokens, cuts=none"
+    },
+    {
+      "id": 112,
+      "kind": "derive_sites_cache",
+      "detail": "hit age_s=244 planner_tick=3 derived_tick=0"
+    },
+    {
+      "id": 113,
+      "kind": "gather_box_diag",
+      "detail": "levels=[175] centre=(93, 105); cache_hit age_s=255 derived_tick=0; box=(138, 75, 175, 148, 85, 175)"
+    },
+    {
+      "id": 114,
+      "kind": "hospital",
+      "detail": "Hospital: absent; patients: 4 (0 critical, 0 serious, 4 minor); staff gaps: diagnostician, surgeon, bone_doctor, suturer, wound_dresser; supply shortfalls: soap, bucket; furniture missing: bed, table,"
+    },
+    {
+      "id": 115,
+      "kind": "daemon_loop_paused",
+      "detail": "loop_paused=True"
+    },
+    {
+      "id": 116,
+      "kind": "tick_timing",
+      "detail": "{\"collect_ms\": 4442, \"decisions\": 8, \"deferred\": 6, \"derive_ms\": 18903, \"executed\": 2, \"failed\": 0, \"game_tick\": 101323, \"planner_ms\": 17683, \"planner_ticks\": 4, \"pre_snapshot_ms\": 2415, \"probe_ms\": {"
+    }
+  ],
+  "D_after_restart": {
+    "status": {
+      "code": 200,
+      "tick": 101962,
+      "year": 125,
+      "population": 7,
+      "drink": 35,
+      "freshness": {
+        "polled_at": 1797089379.6475377,
+        "age_s": 23.7,
+        "sections": {
+          "status": 23.7,
+          "units": 23.7,
+          "jobs": 23.7,
+          "reports": 23.7,
+          "justice": 23.7,
+          "stocks": 23.7,
+          "mandates": 23.7
+        },
+        "stocks": "stale"
+      }
+    },
+    "snapshot": {
+      "code": 503,
+      "fresh": null,
+      "snapshot_tick": null,
+      "tick": null,
+      "age_s": null,
+      "head": ""
+    },
+    "health": {
+      "code": 200,
+      "tick_stagnant_last_tick": null,
+      "ready": true
+    }
+  },
+  "verdict": "FAIL"
+}

@@ -3183,7 +3183,8 @@ class Daemon:
             known_live_job_ids=known_live,
             known_completed_jobs=known_done,
             fort_name=fort_name,
-            on_fort_change=self._on_fort_change)
+            on_fort_change=self._on_fort_change,
+            on_clock_rewind=self._check_rewind_from_status)
         if self.server is not None:
             self.server.ctx.poller = self.poller
         self.planner = Planner(
@@ -6341,12 +6342,16 @@ class Daemon:
             self, status: Any) -> Optional[dict[str, Any]]:
         """LP-24: void the old run's future when the fort's clock
         sits behind the diary / history. Called at daemon start
-        (from a status-only collect) and on every planner tick
-        (from the full collect) — both are the same check, and
-        both are idempotent: a forward run (fort date >= diary's
-        last entry, no season record past the fort's season)
-        voids nothing, and a second call after a void finds
-        nothing left to void.
+        (from a status-only collect), on every planner tick
+        (from the full collect), and from the poller when it
+        observes the clock move backward between polls (R2-23:
+        the daemon survived a DF relaunch on an older save with
+        the loop paused, so neither start nor tick had run and
+        /v1/snapshot served the void timeline) — all are the
+        same check, and all are idempotent: a forward run (fort
+        date >= diary's last entry, no season record past the
+        fort's season) voids nothing, and a second call after a
+        void finds nothing left to void.
 
         The diary and season checks are independent: a rewind
         can leave stale season records even when the diary's
@@ -6520,6 +6525,30 @@ class Daemon:
             for key in ("areas", "scan", "survey"):
                 if key in spatial:
                     spatial[key] = None
+        # The tick-watch's last tick is a void-timeline tick:
+        # /v1/health would keep naming it (and a frozen-tick
+        # guard engaged on it would hold decisions for a tick
+        # that no longer exists) until the next planner tick
+        # notes a new one. Reset to "no tick seen yet"; the
+        # next tick re-notes from the rewound clock. A waiting
+        # external decision was based on the void snapshot, so
+        # it goes too (the guard-engage path drops it for the
+        # same reason).
+        if getattr(self, "_tw_last_tick", None) is not None \
+                or getattr(self, "_tw_guard_engaged", False):
+            cleared.append("tick_watch")
+        self._tw_last_tick = None
+        self._tw_fired = False
+        self._tw_guard_engaged = False
+        self._tw_guard_frozen_tick = None
+        drop = getattr(self, "_drop_waiting_external_decision",
+                       None)
+        if callable(drop):
+            try:
+                if drop():
+                    cleared.append("waiting_decision")
+            except Exception:  # noqa: BLE001 - never kill the check
+                pass
         return cleared
 
     def _check_rewind_at_start(self) -> Optional[int]:

@@ -676,5 +676,132 @@ class TestCheckRewindAtStart(unittest.TestCase):
             self._close(daemon)
 
 
+class TestPollerClockRewind(unittest.TestCase):
+    """R2-23 poller half (live 2026-12-12, scratch :134): the
+    daemon survived a DF relaunch on the pristine save with the
+    loop paused — fort rewound tick 113546 -> 101323 (year 125),
+    /v1/status followed the poller to 101323 but /v1/snapshot
+    kept serving the void 113546 snapshot (age 64.5 s, inside
+    its 600 s max age) and the detector diffed the rewound
+    state against the future baseline, journaling 13 spurious
+    new_arrival rows (units 5488, 5489, ... present in the
+    rewound save, absent from the future sample). The poller
+    now detects the backward clock, resets the detector to a
+    fresh baseline, and calls the daemon's rewind check before
+    the diff."""
+
+    def _state(self, year, year_tick, wildlife=()):
+        return {
+            "status": {"year": year, "year_tick": year_tick,
+                       "paused": True,
+                       "focus": "dwarfmode/Default",
+                       "save_dir": "r223-clean"},
+            "units": {"citizens": [], "hostiles": [],
+                      "wildlife": [{"id": uid, "name": f"unit {uid}",
+                                    "race": "CAT", "kind": "wildlife",
+                                    "role": None, "pos": [1, 2, 3]}
+                                   for uid in wildlife],
+                      "visitors": [], "livestock": []},
+            "jobs": {"list": [], "count": 0},
+            "reports": {"announcements": [], "combat": []},
+        }
+
+    def _poller(self, calls):
+        from unittest import mock
+        from dfagent_harness.events import EventBus, EventPoller
+        return EventPoller(
+            client=mock.Mock(), bus=EventBus(),
+            fort_name="r223-clean",
+            on_clock_rewind=lambda status: calls.append(status))
+
+    def _poll(self, poller, state):
+        from unittest import mock
+        observe = mock.Mock()
+        observe.collect.return_value = state
+        with mock.patch("dfagent_harness.ui.get_focus",
+                        return_value={"ok": True,
+                                      "focus": "dwarfmode/Default"}), \
+                mock.patch("dfagent_harness.actions.get_paused",
+                           return_value=True):
+            return poller._poll_once_locked(observe=observe)
+
+    def test_backward_clock_resets_and_calls_daemon(self):
+        calls = []
+        poller = self._poller(calls)
+        self._poll(poller, self._state(125, 113546))
+        published = self._poll(
+            poller, self._state(125, 101323,
+                                wildlife=(5488, 5489, 5492)))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["year_tick"], 101323)
+        # No spurious arrivals for units present in the rewound
+        # save, and the detector baseline is the rewound state.
+        self.assertEqual(
+            [e for e in published if e["type"] == "new_arrival"],
+            [])
+        self.assertEqual(poller.detector.arrivals, [])
+        self.assertEqual(
+            poller.detector._prev["status"]["year_tick"], 101323)
+
+    def test_forward_and_new_year_wrap_are_not_rewinds(self):
+        calls = []
+        poller = self._poller(calls)
+        self._poll(poller, self._state(125, 403199))
+        # New Year wrap: year_tick 403199 -> 10, year 125 -> 126
+        # is forward in absolute ticks, never a rewind.
+        self._poll(poller, self._state(126, 10))
+        self._poll(poller, self._state(126, 1200))
+        self.assertEqual(calls, [])
+
+    def test_malformed_clock_resets_nothing(self):
+        calls = []
+        poller = self._poller(calls)
+        self._poll(poller, self._state(125, 113546))
+        bad = self._state(125, 101323)
+        bad["status"] = {"paused": True,
+                         "focus": "dwarfmode/Default",
+                         "save_dir": "r223-clean"}
+        self._poll(poller, bad)
+        self.assertEqual(calls, [])
+
+    def test_failing_callback_does_not_kill_poll(self):
+        calls = []
+        poller = self._poller(calls)
+        poller.on_clock_rewind = lambda status: 1 / 0
+        self._poll(poller, self._state(125, 113546))
+        published = self._poll(poller, self._state(125, 101323))
+        self.assertIsInstance(published, list)
+        self.assertEqual(
+            poller.detector._prev["status"]["year_tick"], 101323)
+
+    def test_rewind_clears_tick_watch(self):
+        # /v1/health named the void absolute tick 50513546
+        # (125 * 403200 + 113546) after the reload; the cache
+        # drop now resets the tick-watch with the snapshot.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = Daemon(config=DaemonConfig(),
+                            state_dir=Path(tmp))
+            daemon._last_http_snapshot = {"tick": 113546}
+            daemon._tw_last_tick = 50513546
+            daemon._tw_guard_engaged = True
+            daemon._tw_guard_frozen_tick = 50513546
+            first = daemon._check_rewind_from_status(
+                {"year": 125, "year_tick": 113546})
+            self.assertFalse(first["rewound"])
+            report = daemon._check_rewind_from_status(
+                {"year": 125, "year_tick": 101323})
+            self.assertTrue(report["rewound"])
+            self.assertIn("last_http_snapshot",
+                          report["caches_cleared"])
+            self.assertIn("tick_watch", report["caches_cleared"])
+            self.assertIsNone(daemon._last_http_snapshot)
+            self.assertIsNone(
+                daemon.tick_watch_status()["last_tick"])
+            self.assertFalse(
+                daemon.tick_watch_status()["guard_engaged"])
+            daemon.journal.close()
+            daemon.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -217,8 +217,32 @@ recorded season's start to the latest recorded season's end (null
 where that evidence is null, never backfilled or zero), event
 counts by kind, buildings and jobs summed across the year, each
 season's own summary line, and a derived one-line year summary.
-This is the yearly half of the step-4 remainder (R2-27); general
-question retrieval and full causal linking remain open.
+This is the yearly half of the step-4 remainder (R2-27); full
+causal linking remains open.
+
+### General question retrieval (`?q=`)
+
+`GET /v1/history?q=when+did+Urist+die` answers a general question
+from the season records (`history.search_history`), deterministically
+— no model, no guessing. The question is tokenised: stopwords
+("when", "did", "what", ...) dropped, accents folded (so
+"uzolonul" finds Uzolònul), plurals stripped, and question words
+mapped to the record's vocabulary ("die" → the `death` kind,
+"migrants" → `arrival`). A season is a hit only when **every**
+term appears somewhere in its record: the summary, season/year, an
+event's kind/dwarf/detail, a building kind, a job type, or a
+stock/population field that actually has evidence (a null stock
+never matches its name). The response is
+`{"query": ..., "hits": [...], "count": n}`, hits chronological
+(`year`/`season` narrow, `limit` keeps the last N), and each hit
+carries its evidence: `matched_terms`, `matched_in` (which fields
+matched), and the `events`/`buildings` that matched. A question
+nothing matches returns zero hits, never a near-miss. A question
+with no searchable terms, and `q` combined with `kind`/`dwarf`/
+`summary` (which would narrow a second, ambiguous way), are 400s.
+This is the retrieval half of the R2-27 remainder; full causal
+linking (why one event led to another) remains open — retrieval
+shows the evidence, it does not invent the link.
 
 The endpoint is wired: `GET /v1/history` is in the server's route
 table (`server/handler.py`) and served by

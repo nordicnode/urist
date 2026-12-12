@@ -24,6 +24,36 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/thr-measure` (THR-B/D/E measurement pass, UNMERGED; coordinator gates merge/deploy)
+
+Measured the throughput steps from actual journals (Zokunthob
+live read-only, 176 decisions/qwen4; archived Mörulethad,
+4,964 decisions) via new `scripts/throughput_measure.py`
+(mode=ro). Cost model: executed non-task median 2.5 s
+(Zokunthob) / 6.9 s (Mörulethad), mean 8.6/13.7 s; task:*
+median 54 s executed, 129 s failed; collect median 11.4 s;
+tick body median 97.7 s vs 30 s planner_interval (tick-bound,
+not interval-bound); ~36 executed/hour back-to-back. The old
+~1 s/action + ~3 s collect traced model is wrong by ~10x.
+THR-B bar 1 evidenced live (4 Zokunthob + 168 Mörulethad
+groups with 2 survival + >=1 other executed), bar 4 clean on
+Zokunthob; THR-E's zero-deferred blocker is gone (24 deferred
+rows Zokunthob, 1,089 Mörulethad). NONE of THR-B/D/E is
+closable yet: rendered Work queue text and job ages are not
+journaled (snapshot events carry token counts only), effective
+priority was never journaled, no P1-threat ordering tick
+exists, and THR-D still needs a cap-6 M1 run (blocked while
+diary writing is off; cap-2 baseline 1.5-4.6 actions/min,
+85% ok, no token baseline in the old logs). Instrumentation
+fixed with tests: deferred rows journal detail
+{age_ticks, effective_priority, budget}; collect/tick_timing
+journal the year-local game tick (all 87 existing timing rows
+had tick NULL) and tick_timing carries planner-tick record
+counts. Live proof of the new journal fields owed after
+deploy; one deferred-tick snapshot read then closes THR-E
+1/2 and THR-B 2/5. Full numbers: proof/thr-measure/PROOF.md.
+No scratch stack started, live fort untouched.
+
 ## RESUMED ON VM — 2026-12-11 ~17:29 PT (Mikey: development completely on HAL's VM, never stops; do not use his computer for developing Urist)
 
 Supersedes the Dec 8 wrap-up and every local-machine arrangement. His stack stopped+disabled by HAL; files pulled to `~/workspace/urist-pull-2026-12-11/` + `refs/mikey/*` (trade @ `1412ef8`). No SSH to his machine without his say-so. Live fort now on VM: save `gen2-region7-00332-0-00341-04-05` loaded paused (341-04-05, citizens=1 Zuglar dying thirst/hunger, drink 72, food 2-3), pulled S2 state installed (config host/df_dir fixed to VM, loop_paused, decider external, diary off), daemon 8766 health ok, DF RPC 5000 PROBE-OK. Manual stack (Xvfb :99 + DF + daemon); supervisor NOT installed — units pin stale save `gen2-region7-00332-01-15`, vm-stack-recovery track fixing pin + recover.sh apt-proxy hang. Decider: FreeInference qwen4-35b-a3b replaces Free Pi fallback (track qwen4-decider `d67a55e`, live call verified; both legs share one $2/day FreeInference quota — a quota 429 takes out both, do not reintroduce Free Pi).

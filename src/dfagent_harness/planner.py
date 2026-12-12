@@ -7469,6 +7469,24 @@ class Planner:
                 # pending queue the throughput design wants
                 # visible is exactly this set, and until it is
                 # recorded it exists only in daemon stdout.
+                # THR measurement pass (2026-12-12): the row also
+                # carries age_ticks / effective_priority / budget
+                # in detail — before this, the Work queue ages
+                # (step E) and the aging promotion (step B) were
+                # unprovable from the journal: deferred rows had
+                # detail NULL and only the static priority, so a
+                # deferred-then-promoted decision read identically
+                # to a fresh one. age_ticks here is the same value
+                # the record/deferred_queue publish (0 on first
+                # deferral, game ticks since first deferral after
+                # that); effective_priority is the sort key
+                # decide() used this tick.
+                first_seen = self._deferred_first_seen.get(d.goal_key)
+                if first_seen is None or now_tick < first_seen:
+                    first_seen = now_tick
+                    self._deferred_first_seen[d.goal_key] = first_seen
+                _age = max(0, now_tick - first_seen)
+                _eff = effective_priority(d.priority, _age)
                 self._log_decision(
                     d, tick, year, ok=None, status="deferred",
                     result=(f"deferred: "
@@ -7476,14 +7494,14 @@ class Planner:
                               else 'non-survival'} budget cap "
                             f"reached ({_budget} per tick)"),
                     decider=_dec,
-                    fallback_reason=_fb)
-                first_seen = self._deferred_first_seen.get(d.goal_key)
-                if first_seen is None or now_tick < first_seen:
-                    first_seen = now_tick
-                    self._deferred_first_seen[d.goal_key] = first_seen
+                    fallback_reason=_fb,
+                    detail={"age_ticks": _age,
+                            "effective_priority": _eff,
+                            "budget": _bucket})
                 record = {**d.to_dict(), "status": "deferred",
                           "ok": None,
-                          "age_ticks": max(0, now_tick - first_seen)}
+                          "age_ticks": _age,
+                          "effective_priority": _eff}
                 records.append(record)
                 deferred_now.append(record)
                 continue

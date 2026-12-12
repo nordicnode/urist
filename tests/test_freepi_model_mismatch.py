@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness import freepi  # noqa: E402
 from dfagent_harness.decision_llm import (  # noqa: E402
-    ModelCallError, _Provider, _chat_once)
+    _Provider, _chat_once)
 from dfagent_harness.freepi import ModelMismatchError  # noqa: E402
 
 #: Live-observed non-streaming wrong-model response (m1-driver
@@ -469,7 +469,13 @@ class TestChatFullStreaming(_ClientBase):
 
 
 class TestChatOnceMismatch(unittest.TestCase):
-    """decision_llm._chat_once: the live decider's Free Pi leg."""
+    """decision_llm._chat_once: neither FreeInference leg
+    fails on a served-id mismatch. The mismatch guard was
+    Free Pi-only and Free Pi left the live chain 2026-12-11
+    (fallback is now qwen4-35b-a3b); the FreeInference
+    served-id shape is unverified, so a different served id is
+    never failed here. freepi's own client keeps its guard
+    (pinned above) for the M1/eval paths."""
 
     def _chat_once(self, provider, payload, status=200):
         with mock.patch.dict(os.environ, {}, clear=True), \
@@ -481,57 +487,36 @@ class TestChatOnceMismatch(unittest.TestCase):
             return _chat_once(
                 provider, [{"role": "user", "content": "hi"}], 60)
 
-    def _provider(self, name, model):
+    def _provider(self, model):
         import tempfile
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         key = Path(tmp.name) / "key.txt"
         key.write_text("test-key")
-        return _Provider(name, model, "https://api.freepi.ai", key,
+        return _Provider("freeinference", model,
+                         "https://freeinference.org", key,
                          None, f"llm:{model}")
 
-    def test_freepi_mismatch_raises_model_mismatch(self):
-        provider = self._provider("freepi",
-                                  "deepseek-v4.1-flash-1017")
-        with self.assertRaises(ModelCallError) as ctx:
-            self._chat_once(provider, MISMATCH_PAYLOAD)
-        exc = ctx.exception
-        self.assertEqual(exc.error_class, "model_mismatch")
-        self.assertEqual(exc.breaker, "model")
-        self.assertIn("deepseek-v4.1-flash-1017", exc.detail)
-        self.assertIn("deepseek/deepseek-v4-flash-0731",
-                      exc.detail)
-        self.assertIn("gen-1796548983-fLLXqwiXVx04ee6nIs0n",
-                      exc.detail)
-
-    def test_freepi_correct_call_returns_text_and_id(self):
-        provider = self._provider("freepi",
-                                  "deepseek-v4.1-flash-1017")
-        text, response_id = self._chat_once(provider,
-                                            CORRECT_PAYLOAD)
-        self.assertEqual(
-            text, '{"reasoning": "brew", "actions": []}')
-        self.assertEqual(
-            response_id,
-            "chatcmpl_5de0add32ac6b768637dd56db16034c4")
-
-    def test_freepi_missing_model_field_does_not_raise(self):
-        provider = self._provider("freepi",
-                                  "deepseek-v4.1-flash-1017")
-        payload = {"choices": [{"message": {"content": "hello"}}]}
-        text, _ = self._chat_once(provider, payload)
-        self.assertEqual(text, "hello")
-
-    def test_freeinference_leg_never_fails_on_mismatch(self):
-        # The FreeInference leg's served-id shape is unverified
-        # (scratch must not use the live key), so a different
-        # served id there is logged by the caller, never failed
-        # here. Pin that scope: only the freepi leg raises.
-        provider = self._provider("freeinference",
-                                  "deepseek-v4-flash")
+    def test_primary_leg_never_fails_on_mismatch(self):
+        provider = self._provider("deepseek-v4-flash")
         payload = {"model": "some-other-model",
                    "id": "resp-1",
                    "choices": [{"message": {"content": "hello"}}]}
+        text, _ = self._chat_once(provider, payload)
+        self.assertEqual(text, "hello")
+
+    def test_qwen4_leg_never_fails_on_mismatch(self):
+        provider = self._provider("qwen4-35b-a3b")
+        payload = {"model": "some-other-model",
+                   "id": "resp-2",
+                   "choices": [{"message": {"content": "hello"}}]}
+        text, response_id = self._chat_once(provider, payload)
+        self.assertEqual(text, "hello")
+        self.assertEqual(response_id, "resp-2")
+
+    def test_missing_model_field_does_not_raise(self):
+        provider = self._provider("qwen4-35b-a3b")
+        payload = {"choices": [{"message": {"content": "hello"}}]}
         text, _ = self._chat_once(provider, payload)
         self.assertEqual(text, "hello")
 

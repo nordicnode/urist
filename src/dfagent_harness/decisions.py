@@ -9,8 +9,9 @@ palette), and a small script drives the navigation (by day, by
 domain, by outcome, text search, pending view, jump-to-latest).
 
 Every row carries its own decider label from the journal —
-"rule", "llm:deepseek-v4-flash", "llm:qwen3.6-35b", or
-"llm:deepseek-v4.1-flash-1017" (LLM live play, step 2) — so the
+"rule", "llm:deepseek-v4-flash", "llm:qwen4-35b-a3b", or a
+historical label ("llm:qwen3.6-35b",
+"llm:deepseek-v4.1-flash-1017") (LLM live play, step 2) — so the
 chain per tick. A live row must never say the LLM decided when
 the rule engine did (design Rule 0): the label comes from the
 row, never from the flag. A row with no recorded reason reads
@@ -99,8 +100,8 @@ def _row_view(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(took_ms, int):
         took_ms = None
     # LLM live play (step 2): the row's own decider — "rule",
-    # "llm:deepseek-v4-flash", "llm:qwen3.6-35b", or
-    # "llm:deepseek-v4.1-flash-1017" — so
+    # "llm:deepseek-v4-flash", "llm:qwen4-35b-a3b", or a
+    # historical label — so
     # the window shows the provider chain per tick. Rows from a
     # journal predating the column (or a test double without it)
     # read the old constant: they were rule ticks.

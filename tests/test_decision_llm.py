@@ -93,37 +93,45 @@ class FakeUtcnow:
 
 
 class FakeTransport:
-    """A scripted transport: per-provider behaviour, recording
-    every call's (provider name, timeout). A behaviour is a
-    reply string, a (reply string, response id) tuple, a
-    ModelCallError to raise, or a callable returning one of
-    those. A plain string normalizes to (reply, None) — the
-    transport contract returns (text, response id)."""
+    """A scripted transport: per-model behaviour, recording
+    every call's (provider name, model, timeout). Keyed by
+    model, not provider name: both live legs are FreeInference
+    since 2026-12-11 (deepseek-v4-flash primary, qwen4-35b-a3b
+    fallback), so the provider name no longer distinguishes
+    them. A behaviour is a reply string, a (reply string,
+    response id) tuple, a ModelCallError to raise, or a
+    callable returning one of those. A plain string normalizes
+    to (reply, None) — the transport contract returns (text,
+    response id)."""
 
     def __init__(self, behaviour):
-        # behaviour: dict provider name -> behaviour, or a single
-        # behaviour for every provider.
+        # behaviour: dict model id -> behaviour, or a single
+        # behaviour for every model.
         self.behaviour = behaviour
         self.calls = []
 
     def __call__(self, provider, messages, timeout):
-        self.calls.append((provider.name, timeout))
+        self.calls.append((provider.name, provider.model,
+                           timeout))
         behaviour = self.behaviour
         if isinstance(behaviour, dict):
-            behaviour = behaviour.get(provider.name)
+            behaviour = behaviour.get(provider.model)
         if callable(behaviour):
             behaviour = behaviour(provider, messages, timeout)
         if isinstance(behaviour, ModelCallError):
             raise behaviour
         if behaviour is None:
             raise AssertionError(
-                f"no behaviour for provider {provider.name}")
+                f"no behaviour for model {provider.model}")
         if isinstance(behaviour, tuple):
             return behaviour
         return behaviour, None
 
     def provider_names(self):
-        return [name for name, _ in self.calls]
+        return [name for name, _model, _t in self.calls]
+
+    def models(self):
+        return [model for _name, model, _t in self.calls]
 
 
 def _decider(journal=None, transport=None, clock=None,
@@ -1142,7 +1150,7 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
         transport = FakeTransport(_reply())
         decider = _decider(FakeJournal(), transport, FakeClock())
         decider.decide(SNAPSHOT, tick=1)
-        self.assertEqual(transport.calls[0][1], 75.0)
+        self.assertEqual(transport.calls[0][2], 75.0)
 
     def test_transport_timeout_falls_back(self):
         journal = FakeJournal()
@@ -1213,56 +1221,118 @@ class TestModelDeciderBudgetAndBreaker(unittest.TestCase):
             decider.decide(SNAPSHOT, tick=2).fallback_reason,
             "circuit_breaker_open")
 
-    def test_freeinference_429_switches_to_freepi_same_attempt(self):
+    def test_primary_429_switches_to_qwen4_same_attempt(self):
         journal = FakeJournal()
-        utcnow = FakeUtcnow(datetime(2026, 12, 2, 12, 0,
+        utcnow = FakeUtcnow(datetime(2026, 12, 11, 12, 0,
                                      tzinfo=timezone.utc))
         transport = FakeTransport({
-            "freeinference": ModelCallError(
+            "deepseek-v4-flash": ModelCallError(
                 "http_429", "rate_limited", "allowance exhausted"),
-            "freepi": _reply(_action(
+            "qwen4-35b-a3b": _reply(_action(
                 "queue_job", kwargs={"building_id": "bldg_3", "job": "brew"},
                 priority=2, domain="needs", goal_key="drink:brew")),
         })
         decider = _decider(journal, transport, FakeClock(),
                            utcnow=utcnow)
         attempt = decider.decide(SNAPSHOT, tick=1)
-        self.assertEqual(attempt.decider,
-                         "llm:deepseek-v4.1-flash-1017")
-        self.assertEqual(attempt.provider, "freepi")
-        self.assertEqual(transport.provider_names(),
-                         ["freeinference", "freepi"])
-        # Switched for the rest of the day: the next tick goes
-        # straight to Free Pi.
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
+        self.assertEqual(attempt.provider, "freeinference")
+        self.assertEqual(attempt.model, "qwen4-35b-a3b")
+        self.assertEqual(transport.models(),
+                         ["deepseek-v4-flash", "qwen4-35b-a3b"])
+        # Primary suspended for the rest of the day: the next
+        # tick goes straight to the qwen4 leg.
         transport.calls.clear()
         attempt = decider.decide(SNAPSHOT, tick=2)
-        self.assertEqual(attempt.decider,
-                         "llm:deepseek-v4.1-flash-1017")
-        self.assertEqual(transport.provider_names(), ["freepi"])
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
+        self.assertEqual(transport.models(), ["qwen4-35b-a3b"])
 
-    def test_freeinference_429_reprobed_at_0005_utc(self):
-        utcnow = FakeUtcnow(datetime(2026, 12, 2, 12, 0,
+    def test_both_legs_429_suspends_model_calls_until_0005(self):
+        # Both legs share the one FreeInference account quota
+        # ($2/day): a quota 429 takes out both. After both legs
+        # 429 in one attempt, later ticks journal http_429 and
+        # make NO model call until the 00:05 UTC re-probe.
+        utcnow = FakeUtcnow(datetime(2026, 12, 11, 12, 0,
+                                     tzinfo=timezone.utc))
+        transport = FakeTransport(ModelCallError(
+            "http_429", "rate_limited", "quota exhausted"))
+        decider = _decider(FakeJournal(), transport, FakeClock(),
+                           utcnow=utcnow)
+        attempt = decider.decide(SNAPSHOT, tick=1)
+        self.assertEqual(attempt.fallback_reason, "http_429")
+        self.assertEqual(transport.models(),
+                         ["deepseek-v4-flash", "qwen4-35b-a3b"])
+        transport.calls.clear()
+        attempt = decider.decide(SNAPSHOT, tick=2)
+        self.assertEqual(attempt.fallback_reason, "http_429")
+        self.assertEqual(transport.calls, [])
+        # 00:04 UTC next day: still suspended, still no call.
+        utcnow.when = datetime(2026, 12, 12, 0, 4,
+                               tzinfo=timezone.utc)
+        attempt = decider.decide(SNAPSHOT, tick=3)
+        self.assertEqual(attempt.fallback_reason, "http_429")
+        self.assertEqual(transport.calls, [])
+        # 00:05 UTC: the primary is probed again.
+        utcnow.when = datetime(2026, 12, 12, 0, 5,
+                               tzinfo=timezone.utc)
+        transport.behaviour = _reply()
+        attempt = decider.decide(SNAPSHOT, tick=4)
+        self.assertEqual(attempt.decider, "llm:deepseek-v4-flash")
+        self.assertEqual(transport.models(),
+                         ["deepseek-v4-flash"])
+
+    def test_qwen4_leg_429_next_tick_suspends_quota(self):
+        # Primary 429, qwen4 serves that tick; next tick starts
+        # on qwen4 and it 429s — both legs have now hit the
+        # limit, so the quota suspension engages with no second
+        # call in that attempt.
+        utcnow = FakeUtcnow(datetime(2026, 12, 11, 12, 0,
                                      tzinfo=timezone.utc))
         transport = FakeTransport({
-            "freeinference": ModelCallError(
+            "deepseek-v4-flash": ModelCallError(
                 "http_429", "rate_limited", "allowance exhausted"),
-            "freepi": _reply(),
+            "qwen4-35b-a3b": _reply(),
+        })
+        decider = _decider(FakeJournal(), transport, FakeClock(),
+                           utcnow=utcnow)
+        self.assertEqual(decider.decide(SNAPSHOT, tick=1).decider,
+                         "llm:qwen4-35b-a3b")
+        transport.behaviour = ModelCallError(
+            "http_429", "rate_limited", "quota exhausted")
+        transport.calls.clear()
+        attempt = decider.decide(SNAPSHOT, tick=2)
+        self.assertEqual(attempt.fallback_reason, "http_429")
+        self.assertEqual(transport.models(), ["qwen4-35b-a3b"])
+        transport.calls.clear()
+        attempt = decider.decide(SNAPSHOT, tick=3)
+        self.assertEqual(attempt.fallback_reason, "http_429")
+        self.assertEqual(transport.calls, [])
+
+    def test_primary_429_reprobed_at_0005_utc(self):
+        utcnow = FakeUtcnow(datetime(2026, 12, 11, 12, 0,
+                                     tzinfo=timezone.utc))
+        transport = FakeTransport({
+            "deepseek-v4-flash": ModelCallError(
+                "http_429", "rate_limited", "allowance exhausted"),
+            "qwen4-35b-a3b": _reply(),
         })
         decider = _decider(FakeJournal(), transport, FakeClock(),
                            utcnow=utcnow)
         decider.decide(SNAPSHOT, tick=1)
-        self.assertEqual(decider._primary_provider().name, "freepi")
+        self.assertEqual(decider._primary_provider().model,
+                         "qwen4-35b-a3b")
         # 00:04 UTC next day: still suspended.
-        utcnow.when = datetime(2026, 12, 3, 0, 4,
+        utcnow.when = datetime(2026, 12, 12, 0, 4,
                                tzinfo=timezone.utc)
-        self.assertEqual(decider._primary_provider().name, "freepi")
-        # 00:05 UTC: FreeInference is primary again.
-        utcnow.when = datetime(2026, 12, 3, 0, 5,
+        self.assertEqual(decider._primary_provider().model,
+                         "qwen4-35b-a3b")
+        # 00:05 UTC: deepseek-v4-flash is primary again.
+        utcnow.when = datetime(2026, 12, 12, 0, 5,
                                tzinfo=timezone.utc)
-        self.assertEqual(decider._primary_provider().name,
-                         "freeinference")
+        self.assertEqual(decider._primary_provider().model,
+                         "deepseek-v4-flash")
 
-    def test_freepi_concurrent_429_counts_as_transport(self):
+    def test_concurrent_429_counts_as_transport(self):
         journal = FakeJournal()
         clock = FakeClock()
         transport = FakeTransport(
@@ -1482,7 +1552,7 @@ class TestModelCallTiming(unittest.TestCase):
                                      tzinfo=timezone.utc))
 
         def behaviour(provider, messages, timeout):
-            if provider.name == "freeinference":
+            if provider.model == "deepseek-v4-flash":
                 clock.advance(0.5)
                 raise ModelCallError(
                     "http_429", "rate_limited",
@@ -1494,8 +1564,7 @@ class TestModelCallTiming(unittest.TestCase):
         decider = _decider(journal, transport, clock,
                            utcnow=utcnow)
         attempt = decider.decide(SNAPSHOT, tick=11)
-        self.assertEqual(attempt.decider,
-                         "llm:deepseek-v4.1-flash-1017")
+        self.assertEqual(attempt.decider, "llm:qwen4-35b-a3b")
         timings = self._timings(journal)
         self.assertEqual(len(timings), 2)
         self.assertEqual(
@@ -1503,7 +1572,10 @@ class TestModelCallTiming(unittest.TestCase):
               t["duration_ms"]) for t in timings],
             [("freeinference", "first", "primary", "http_429",
               500),
-             ("freepi", "fallback", "fallback", "ok", 3000)])
+             ("freeinference", "fallback", "fallback", "ok",
+              3000)])
+        self.assertEqual([t["model"] for t in timings],
+                         ["deepseek-v4-flash", "qwen4-35b-a3b"])
 
     def test_timing_never_raises_when_journal_fails(self):
         class BreakingJournal(FakeJournal):

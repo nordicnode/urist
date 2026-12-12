@@ -55,9 +55,7 @@ from typing import Any, Callable
 from .actions import ACTIONS
 from .catalog import catalog
 from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
-from .freepi import (FREEPI_BASE, JWT_PATH,
-                   MAX_COMPLETION_TOKENS,
-                   served_model_acceptable)
+from .freepi import MAX_COMPLETION_TOKENS
 from .planner import Decision
 from .typed_ids import validate_kwargs
 
@@ -722,7 +720,7 @@ class ModelCallError(Exception):
     ``circuit_breaker_open``, ``model_mismatch``). ``breaker`` is
     which contract rule
     applies: ``transport`` (counts toward the 3-strike breaker),
-    ``rate_limited`` (FreeInference allowance — switch providers),
+    ``rate_limited`` (FreeInference allowance — switch legs),
     ``auth`` (hard error, no retry), ``model`` (the provider is up
     but the model misbehaved — no breaker).
     """
@@ -777,15 +775,30 @@ class _Provider:
 #: — 9 first-call samples 22.8–64.3 s (median ~42 s) over ~35
 #: min, plus a 64 s parse_failure and a 15 s parse_retry timeout
 #: at 23:06–23:07 UTC; DeepSeek over the same period ran
-#: 1.3–2.9 s per call. The Free Pi leg stays
-#: deepseek-v4.1-flash-1017 as the fallback.
+#: 1.3–2.9 s per call.
+#:
+#: Fallback leg switched 2026-12-11 on Mikey's call: Free Pi
+#: (deepseek-v4.1-flash-1017) is OUT of the live chain; the
+#: fallback is FreeInference qwen4-35b-a3b (context 1,048,576;
+#: rates in freeinference.RATES). Do not reintroduce Free Pi
+#: here. CAVEAT: both legs share the one FreeInference account
+#: quota ($2/day), so a quota 429 takes out BOTH legs — unlike
+#: the old Free Pi leg, the fallback is not an independent
+#: allowance. ModelDecider handles that honestly: a primary
+#: 429 tries the qwen4 leg once (the limit may be
+#: model-specific), and a 429 from both legs suspends model
+#: calls until 00:05 UTC instead of burning a doomed call
+#: every tick. HANDOVER note for the coordinator: record the
+#: shared-quota caveat there at merge; this comment is the
+#: in-code record until then.
 FREEINFERENCE_PROVIDER = _Provider(
     "freeinference", "deepseek-v4-flash", FREEINFERENCE_BASE,
     API_KEY_PATH,
     USER_AGENT, "llm:deepseek-v4-flash")
-FREEPI_PROVIDER = _Provider(
-    "freepi", "deepseek-v4.1-flash-1017", FREEPI_BASE, JWT_PATH,
-    None, "llm:deepseek-v4.1-flash-1017")
+QWEN4_PROVIDER = _Provider(
+    "freeinference", "qwen4-35b-a3b", FREEINFERENCE_BASE,
+    API_KEY_PATH,
+    USER_AGENT, "llm:qwen4-35b-a3b")
 
 #: The sampling temperature sent on every decision call, same as
 #: both clients (0.2) so live decisions stay comparable with M1.
@@ -899,12 +912,12 @@ def _chat_once(provider: _Provider, messages: list[dict],
         # streamed 251,400 tokens over 1501 s under a 20 s
         # timeout, 2026-12-02). max_tokens in the body above is
         # the bound that makes a streaming runaway impossible;
-        # the timeout only bounds a stalled read. Do not rely
-        # on the timeout alone, and do not add a threaded
+        # the timeout only bounds a stalled read. Do not rely on
+        # the timeout alone, and do not add a threaded
         # hard-deadline read unless a provider is verified to
-        # ignore max_tokens (both providers honour it — probe
+        # ignore max_tokens (FreeInference honours it — probe
         # 2026-12-02: max_tokens=10 truncates with
-        # finish_reason "length" on Free Pi and FreeInference).
+        # finish_reason "length").
         if proxy is None:
             conn = http.client.HTTPSConnection(
                 host, port, timeout=timeout, context=context)
@@ -957,10 +970,10 @@ def _chat_once(provider: _Provider, messages: list[dict],
                 raise ModelCallError(
                     "http_429_concurrent", "transport",
                     detail)
-            breaker = ("rate_limited"
-                       if provider.name == "freeinference"
-                       else "transport")
-            raise ModelCallError("http_429", breaker,
+            # Both live legs are FreeInference (2026-12-11), so
+            # a non-concurrent 429 is the account/model
+            # allowance: rate_limited, the leg-switch signal.
+            raise ModelCallError("http_429", "rate_limited",
                                  detail)
         if status in (500, 502, 503, 504):
             raise ModelCallError(f"http_{status}", "transport",
@@ -972,28 +985,13 @@ def _chat_once(provider: _Provider, messages: list[dict],
     except (ValueError, UnicodeDecodeError) as exc:
         raise ModelCallError("no_content", "model",
                              f"reply is not JSON: {exc}") from exc
-    # Wrong-model serve (2026-12-06: Free Pi serving
-    # deepseek-v4-flash-0731 for deepseek-v4.1-flash-1017): the
-    # response body is already fully read, so this cannot fail
-    # fast the way the driver's streamed call does — but the
-    # tick still fails with a distinct ``model_mismatch``
-    # fallback_reason (breaker "model": no breaker, no retry)
-    # instead of a generic ``no_content``, and the journal's
-    # model_failure event carries requested-vs-served in its
-    # detail. Free Pi leg only: the FreeInference leg's served
-    # id shape is unverified (scratch must not use the live
-    # key), so it is never failed on a mismatch here.
-    served_model = (payload.get("model")
-                    if isinstance(payload, dict) else None)
-    if (provider.name == "freepi"
-            and not served_model_acceptable(provider.model,
-                                           served_model)):
-        response_id = (payload.get("id")
-                       if isinstance(payload, dict) else None)
-        raise ModelCallError(
-            "model_mismatch", "model",
-            f"requested {provider.model}, served {served_model} "
-            f"(response {response_id})")
+    # No wrong-model-serve check here: that guard was Free
+    # Pi-only (2026-12-06: Free Pi serving
+    # deepseek-v4-flash-0731 for deepseek-v4.1-flash-1017), and
+    # Free Pi left the live chain 2026-12-11. The FreeInference
+    # legs' served-id shape is unverified, so a served id is
+    # never failed on a mismatch here; freepi's own client
+    # keeps its mismatch guard for the M1/eval paths.
     choices = payload.get("choices") \
         if isinstance(payload, dict) else None
     if not isinstance(choices, list) or not choices:
@@ -1073,17 +1071,16 @@ class ModelDecider:
     #:   budget. Do not lower the first-call timeout below
     #:   the cap's worst case, or a legitimately long reasoning
     #:   call times out after the server already did the work.
-    #:   No threaded hard-deadline read: both providers were
+    #:   No threaded hard-deadline read: FreeInference was
     #:   verified live to honour max_tokens (2026-12-02 probe,
     #:   max_tokens=10 truncates with finish_reason "length").
-    #:   If a provider ever stops honouring it, that is when a
-    #:   hard deadline earns its complexity — not before.
-    #:   The cap reaches both provider call paths: this
-    #:   decider's :func:`_chat_once` and the standalone
-    #:   clients' ``chat_full`` (freepi / freeinference, which
-    #:   the M1 driver and diary use) — same constant, same
-    #:   value, on the primary leg and the DeepSeek fallback
-    #:   leg alike.
+    #:   If it ever stops honouring it, that is when a hard
+    #:   deadline earns its complexity — not before.
+    #:   The cap reaches both call paths: this decider's
+    #:   :func:`_chat_once` and the standalone clients'
+    #:   ``chat_full`` (freepi / freeinference, which the M1
+    #:   driver and diary use) — same constant, same value, on
+    #:   the primary leg and the qwen4 fallback leg alike.
     #:
     #: Total budget per tick (design §2.5, raised from 30 on
     #: 2026-12-02 by the runaway guard): the whole attempt,
@@ -1131,7 +1128,8 @@ class ModelDecider:
         self._catalog_omitted = catalog_omitted
         self._transport_failures = 0
         self._breaker_until: float | None = None
-        self._fi_suspended_until: datetime | None = None
+        self._primary_suspended_until: datetime | None = None
+        self._quota_suspended_until: datetime | None = None
         self._misbehave_strikes = 0
 
     # -- prompt ------------------------------------------------------
@@ -1167,26 +1165,52 @@ class ModelDecider:
 
     # -- provider chain ----------------------------------------------
 
+    def _refresh_suspensions(self) -> None:
+        """Clear any suspension whose 00:05 UTC re-probe time
+        has arrived (the allowance renews 00:00 UTC)."""
+        now = self._utcnow()
+        if (self._primary_suspended_until is not None
+                and now >= self._primary_suspended_until):
+            self._primary_suspended_until = None
+        if (self._quota_suspended_until is not None
+                and now >= self._quota_suspended_until):
+            self._quota_suspended_until = None
+
     def _primary_provider(self) -> _Provider:
-        """FreeInference unless its allowance is spent for the
-        day (429 suspends it until 00:05 UTC); then Free Pi."""
-        if self._fi_suspended_until is not None:
-            if self._utcnow() >= self._fi_suspended_until:
-                self._fi_suspended_until = None
-            else:
-                return FREEPI_PROVIDER
+        """The leg to start a tick on: deepseek-v4-flash unless
+        a 429 suspended it for the day, then qwen4-35b-a3b.
+        Both legs are FreeInference on the one account quota
+        (see QWEN4_PROVIDER); when both legs have 429'd the
+        quota suspension short-circuits decide() before this
+        is consulted for a call."""
+        self._refresh_suspensions()
+        if self._primary_suspended_until is not None:
+            return QWEN4_PROVIDER
         return FREEINFERENCE_PROVIDER
 
-    def _suspend_freeinference(self) -> None:
-        """429 on FreeInference: switch to Free Pi for the rest
-        of the day; re-probe FreeInference at 00:05 UTC (the
-        allowance renews 00:00 UTC)."""
+    def _next_reprobe_utc(self) -> datetime:
+        """The next 00:05 UTC (allowance renews 00:00 UTC)."""
         now = self._utcnow()
         target = now.replace(hour=0, minute=5, second=0,
                              microsecond=0)
         if target <= now:
             target += timedelta(days=1)
-        self._fi_suspended_until = target
+        return target
+
+    def _suspend_primary(self) -> None:
+        """429 on the primary leg: start ticks on the qwen4
+        leg for the rest of the day; re-probe the primary at
+        00:05 UTC."""
+        self._primary_suspended_until = self._next_reprobe_utc()
+
+    def _suspend_quota(self) -> None:
+        """429 from both legs: the shared account quota is
+        spent. Suspend model calls entirely until 00:05 UTC —
+        rule ticks journal http_429 without burning a doomed
+        call every tick."""
+        target = self._next_reprobe_utc()
+        self._primary_suspended_until = target
+        self._quota_suspended_until = target
 
     # -- one provider attempt ----------------------------------------
 
@@ -1732,6 +1756,15 @@ class ModelDecider:
                 ModelCallError("circuit_breaker_open", "transport",
                                "breaker open; rule tick"),
                 tick, count=False)
+        self._refresh_suspensions()
+        if self._quota_suspended_until is not None:
+            return self._fail(
+                ModelCallError(
+                    "http_429", "rate_limited",
+                    "FreeInference account quota spent (both "
+                    "legs 429); model calls suspended until "
+                    f"{self._quota_suspended_until.isoformat()}"),
+                tick, count=False)
         catalog_text, omitted = self._catalog()
         if omitted:
             return self._fail(
@@ -1747,25 +1780,31 @@ class ModelDecider:
                 provider, messages, deadline, tick=tick,
                 leg="primary")
         except ModelCallError as exc:
-            if (exc.breaker == "rate_limited"
-                    and provider.name == "freeinference"):
-                # Allowance spent: switch to Free Pi for the rest
-                # of the day, and try it in this same attempt
-                # while the budget allows.
-                self._suspend_freeinference()
-                if deadline - self._clock() \
-                        >= self.MIN_SWITCH_REMAINING_S:
-                    try:
-                        _reasoning, actions = self._attempt(
-                            FREEPI_PROVIDER, messages, deadline,
-                            tick=tick, leg="fallback")
-                        provider = FREEPI_PROVIDER
-                    except ModelCallError as exc2:
-                        return self._fail(exc2, tick)
-                else:
-                    return self._fail(exc, tick)
-            else:
+            if exc.breaker != "rate_limited":
                 return self._fail(exc, tick)
+            if provider is QWEN4_PROVIDER:
+                # The fallback leg 429'd as the tick's starting
+                # leg: both legs have now hit the limit, so the
+                # shared account quota is spent.
+                self._suspend_quota()
+                return self._fail(exc, tick)
+            # Primary 429: suspend it for the day and try the
+            # qwen4 leg in this same attempt while the budget
+            # allows (the limit may be model-specific; if it is
+            # the shared quota, the qwen4 429 suspends both).
+            self._suspend_primary()
+            if deadline - self._clock() \
+                    < self.MIN_SWITCH_REMAINING_S:
+                return self._fail(exc, tick)
+            try:
+                _reasoning, actions = self._attempt(
+                    QWEN4_PROVIDER, messages, deadline,
+                    tick=tick, leg="fallback")
+                provider = QWEN4_PROVIDER
+            except ModelCallError as exc2:
+                if exc2.breaker == "rate_limited":
+                    self._suspend_quota()
+                return self._fail(exc2, tick)
         decisions = self._validate(actions, tick, dig_site,
                                    buildings, jobs)
         if not decisions and actions:
@@ -1793,10 +1832,10 @@ class ModelDecider:
 # HAL external decider (hal-decider-bridge, Shape B — async inbox).
 #
 # TEMPORARY trial (Mikey 2026-12-06 ~08:45 PT, "just for a while"):
-# HAL drives the live loop himself instead of the FreeInference /
-# Free Pi provider chain. This block is PURELY ADDITIVE: the
-# provider chain above (ModelDecider, _chat_once, freeinference,
-# freepi) stays in the tree, tested, and working, and the trial
+# HAL drives the live loop himself instead of the FreeInference
+# provider chain. This block is PURELY ADDITIVE: the
+# provider chain above (ModelDecider, _chat_once, freeinference)
+# stays in the tree, tested, and working, and the trial
 # ends by flipping config ``decider`` back to ``"llm"`` with no
 # code restoration. Nothing here imports or calls either provider.
 #

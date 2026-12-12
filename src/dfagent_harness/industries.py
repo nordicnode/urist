@@ -332,12 +332,16 @@ FLUX_BOULDER_TOKENS = ("LIMESTONE", "MARBLE")
 # Job types that consume 1 fuel per job (wiki: 1 fuel per
 # smelt/forge/glass/kiln job). The job "type" here is the
 # df.job_type name as the jobs section emits it.
+# Live df.job_type names only (tests/test_job_type_names.py):
+# kiln clay/glaze jobs are CustomReactions (MAKE_CLAY_JUG,
+# GLAZE_JUG, ... in docs/CERAMICS.md), not job types — the
+# MakeClay*/Glaze* names formerly listed here never matched a
+# jobs-section type, so kiln fuel need is NOT counted here
+# (pre-existing gap; counting it needs the reaction name).
 FUEL_JOB_TYPES = frozenset({
     "SmeltOre", "MeltMetalObject", "MakeWeapon", "MakeArmor",
     "ForgeAnvil", "MakeTrapComponent", "MakeRawGlass", "CutGlass",
-    "EncrustWithGlass", "MakeClayJug", "MakeClayBricks",
-    "MakeClayStatue", "MakeLargeClayPot", "MakeClayCrafts",
-    "GlazeJug", "GlazeStatue", "GlazeLargePot", "GlazeCraft",
+    "EncrustWithGlass",
 })
 
 # Workshops each chain needs, by the buildings section subtype.

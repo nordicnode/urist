@@ -118,7 +118,31 @@ class TestManagerOrderItemdefGuards(unittest.TestCase):
         self.assertEqual(types, {
             "MakeWeapon": "WEAPON", "MakeShoes": "SHOES",
             "MakeArmor": "ARMOR", "MakePants": "PANTS",
-            "MakeGloves": "GLOVES", "MakeHelm": "HELM"})
+            "MakeGloves": "GLOVES", "MakeHelm": "HELM",
+            # 2026-12-11 structural extension (evidence levels
+            # in actions._ITEMDEF_ORDER_TYPES_EXTRA): subtype-
+            # defined products, bare order refused fail-closed.
+            "MakeShield": "SHIELD", "MakeAmmo": "AMMO",
+            "MakeTrapComponent": "TRAPCOMP", "MakeToy": "TOY",
+            "MakeTool": "TOOL"})
+
+    def test_bare_subtype_product_orders_refused(self):
+        for job_type, want in (("MakeShield", "SHIELD"),
+                               ("MakeAmmo", "AMMO"),
+                               ("MakeTrapComponent", "TRAPCOMP"),
+                               ("MakeToy", "TOY"),
+                               ("MakeTool", "TOOL")):
+            with self.subTest(job_type=job_type):
+                r = actions.act(self.client, "manager_order_create",
+                                job_type=job_type, amount=1)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+                self.assertIn(want, r.reason)
+                named = actions.act(
+                    self.client, "manager_order_create",
+                    job_type=job_type, amount=1,
+                    item_type=want, item_subtype=0)
+                self.assertTrue(named.ok, named.reason)
 
 
 class TestRepairContract(unittest.TestCase):

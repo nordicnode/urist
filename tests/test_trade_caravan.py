@@ -449,7 +449,7 @@ class TestLuaHelper(unittest.TestCase):
                 "general_ref_building_holderst",
                 "trade_flags.trader_requested",
                 "trade_flags.anyone_can_trade",
-                "dfhack.gui.simulateInput",
+                "require('gui').simulateInput",
                 "BUILDJOB_DEPOT_TRADE", "TRADE_TRADE",
                 "getStackSize"):
             assert token in src, token
@@ -490,6 +490,16 @@ class TestLuaHelper(unittest.TestCase):
         assert "id = car_idx" in src
         assert "flags1.dead" not in src
         assert "dfhack.units.isDead(u)" in src
+        # simulateInput is require('gui'), not dfhack.gui
+        # (live-verified 2026-12-12: enter died on a nil call).
+        assert "dfhack.gui.simulateInput" not in src
+        assert "require('gui').simulateInput" in src
+        # The q menu key is D_BUILDJOB; plain BUILDJOB is not an
+        # interface_key (live-verified 2026-12-12).
+        assert '"D_BUILDJOB"' in src
+        assert '"BUILDJOB"' not in src
+        assert "revealInDwarfmodeMap" in src
+        assert '"QueryBuilding"' in src
 
 
 # -- actions ---------------------------------------------------------------

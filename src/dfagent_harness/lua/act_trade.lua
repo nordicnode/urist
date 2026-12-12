@@ -22,7 +22,7 @@
 --                   (building_tradedepotst.trade_flags).
 --
 -- Mechanism notes:
--- * Keys are fed with dfhack.gui.simulateInput (in-game interface
+-- * Keys are fed with gui.simulateInput (in-game interface
 --   keys, the embark feed's mechanism), never X11 keystrokes.
 -- * DFHack Lua vectors are 0-based; ipairs yields the real index.
 -- * Every field read is inside pcall: a structure that does not
@@ -49,7 +49,12 @@ local function top()
 end
 
 local function send(vs, key)
-  local ok, err = pcall(dfhack.gui.simulateInput, vs, key)
+  -- simulateInput lives in DFHack's gui.lua module, not on the
+  -- dfhack.gui global (live-verified 2026-12-12: dfhack.gui has
+  -- no simulateInput field; embark_confirm.lua requires it).
+  local ok, err = pcall(function()
+    require('gui').simulateInput(vs, key)
+  end)
   if not ok then error("could not feed " .. tostring(key) .. ": "
                        .. tostring(err)) end
 end
@@ -418,7 +423,14 @@ elseif op == "enter" then
         -- The cursor move is verified, never swallowed: feeding
         -- BUILDJOB with the cursor elsewhere opens some other
         -- building's menu.
+        -- Setting df.global.cursor alone does not select the
+        -- building: the view must centre on it or D_BUILDJOB
+        -- queries whatever building the stale cursor finds
+        -- (live-verified 2026-12-12: cursor set to the depot,
+        -- query opened with no building selected).
         local cursor_ok = pcall(function()
+          dfhack.gui.revealInDwarfmodeMap({x = x, y = y, z = z},
+                                         true)
           df.global.cursor.x = x
           df.global.cursor.y = y
           df.global.cursor.z = z
@@ -436,12 +448,14 @@ elseif op == "enter" then
                             .. x .. "," .. y .. "," .. z
                             .. "; no keys were sent"}
         else
-        send(top(), "BUILDJOB")
+        send(top(), "D_BUILDJOB")
         local menu_focus = focus()
         -- The trade key goes only into the buildjob menu it
         -- belongs to, never into whatever screen happened to
         -- replace dwarfmode.
-        local opened = menu_focus:lower():find("buildjob") ~= nil
+        -- The q menu focus is dwarfmode/QueryBuilding/Some/
+        -- TradeDepot (live-verified 2026-12-12), never "buildjob".
+        local opened = menu_focus:find("QueryBuilding") ~= nil
         if opened then
           send(top(), "BUILDJOB_DEPOT_TRADE")
         end
@@ -474,7 +488,9 @@ elseif op == "enter" then
           local feeds = 0
           while feeds < 5 do
             local now_focus = focus()
-            if now_focus == "" or now_focus:find("^dwarfmode") then
+            -- dwarfmode/QueryBuilding is a modal sidebar too;
+            -- only dwarfmode/Default is clean.
+            if now_focus == "" or now_focus == "dwarfmode/Default" then
               break
             end
             send(top(), "LEAVESCREEN")

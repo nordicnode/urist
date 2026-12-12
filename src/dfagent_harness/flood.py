@@ -327,7 +327,6 @@ local ok, err = pcall(function()
   local z2 = PARAMS.z2
   local t0 = os.clock()
   local tiles = dfh_arr()
-  local m = df.global.world.map
   -- Same tile_info cache as survey.lua: the attrs + enum +
   -- tostring chain is ~50 us; uncached it would dominate the scan.
   local info_cache = {}
@@ -342,30 +341,38 @@ local ok, err = pcall(function()
     info_cache[tt] = info
     return info
   end
-  -- Iterate blocks like survey.lua (ipairs + map_pos): no helper
-  -- indexes map_blocks directly, and map_pos is in tile coords.
-  for _, blk in ipairs(m.map_blocks) do
-    local bx = blk.map_pos.x // 16
-    local by = blk.map_pos.y // 16
-    local bz = blk.map_pos.z
-    if bz >= z1 and bz <= z2
-      and bx * 16 <= x2 and (bx + 1) * 16 - 1 >= x1
-      and by * 16 <= y2 and (by + 1) * 16 - 1 >= y1 then
-      for x = 0, 15 do
-        for y = 0, 15 do
-          local tx = bx * 16 + x
-          local ty = by * 16 + y
-          if tx >= x1 and tx <= x2 and ty >= y1 and ty <= y2 then
-            local tt = blk.tiletype[x][y]
-            local info = tile_info(tt)
-            if not info.solid then
+  -- Iterate ONLY the blocks the bbox overlaps (flood-probe-
+  -- latency): the old loop walked every block on the map
+  -- (ipairs over map_blocks, ~16k blocks on a tall embark) to
+  -- find the few hundred the bbox covers. getTileBlock is the
+  -- repo-proven block lookup (column.lua, act_dig.lua); a nil
+  -- block is unallocated rock — no tiles, exactly as a block
+  -- absent from map_blocks read before. Cheap check first per
+  -- tile: flow_size before tiletype/tile_info, so a dry tile
+  -- costs one designation read and no info-cache lookup; the
+  -- solid test still runs on every wet tile, so the emitted
+  -- set is identical (wet solid tiles excluded, as before).
+  for bz = z1, z2 do
+    for bx = x1 // 16, x2 // 16 do
+      for by = y1 // 16, y2 // 16 do
+        local blk = dfhack.maps.getTileBlock(bx * 16, by * 16, bz)
+        if blk ~= nil then
+          local lx1 = math.max(x1 - bx * 16, 0)
+          local lx2 = math.min(x2 - bx * 16, 15)
+          local ly1 = math.max(y1 - by * 16, 0)
+          local ly2 = math.min(y2 - by * 16, 15)
+          for x = lx1, lx2 do
+            for y = ly1, ly2 do
               local d = blk.designation[x][y]
               if d.flow_size > 0 then
-                tiles[#tiles + 1] = {
-                  x = tx, y = ty, z = bz,
-                  depth = d.flow_size,
-                  liquid = d.liquid_type and 'magma' or 'water',
-                }
+                local info = tile_info(blk.tiletype[x][y])
+                if not info.solid then
+                  tiles[#tiles + 1] = {
+                    x = bx * 16 + x, y = by * 16 + y, z = bz,
+                    depth = d.flow_size,
+                    liquid = d.liquid_type and 'magma' or 'water',
+                  }
+                end
               end
             end
           end
@@ -443,13 +450,22 @@ local ok, err = pcall(function()
   local x_max = m.x_count * 16
   local y_max = m.y_count * 16
   local z_max = m.z_count
-  -- Block lookup: map_blocks has no direct index, so build one
-  -- keyed by block coords (same iteration as the water scan).
+  -- Block lookup (flood-probe-latency): lazy per-block cache
+  -- via getTileBlock (repo-proven, column.lua) instead of
+  -- indexing every block on the map up front — a sealed
+  -- pocket's fill visits ~its own tiles, so it now pays for
+  -- ~one block lookup, not ~16k map_blocks iterations. A nil
+  -- block (unallocated) caches as false and reads solid,
+  -- exactly as a block missing from the old index did.
   local blocks = {}
-  for _, blk in ipairs(m.map_blocks) do
-    local bx = blk.map_pos.x // 16
-    local by = blk.map_pos.y // 16
-    blocks[bx + by * 1000 + blk.map_pos.z * 1000000] = blk
+  local function block_at(x, y, z)
+    local key = (x // 16) + (y // 16) * 1000 + z * 1000000
+    local blk = blocks[key]
+    if blk == nil then
+      blk = dfhack.maps.getTileBlock(x, y, z) or false
+      blocks[key] = blk
+    end
+    return blk
   end
   local info_cache = {}
   local function is_solid(x, y, z)
@@ -457,8 +473,8 @@ local ok, err = pcall(function()
       or x >= x_max or y >= y_max or z >= z_max then
       return true
     end
-    local blk = blocks[(x // 16) + (y // 16) * 1000 + z * 1000000]
-    if blk == nil then return true end
+    local blk = block_at(x, y, z)
+    if blk == false then return true end
     local tt = blk.tiletype[x % 16][y % 16]
     local info = info_cache[tt]
     if info == nil then
@@ -674,8 +690,94 @@ def _tile_in_rects(x: int, y: int, z: int,
     return None
 
 
+#: Rect-index cell size (tiles) and the most cells one rect may
+#: occupy before it is checked on every query instead (a
+#: map-spanning rect bucketed into thousands of cells would
+#: cost more to index than to scan).
+_RECT_CELL = 16
+_RECT_MAX_CELLS = 64
+
+
+class _RectIndex:
+    """Exact spatial index over rects (flood-probe-latency).
+
+    The detector used to test every water tile against every
+    building / normal-water rect — O(tiles x rects), seconds
+    per tick on a fort whose bbox holds a river (live flood
+    probe_ms 21763). This buckets rects by the 16x16 cells
+    (per z) they overlap; a query tests only its cell's rects
+    plus any oversized rects. Membership answers are identical
+    to the linear scan — same rects, same _tile_in_rect test —
+    only the candidate set shrinks. ``hits`` returns the
+    indices (into the original list) of every containing rect,
+    for _at_risk's per-building flooded-tile counts.
+    """
+
+    def __init__(self, rects: list[dict[str, int]]) -> None:
+        self._rects = rects
+        self._cells: dict[tuple[int, int, int],
+                          list[int]] = {}
+        self._big: list[int] = []
+        for i, rect in enumerate(rects):
+            cx1, cx2 = rect["x1"] // _RECT_CELL, \
+                rect["x2"] // _RECT_CELL
+            cy1, cy2 = rect["y1"] // _RECT_CELL, \
+                rect["y2"] // _RECT_CELL
+            if (cx2 - cx1 + 1) * (cy2 - cy1 + 1) \
+                    > _RECT_MAX_CELLS:
+                self._big.append(i)
+                continue
+            for cx in range(cx1, cx2 + 1):
+                for cy in range(cy1, cy2 + 1):
+                    self._cells.setdefault(
+                        (cx, cy, rect["z"]), []).append(i)
+
+    def hits(self, x: int, y: int, z: int) -> list[int]:
+        out = []
+        for i in self._cells.get(
+                (x // _RECT_CELL, y // _RECT_CELL, z), ()):
+            if _tile_in_rect(x, y, z, self._rects[i]):
+                out.append(i)
+        for i in self._big:
+            if _tile_in_rect(x, y, z, self._rects[i]):
+                out.append(i)
+        return out
+
+    def contains(self, x: int, y: int, z: int) -> bool:
+        for i in self._cells.get(
+                (x // _RECT_CELL, y // _RECT_CELL, z), ()):
+            if _tile_in_rect(x, y, z, self._rects[i]):
+                return True
+        for i in self._big:
+            if _tile_in_rect(x, y, z, self._rects[i]):
+                return True
+        return False
+
+
 def _water_tile(value: Any, what: str = "water tile") -> dict[str, Any]:
     """Validate one water tile {x, y, z, depth, liquid}."""
+    # Fast path (flood-probe-latency): the scan emits tens of
+    # thousands of exact-shape tiles and detect revalidates
+    # every one per tick. An exact-shape tile (plain ints in
+    # range — type() is int excludes bool — depth in range,
+    # known liquid) is accepted directly; ANYTHING else falls
+    # through to the full validation below, so malformed input
+    # raises exactly the errors it always did.
+    if type(value) is dict:
+        x = value.get("x")
+        y = value.get("y")
+        z = value.get("z")
+        depth = value.get("depth")
+        liquid = value.get("liquid", "water")
+        if (type(x) is int and type(y) is int
+                and type(z) is int and type(depth) is int
+                and -10 ** 6 <= x <= 10 ** 6
+                and -10 ** 6 <= y <= 10 ** 6
+                and -10 ** 6 <= z <= 10 ** 6
+                and 0 <= depth <= FLOW_MAX
+                and liquid in LIQUIDS):
+            return {"x": x, "y": y, "z": z, "depth": depth,
+                    "liquid": liquid}
     m = _require_mapping(value, what)
     x, y, z = _pos3((m.get("x"), m.get("y"), m.get("z")), what)
     if "depth" not in m:
@@ -847,6 +949,43 @@ def _neighbours6(pos: tuple[int, int, int]):
     yield (x, y, z - 1)
 
 
+def _tile_stats(tiles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Cluster summary fields in one pass (was ~10 min/max/sum
+    generator passes over the member list). Values identical:
+    same min/max, same floor-divided centroid. Non-empty input
+    only — both callers guarantee it."""
+    x1 = x2 = tiles[0]["x"]
+    y1 = y2 = tiles[0]["y"]
+    z1 = z2 = tiles[0]["z"]
+    sx = sy = sz = 0
+    max_depth = 0
+    for t in tiles:
+        x, y, z = t["x"], t["y"], t["z"]
+        if x < x1:
+            x1 = x
+        if x > x2:
+            x2 = x
+        if y < y1:
+            y1 = y
+        if y > y2:
+            y2 = y
+        if z < z1:
+            z1 = z
+        if z > z2:
+            z2 = z
+        sx += x
+        sy += y
+        sz += z
+        if t["depth"] > max_depth:
+            max_depth = t["depth"]
+    n = len(tiles)
+    return {"tile_count": n, "max_depth": max_depth,
+            "min_z": z1, "max_z": z2,
+            "bbox": {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                     "z1": z1, "z2": z2},
+            "centroid": (sx // n, sy // n, sz // n)}
+
+
 def cluster_water_tiles(tiles: Any) -> list[dict[str, Any]]:
     """Group water tiles into 6-neighbour connected clusters.
 
@@ -886,22 +1025,12 @@ def cluster_water_tiles(tiles: Any) -> list[dict[str, Any]]:
                         and by_pos[nb]["liquid"] == liquid):
                     seen.add(nb)
                     stack.append(nb)
-        xs = [t["x"] for t in members]
-        ys = [t["y"] for t in members]
-        zs = [t["z"] for t in members]
         clusters.append({
             "id": len(clusters),
             "liquid": liquid,
             "tiles": sorted(members,
                             key=lambda t: (t["z"], t["y"], t["x"])),
-            "tile_count": len(members),
-            "max_depth": max(t["depth"] for t in members),
-            "min_z": min(zs),
-            "max_z": max(zs),
-            "bbox": {"x1": min(xs), "y1": min(ys), "x2": max(xs),
-                     "y2": max(ys), "z1": min(zs), "z2": max(zs)},
-            "centroid": (sum(xs) // len(xs), sum(ys) // len(ys),
-                         sum(zs) // len(zs)),
+            **_tile_stats(members),
         })
     return clusters
 
@@ -972,6 +1101,11 @@ def _at_risk(state: Optional[dict[str, Any]],
     blist = buildings.get("list") or []
     if not isinstance(blist, list):
         raise ValueError("state.buildings.list must be a list")
+    # Validate every rect first, in list order (same errors as
+    # the old per-building loop), then count flooded tiles per
+    # building in ONE pass over the flooded set through the
+    # rect index — the old shape was buildings x flooded tiles.
+    placed: list[tuple[dict[str, Any], dict[str, int]]] = []
     for building in blist:
         _require_mapping(building, "building")
         if not all(k in building
@@ -982,8 +1116,14 @@ def _at_risk(state: Optional[dict[str, Any]],
         rect = _rect({k: building[k] for k in
                       ("x1", "y1", "x2", "y2", "z")},
                      "building rect")
-        hit = sum(1 for (x, y, z) in flooded
-                  if _tile_in_rect(x, y, z, rect))
+        placed.append((building, rect))
+    counts = [0] * len(placed)
+    if placed and flooded:
+        index = _RectIndex([rect for _b, rect in placed])
+        for (x, y, z) in flooded:
+            for i in index.hits(x, y, z):
+                counts[i] += 1
+    for (building, rect), hit in zip(placed, counts):
         if hit == 0:
             continue
         entry = {"id": building.get("id"),
@@ -1126,11 +1266,12 @@ def detect_flood(water_tiles: Any, *,
     # area-bbox rects are surface-labelled away, made the
     # isolated branch unreachable: a pocket outside a building
     # rect was silently dropped instead of classified.)
+    normal_index = _RectIndex(normal) if normal else None
     for cluster in all_clusters:
         kept = []
         for t in cluster["tiles"]:
-            if _tile_in_rects(t["x"], t["y"], t["z"], normal) \
-                    is not None:
+            if normal_index is not None and normal_index.contains(
+                    t["x"], t["y"], t["z"]):
                 normal_tiles += 1
             else:
                 kept.append(t)
@@ -1140,19 +1281,7 @@ def detect_flood(water_tiles: Any, *,
             "id": cluster["id"],
             "liquid": cluster["liquid"],
             "tiles": kept,
-            "tile_count": len(kept),
-            "max_depth": max(t["depth"] for t in kept),
-            "min_z": min(t["z"] for t in kept),
-            "max_z": max(t["z"] for t in kept),
-            "bbox": {"x1": min(t["x"] for t in kept),
-                     "y1": min(t["y"] for t in kept),
-                     "x2": max(t["x"] for t in kept),
-                     "y2": max(t["y"] for t in kept),
-                     "z1": min(t["z"] for t in kept),
-                     "z2": max(t["z"] for t in kept)},
-            "centroid": (sum(t["x"] for t in kept) // len(kept),
-                         sum(t["y"] for t in kept) // len(kept),
-                         sum(t["z"] for t in kept) // len(kept)),
+            **_tile_stats(kept),
         })
     # The lived-room test (see the module docstring): a cluster
     # is a flood only when it touches a lived room — a building
@@ -1196,6 +1325,18 @@ def detect_flood(water_tiles: Any, *,
                 _pos3(citizen.get("pos"), "citizen.pos"))
     lived_evidence = state is not None or lived_set is not None
 
+    # Indexed anchors (flood-probe-latency): building rects by
+    # cell, citizens as their 3x3 same-z neighbourhood tile set
+    # — the exact Chebyshev-1 rule, O(1) per tile instead of
+    # O(rects + citizens) per tile.
+    building_index = _RectIndex(building_rects) \
+        if building_rects else None
+    citizen_near: set[tuple[int, int, int]] = set()
+    for (cx, cy, cz) in citizen_pos:
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                citizen_near.add((cx + dx, cy + dy, cz))
+
     def _cluster_is_lived(cluster: dict[str, Any]
                           ) -> Optional[bool]:
         if not lived_evidence:
@@ -1205,13 +1346,12 @@ def detect_flood(water_tiles: Any, *,
         # a building or citizen anchor having fired first.
         block_verdict: list[Optional[bool]] = []
         for t in cluster["tiles"]:
-            if _tile_in_rects(t["x"], t["y"], t["z"],
-                              building_rects) is not None:
+            if building_index is not None \
+                    and building_index.contains(
+                        t["x"], t["y"], t["z"]):
                 return True
-            for (cx, cy, cz) in citizen_pos:
-                if cz == t["z"] and abs(cx - t["x"]) <= 1 \
-                        and abs(cy - t["y"]) <= 1:
-                    return True
+            if (t["x"], t["y"], t["z"]) in citizen_near:
+                return True
             if lived_set is not None and dims is not None \
                     and _block_index(t["x"], t["y"], t["z"],
                                      dims[0], dims[1]) in lived_set:

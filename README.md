@@ -117,7 +117,10 @@ Requirements: Linux (x86_64), Python 3.12 with `venv`, Xvfb, and the
 system libraries Dwarf Fortress needs (SDL 1.2, GTK 2, OpenGL — the
 exact apt list is in [docs/SETUP.md](docs/SETUP.md)). You do not need
 to download Dwarf Fortress or DFHack separately: the exact tarballs
-are in the clone, under `third_party/downloads/`.
+are in the clone, under `third_party/downloads/`. On a fresh
+machine, install the apt packages in [docs/SETUP.md](docs/SETUP.md)
+first — the steps below assume `git`, Python 3.12 with `venv`, and
+Xvfb are already present.
 
 ```sh
 git clone https://github.com/nordicnode/urist.git
@@ -156,8 +159,11 @@ Now observe the fort once, and start the daemon:
 # Observe the fort once (read-only)
 .venv/bin/python scripts/dfh-observe.py --port 5000 --format text
 
-# Start the daemon (HTTP API on 127.0.0.1:8765)
-.venv/bin/python scripts/dfh.py start
+# Start the daemon (HTTP API on 127.0.0.1:8765). --display tells it
+# which Xvfb display the game is on; it is saved to config.json, so
+# later starts do not need it — but without it ever being set, the
+# planner/UI actions fail with "no display configured".
+.venv/bin/python scripts/dfh.py start --display :99
 
 # Check it: health needs no auth; everything else needs the token
 curl http://127.0.0.1:8765/v1/health
@@ -167,9 +173,11 @@ curl -H "Authorization: Bearer $(cat ~/.config/df-agent-harness/token)" \
 ```
 
 The daemon keeps its config, token, journal, and log in
-`~/.config/df-agent-harness/` (override with `--state-dir`). It will
-not start until the game is running — if DFHack RPC is not
-reachable, `dfh.py start` fails and says so. Stop it with
+`~/.config/df-agent-harness/` (or `$XDG_CONFIG_HOME/df-agent-harness/`
+when that is set; override with `--state-dir`). It will not start
+until the game is running — if DFHack RPC is not reachable,
+`dfh.py start` fails; the reason is in the state dir's
+`daemon.log`. Stop it with
 `.venv/bin/python scripts/dfh.py stop`. The game itself ignores
 SIGTERM: stop it by PID (`kill -9 <pid>` after checking
 `/proc/<pid>/cwd` is your `third_party/df_47_05`), never by process

@@ -1003,7 +1003,7 @@ def main(argv: list[str] | None = None) -> int:
         df_dir, args.region, seed,
         timeout=args.timeout,
         reuse_world=args.reuse_world or restored.get("restored", False),
-        display=args.display)
+        display=args.display, port=args.port)
     print(f"generate_scenario: world generated: {gen}", flush=True)
     if not _reused_world_is_embarkable(gen):
         print("generate_scenario: reused world is post-save "

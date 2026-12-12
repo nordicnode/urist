@@ -105,3 +105,84 @@ in this worktree (gitignored, left in place).
    `dfh.py start` + health + snapshot commands and record output.
 2. Consider the generate_world DFHACK_PORT fix above + test.
 3. Then this proof can drop PARKED and the track can merge.
+
+## Offline pickup (2026-12-11, rebased onto main 493a162)
+
+Rebased clean (no conflicts) onto 493a162; proof files kept.
+Offline only — no DF/daemon/scratch started in this phase, so no
+scratch stack exists to tear down. Critic review of the diff
+against the code found and fixed:
+
+- **generate_world DFHACK_PORT collision (the parked finding),
+  fixed at the root.** `generate_world` now takes `port=` and
+  hands it to the -gen DF as `DFHACK_PORT`, overriding the
+  install's `dfhack-config/remote-server.json`, DFHack's built-in
+  5000 (the tarball ships no such file — SETUP.md claimed it did;
+  corrected), and any inherited `DFHACK_PORT`. All three CLI
+  callers pass their stack port: `scripts/embark.py --port`,
+  `generate_scenario.py --port`, `screen_seeds.py` port. With
+  `port=None` an inherited `DFHACK_PORT` is respected (documented;
+  callers beside another DF must pass `port`). Malformed ports
+  (0/-1/65536/str/float/bool) raise EmbarkError before -gen runs.
+- **Daemon `--display` was never documented.** README/SETUP ran
+  bare `dfh.py start`: the daemon starts, but with no display ever
+  persisted its planner/UI actions fail "no display configured"
+  (daemon.py). Both docs now start with `--display :99` and say
+  it persists to config.json. Also documented: state dir is
+  `$XDG_CONFIG_HOME/df-agent-harness/` when that is set (token
+  path in the curl examples assumes it is not), and RPC-unreachable
+  start failure reason lands in `daemon.log` (not "fails fast and
+  says so" on stdout).
+- SETUP header overclaimed the 2026-12-08 rehearsal as re-run;
+  now states embark->observe->daemon is not yet re-proven.
+  "First fort" cross-ref direction fixed (above, not below).
+  Clone step added to SETUP; README quickstart now says install
+  the apt list first. README Status dropped the unverifiable
+  "now in year 340".
+- `scripts/embark.py` rejects malformed `--port` (outside
+  1..65535), `--region` (<1), `--gen-timeout` (<=0/NaN) with
+  exit 2 before any gen or RPC wait.
+
+Literal doc-vs-code verification (offline): tarballs tracked in
+git, sha256sums match SETUP table exactly, tarball contents
+contain `df_linux/libs/libstdc++.so.6`, `libgcc_s.so.1`,
+`data/init/init.txt`, `dfhack`, `dfhack-run` (and no
+remote-server.json); clone URL matches origin; embark defaults
+(seed 20261128, SMALL REGION, --gen-timeout 7200) match argparse;
+dfh-observe `--port/--format text`, dfh `--state-dir/--port/
+--df-port/--display`, defaults HTTP 8765 / DF 5000, token 0600,
+health unauthenticated, m1_driver `--provider/--model`,
+`DFH_WIKI_DIR` + 503 WIKI_UNAVAILABLE, requirements runtime/dev
+split, .gitignore `third_party/df_47_05/`, generate_scenario
+defaults (:97/5002/scratch/scenario-gen-df) — all match.
+
+Tests: focused `tests/test_embark.py` 72 passed (16 new:
+gen port env override/inherited, 6 malformed ports, 8 malformed
+CLI arg sets); ruff clean on changed Python. Full offline suite
+(exact AGENTS invocation, DFH_WIKI_DIR=/nonexistent): 7816 passed, 2 skipped, 13 deselected, 1770 subtests, rc=0 (363s).
+
+## Live rehearsal still owed (coordinator, VM scratch, serial)
+
+Not proven: embark -> observe -> daemon end to end from a fresh
+clone following only README/SETUP. Exact steps, on free scratch
+display/ports/state-dir (record stack.json first per AGENTS.md;
+never :99/5000/8766 or the live state dir):
+
+1. Fresh clone of this branch tip into scratch; follow README
+   Quickstart literally, substituting scratch display/port for
+   :99/5000 in the Xvfb, embark, observe, and dfh commands
+   (`dfh.py start --display :<n> --port <http> --df-port <rpc>
+   --state-dir <scratch state>`). Time each leg; world gen
+   (`--full`, SMALL REGION full history) is the long pole
+   (~1h+ on this VM; --gen-timeout default 7200 s). During gen,
+   confirm the -gen DF listens on the scratch RPC port, NOT 5000
+   (the fix above; teardown_scratch must not refuse it).
+2. After embark: fort paused in fortress mode, quicksaved
+   (embark.py output). Run documented observe
+   (`dfh-observe.py --port <rpc> --format text`) — record output.
+3. `dfh.py start --display :<n> ...` as above; then
+   `curl /v1/health` (no auth), `dfh.py status --state-dir ...`,
+   authed `curl /v1/snapshot` with the scratch token. Record all.
+4. `dfh.py stop --state-dir ...`; teardown_scratch teardown;
+   verify PIDs gone, ports/display free; append results here and
+   drop PARKED only when 1-3 pass as documented.

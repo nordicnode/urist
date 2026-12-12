@@ -1050,7 +1050,8 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
                    preset: str = "SMALL REGION",
                    timeout: float = 1800.0,
                    reuse_world: bool = False,
-                   display: Optional[str] = None) -> dict[str, Any]:
+                   display: Optional[str] = None,
+                   port: Optional[int] = None) -> dict[str, Any]:
     """Generate a world with ``./dfhack -gen <n> <seed> "<preset>"``.
 
     A partial ``data/save/region<N>`` left by an aborted -gen makes
@@ -1092,7 +1093,28 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
     DF's display — the gen display :97, never the live :99). It
     falls back to the DISPLAY environment variable; with neither
     it fails loud (EmbarkError) instead of defaulting to :99.
+
+    ``port`` is the DFHack RPC port the -gen DF listens on. The
+    gen DF serves no RPC the caller uses, but DFHack still binds
+    a port: without this it binds whatever the install's
+    ``dfhack-config/remote-server.json`` says — or DFHack's
+    built-in 5000 when the file is absent, as on a fresh
+    install — colliding with a live fort on that port while the
+    caller believes its stack is on ``--port`` (clean-machine
+    rehearsal, 2026-12-08: teardown refused the gen DF for
+    listening on the live 5000). Pass the stack's RPC port; it is
+    handed to DF as DFHACK_PORT, overriding both the config file
+    and any inherited DFHACK_PORT. With ``port=None`` an inherited
+    DFHACK_PORT is respected and otherwise the config file (or
+    the built-in 5000) wins
+    — callers running beside another DF must pass ``port``.
     """
+    if port is not None and (isinstance(port, bool)
+                             or not isinstance(port, int)
+                             or not 1 <= port <= 65535):
+        raise EmbarkError(
+            f"generate_world: port must be an int in 1..65535, "
+            f"got {port!r}")
     df_dir = Path(df_dir)
     world_dat = df_dir / "data" / "save" / f"region{region_num}" / "world.dat"
     world_sav = df_dir / "data" / "save" / f"region{region_num}" / "world.sav"
@@ -1123,6 +1145,8 @@ def generate_world(df_dir: Path, region_num: int, seed: int,
             "DISPLAY in the environment; refusing to default to :99")
     env = dict(os.environ)
     env["DISPLAY"] = display
+    if port is not None:
+        env["DFHACK_PORT"] = str(port)
     # Same as the generate_scenario.py launch env: SDL2 prefers
     # Wayland when WAYLAND_DISPLAY is set and ignores DISPLAY, so
     # force X11 unless the caller set a driver explicitly.

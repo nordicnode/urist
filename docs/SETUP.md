@@ -1,7 +1,10 @@
 # DF Agent Harness — Environment Setup (DF 0.47.05 + DFHack)
 
-First verified end-to-end 2026-11-25; the clean-machine rehearsal
-(fresh clone, only these steps) was re-run 2026-12-08. All paths
+First verified end-to-end 2026-11-25. A clean-machine rehearsal
+(fresh clone, only these steps) was started 2026-12-08 and stopped
+mid-world-gen: clone/venv/checksums/install/apt-list are proven
+from these steps; the embark -> observe -> daemon leg is not yet
+re-proven end to end (see proof/clean-machine-rehearsal/PROOF.md). All paths
 below are relative to the clone root (the directory containing
 `README.md`), wherever you cloned it. DF 0.47.05 is pinned — never
 upgrade to 50.x for this project.
@@ -68,6 +71,8 @@ libglu1-mesa 9.0.2-1.1build1.
 
 ## Install from scratch
 
+Clone first (`git clone https://github.com/nordicnode/urist.git`,
+then `cd urist` — after the apt list above, which provides git).
 From the clone root. The tarballs are already in
 `third_party/downloads/` (see above); only download if they are
 missing:
@@ -147,10 +152,11 @@ $TERM` warning from the launcher script.
 ## DFHack remote access
 
 No config change is needed. The remote server is built into DFHack core and
-auto-starts on **TCP 5000** (localhost only as shipped; see
-`dfhack-config/remote-server.json` — shipped as
-`{"allow_remote": false, "port": 5000}`, port overridable with the
-`DFHACK_PORT` env var). If you rewrite that file (e.g. to move a
+auto-starts on **TCP 5000** (localhost only; the tarball ships no
+`dfhack-config/remote-server.json` — 5000 is DFHack's built-in
+default, overridable with the `DFHACK_PORT` env var or by writing
+that file as `{"allow_remote": false, "port": 5000}`). If you
+write that file (e.g. to move a
 scratch copy to another port), keep **both** keys: a file missing
 `allow_remote` aborts DF at startup (`Json::throwLogicError` from
 `asBool()`); there is no per-key default. (Deleting the file
@@ -194,7 +200,9 @@ Defaults: seed 20261128, preset `SMALL REGION` (65x65, full
 of matching sites). World generation is the slow step: over an hour
 on a slow CPU (`--gen-timeout` defaults to 7200 s). `--port` is the
 DFHack RPC port the game will listen on; the driver passes it to
-the game, so any free port works. See `docs/EMBARK.md` for how it
+the game (as `DFHACK_PORT`, for both the `-gen` process and the
+launched fort), so any free port works and the gen never squats
+on the fresh-install default 5000. See `docs/EMBARK.md` for how it
 works. The manual route below is kept for generating a world
 without embarking.
 
@@ -242,7 +250,7 @@ cleanly. Total wall time ~15 minutes (mostly history sim).
 
 That world was a setup-verification artefact, not a fort to play.
 For a playable fort, generate and embark in one step with
-`scripts/embark.py --full` (see "First fort" below) — embarking has
+`scripts/embark.py --full` (see "First fort" above) — embarking has
 been automated since 2026-11-27.
 
 ### Scenario generation (benchmark worlds)
@@ -296,11 +304,15 @@ accepted only after a full-history gen 1 + gen 2 agree.
 ## Daemon, health, and first snapshot
 
 The daemon needs the game already running (fort loaded, DFHack RPC
-reachable); `dfh.py start` fails fast and says so if it is not.
+reachable); if it is not, `dfh.py start` fails and the reason lands
+in the state dir's `daemon.log`. Pass `--display` on the first
+start: it is persisted to `config.json`, and a daemon that has
+never been told its display starts fine but its planner/UI actions
+fail with "no display configured" instead of guessing one.
 
 ```sh
 .venv/bin/python scripts/dfh-observe.py --port 5000 --format text
-.venv/bin/python scripts/dfh.py start          # HTTP on 127.0.0.1:8765
+.venv/bin/python scripts/dfh.py start --display :99   # HTTP 127.0.0.1:8765
 curl http://127.0.0.1:8765/v1/health           # no auth needed
 .venv/bin/python scripts/dfh.py status
 curl -H "Authorization: Bearer $(cat ~/.config/df-agent-harness/token)" \
@@ -308,8 +320,9 @@ curl -H "Authorization: Bearer $(cat ~/.config/df-agent-harness/token)" \
 .venv/bin/python scripts/dfh.py stop
 ```
 
-State (config.json, token at mode 0600, journal, daemon log, pid
-file) lives in `~/.config/df-agent-harness/` by default; pass
+State (config.json, token at mode 0600, journal.db, daemon log,
+pid file) lives in `~/.config/df-agent-harness/` by default (or
+`$XDG_CONFIG_HOME/df-agent-harness/` when that is set); pass
 `--state-dir DIR` (and `--port` / `--df-port` / `--display`) to run
 a second, independent stack. Every route except `/v1/health`
 requires the bearer token from `<state-dir>/token`.

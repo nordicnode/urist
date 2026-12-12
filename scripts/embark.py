@@ -118,6 +118,15 @@ def main(argv: list[str] | None = None) -> int:
                         choices=["m2"],
                         help="finder profile to use (m2 only for now)")
     args = parser.parse_args(argv)
+    # Reject nonsense before it costs a world gen or a 180 s RPC
+    # wait on a port nothing can listen on.
+    if not 1 <= args.port <= 65535:
+        parser.error(f"--port must be in 1..65535, got {args.port}")
+    if args.region < 1:
+        parser.error(f"--region must be >= 1, got {args.region}")
+    if not args.gen_timeout > 0:  # also rejects NaN
+        parser.error(
+            f"--gen-timeout must be > 0, got {args.gen_timeout}")
 
     df_dir = Path(args.df_dir)
     if not df_dir.is_dir():
@@ -132,7 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         res = embark.generate_world(df_dir, args.region, args.seed,
                                     args.preset,
                                     timeout=args.gen_timeout,
-                                    display=args.display)
+                                    display=args.display,
+                                    port=args.port)
         print(f"embark: world generated: {res}", flush=True)
         if args.gen and not args.full:
             return 0

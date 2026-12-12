@@ -1091,3 +1091,83 @@ def test_embark_script_launch_sets_rpc_port_env(monkeypatch, tmp_path):
     assert captured["env"]["DISPLAY"] == ":134"
     assert captured["env"]["DFHACK_PORT"] == "5033"
     assert captured["env"]["SDL_VIDEODRIVER"] == "x11"
+
+
+def _fake_gen_run(monkeypatch, tmp_path, calls):
+    partial = tmp_path / "data" / "save" / "region6"
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls["env"] = kwargs.get("env", {})
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+
+
+def test_generate_world_port_sets_dfhack_port_env(monkeypatch, tmp_path):
+    # The -gen DF binds an RPC port even though nobody uses it:
+    # without DFHACK_PORT it binds the install's remote-server.json
+    # port (5000 fresh), colliding with a live fort while the
+    # caller's stack is on --port (rehearsal 2026-12-08). An
+    # explicit port must also override an inherited DFHACK_PORT.
+    _world_gen_with_preset(tmp_path)
+    calls = {}
+    _fake_gen_run(monkeypatch, tmp_path, calls)
+    monkeypatch.setenv("DFHACK_PORT", "5000")
+    res = embark.generate_world(tmp_path, 6, 20261128,
+                                display=":98", port=5033)
+    assert res["ok"] is True
+    assert calls["env"]["DFHACK_PORT"] == "5033"
+
+
+def test_generate_world_no_port_respects_inherited_env(monkeypatch,
+                                                       tmp_path):
+    _world_gen_with_preset(tmp_path)
+    calls = {}
+    _fake_gen_run(monkeypatch, tmp_path, calls)
+    monkeypatch.setenv("DFHACK_PORT", "5017")
+    res = embark.generate_world(tmp_path, 6, 20261128, display=":98")
+    assert res["ok"] is True
+    assert calls["env"]["DFHACK_PORT"] == "5017"
+
+
+@pytest.mark.parametrize("bad_port", [0, -1, 65536, "5033", 50.5, True])
+def test_generate_world_malformed_port_fails_loud(monkeypatch, tmp_path,
+                                                  bad_port):
+    _world_gen_with_preset(tmp_path)
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    with pytest.raises(embark.EmbarkError, match="port must be"):
+        embark.generate_world(tmp_path, 6, 20261128,
+                              display=":98", port=bad_port)
+
+
+def _load_embark_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "embark_script",
+        Path(__file__).resolve().parent.parent / "scripts" / "embark.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+@pytest.mark.parametrize("argv", [
+    ["--port", "0"], ["--port", "65536"], ["--port", "-5"],
+    ["--region", "0"], ["--region", "-1"],
+    ["--gen-timeout", "0"], ["--gen-timeout", "-10"],
+    ["--gen-timeout", "nan"],
+])
+def test_embark_script_rejects_malformed_args(tmp_path, argv):
+    script = _load_embark_script()
+    with pytest.raises(SystemExit) as excinfo:
+        script.main(["--df-dir", str(tmp_path), "--full", *argv])
+    assert excinfo.value.code == 2

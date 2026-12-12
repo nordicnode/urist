@@ -286,7 +286,12 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
                         finally:
                             ctx.rpc_lock.release()
                         ctx.daemon._sites_cache = sites
-                        ctx.daemon._sites_cache_at = time.monotonic()
+                        # No _sites_cache_at refresh here:
+                        # _derive_sites stamps derivation time,
+                        # and a cross-tick cache hit must keep
+                        # showing that true age (this 120 s gate
+                        # then re-checks the cache, cheaply,
+                        # instead of re-deriving).
                         placement = getattr(
                             ctx.daemon, "_placement_cache", None)
                     # Lock busy: the derivation is best-effort,

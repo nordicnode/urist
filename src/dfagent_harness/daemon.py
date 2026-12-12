@@ -1219,6 +1219,32 @@ _FLOOD_EVENT_SEVERITY = {"critical": "critical",
 #: probe is cached.
 ITEM_VALUES_REPROBE_S = 600.0
 
+#: Failure backoffs (pre-snapshot-latency): a FAILED expensive
+#: probe must not re-run every planner tick. Before this, the
+#: depot derivation cached only a successful plan (every refusal
+#: path -- no rects, no trade stockpile, no entrance, probe
+#: error -- re-ran find_sites + the wagon-path probe each tick),
+#: the item-values probe re-walked every item each tick after a
+#: failure (discarding the stale goods it already held), and a
+#: failed nobles probe re-ran up to 4x within one tick (broker,
+#: leader, manager, broker-present). Refusals/failures are now
+#: cached for the same interval a success would be (depot) or a
+#: shorter backoff (item values: stock moves faster), with the
+#: invalidation keys named at each cache site.
+DEPOT_PLAN_REFUSAL_CACHE_S = DEPOT_PLAN_REPROBE_S
+ITEM_VALUES_FAILURE_BACKOFF_S = 300.0
+
+#: Thread-reach cache (pre-snapshot-latency): probe_thread_reach
+#: walks items.all + up to 4 canWalkBetween per z-level and ran
+#: every planner tick. Reachability only changes when thread
+#: stock, the loom, or the building layout changes (all in the
+#: key) or when digging opens a path (not in the collect -- the
+#: tick TTL bounds that staleness; the stairwell rule still
+#: carves from the cached levels, and a newly-opened path reads
+#: reachable at most THREAD_REACH_CACHE_TICKS ticks late).
+THREAD_REACH_CACHE_TICKS = 3
+THREAD_REACH_CACHE_MAX_AGE_S = 1800.0
+
 #: Column classes a dig-site stair tile may stand on (dig-ok1,
 #: 2026-12-04): the ground a dwarf stands on to dig a down-stair,
 #: or the already-dug stair itself ("passage"). The vocabulary is
@@ -2390,6 +2416,29 @@ class Daemon:
         # probe; cleared on a failed probe so a stale reach never
         # renders as current.
         self._thread_reach_cache: Optional[dict[str, Any]] = None
+        # Cross-tick thread-reach entry {key, planner_tick, at,
+        # probe}: key = (loom, thread_units, buildings
+        # fingerprint); see THREAD_REACH_CACHE_*.
+        self._thread_reach_entry: Optional[dict[str, Any]] = None
+        # Per-probe timing sink for the running planner tick
+        # (pre-snapshot-latency): _planner_tick installs the
+        # tick_timing probe_ms dict here so nested probes
+        # (nobles, depot, item values, dig, gather) accumulate
+        # into it; None outside a tick (probes then record
+        # nothing). One dict, planner thread only.
+        self._probe_timing_sink: Optional[dict[str, int]] = None
+        # Dig-site memo for ONE collect state object (see
+        # _derive_dig_site): {state (strong ref), planner_tick,
+        # value}. The strong ref prevents id() reuse aliasing a
+        # fresh collect onto a stale memo.
+        self._dig_site_memo: Optional[dict[str, Any]] = None
+        # Gather warm-up runs only until the first derivation
+        # completes (pre-snapshot-latency): a legitimately-None
+        # box is not a cold cache, and re-warming every tick
+        # moved the derivation into pre_snapshot forever. After
+        # the first derivation the previous-tick convention
+        # applies exactly as it does for a warm box.
+        self._gather_derived_once: bool = False
         # The ScoreContext _derive_sites built last tick (threats,
         # buildings, stockpiles, entrance, centre, surface_z):
         # _compute_trading runs BEFORE _derive_sites in the tick,
@@ -2405,6 +2454,16 @@ class Daemon:
         # run every tick. None until the first derivation.
         self._depot_plan: Optional[dict[str, Any]] = None
         self._depot_plan_at: float = 0.0
+        # Cached depot REFUSAL (status text) + when + the context
+        # signature it was derived under (centre, surface_z,
+        # entrance, stockpiles): a refusal is served until
+        # DEPOT_PLAN_REFUSAL_CACHE_S or a signature change, so
+        # the find_sites/wagon probe does not re-run every tick
+        # while no depot can be planned. "No placement context
+        # yet" is never cached (it resolves within the tick).
+        self._depot_refusal: Optional[str] = None
+        self._depot_refusal_at: float = 0.0
+        self._depot_refusal_key: Any = None
         # The farm season plan _derive_farm_plan derived
         # (compute_season_plan output) + when it was probed
         # (monotonic). A cached plan is reused until
@@ -2426,13 +2485,25 @@ class Daemon:
         # None until the first probe.
         self._item_values_goods: Optional[list[dict[str, Any]]] = None
         self._item_values_at: float = 0.0
+        # Item-values failure backoff: when the probe last
+        # failed + its status. Within
+        # ITEM_VALUES_FAILURE_BACKOFF_S the failure is served
+        # (with stale goods when held) instead of re-walking
+        # every item each tick.
+        self._item_values_failed_at: float = 0.0
+        self._item_values_failure: Optional[str] = None
         # The nobles probe (probe_nobles.lua), cached per planner
         # tick: _manager_present and _compute_trading both read it
         # (manager, broker, expedition leader), and one probe per
-        # tick is enough. (tick, probe) or (0, None) until the first
-        # probe.
+        # tick is enough.
+        # (-1, None) = never probed: planner ticks are >= 0, so
+        # the sentinel can never alias a real tick. A FAILED
+        # probe is cached as (tick, None) too
+        # (pre-snapshot-latency) -- before, failure was not
+        # cached and broker/leader/manager/broker-present each
+        # re-ran the identical failed probe within one tick.
         self._nobles_cache: tuple[int, Optional[dict[str, Any]]] = (
-            0, None)
+            -1, None)
         # The last surfaced liaison meeting (focus string): a
         # surfaced meeting is journaled once, not every tick it
         # stays up (it blocks the clock until a human acts).
@@ -4452,8 +4523,14 @@ class Daemon:
         # actions) / tail (goals, quicksave). The journal had
         # model_call_timing but nothing splitting the other
         # ~350 s of a fort-341 tick.
-        _phase: dict[str, int] = {}
+        _phase: dict[str, Any] = {}
         _phase_at = tick_start
+        # Per-probe split of pre_snapshot (and the derive-phase
+        # dig/gather derivations): nested probes accumulate
+        # into this dict via _record_probe_ms; it journals
+        # inside tick_timing as probe_ms (additive).
+        _probe_ms: dict[str, int] = {}
+        _phase["probe_ms"] = _probe_ms
 
         def _stamp(name: str) -> None:
             nonlocal _phase_at
@@ -4484,13 +4561,18 @@ class Daemon:
                   f"errors={state.get('errors')}",
                   flush=True)
             return
+        # Install the sink only once the tick is committed (a
+        # refused/failed collect journals no tick_timing, and a
+        # stale sink must not absorb between-tick probes).
+        self._probe_timing_sink = _probe_ms
         # R2-14 (flood wiring): slow-cadence water scan + per-tick
         # detection on the cached scan, BEFORE the snapshot so the
         # Flood section + the attention flood item carry this
         # tick's detection. Best-effort: a failure degrades to no
         # flood section, never a dead tick.
         try:
-            self._detect_flood(state)
+            self._probe_timed(
+                "flood", lambda: self._detect_flood(state))
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event(
                 "flood_error", f"flood detection failed: {exc}")
@@ -4532,7 +4614,8 @@ class Daemon:
         # snapshot so the Trade section carries this tick's list.
         # A failure keeps the previous cache, never kills the tick.
         try:
-            self._trading_cache = self._compute_trading(state)
+            self._trading_cache = self._probe_timed(
+                "trading", lambda: self._compute_trading(state))
         except Exception as exc:  # noqa: BLE001 - stale cache then
             print(f"dfh planner: trading compute failed: {exc}",
                   flush=True)
@@ -4553,8 +4636,10 @@ class Daemon:
             _active = _moods.detect_moods(
                 (state.get("units") or {}).get("citizens") or [])
             if _active:
-                _probe = observe.run_mood_probe(
-                    self.client, unit_id=_active[0].get("dwarf_id"))
+                _probe = self._probe_timed(
+                    "mood", lambda: observe.run_mood_probe(
+                        self.client,
+                        unit_id=_active[0].get("dwarf_id")))
                 if _probe.get("ok"):
                     state["moods"] = _probe["moods"]
                     self._moods_cache = _probe["moods"]
@@ -4584,8 +4669,11 @@ class Daemon:
         try:
             from . import thread_reach as _thread_reach
             _loom = _thread_reach.loom_position(state)
-            _probe = (_thread_reach.measure_thread_reach(
-                self.client, _loom) if _loom is not None else None)
+            _probe = (self._probe_timed(
+                "thread_reach",
+                lambda: self._measure_thread_reach_cached(
+                    state, _loom))
+                if _loom is not None else None)
             if _probe is not None:
                 _stocks = state.get("stocks")
                 if isinstance(_stocks, dict):
@@ -4640,10 +4728,11 @@ class Daemon:
                            if isinstance(e, dict)
                            and isinstance(e.get("z"), int)]
                     _zbottom = min(_zs) if _zs else _sz - 15
-                    _sprobe = _stair_helper(
-                        self.client, "probe_stairwell.lua",
-                        {"x": _sx, "y": _sy, "z_top": _sz,
-                         "z_bottom": _zbottom}, timeout=60)
+                    _sprobe = self._probe_timed(
+                        "stairwell", lambda: _stair_helper(
+                            self.client, "probe_stairwell.lua",
+                            {"x": _sx, "y": _sy, "z_top": _sz,
+                             "z_bottom": _zbottom}, timeout=60))
                     if isinstance(_sprobe, dict) and _sprobe.get("ok"):
                         state["stairwell"] = {
                             "column": [_sx, _sy],
@@ -4712,7 +4801,8 @@ class Daemon:
         # probe) leaves the cache cold and the snapshot renders
         # no Gather line, never a guessed box.
         _gather_warmed_this_tick = False
-        if self._gather_box is None:
+        if self._gather_box is None \
+                and not self._gather_derived_once:
             self._gather_box = self._derive_gather_box(state)
             _gather_warmed_this_tick = True
         # Milestone 5: the per-tick assembled snapshot (design §6)
@@ -5057,6 +5147,7 @@ class Daemon:
         _stamp("tail_ms")
         tick_ms = int((time.monotonic() - tick_start) * 1000)
         self._journal_tick_timing(_phase, tick_ms)
+        self._probe_timing_sink = None
         rss = _rss_mb()
         rss_text = f"{rss}MB" if rss is not None else "?MB"
         print(f"dfh planner: tick {self.planner.ticks} done: "
@@ -5137,6 +5228,31 @@ class Daemon:
         except Exception:  # noqa: BLE001 - advisory only
             pass
 
+    def _record_probe_ms(self, name: str, started: float) -> None:
+        """Accumulate one probe's wall time into the running
+        tick's probe_ms sink (no-op outside a tick). Counts ride
+        along as "<name>_calls" so repeated identical probes
+        per tick are visible in tick_timing. Advisory only:
+        never raises into the tick."""
+        try:
+            sink = getattr(self, "_probe_timing_sink", None)
+            if not isinstance(sink, dict):
+                return
+            ms = round((time.monotonic() - started) * 1000)
+            sink[name] = int(sink.get(name, 0)) + max(ms, 0)
+            calls = f"{name}_calls"
+            sink[calls] = int(sink.get(calls, 0)) + 1
+        except Exception:  # noqa: BLE001 - advisory only
+            pass
+
+    def _probe_timed(self, name: str, fn: Any) -> Any:
+        """Run fn(), recording its wall time under name."""
+        started = time.monotonic()
+        try:
+            return fn()
+        finally:
+            self._record_probe_ms(name, started)
+
     def _journal_tick_timing(self, phase: Any,
                              total_ms: int) -> None:
         """Journal one planner tick's phase split (tick_timing,
@@ -5149,6 +5265,19 @@ class Daemon:
                      and not isinstance(v, bool)}
             if not clean:
                 return
+            # Per-probe split (pre-snapshot-latency, additive):
+            # probe_ms maps probe name -> accumulated ms this
+            # tick, plus "<name>_calls" counts, so a repeated
+            # identical probe is visible as calls > 1. Malformed
+            # entries are dropped, never journaled as numbers.
+            probes = phase.get("probe_ms")
+            if isinstance(probes, dict):
+                clean_probes = {
+                    str(k): int(v) for k, v in probes.items()
+                    if isinstance(v, (int, float))
+                    and not isinstance(v, bool) and v >= 0}
+                if clean_probes:
+                    clean["probe_ms"] = clean_probes  # type: ignore[assignment]
             clean["total_ms"] = int(total_ms)
             self.journal.log_event(
                 "tick_timing", json.dumps(clean, sort_keys=True))
@@ -6914,6 +7043,70 @@ class Daemon:
 
     def _derive_dig_site(self, state: dict[str, Any]
                          ) -> Optional[dict[str, Any]]:
+        """Memoised dig-site derivation for ONE collect.
+
+        The tick derived the identical site up to 3-4x from the
+        same paused collect (stairwell strand check, cold
+        warm-up, _derive_sites score context, planner.tick
+        argument), each re-running the column-class probes
+        (pre-snapshot-latency). The memo is keyed on the state
+        OBJECT (strong ref held, so no id reuse) + planner
+        tick + an input fingerprint (buildings, citizen
+        positions, areas): every same-tick caller passes the
+        tick's one collect dict, while a fresh collect (next
+        tick, the get_placement route) is a different object
+        and always
+        re-derives -- tile classes are never served across a
+        world advance. Hits return a copy and restore
+        self._dig_site to a copy, matching the impl's side
+        effect without sharing a mutable dict."""
+        planner_tick = self._planner_tick_count()
+        # Input fingerprint: the derivation reads buildings,
+        # citizen positions (ground levels), and the areas
+        # cache. Any of those changing -- including an in-place
+        # mutation of the same state dict -- misses. A
+        # malformed fingerprint disables the memo entirely
+        # (fail open to deriving, the pre-memo behaviour).
+        cache = getattr(self.server, "spatial_cache", None) \
+            if getattr(self, "server", None) is not None else None
+        areas = cache.get("areas") if cache else None
+        citizens = (state.get("units") or {}).get("citizens") \
+            if isinstance(state, dict) else None
+        citizens_fp = None
+        if isinstance(citizens, list) and all(
+                isinstance(c, dict)
+                and _cache_pos(c.get("pos"), 3) is not None
+                for c in citizens):
+            citizens_fp = tuple(
+                _cache_pos(c.get("pos"), 3) for c in citizens)
+        key = None
+        buildings_fp = _buildings_fingerprint(state)
+        areas_fp = _areas_fingerprint(areas) \
+            if isinstance(areas, dict) else None
+        if (buildings_fp is not None and citizens_fp is not None
+                and areas_fp is not None):
+            key = (buildings_fp, citizens_fp, areas_fp)
+        memo = getattr(self, "_dig_site_memo", None)
+        if (key is not None and isinstance(memo, dict)
+                and memo.get("state") is state
+                and memo.get("planner_tick") == planner_tick
+                and memo.get("key") == key):
+            value = copy.deepcopy(memo.get("value"))
+            self._dig_site = copy.deepcopy(value)
+            return value
+        started = time.monotonic()
+        try:
+            value = self._derive_dig_site_uncached(state)
+        finally:
+            self._record_probe_ms("dig_site", started)
+        self._dig_site_memo = {
+            "state": state, "planner_tick": planner_tick,
+            "key": key, "value": copy.deepcopy(value)} \
+            if key is not None else None
+        return value
+
+    def _derive_dig_site_uncached(self, state: dict[str, Any]
+                                  ) -> Optional[dict[str, Any]]:
         """The planner's dig site, derived from the areas (never
         hardcoded): the Surface area + the fort centre (the median
         citizen position) + the surface z. Returns None when the
@@ -7901,6 +8094,18 @@ class Daemon:
 
     def _derive_gather_box(self, state: dict[str, Any]
                            ) -> Optional[tuple[int, ...]]:
+        """Timed wrapper: records gather_box probe ms and marks
+        the first completed derivation (the warm-up gate)."""
+        started = time.monotonic()
+        try:
+            return self._derive_gather_box_uncached(state)
+        finally:
+            self._record_probe_ms("gather_box", started)
+            self._gather_derived_once = True
+
+    def _derive_gather_box_uncached(
+            self, state: dict[str, Any]
+            ) -> Optional[tuple[int, ...]]:
         """The planner's gather box, derived from a shrub probe on
         the surface (never the hardcoded GATHER_BOX). The box is the
         11x11 rect around the richest cluster of UNMARKED brewable
@@ -8181,6 +8386,63 @@ class Daemon:
         self._log_gather_box_diag(levels, centre, outcomes, box)
         return box
 
+    def _measure_thread_reach_cached(
+            self, state: dict[str, Any],
+            loom: tuple[int, int, int]
+            ) -> Optional[dict[str, Any]]:
+        """Thread reach from the loom, cached across ticks
+        (pre-snapshot-latency; see THREAD_REACH_CACHE_*).
+
+        Key: (loom, stocks thread_units, buildings
+        fingerprint) -- thread stock, loom position, or layout
+        changing misses at once; digging a new path is bounded
+        by the tick/wall TTL. Zero thread in stocks needs no
+        probe at all: reachable is 0 with no levels, exactly
+        what the Lua returns for an empty thread set. A failed
+        probe is never cached (unknown stays unknown and the
+        next tick retries -- one probe per tick, not per
+        reader). A malformed key (no thread_units, malformed
+        buildings) derives fresh and does not store, the
+        fail-open shape of the sites/gather caches. Returns a
+        copy so callers cannot mutate the cached entry."""
+        from . import thread_reach as _thread_reach
+        stocks = state.get("stocks") if isinstance(state, dict) \
+            else None
+        thread_units = stocks.get("thread_units") \
+            if isinstance(stocks, dict) else None
+        if _cache_int(thread_units) and thread_units == 0:
+            return {"ok": True, "probe": "thread_reach",
+                    "loom": list(loom), "total_units": 0,
+                    "reachable_units": 0, "levels": []}
+        key = None
+        buildings_fp = _buildings_fingerprint(state)
+        if _cache_int(thread_units) and thread_units > 0 \
+                and buildings_fp is not None:
+            key = (tuple(loom), thread_units, buildings_fp)
+        planner_tick = self._planner_tick_count()
+        entry = getattr(self, "_thread_reach_entry", None)
+        if _derivation_cache_fresh(
+                entry, key, planner_tick, time.monotonic(),
+                THREAD_REACH_CACHE_TICKS,
+                THREAD_REACH_CACHE_MAX_AGE_S):
+            probe = entry.get("probe")
+            if isinstance(probe, dict) \
+                    and _cache_int(probe.get("reachable_units")):
+                return copy.deepcopy(probe)
+            self._thread_reach_entry = None
+        probe = _thread_reach.measure_thread_reach(
+            self.client, loom)
+        if probe is not None and key is not None:
+            self._thread_reach_entry = {
+                "key": key, "planner_tick": planner_tick,
+                "at": time.monotonic(),
+                "probe": copy.deepcopy(probe)}
+        elif probe is None:
+            # A failed probe must not leave a stale entry that
+            # a later key match could serve as current.
+            self._thread_reach_entry = None
+        return probe
+
     def _nobles(self) -> Optional[dict[str, Any]]:
         """The nobles probe (probe_nobles.lua), cached per planner
         tick. One probe per tick serves _manager_present (manager),
@@ -8191,18 +8453,30 @@ class Daemon:
             return None
         tick = self.planner.ticks if self.planner is not None else 0
         cached_tick, cached = self._nobles_cache
-        if cached is not None and cached_tick == tick:
+        if cached_tick == tick:
+            # Success AND failure are cached per tick
+            # (pre-snapshot-latency): a failed probe reads
+            # unknown to every reader this tick instead of
+            # re-running identically for broker, leader,
+            # manager, and broker-present. The next tick
+            # retries. (-1, None) at init never matches.
             return cached
+        started = time.monotonic()
         try:
             from .actions import nobles as probe_nobles
             with self.lock:
                 probe = probe_nobles(self.client)
-            if not probe.get("ok", False):
+            if not isinstance(probe, dict) \
+                    or not probe.get("ok", False):
+                self._nobles_cache = (tick, None)
                 return None
             self._nobles_cache = (tick, probe)
             return probe
         except Exception:  # noqa: BLE001 - probe failure is "unknown"
+            self._nobles_cache = (tick, None)
             return None
+        finally:
+            self._record_probe_ms("nobles", started)
 
     def _manager_present(self) -> Optional[bool]:
         """True when a manager is appointed, False when not, None
@@ -9941,8 +10215,39 @@ class Daemon:
             return plan, str(plan.get("summary") or "depot plan cached")
         ctx = self._score_ctx
         if ctx is None:
+            # Never refusal-cached: the context lands later in
+            # this same tick (_derive_sites), so next tick must
+            # re-derive, not serve a stale wait.
             return None, ("no placement context yet (depot plan waits "
                           "for _derive_sites)")
+        # Refusal cache (pre-snapshot-latency): every refusal
+        # below used to re-run find_sites + the wagon probe on
+        # EVERY tick (only a successful plan was cached, despite
+        # the docstring above). A refusal is now served until
+        # DEPOT_PLAN_REFUSAL_CACHE_S or the context signature
+        # (centre, surface, entrance, stockpiles) changes --
+        # the same staleness a cached plan already accepts.
+        try:
+            refusal_key = (tuple(ctx.centre), int(ctx.surface_z),
+                           repr(ctx.entrance),
+                           repr(ctx.stockpiles))
+        except Exception:  # noqa: BLE001 - malformed ctx: no cache
+            refusal_key = None
+        if (refusal_key is not None
+                and self._depot_refusal is not None
+                and self._depot_refusal_key == refusal_key
+                and now - self._depot_refusal_at
+                < DEPOT_PLAN_REFUSAL_CACHE_S):
+            return None, self._depot_refusal
+
+        def _refuse(status: str) -> tuple[None, str]:
+            if refusal_key is not None:
+                self._depot_refusal = status
+                self._depot_refusal_at = now
+                self._depot_refusal_key = refusal_key
+            return None, status
+
+        started = time.monotonic()
         try:
             from . import depot_probe, placement as placement_mod
             centre = tuple(ctx.centre)
@@ -9954,24 +10259,33 @@ class Daemon:
                 from_pos = tuple(_from)
             else:
                 from_pos = (centre[0], centre[1], surface_z)
+            # Cheap pure checks BEFORE the expensive find_sites
+            # (pre-snapshot-latency): a missing stockpile or
+            # entrance used to be discovered only after slice
+            # renders + probe_site calls. When several blocks
+            # hold at once the status now names the cheap one
+            # first; the plan outcome (None) is unchanged.
+            stockpile_pos = depot_probe.trade_stockpile_pos(
+                ctx.stockpiles)
+            if stockpile_pos is None:
+                return _refuse(
+                    "no trade stockpile named (no "
+                    "finished-goods stockpile and not "
+                    "exactly one stockpile)")
+            entrance = ctx.entrance
+            if entrance is None:
+                return _refuse(
+                    "no planned fort entrance yet (depot "
+                    "plan waits for the dig site)")
             found = placement_mod.find_sites(
                 self.client, "depot", 5, 5, centre, surface_z,
                 from_pos, limit=5, ctx=ctx)
             rects = depot_probe.rects_from_placement_sites(
                 found.get("sites") or [])
             if not rects:
-                return None, ("no verified 5x5 depot rects near the "
-                              "fort centre")
-            stockpile_pos = depot_probe.trade_stockpile_pos(
-                ctx.stockpiles)
-            if stockpile_pos is None:
-                return None, ("no trade stockpile named (no "
-                              "finished-goods stockpile and not "
-                              "exactly one stockpile)")
-            entrance = ctx.entrance
-            if entrance is None:
-                return None, ("no planned fort entrance yet (depot "
-                              "plan waits for the dig site)")
+                return _refuse(
+                    "no verified 5x5 depot rects near the "
+                    "fort centre")
             corridor = [list(entrance),
                         [centre[0], centre[1], surface_z]]
             out = depot_probe.plan_depot_from_probe(
@@ -9981,12 +10295,16 @@ class Daemon:
             # is a status, never a dead tick
             self.journal.log_event(
                 "trading_error", f"depot plan failed: {exc}")
-            return None, f"depot probe failed: {exc}"
+            return _refuse(f"depot probe failed: {exc}")
+        finally:
+            self._record_probe_ms("depot_plan", started)
         plan = out.get("plan") if isinstance(out, dict) else None
         if not isinstance(plan, dict):
-            return None, "depot probe returned no plan"
+            return _refuse("depot probe returned no plan")
         self._depot_plan = plan
         self._depot_plan_at = now
+        self._depot_refusal = None
+        self._depot_refusal_key = None
         return plan, str(plan.get("summary") or "depot plan derived")
 
     def _derive_sell_list(
@@ -10017,25 +10335,50 @@ class Daemon:
         goods = self._item_values_goods
         if goods is None or now - self._item_values_at >= \
                 ITEM_VALUES_REPROBE_S:
-            if self.client is None:
+            # Failure backoff (pre-snapshot-latency): a failed
+            # probe used to re-walk every item on EVERY tick
+            # (and discard stale goods it already held). Within
+            # the backoff, serve the failure -- building the
+            # sell list from stale goods when held, the same
+            # staleness the 600 s success cache accepts.
+            if (self._item_values_failure is not None
+                    and now - self._item_values_failed_at
+                    < ITEM_VALUES_FAILURE_BACKOFF_S):
+                if goods is None:
+                    return None, self._item_values_failure
+            elif self.client is None:
                 return None, "no DFHack client (sell list waits for DF)"
-            from .observe import run_item_values_dump
-            try:
-                dump = run_item_values_dump(self.client)
-                if not dump.get("ok"):
-                    raise ValueError(
-                        f"item-values probe failed: "
-                        f"{dump.get('error', 'unknown error')}")
-                goods = to_sell_list_goods(
-                    dump["records"],
-                    banned_tokens=ELF_BANNED_TOKENS)
-            except Exception as exc:  # noqa: BLE001 - a failed
-                # probe is a status, never a dead tick
-                self.journal.log_event(
-                    "trading_error", f"sell list probe failed: {exc}")
-                return None, f"sell list probe failed: {exc}"
-            self._item_values_goods = goods
-            self._item_values_at = now
+            else:
+                from .observe import run_item_values_dump
+                started = time.monotonic()
+                try:
+                    dump = run_item_values_dump(self.client)
+                    if not isinstance(dump, dict) \
+                            or not dump.get("ok"):
+                        raise ValueError(
+                            f"item-values probe failed: "
+                            f"{(dump or {}).get('error', 'unknown error') if isinstance(dump, dict) else 'malformed probe result'}")
+                    goods = to_sell_list_goods(
+                        dump["records"],
+                        banned_tokens=ELF_BANNED_TOKENS)
+                except Exception as exc:  # noqa: BLE001 - a failed
+                    # probe is a status, never a dead tick
+                    self.journal.log_event(
+                        "trading_error",
+                        f"sell list probe failed: {exc}")
+                    self._item_values_failed_at = now
+                    self._item_values_failure = (
+                        f"sell list probe failed: {exc}")
+                    if goods is None:
+                        return None, self._item_values_failure
+                    # Stale goods held: fall through and build
+                    # from them instead of dropping the list.
+                else:
+                    self._item_values_goods = goods
+                    self._item_values_at = now
+                    self._item_values_failure = None
+                finally:
+                    self._record_probe_ms("item_values", started)
         sellable_goods = [g for g in (goods or [])
                           if g.get("can_trade") is not False]
         try:
@@ -10046,6 +10389,9 @@ class Daemon:
             self.journal.log_event(
                 "trading_error", f"sell list build failed: {exc}")
             return None, f"sell list build failed: {exc}"
+        if self._item_values_failure is not None:
+            return sell, ("sell list from stale item-values goods "
+                          f"({self._item_values_failure})")
         return sell, "sell list derived from the item-values probe"
 
     def _watcher_needs_reinstall(self) -> bool:

@@ -1,0 +1,162 @@
+# Corpse-burial route (G1 + VG-37) — proof
+
+Track `track/corpse-burial-route`, base main `abc0f6f`. VM only.
+**No DF/daemon/scratch was started for this track** (per task
+instruction); nothing to tear down. Live proof is OWED — the
+exact bar is below. Nothing here claims live verification.
+
+## Audit (what existed)
+
+- Slab route complete for risen ghosts: `slab.py`
+  `next_slab_step` (build mason → make slab → engrave → place
+  memorial), planner rule 4a, ghost/dead snapshot lines,
+  ghost attention + briefing. It needs a named ghost and no
+  body — it is the cure, not prevention.
+- Coffin/burial: **nothing**. Only the `Coffin` furniture
+  name in `FURNITURE_ITEMS`/`postcondition`, a `corpses`
+  stockpile category, and valuation rows. No coffin job
+  spec, no burial rule, no tomb/burial assignment action, no
+  corpse/coffin counts in stocks, no burial read-back on
+  buildings, no attention/snapshot surfacing. Gap register
+  G1/VG-37 confirmed as filed.
+- Mechanics (wiki export Coffin/Ghost/Hauling + repo docs):
+  coffin (stone) / casket (wood) built as furniture, burial
+  enabled for citizens auto-assigns from the burial queue,
+  HAUL_BODY labor hauls the corpse in; unburied/
+  unmemorialized citizens may rise as ghosts within
+  3 months; burial dismisses ghosts. In 0.47.05 burial is
+  the tomb room designated from the placed coffin (q-menu),
+  **not** the 50.x tomb zone — `create_zone` correctly has
+  no tomb kind and did not gain one.
+- Fixture pins (runtime-enums, live-derived 2026-12-04):
+  ConstructCoffin 73, PlaceItemInTomb 36, Coffin building 3,
+  COFFIN item 21, CORPSE item 23, HAUL_BODY labor present.
+
+## Implemented (root route, one step per tick)
+
+- `burial.py` (pure, malformed-safe): need =
+  `min(dead citizens, loose corpses)` — never dead_count
+  alone, because a buried unit stays in `units.dead`
+  forever and the route would order coffins without bound;
+  animal corpses cannot inflate need past dead citizens.
+  Supply = loose + built + queued + ordered coffins caps
+  production. Steps in order: enable built coffin
+  (`set_coffin_burial`) → HAUL_BODY labor toggle (sane,
+  non-child candidate) → place loose coffin at a verified
+  1x1 bed site (named held log when no site) →
+  `manager_order_create ConstructCoffin` for the shortfall
+  (cap 10/order; named held logs for no-manager and
+  no-stone-or-wood) → quiet while the game hauls.
+- Planner rule **4a2** (after slab 4a, before beds) +
+  safety-net inclusion, so the route fires on model ticks
+  too (decide() alone starves under decider llm).
+- `make_coffin` JOB_SPEC, manager-order-only like cook
+  (bare plain jobs vanish — slab live lesson); materials
+  stone-or-wood alternatives; postcondition/suspended-job
+  drift tables updated.
+- `set_coffin_burial` action + `act_coffin.lua`: writes
+  `burial_mode.allow_citizens/allow_pets` + `is_room`,
+  guarded field probes, named precondition failure when
+  fields are absent (nothing written), helper read-back,
+  then buildings-section re-read requiring
+  `burial_citizens` to match. Catalog, decision_llm domain
+  row, and postcondition check included.
+- Lua collect: `stocks.lua` `coffin_units` (loose,
+  not in_building/in_job — bed rule) and `corpse_units`
+  (loose, not in_building/in_container); `buildings.lua`
+  Coffin `burial_citizens`/`burial_pets`/`occupant_id`
+  read-back (absent field emits nothing, never a guess).
+- Surfacing: snapshot burial line + one `unburied_dead`
+  attention item (priority 2) + briefing. Token cost,
+  measured at 16 dead/16 corpses: snapshot line 118 chars
+  ≈ **30 tokens**, attention text 234 chars ≈ **58
+  tokens**; both counts-only and absent when nothing
+  awaits burial.
+
+## UNVERIFIED (live bar below clears each)
+
+1. Bare `ConstructCoffin` manager order dispatch: which
+   workshop (mason/stone vs carpenter/wood), job_items
+   shape the game attaches, completion producing a COFFIN
+   item. Fixture job_type 73 itself re-probed live.
+2. 47.x tomb fields `burial_mode.allow_citizens/allow_pets`
+   + `is_room` (df-structures shape, not a live probe) and
+   whether enabling alone queues assignment + PlaceItemInTomb.
+3. `corpse_units` falling on burial (in_container flag on a
+   coffin-contained corpse) and `coffin_units` loose count.
+4. `occupant_id` (`unit_id`) read-back semantics.
+
+## Exact live scratch proof steps (coordinator)
+
+Scratch stack per AGENTS.md (record stack.json, free
+display/ports, teardown + verify after). Use a save with
+corpses present and ≥1 living citizen who can work, or
+kill/spawn per existing scratch practice; record baseline
+first. Do NOT use the live fort.
+
+1. Baseline read (snapshot + raw sections): record
+   `units.dead` count/names, `units.ghosts` count,
+   `stocks.corpse_units`, `stocks.coffin_units`, built
+   Coffin buildings (+ `burial_citizens`), stone/wood,
+   manager appointed. Assert corpses present
+   (`corpse_units ≥ 1`, dead ≥ 1) and the snapshot shows
+   the Burial line + `unburied_dead` attention item.
+2. Probe enums live: `df.job_type.ConstructCoffin`,
+   `df.job_type.PlaceItemInTomb`, `df.item_type.COFFIN`,
+   `df.item_type.CORPSE` — must read 73/36/21/23; if not,
+   fix pins before proceeding (slab lesson).
+3. Run planner ticks (rule or model+ safety net). Assert
+   journal shows `burial:order` →
+   `manager_order_create ConstructCoffin xN` (N = shortfall,
+   ≤10), order visible in `jobs.manager_orders` with
+   `job_type_name=ConstructCoffin`; then a dispatched
+   ConstructCoffin job (dump its job_items/workshop/labor),
+   then `coffin_units` rises by N and stone or wood falls
+   by N. No duplicate order while supply covers need.
+4. Assert `burial:labor` toggles HAUL_BODY onto a sane
+   living citizen if nobody held it (skip-check if held).
+5. Assert `burial:place` places the coffin
+   (`build_furniture Coffin` at a verified site; Coffin
+   building appears, `coffin_units` falls by 1).
+6. Assert `burial:enable:<id>` runs `set_coffin_burial`
+   ok and buildings re-read shows `burial_citizens=true`.
+   If it fails named on absent fields: dump the coffin
+   building struct live (`:lua` print of its fields),
+   fix `act_coffin.lua`/`buildings.lua` field names,
+   re-run from step 6 — do not weaken the verification.
+7. Unpause and wait bounded ticks. Assert a PlaceItemInTomb
+   (or burial haul) job appears/completes, then on live
+   re-read: **`corpse_units` falls** by the buried count,
+   coffin `occupant_id`/contained_items shows the corpse,
+   and the Burial line need falls accordingly.
+8. Ghost bar: `units.ghosts` count does **not rise** from
+   the buried dead over the following in-game month
+   (advance ≥ 1 month; ghosts rise within 3 months, so
+   1 month is necessary-not-sufficient — record the window
+   honestly; full bar is 3 months or a pre-risen ghost
+   dismissed by burial with the "put to rest" report).
+   Also check no new SawDeadBody emotion for the buried
+   dwarf in citizen thoughts/emotions read.
+9. Idempotence: further ticks emit no burial decision once
+   need = 0 (buried dead still in `units.dead`).
+10. Gate: offline suite (AGENTS.md invocation) green,
+    ruff clean, teardown verified (PIDs gone, ports free)
+    stated here with numbers.
+
+## Offline verification (this track)
+
+- `tests/test_burial.py`: 20 tests (pins, need/supply
+  accounting, every step, malformed-input table, planner
+  decide + safety-net wiring on the observe fixture,
+  postcondition pass/unverifiable).
+- Focused: burial+slab+attention+assembler+catalog+
+  materials+postcondition — 720 passed before drift-table
+  fixes, then postcondition+burial 236 passed;
+  planner+burial+attention+assembler 879 passed.
+  (Full offline suite not run — coordinator gate at merge.)
+- Ruff clean on all touched Python files.
+
+## Scratch / teardown
+
+No scratch stack was started for this track. Nothing to
+tear down.

@@ -566,6 +566,8 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "deconstruct_building": ("production", 4),
     "create_stockpile": ("expansion", 5),
     "create_zone": ("expansion", 5),
+    # G1/VG-37: enabling burial is ghost prevention (needs).
+    "set_coffin_burial": ("needs", 3),
     # R2-15: shelter actions. create_burrow is preparation
     # (mid priority); set_civilian_alert is the emergency
     # switch — the live equivalent of locking a door.

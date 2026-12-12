@@ -1480,7 +1480,8 @@ class TestTablesGrounded(unittest.TestCase):
                             186: "MakeCharcoal",
                             187: "MakeAsh",
                             90: "SmeltOre",
-                            97: "MakeWeapon"}.get(
+                            97: "MakeWeapon",
+                            73: "ConstructCoffin"}.get(
                                 spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
             else:
@@ -1501,6 +1502,7 @@ class TestTablesGrounded(unittest.TestCase):
                             213: "EngraveSlab",
                             83: "MakeCrafts",
                             149: "PullLever",
+                            73: "ConstructCoffin",
                             116: "WeaveCloth", 118: "MakeShoes",
                             101: "MakeArmor", 103: "MakePants",
                             117: "MakeGloves",
@@ -1549,7 +1551,8 @@ class TestTablesGrounded(unittest.TestCase):
             job_type = {115: "PrepareMeal", 212: "ConstructSlab",
                         213: "EngraveSlab",
                         83: "MakeCrafts",
-                        149: "PullLever"}.get(spec["job_type"])
+                        149: "PullLever",
+                        73: "ConstructCoffin"}.get(spec["job_type"])
             mine = suspended_job._JOB_MATERIAL_ALTERNATIVES.get(job_type)
             self.assertIsNotNone(
                 mine, f"{name}: no alternatives row")
@@ -1563,7 +1566,8 @@ class TestTablesGrounded(unittest.TestCase):
         # JOB_SPECS job the materials table knows.
         _type_by_num = {115: "PrepareMeal", 212: "ConstructSlab",
                         213: "EngraveSlab", 83: "MakeCrafts",
-                        149: "PullLever"}
+                        149: "PullLever",
+                        73: "ConstructCoffin"}
         _known_types = {_type_by_num[JOB_SPECS[name]["job_type"]]
                         for name in JOB_MATERIAL_ALTERNATIVES}
         for job_type in suspended_job._JOB_MATERIAL_ALTERNATIVES:

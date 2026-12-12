@@ -109,6 +109,7 @@ __all__ = [
     "deconstruct_building",
     "create_stockpile",
     "create_zone",
+    "set_coffin_burial",
     "STOCKPILE_CATEGORIES",
     "ZONE_KINDS",
     "nobles",
@@ -584,6 +585,21 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                      "job_items": [{"item_type": "SLAB",
                                     "quantity": 1,
                                     "mat_type": -1, "mat_index": -1}]},
+    # Coffin (G1/VG-37 burial route): ConstructCoffin 73
+    # (runtime-enums fixture, live-derived 2026-12-04; re-probe
+    # live — the slab index lesson). Manager-order ONLY, like
+    # cook: a bare plain job with no job_items runs its timer
+    # and vanishes (make_slab/engrave_slab live proof), and
+    # whether the direct shape with a BOULDER/WOOD item works
+    # is UNVERIFIED — the manager order is the route the game
+    # itself dispatches from (engrave_slab's ground truth was
+    # caught from a manager order). Stone coffin at the mason
+    # (MASONRY) or wood casket at the carpenter (CARPENTRY):
+    # which workshop a bare order dispatches to is UNVERIFIED
+    # live (proof/corpse-burial-route/PROOF.md bar).
+    "make_coffin": {"job_type": 73, "reaction_name": None,
+                    "skill": "MASONRY",
+                    "manager_order_only": "ConstructCoffin"},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
     # job MakeCrafts, fixture job_types[83] == live 83 — the
     # fixture is indexed by live value since the 2026-12-04
@@ -6629,6 +6645,84 @@ def create_zone(client: DFHackClient, zone_type: str,
                 "size": [width, height], "building_id": building_id})
 
 
+def set_coffin_burial(client: DFHackClient, building_id: int,
+                      allow_citizens: bool = True,
+                      allow_pets: bool = False,
+                      timeout: float = 30.0) -> ActionResult:
+    """Enable one built coffin for burial (G1/VG-37).
+
+    Wiki (Coffin): a built coffin buries nobody until burial
+    is enabled for citizens (default) and/or pets; enabling
+    auto-assigns it to the next creature in the burial queue,
+    and a HAUL_BODY dwarf then hauls the corpse in. In
+    0.47.05 this is the tomb room designated from the coffin
+    (q-menu), NOT the 50.x tomb zone — create_zone has no
+    tomb kind and must not gain one for this.
+
+    UNVERIFIED live: act_coffin.lua writes
+    burial_mode.allow_citizens/allow_pets + is_room and
+    verifies by read-back inside the helper; this action
+    then re-reads the buildings section and requires
+    burial_citizens to match. Absent fields fail named
+    (precondition, nothing written) — never silent success.
+    Idempotent when already enabled as requested.
+    """
+    started = time.monotonic()
+    if (not isinstance(building_id, int)
+            or isinstance(building_id, bool)
+            or building_id < 0):
+        raise _Fail("precondition",
+                    f"bad building_id: {building_id!r} "
+                    f"(want a non-negative int)")
+    for _name, _v in (("allow_citizens", allow_citizens),
+                      ("allow_pets", allow_pets)):
+        if not isinstance(_v, bool):
+            raise _Fail("precondition",
+                        f"{_name} must be a bool, got {_v!r}")
+    if not allow_citizens and not allow_pets:
+        raise _Fail("precondition",
+                    "allow_citizens and allow_pets are both "
+                    "false: that disables burial entirely, "
+                    "which this action refuses to do silently")
+    out = _helper_or_fail(
+        client, "act_coffin.lua",
+        {"building_id": building_id,
+         "allow_citizens": allow_citizens,
+         "allow_pets": allow_pets},
+        timeout=timeout)
+    after = _read_section(client, "buildings", timeout=timeout)
+    placed = next((b for b in after.get("list") or []
+                   if isinstance(b, dict)
+                   and b.get("id") == building_id), None)
+    took_ms = round((time.monotonic() - started) * 1000)
+    if placed is None or placed.get("type") != "Coffin" \
+            or placed.get("burial_citizens") is not allow_citizens:
+        return ActionResult(
+            ok=False, action="set_coffin_burial",
+            before={}, after={"building": placed},
+            reason=(f"coffin #{building_id} burial not "
+                    f"verified on re-read: "
+                    f"burial_citizens="
+                    f"{(placed or {}).get('burial_citizens')!r} "
+                    f"(want {allow_citizens!r}) — the 47.x "
+                    f"tomb fields are UNVERIFIED; dump the "
+                    f"coffin struct live before retrying"),
+            error_kind="verification", took_ms=took_ms,
+            detail={"building_id": building_id,
+                    "helper": out})
+    return ActionResult(
+        ok=True, action="set_coffin_burial",
+        before={}, after={"building": placed},
+        reason=(f"coffin #{building_id} enabled for "
+                f"{'citizen' if allow_citizens else 'pet'} "
+                f"burial; the burial queue assigns it and a "
+                f"HAUL_BODY dwarf hauls the corpse in"),
+        took_ms=took_ms,
+        detail={"building_id": building_id,
+                "allow_citizens": allow_citizens,
+                "allow_pets": allow_pets})
+
+
 def create_burrow(client: DFHackClient, burrow_name: str,
                   rect: tuple[int, int, int, int, int, int],
                   *, assign_all_citizens: bool = False,
@@ -6938,6 +7032,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,
     "create_zone": create_zone,
+    "set_coffin_burial": set_coffin_burial,
     "create_burrow": create_burrow,
     "set_civilian_alert": set_civilian_alert,
 }

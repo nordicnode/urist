@@ -327,6 +327,25 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                  "adds stress to a fort that may already be on "
                  "the edge."),
     },
+    "unburied_dead": {
+        "what": ("Dead citizens' corpses are unburied. A citizen "
+                 "neither buried nor memorialized may rise as a "
+                 "ghost within three months of death."),
+        "matters": ("Coffin supply against the dead awaiting "
+                    "burial: loose, built, burial-enabled and "
+                    "ordered coffins, and whether a living dwarf "
+                    "holds the HAUL_BODY burial labor."),
+        "options": ("The burial rule runs one step per tick: "
+                    "manager-order coffins (ConstructCoffin), "
+                    "place a loose coffin, enable it for citizen "
+                    "burial (set_coffin_burial), enable HAUL_BODY. "
+                    "Memorial slabs remain the route for citizens "
+                    "whose bodies are unrecoverable or already "
+                    "risen as ghosts."),
+        "cost": ("Ignoring unburied corpses adds ghosts that "
+                 "frighten and can batter the living, plus "
+                 "SawDeadBody unhappy thoughts and miasma."),
+    },
     # R2-16 (justice): one briefing per attention kind. A case
     # with needs_trial is a decision owed to the PLAYER, never
     # the model — the briefings say so, and nothing here appoints,

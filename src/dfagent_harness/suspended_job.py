@@ -297,6 +297,10 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # DETAILSTONE is a skill only (job_skills[4]) — the labor for
     # engraving is DETAIL (unit_labors, "stone detailing").
     ("ConstructSlab", None): "MASON",
+    # G1/VG-37: stone coffin at the mason (wood casket would
+    # be CARPENTER — which workshop a bare manager order
+    # dispatches to is UNVERIFIED; MASON is the primary).
+    ("ConstructCoffin", None): "MASON",
     ("EngraveSlab", None): "DETAIL",
     # LP-26: a stone craft. STONECRAFT (job_skills) -> STONE_CRAFT
     # (unit_labors, "stone crafting").
@@ -426,6 +430,7 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # no-material check skips it as unknown; the planner gates the
     # engrave on items_by_type SLAB > 0 instead).
     ("ConstructSlab", None): [("stone_units", 1, "1 stone")],
+    ("ConstructCoffin", None): [("stone_units", 1, "1 stone")],
     ("EngraveSlab", None): [("SLAB", 1, "1 slab in stock")],
     # LP-26: a stone craft takes 1 stone (materials.make_craft).
     ("MakeCrafts", None): [("stone_units", 1, "1 stone")],
@@ -474,6 +479,11 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
 _JOB_MATERIAL_ALTERNATIVES: dict[
         str, list[list[tuple[str, int, str]]]] = {
     "MakeCrafts": [
+        [("stone_units", 1, "1 stone")],
+        [("wood_units", 1, "1 wood (log)")],
+    ],
+    # G1/VG-37: coffin stone OR wood (materials alternatives).
+    "ConstructCoffin": [
         [("stone_units", 1, "1 stone")],
         [("wood_units", 1, "1 wood (log)")],
     ],

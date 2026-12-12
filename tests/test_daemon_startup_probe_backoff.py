@@ -432,7 +432,7 @@ class ItemValuesBackoffTests(unittest.TestCase):
                 {"stocks": {}, "status": {}}, None)
             self.assertIsNone(sell)
             self.assertIn("no DFHack client", status)
-            self.assertEqual(daemon._item_values_at, 0.0)
+            self.assertEqual(daemon._item_values_at, float('-inf'))
             self._close(daemon)
 
 

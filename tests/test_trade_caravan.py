@@ -481,6 +481,16 @@ class TestLuaHelper(unittest.TestCase):
                       "local written = dfh_arr()"):
             assert token in src, token
 
+    def test_live_verified_field_names(self):
+        # Live-found 2026-12-11 against a real caravan: caravan_state
+        # has no id (identity is the ui.caravans index) and
+        # unit_flags1 has no dead field (isDead is the API).
+        src = LUA.read_text()
+        assert "car.id" not in src
+        assert "id = car_idx" in src
+        assert "flags1.dead" not in src
+        assert "dfhack.units.isDead(u)" in src
+
 
 # -- actions ---------------------------------------------------------------
 

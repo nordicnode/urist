@@ -152,7 +152,11 @@ local function merchants(cx, cy, cz)
                                  or false end)
       end
       local dead = true
-      pcall(function() dead = u.flags1.dead and true or false end)
+      -- unit_flags1 has no dead field (live-verified 2026-12-11:
+      -- reading it excluded every merchant); isDead is the API
+      -- the other helpers use. Unreadable stays dead (excluded).
+      pcall(function() dead = dfhack.units.isDead(u) and true
+                              or false end)
       if is_merchant and not dead then
         local job = u.job ~= nil and u.job.current_job or nil
         local jt = ""
@@ -332,7 +336,7 @@ if op == "probe_depot" then
   end)
   local all_merchants, traders = merchants(cx, cy, cz)
   out.traders_at_depot = traders
-  for _, car in ipairs(caravans()) do
+  for car_idx, car in ipairs(caravans()) do
     local ent = nil
     pcall(function() ent = df.historical_entity.find(car.entity) end)
     local race = "unknown"
@@ -358,13 +362,15 @@ if op == "probe_depot" then
         mine[#mine + 1] = m
       end
     end
-    local crec = {id = car.id, entity = car.entity, race = race,
+    -- caravan_state has no id field (live-verified 2026-12-11);
+    -- the caravan's identity is its index in ui.caravans.
+    local crec = {id = car_idx, entity = car.entity, race = race,
                   civ_name = civ, trade_state = state,
                   time_remaining = car.time_remaining,
                   merchants = mine}
     pcall(function() crec.time_remaining = car.time_remaining end)
     if type(crec.time_remaining) ~= "number" then
-      error("caravan #" .. tostring(car.id)
+      error("caravan #" .. tostring(car_idx)
             .. " time_remaining is unreadable")
     end
     out.caravans[#out.caravans + 1] = crec

@@ -100,11 +100,24 @@ repo, not assumed):
   adds it and proves it live.
 * Structured justice data arrives from ``lua/probe_justice.lua``
   (the ``justice`` observe section, FAST): ``justice_active``,
-  ``crimes`` (``world.crimes.all``), ``incidents``
-  (``world.incidents.all``), ``punishments`` (``ui.punishments``),
-  ``officers`` (LAW_ENFORCEMENT / EXECUTIONS), and the fortress
-  guard (first squad in ``ui.squads.list``). Mandates arrive from
-  the EXISTING ``mandates.lua`` probe on the poller's slow cadence
+  ``crimes``, ``incidents``, ``punishments`` (``ui.punishments``),
+  ``officers`` (LAW_ENFORCEMENT / EXECUTIONS), the fortress
+  guard (first squad in ``ui.squads.list``), and ``counts``.
+  The probe is BOUNDED (justice-probe-timeout, 2026-12-11:
+  ``world.crimes.all`` / ``world.incidents.all`` are unbounded
+  history and the unbounded probe hit the 30 s RPC timeout on
+  the year-341 fort): ``crimes`` carries full records only for
+  the last 100 OPEN crimes (``flags.sentenced`` not true) plus
+  the last 50 crimes overall, ``incidents`` only incidents
+  linked to a shown crime, ``punishments`` the first 200 of
+  the active queue, and per-record witnesses/victims are
+  capped at 20 with the true total in ``witness_count`` /
+  ``victim_count``. ``counts`` states every total, shown
+  count, and truncation flag — dropped history is explicit,
+  never silent. A section from an older collect (no ``counts``)
+  parses with counts synthesised from its (complete) lists.
+  Mandates arrive from the EXISTING ``mandates.lua`` probe on
+  the poller's slow cadence
   (``state["mandates"]``). :func:`parse_justice_probe` validates
   the probe output; :func:`detect_new_crimes` /
   :func:`summarize_case` / :func:`punishment_readiness` /
@@ -438,6 +451,24 @@ def _opt_int(value: Any, what: str) -> Optional[int]:
     return value
 
 
+def _opt_count(value: Any, what: str,
+               shown: Optional[int] = None) -> Optional[int]:
+    """A bounded-probe total (``witness_count`` and friends): a
+    non-negative int, or None when absent (an older collect).
+    A total smaller than the number of records actually shown
+    is malformed — the probe counted what it capped, so the
+    total can never be below the shown list."""
+    if value is None:
+        return None
+    if not _is_int(value) or value < 0:
+        raise ValueError(
+            f"{what} must be a non-negative int, got {value!r}")
+    if shown is not None and value < shown:
+        raise ValueError(
+            f"{what} {value} is below the {shown} records shown")
+    return value
+
+
 def _opt_hfid(value: Any, what: str) -> Optional[int]:
     """An incident histfig id: an int, a dict with an int ``hfid``,
     or None. Anything else degrades to None, never raises — the
@@ -549,6 +580,10 @@ def _validate_crime(crime: Any) -> dict[str, Any]:
         "item_id": _opt_int(crime.get("item_id"),
                             f"crime {crime_id} item_id"),
         "witnesses": witnesses,
+        "witness_count": _opt_count(
+            crime.get("witness_count"),
+            f"crime {crime_id} witness_count",
+            shown=len(witnesses) if witnesses is not None else None),
         "agreement_id": _opt_int(crime.get("agreement_id"),
                                   f"crime {crime_id} agreement_id"),
         "raw": raw,
@@ -580,6 +615,10 @@ def _validate_incident(incident: Any) -> dict[str, Any]:
         "type_name": _opt_str(incident.get("type_name"),
                               f"incident {inc_id} type_name"),
         "witnesses": witnesses,
+        "witness_count": _opt_count(
+            incident.get("witness_count"),
+            f"incident {inc_id} witness_count",
+            shown=len(witnesses) if witnesses is not None else None),
         "last_witness_year": _opt_int(
             incident.get("last_witness_year"),
             f"incident {inc_id} last_witness_year"),
@@ -656,6 +695,10 @@ def _validate_punishment(punishment: Any) -> dict[str, Any]:
         "chain": _opt_int(punishment.get("chain"),
                           "punishment chain"),
         "victims": victims,
+        "victim_count": _opt_count(
+            punishment.get("victim_count"),
+            "punishment victim_count",
+            shown=len(victims) if victims is not None else None),
         "raw": raw,
     }
 
@@ -689,6 +732,99 @@ def _validate_officers(officers: Any) -> dict[str, list[dict[str, Any]]]:
                                  f"officers[{key}] name"),
             })
         out[key] = clean
+    return out
+
+
+_COUNT_FIELDS = (
+    "crimes_total", "crimes_open_total", "crimes_shown",
+    "incidents_total", "incidents_matched", "incidents_shown",
+    "punishments_total", "punishments_shown",
+)
+_TRUNCATED_FIELDS = (
+    "crimes_truncated", "incidents_truncated",
+    "punishments_truncated",
+)
+
+
+def _validate_counts(counts: Any, *, crimes: int, incidents: int,
+                     punishments: int,
+                     open_shown: int = 0) -> dict[str, Any]:
+    """The bounded probe's ``counts`` block, normalised.
+
+    Absent (an older collect, whose lists were complete):
+    synthesised from the shown lists, nothing truncated.
+    Present: every total/shown field must be a non-negative
+    int, the shown counts must match the lists actually
+    carried, totals must cover the shown counts, and the
+    truncation flags must agree with total-vs-shown — a counts
+    block that contradicts its own lists is malformed, never
+    presented as the bound it claims to be."""
+    shown = {"crimes_shown": crimes,
+             "incidents_shown": incidents,
+             "punishments_shown": punishments}
+    if counts is None:
+        out = {field: 0 for field in _COUNT_FIELDS}
+        out.update({
+            "crimes_total": crimes,
+            "crimes_open_total": open_shown,
+            "crimes_shown": crimes,
+            "incidents_total": incidents,
+            "incidents_matched": incidents,
+            "incidents_shown": incidents,
+            "punishments_total": punishments,
+            "punishments_shown": punishments,
+        })
+        out.update({field: False for field in _TRUNCATED_FIELDS})
+        return out
+    _require_dict(counts, "justice.counts")
+    out = {}
+    for field in _COUNT_FIELDS:
+        value = counts.get(field)
+        if not _is_int(value) or value < 0:
+            raise ValueError(
+                f"justice.counts.{field} must be a non-negative "
+                f"int, got {value!r}")
+        out[field] = value
+    for field, carried in shown.items():
+        if out[field] != carried:
+            raise ValueError(
+                f"justice.counts.{field} {out[field]} does not "
+                f"match the {carried} records carried")
+    pairs = (("crimes_total", "crimes_shown"),
+             ("incidents_total", "incidents_shown"),
+             ("incidents_matched", "incidents_shown"),
+             ("incidents_total", "incidents_matched"),
+             ("punishments_total", "punishments_shown"),
+             ("crimes_total", "crimes_open_total"))
+    for total, part in pairs:
+        if out[total] < out[part]:
+            raise ValueError(
+                f"justice.counts.{total} {out[total]} is below "
+                f"{part} {out[part]}")
+    if out["crimes_open_total"] < open_shown:
+        raise ValueError(
+            f"justice.counts.crimes_open_total "
+            f"{out['crimes_open_total']} is below the "
+            f"{open_shown} open crimes carried")
+    expected = {
+        "crimes_truncated":
+            out["crimes_shown"] < out["crimes_total"],
+        "incidents_truncated":
+            out["incidents_shown"] < out["incidents_total"],
+        "punishments_truncated":
+            out["punishments_shown"] < out["punishments_total"],
+    }
+    for field in _TRUNCATED_FIELDS:
+        value = counts.get(field)
+        if not isinstance(value, bool):
+            raise ValueError(
+                f"justice.counts.{field} must be a bool, "
+                f"got {value!r}")
+        if value is not expected[field]:
+            raise ValueError(
+                f"justice.counts.{field} {value} contradicts "
+                f"its totals (expected {expected[field]})")
+        out[field] = value
     return out
 
 
@@ -739,14 +875,22 @@ def parse_justice_probe(raw: Any) -> dict[str, Any]:
     guard = section.get("guard")
     if guard is not None:
         _require_dict(guard, "justice.guard")
+    crimes = [_validate_crime(c) for c in crimes]
+    incidents = [_validate_incident(i) for i in incidents]
+    punishments = [_validate_punishment(p) for p in punishments]
+    counts = _validate_counts(
+        section.get("counts"), crimes=len(crimes),
+        incidents=len(incidents), punishments=len(punishments),
+        open_shown=sum(1 for c in crimes if crime_is_open(c)))
     return {
         "justice_active": _opt_bool(section.get("justice_active"),
                                     "justice.justice_active"),
-        "crimes": [_validate_crime(c) for c in crimes],
-        "incidents": [_validate_incident(i) for i in incidents],
-        "punishments": [_validate_punishment(p) for p in punishments],
+        "crimes": crimes,
+        "incidents": incidents,
+        "punishments": punishments,
         "officers": _validate_officers(section.get("officers")),
         "guard": guard,
+        "counts": counts,
     }
 
 
@@ -957,7 +1101,11 @@ def detect_new_crimes(prev_crimes: Any,
             "event_year": crime["event_year"],
             "event_time": crime["event_time"],
             "incident_id": crime["incident_id"],
-            "witnesses": len(witnesses),
+            # The bounded probe caps the witness list; the
+            # true total rides in witness_count when present.
+            "witnesses": crime.get("witness_count")
+            if crime.get("witness_count") is not None
+            else len(witnesses),
             "item_id": crime["item_id"],
         })
     return new
@@ -1053,12 +1201,31 @@ def summarize_case(crime: Any, incidents: Any,
                     break
     accused_name = _citizen_name(citizens, accused_id)
     victim_name = _citizen_name(citizens, victim_id)
+    # The bounded probe caps witness lists at 20; the true
+    # totals ride in witness_count. The union of shown ids is
+    # a floor, each side's total is a floor — the count shown
+    # is the largest floor, marked "+" when a cap hid any.
+    witness_floor = len(witness_ids)
+    witnesses_truncated = False
+    for total in (crime.get("witness_count"),
+                  linked.get("witness_count")
+                  if linked is not None else None):
+        if _is_int(total):
+            witness_floor = max(witness_floor, total)
+    if _is_int(crime.get("witness_count")) and \
+            crime["witness_count"] > len(witnesses):
+        witnesses_truncated = True
+    if linked is not None and _is_int(linked.get("witness_count")) \
+            and linked["witness_count"] > len(
+                linked.get("witnesses") or []):
+        witnesses_truncated = True
     summary = (
         f"Case {crime['id']}: {what} — accused "
         f"{accused_name or ('unit ' + str(accused_id) if accused_id is not None else 'unknown')}"
         f", victim "
         f"{victim_name or ('unit ' + str(victim_id) if victim_id is not None else 'unknown')}"
-        f", {len(witness_ids)} witness(es)"
+        f", {witness_floor}{'+' if witnesses_truncated else ''} "
+        f"witness(es)"
         + ("; needs the player's conviction"
            if _crime_needs_trial(crime) else "")
         + (f"; sentenced to {sentence['hammerstrikes']} hammerstrikes"
@@ -1076,6 +1243,8 @@ def summarize_case(crime: Any, incidents: Any,
         "victim_name": victim_name,
         "witness_ids": witness_ids,
         "witness_names": witness_names,
+        "witness_count": witness_floor,
+        "witnesses_truncated": witnesses_truncated,
         "needs_trial": _crime_needs_trial(crime),
         "open": crime_is_open(crime),
         "punishment": sentence,
@@ -1804,33 +1973,50 @@ def justice_event(prev_state: Any, curr_state: Any, *,
     mandate does not re-fire. A crime already present at the
     baseline fires nothing. Malformed justice sections degrade
     to no events (the detector must never die on a bad section);
-    a malformed mandates list degrades the same way."""
+    a malformed mandates list degrades the same way.
+
+    Bounded-probe windows (justice-probe-timeout): the shown
+    crimes are the last open + last recent, so when the open
+    backlog shrinks an older open crime can RE-ENTER the shown
+    window without being new. When the previous section was
+    crimes-truncated, a "new" crime whose id is not above every
+    previously shown id is that re-entry, not a new crime, and
+    is suppressed (crime ids are allocated in creation order —
+    first live crime id 0 — and the recent window always shows
+    the newest crimes, so a genuinely new crime's id exceeds
+    the previous maximum). Punishments carry no id, so when the
+    previous queue was punishments-truncated a re-entering
+    sentence is indistinguishable from a new one and punishment
+    events are suppressed for that transition; the truncation
+    itself is surfaced by attention/snapshot instead."""
     if tick is not None and not _is_int(tick):
         raise ValueError(f"tick must be an int, got {tick!r}")
     events: list[dict[str, Any]] = []
     prev_state = prev_state if isinstance(prev_state, dict) else {}
     curr_state = curr_state if isinstance(curr_state, dict) else {}
 
-    def _crimes(state: dict[str, Any]) -> list[dict[str, Any]]:
+    def _section(state: dict[str, Any]) -> dict[str, Any]:
         section = state.get("justice")
         if not isinstance(section, dict):
-            return []
+            return {"crimes": [], "punishments": [], "counts": {}}
         try:
-            return parse_justice_probe(section)["crimes"]
+            return parse_justice_probe(section)
         except (ValueError, TypeError):
-            return []
+            return {"crimes": [], "punishments": [], "counts": {}}
 
-    def _punishments(state: dict[str, Any]) -> list[dict[str, Any]]:
-        section = state.get("justice")
-        if not isinstance(section, dict):
-            return []
-        try:
-            return parse_justice_probe(section)["punishments"]
-        except (ValueError, TypeError):
-            return []
-
-    for new in detect_new_crimes(_crimes(prev_state),
-                                 _crimes(curr_state)):
+    prev_section = _section(prev_state)
+    curr_section = _section(curr_state)
+    prev_crimes = prev_section["crimes"]
+    prev_counts = prev_section.get("counts") or {}
+    # Re-entry guard (see docstring): only when the previous
+    # window was truncated can an old crime look new.
+    prev_max_id = None
+    if prev_counts.get("crimes_truncated") and prev_crimes:
+        prev_max_id = max(c["id"] for c in prev_crimes)
+    for new in detect_new_crimes(prev_crimes,
+                                 curr_section["crimes"]):
+        if prev_max_id is not None and new["id"] <= prev_max_id:
+            continue
         record: dict[str, Any] = {"kind": "crime"}
         record.update(new)
         if tick is not None:
@@ -1838,8 +2024,14 @@ def justice_event(prev_state: Any, curr_state: Any, *,
         events.append(record)
     prev_pun = {(p.get("criminal"), p.get("officer"),
                  p.get("hammer_strikes"), p.get("prison_counter"))
-                for p in _punishments(prev_state)}
-    for punishment in _punishments(curr_state):
+                for p in prev_section["punishments"]}
+    # No punishment id exists, so a sentence re-entering a
+    # previously truncated queue cannot be told from a new
+    # one: suppress punishment events for that transition.
+    pun_suppressed = bool(prev_counts.get("punishments_truncated"))
+    for punishment in curr_section["punishments"]:
+        if pun_suppressed:
+            break
         key = (punishment.get("criminal"), punishment.get("officer"),
                punishment.get("hammer_strikes"),
                punishment.get("prison_counter"))
@@ -1939,7 +2131,7 @@ def justice_snapshot_lines(state: Any, *, limit: int = 3,
     except (ValueError, TypeError):
         section = {"justice_active": None, "crimes": [],
                    "incidents": [], "punishments": [], "officers": {},
-                   "guard": None}
+                   "guard": None, "counts": {}}
     citizens = []
     buildings = []
     try:
@@ -1952,33 +2144,55 @@ def justice_snapshot_lines(state: Any, *, limit: int = 3,
         buildings = []
     lines: list[str] = []
     open_crimes = [c for c in section["crimes"] if crime_is_open(c)]
+    # Bounded probe: open cases beyond the shown window are
+    # counted, not listed. The note rides on the FIRST case
+    # line (attention maps lines[i] to the i-th open case, so
+    # a separate leading line would break that mapping, and a
+    # trailing line would fall off the limit cap).
+    counts = section.get("counts") or {}
+    open_total = counts.get("crimes_open_total")
+    hidden_open = (open_total - len(open_crimes)
+                   if _is_int(open_total) else 0)
     for crime in open_crimes:
         if len(lines) >= limit:
             break
         case = summarize_case(crime, section["incidents"], citizens)
-        lines.append(f"Justice: {case['summary']}")
+        line = f"Justice: {case['summary']}"
+        if hidden_open > 0 and not lines:
+            line += (f" (+{hidden_open} older open case(s) not "
+                     f"listed; {open_total} open in total)")
+        lines.append(line)
     readiness = punishment_readiness(
         section["punishments"],
         jail_inventory(buildings, citizens=citizens,
                        occupied=occupied_from_punishments(
                            section["punishments"]))
         if buildings or citizens else None)
+    pun_total = counts.get("punishments_total")
+    hidden_pun = (pun_total - len(section["punishments"])
+                  if _is_int(pun_total) else 0)
     for row in readiness["punishments"]:
         if len(lines) >= limit:
             break
         if row["downgrades_to"] is not None:
-            lines.append(
+            line = (
                 f"Justice: punishment for unit {row['criminal']} "
                 f"({row['sentence']}) downgrades to a beating — "
                 f"{row['reason']}")
         elif row["reason"] is not None:
-            lines.append(
+            line = (
                 f"Justice: punishment for unit {row['criminal']} "
                 f"({row['sentence']}) — {row['reason']}")
         else:
-            lines.append(
+            line = (
                 f"Justice: active punishment for unit "
                 f"{row['criminal']} ({row['sentence']})")
+        if hidden_pun > 0:
+            line += (f" (+{hidden_pun} further active "
+                     f"punishment(s) not listed; {pun_total} "
+                     f"in total)")
+            hidden_pun = 0
+        lines.append(line)
     try:
         watched = mandate_watch(state.get("mandates") or [])
     except (ValueError, TypeError):

@@ -831,7 +831,8 @@ def build_attention(state: dict[str, Any],
             except Exception:  # noqa: BLE001 - malformed, no items
                 _jparsed = {"crimes": [], "incidents": [],
                             "punishments": [], "officers": {},
-                            "guard": None, "justice_active": None}
+                            "guard": None, "justice_active": None,
+                            "counts": {}}
             _jcitizens = units.get("citizens") or []
             _open = [c for c in _jparsed["crimes"]
                      if c.get("flags") is None
@@ -852,6 +853,39 @@ def build_attention(state: dict[str, Any],
                     "priority": 1, "kind": "crime",
                     "text": _text,
                     "unit_id": _case["accused_id"], "pos": None,
+                    "at_baseline": False,
+                    "briefing": _briefing_for("crime"),
+                })
+            # Bounded probe (justice-probe-timeout): open cases /
+            # active punishments beyond the shown window get ONE
+            # aggregate item — the backlog is decision-relevant
+            # (sheriff/jail) even when individual cases are not
+            # listed. Counts come from the probe, never inferred
+            # from the shown lists.
+            _counts = _jparsed.get("counts") or {}
+            _open_total = _counts.get("crimes_open_total")
+            _pun_total = _counts.get("punishments_total")
+            _hidden = []
+            if isinstance(_open_total, int) \
+                    and _open_total > len(_open):
+                _hidden.append(
+                    f"{_open_total - len(_open)} older open "
+                    f"case(s) ({_open_total} open in total)")
+            if isinstance(_pun_total, int) and _pun_total > len(
+                    _jparsed["punishments"]):
+                _hidden.append(
+                    f"{_pun_total - len(_jparsed['punishments'])} "
+                    f"further active punishment(s) "
+                    f"({_pun_total} in total)")
+            if _hidden:
+                items.append({
+                    "priority": 1, "kind": "crime",
+                    "text": ("Justice: " + "; ".join(_hidden)
+                             + " not individually listed — the "
+                             "justice probe shows a bounded "
+                             "window; the backlog still needs a "
+                             "sheriff and restraints."),
+                    "unit_id": None, "pos": None,
                     "at_baseline": False,
                     "briefing": _briefing_for("crime"),
                 })

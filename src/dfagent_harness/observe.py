@@ -19,8 +19,12 @@ Sections (``--section`` filter values; ``all`` is the default):
 ``reports``, ``map``, ``designations``. ``stocks`` and ``items`` come
 from one Lua call (``stocks.lua`` returns both). ``designations`` does
 a full map-block scan (~4 s) and is only collected when requested.
-``justice`` (R2-16) is a fast section: three small vectors (crimes,
-incidents, punishments) + officers + guard, from probe_justice.lua.
+``justice`` (R2-16) is a fast section: bounded crimes/incidents/
+punishments + officers + guard + explicit totals/truncation
+counts, from probe_justice.lua (the unbounded history vectors
+timed the probe out at 30 s on the year-341 fort; the probe
+now full-records only open/recent crimes, their linked
+incidents, and the head of the active punishments queue).
 ``water`` is the bounded fort-bbox water scan (R2-14, flood wiring):
 it runs the embedded ``FORT_WATER_SCAN_LUA`` probe over a caller
 supplied bbox and is only collected when requested WITH that bbox —
@@ -70,8 +74,8 @@ SECTIONS = (
     "wealth",
     "caravans",
     "burrows",
-    # R2-16 (justice): three small vectors (crimes, incidents,
-    # punishments) + officers + guard — fast. Mandates stay on the
+    # R2-16 (justice): bounded crimes/incidents/punishments +
+    # officers + guard + counts — fast. Mandates stay on the
     # poller's slow cadence (collect_mandates), not here.
     "justice",
     # R2-14 (flood wiring): the bounded fort-bbox water scan. An

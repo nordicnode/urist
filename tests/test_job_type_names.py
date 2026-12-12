@@ -96,11 +96,20 @@ class TestJobTypeNamesLive(unittest.TestCase):
                 / "jobs.lua").read_text()
         block = re.search(
             r"MAKE_MATERIAL_TYPES = \{([^}]*)\}", text).group(1)
-        names = set(re.findall(r"\b(\w+) = true", block))
-        self.assertEqual(names, {
-            "MakeCrafts", "MakeShoes", "MakeArmor", "MakePants",
-            "MakeGloves", "MakeHelm"})
-        self.assertTrue(names <= LIVE)
+        # Keys are job types; garment values are the product
+        # item_type name (the cancel noun is the subtype def
+        # name — shirt/trousers, live 2026-12-12), MakeCrafts
+        # stays `true` (type noun, verified).
+        pairs = {m.group(1): m.group(2) for m in re.finditer(
+            r"\b(\w+) = (?:true|'([A-Z]+)')", block)}
+        self.assertEqual(pairs, {
+            "MakeCrafts": None, "MakeShoes": "SHOES",
+            "MakeArmor": "ARMOR", "MakePants": "PANTS",
+            "MakeGloves": "GLOVES", "MakeHelm": "HELM"})
+        self.assertTrue(set(pairs) <= LIVE)
+        for item_type in pairs.values():
+            if item_type is not None:
+                self.assertIn(item_type, ITEM_TYPES)
 
     def test_job_specs_names_match_live_index(self):
         from dfagent_harness import actions

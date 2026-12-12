@@ -851,26 +851,27 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                 "mat_index": -1}]},
 }
 
-#: df.job_type name -> df.item_type name for every job whose name
-#: DF renders from raws.itemdefs.<type>[job.item_subtype]: the
-#: garment specs (derived from their product_item, so a new
-#: garment spec is covered automatically) plus the caller-chosen
-#: -product types below, which have no product_item. A job/order
-#: of one of these types with item_subtype -1 (or out of range)
-#: reads one pointer before the itemdefs table while rendering
-#: and aborts DF (live 2026-12-08, 40+ SIGABRTs).
+#: df.job_type name -> df.item_type name for every caller-chosen
+#: -product Make* type whose manager order must name its item:
+#: the garment specs are derived from their product_item (a new
+#: garment spec is covered automatically) plus the types below,
+#: which have no product_item.
 #:
-#: Evidence per type (2026-12-11 offline audit,
-#: proof/small-fixes-dec11/PROOF.md): MakeWeapon + garments
-#: LIVE-PROVEN. MakeShield STRUCTURAL-STRONG: two raw subtypes
-#: (ITEM_SHIELD_SHIELD/BUCKLER, docs/LEATHERWORKING.md), so the
-#: job must carry the subtype to name its product, same shape
-#: as MakeWeapon. MakeAmmo/MakeTrapComponent/MakeToy/MakeTool
-#: STRUCTURAL-UNVERIFIED: product item types are subtype-defined
-#: itemdef classes, but no live bare-order render was observed;
-#: the guard is fail-closed (a named order still works, and
-#: act_order.lua range-checks the subtype against the world's
-#: raws), pending the coordinator live check in the proof.
+#: Evidence per type (live scratch check 2026-12-12,
+#: proof/small-fixes-live/PROOF.md; bare order created via
+#: act_order.lua bypassing this guard, fresh save copy per type):
+#: MakeWeapon + garments LIVE-PROVEN abort (2026-12-04/08).
+#: MakeShield/MakeAmmo/MakeTrapComponent LIVE-PROVEN abort:
+#: the bare order dispatched a job with item_type/item_subtype
+#: -1 and 0 job_items, and DF died ~10 s after dispatch.
+#: MakeToy/MakeTool LIVE-PROVEN vacuous, NOT abort: the bare
+#: order dispatched the same -1/-1 shape and completed as
+#: "Make unknown material Toy/Tool (1) has been completed"
+#: producing no item (the MakeChain/SmeltOre shape). The guard
+#: stays for all six — a bare order is either an abort or a
+#: vacuous completion — but only the abort types need the
+#: repair scan below; a pre-existing bare Toy/Tool order
+#: completes harmlessly and is left alone.
 _ITEMDEF_ORDER_TYPES_EXTRA = {
     "MakeWeapon": "WEAPON",
     "MakeShield": "SHIELD",
@@ -878,6 +879,21 @@ _ITEMDEF_ORDER_TYPES_EXTRA = {
     "MakeTrapComponent": "TRAPCOMP",
     "MakeToy": "TOY",
     "MakeTool": "TOOL",
+}
+
+#: The abort subset of _ITEMDEF_ORDER_TYPES_EXTRA (live
+#: 2026-12-12, see above): a bare job/order of one of these
+#: types kills DF, so repair_itemdef_jobs removes a bare ORDER
+#: (which product it meant is unknowable) and reports a bare
+#: JOB unrepairable. Job-type ids are live df.job_type values
+#: (fixture-checked in tests/test_garment_job_crash.py).
+#: MakeToy/MakeTool are deliberately absent: bare orders of
+#: those types complete vacuously, they do not abort.
+_ITEMDEF_REPAIR_TYPES = {
+    "MakeWeapon": (97, "WEAPON"),
+    "MakeShield": (119, "SHIELD"),
+    "MakeAmmo": (131, "AMMO"),
+    "MakeTrapComponent": (142, "TRAPCOMP"),
 }
 
 
@@ -900,9 +916,12 @@ def repair_itemdef_jobs(client: DFHackClient,
     rendering one. This scan (repair_itemdef_jobs.lua) rewrites a
     garment job/order's product pair from its JOB_SPECS product
     (subtype name resolved in this world's raws), removes a bare
-    MakeWeapon ORDER (which weapon it meant is unknowable), and
-    reports a bare MakeWeapon JOB — or a garment whose subtype
-    name is absent from the raws — as unrepairable, untouched:
+    caller-chosen-product ORDER of an abort type
+    (_ITEMDEF_REPAIR_TYPES: MakeWeapon/MakeShield/MakeAmmo/
+    MakeTrapComponent — which product it meant is unknowable),
+    and reports a bare JOB of one of those types — or a garment
+    whose subtype name is absent from the raws — as
+    unrepairable, untouched:
     removeJob leaves a zombie listing (VG-21) and suspending does
     not stop the render, so the caller must keep the game paused
     rather than unpause into the abort.
@@ -919,10 +938,15 @@ def repair_itemdef_jobs(client: DFHackClient,
          "subtype": spec["product_item"]["subtype"]}
         for spec in JOB_SPECS.values()
         if spec.get("product_item") is not None]
+    remove_types = [
+        {"job_type": job_type_id, "item_type": item_type,
+         "job_type_name": name}
+        for name, (job_type_id, item_type)
+        in _ITEMDEF_REPAIR_TYPES.items()]
     out = _helper_or_fail(
         client, "repair_itemdef_jobs.lua",
         {"products": products,
-         "weapon_job_type": JOB_SPECS["make_weapon"]["job_type"]},
+         "remove_order_types": remove_types},
         timeout=timeout)
     for key in ("repaired", "removed_orders", "unrepairable"):
         value = out.get(key)
@@ -3195,27 +3219,36 @@ def manager_order_create(client: DFHackClient, job_type: str,
             "material Chain\" and produces no chain (live "
             "2026-12-12, wells proof; the iron-named order "
             "forged a real iron chain from 1 bar + 1 fuel)")
-    # Itemdef-rendered job types: the order (and the job it
-    # dispatches) renders its name from
-    # raws.itemdefs.<type>[item_subtype]; a bare pair (-1) reads
-    # index -1 and aborts (garments live 2026-12-08; bare
-    # MakeWeapon orders followed by aborts 2026-12-04). Every such
-    # order must name its item — garment orders included, not
-    # only MakeWeapon. The expected item_type per job type is
-    # derived from JOB_SPECS product_item (plus MakeWeapon), so a
-    # new garment spec is covered without a second list.
+    # Caller-chosen-product job types: every such order must
+    # name its item — garment orders included, not only
+    # MakeWeapon. The expected item_type per job type is derived
+    # from JOB_SPECS product_item (plus the extra types), so a
+    # new garment spec is covered without a second list. A bare
+    # order's dispatched job carries item_type/item_subtype -1:
+    # for the abort types (garments, MakeWeapon, MakeShield,
+    # MakeAmmo, MakeTrapComponent — live 2026-12-08/12) DF dies
+    # rendering it; for MakeToy/MakeTool it completes vacuously
+    # as "Make unknown material Toy/Tool" producing nothing
+    # (live 2026-12-12). Either way the bare order is refused.
     itemdef_orders = _itemdef_order_types()
     if job_type in itemdef_orders:
         want_type = itemdef_orders[job_type]
         if item_type != want_type or item_subtype is None:
+            if job_type in ("MakeToy", "MakeTool"):
+                why = ("the dispatched job would complete "
+                       "vacuously as \"Make unknown material "
+                       f"{job_type[4:]}\" producing no item "
+                       "(live 2026-12-12)")
+            else:
+                why = ("the dispatched job would render from "
+                       "itemdefs index -1 and abort the game "
+                       "(live 2026-12-08/12)")
             raise _Fail(
                 "precondition",
                 f"a {job_type} manager order needs its item named "
                 f"(item_type {want_type!r} + item_subtype): a bare "
-                f"order names no item (which weapon/garment it "
-                f"should make), and the dispatched job would "
-                f"render from itemdefs index -1 and abort the "
-                f"game (live 2026-12-08)")
+                f"order names no {want_type.lower()} item, and "
+                f"{why}")
     if (item_type is None) != (item_subtype is None):
         raise _Fail(
             "precondition",

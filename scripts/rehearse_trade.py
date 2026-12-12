@@ -100,9 +100,14 @@ class Bridge:
         self.client = client
 
     def _call(self, name: str, *a: Any, **kw: Any) -> Any:
+        # The rehearsal steps pass the client themselves (the
+        # Ctx.actions contract TestRealActionContract pins: actions
+        # is module-like, first arg is the client). Prepending it
+        # here too made trade_enter read the client as depot_id
+        # (live-found 2026-12-12, step 1).
         func = getattr(actions, name)
         try:
-            return func(self.client, *a, **kw)
+            return func(*a, **kw)
         except actions._Fail as exc:  # noqa: SLF001 - the harness's own
             if getattr(exc, "kind", "") == "transport":
                 raise TransportDead(f"{name}: {exc.reason}") from exc

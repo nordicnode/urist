@@ -1005,3 +1005,29 @@ class TestRealActionContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBridgeClientContract(unittest.TestCase):
+    """The script's Bridge must not prepend the client twice.
+
+    Live-found 2026-12-12: steps pass ctx.client (the pinned
+    Ctx.actions contract) and Bridge prepended its own, so
+    trade_enter read the client object as depot_id and step 1
+    failed before touching the game.
+    """
+
+    def test_bridge_passes_the_steps_client_once(self):
+        import importlib.util
+        path = (Path(__file__).resolve().parent.parent
+                / "scripts" / "rehearse_trade.py")
+        sys.path.insert(0, str(path.parent))
+        spec = importlib.util.spec_from_file_location(
+            "rehearse_trade", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        client = object()
+        bridge = mod.Bridge(client)
+        with mock.patch.object(mod.actions, "trade_enter",
+                               return_value="ok") as enter:
+            assert bridge.trade_enter(client) == "ok"
+        enter.assert_called_once_with(client)

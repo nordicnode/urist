@@ -643,12 +643,17 @@ class TestMalformedInput(unittest.TestCase):
 
 
 class TestCrimeModeName(unittest.TestCase):
-    def test_live_r8_enum_names(self):
+    def test_live_crime_mode_names(self):
+        # Live crimes only: mode 0 is a production-mandate
+        # violation (2026-12-12), NOT the df.crime_type enum's
+        # "Bribery"; modes 1-3 are unmapped fortress modes.
         self.assertEqual(crime_mode_name(-1), "NONE")
-        self.assertEqual(crime_mode_name(0), "Bribery")
-        self.assertEqual(crime_mode_name(1), "BringIntoNetwork")
-        self.assertEqual(crime_mode_name(2), "Corruption")
-        self.assertEqual(crime_mode_name(3), "Embezzlement")
+        self.assertEqual(crime_mode_name(0),
+                         "Violation of Production Order")
+        self.assertIsNone(crime_mode_name(1))
+        self.assertIsNone(crime_mode_name(2))
+        self.assertIsNone(crime_mode_name(3))
+        self.assertEqual(crime_mode_name(5), "Disorderly Conduct")
 
     def test_unmapped_mode_is_none_never_guessed(self):
         # A fortress crime's mode number stays unknown until a live
@@ -785,7 +790,8 @@ class TestDetectNewCrimes(unittest.TestCase):
 
     def test_live_enum_mode_named(self):
         found = detect_new_crimes([], [_probe_crime(mode=0)])
-        self.assertEqual(found[0]["mode_name"], "Bribery")
+        self.assertEqual(found[0]["mode_name"],
+                         "Violation of Production Order")
 
     def test_baseline_crime_fires_nothing(self):
         crime = _probe_crime()
@@ -1042,9 +1048,42 @@ class TestMandateWatch(unittest.TestCase):
         self.assertFalse(out[0]["expiring"])
 
     def test_int_mode_reported_raw_never_mapped(self):
-        out = mandate_watch([self._mandate(mode=1)])
-        self.assertEqual(out[0]["mode"], 1)
+        # Mode 2 (presumed Guild) is not live-proven: raw only.
+        # Modes 0/1 are live-mapped Export/Make (2026-12-12).
+        out = mandate_watch([self._mandate(mode=2)])
+        self.assertEqual(out[0]["mode"], 2)
         self.assertIsNone(out[0]["mode_name"])
+        out = mandate_watch([self._mandate(mode=1)])
+        self.assertEqual(out[0]["mode_name"], "Make")
+
+    def test_live_export_ban_shape(self):
+        # Live 2026-12-12 (r2-16-rest): mayor Lòr's export ban —
+        # mode 0, item_type 27 (SHIELD) subtype 0, no id, beating
+        # punishment, limit 19837. Names ride mandates.lua's
+        # item_type_name / item_subtype_id / unit_id reads.
+        live = {"unit_id": 5410, "mode": 0, "item_type": 27,
+                "item_subtype": 0, "item_type_name": "SHIELD",
+                "item_subtype_id": "ITEM_SHIELD_SHIELD",
+                "mat_type": -1, "mat_index": -1,
+                "amount_total": 1, "amount_remaining": 1,
+                "timeout_counter": 28, "timeout_limit": 19837,
+                "punish_multiple": 0, "unk4": 0,
+                "punishment": {"hammerstrikes": 0,
+                               "prison_time": 0,
+                               "give_beating": 1}}
+        out = mandate_watch([live])[0]
+        self.assertEqual(out["mode_name"], "Export")
+        self.assertEqual(out["unit_id"], 5410)
+        self.assertEqual(out["item"], "SHIELD (ITEM_SHIELD_SHIELD)")
+        self.assertEqual(out["punishment"]["give_beating"], 1)
+        self.assertFalse(out["expiring"])
+        # Key is stable as the counter ticks / amount drops —
+        # the old whole-record key re-fired events every poll.
+        later = dict(live, timeout_counter=19000,
+                     amount_remaining=0)
+        self.assertEqual(out["key"],
+                         mandate_watch([later])[0]["key"])
+        self.assertTrue(mandate_watch([later])[0]["expiring"])
 
     def test_bad_fraction_raises(self):
         with self.assertRaises(ValueError):
@@ -1082,6 +1121,28 @@ class TestJusticeEvent(unittest.TestCase):
         events = justice_event(prev, curr)
         self.assertEqual([e["kind"] for e in events], ["punishment"])
         self.assertEqual(events[0]["criminal"], 1)
+
+    def test_punishment_event_live_int_beating(self):
+        # Live 2026-12-12: p.beating is an int counter (0 at
+        # sentencing, 10 in the beating phase). The strict bool
+        # validator raised on it, dropping the whole section and
+        # the punishment event. Non-negative int normalises to
+        # bool; negative still raises (malformed table).
+        pun = _probe_punishment(beating=10)
+        prev, curr = self._states(punishments=[pun])
+        events = justice_event(prev, curr)
+        self.assertEqual([e["kind"] for e in events], ["punishment"])
+        self.assertIs(events[0]["beating"], True)
+        with self.assertRaises(ValueError):
+            parse_justice_probe(_justice_section(
+                punishments=[_probe_punishment(beating=-1)]))
+        # prison_counter progressing mid-sentence is the SAME
+        # punishment, not a new event (live 3360 -> 0).
+        prev, curr = self._states(
+            punishments=[_probe_punishment(prison_counter=0)])
+        prev["justice"]["punishments"] = [
+            _probe_punishment(prison_counter=3360)]
+        self.assertEqual(justice_event(prev, curr), [])
 
     def test_mandate_crossing_into_expiry(self):
         mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",

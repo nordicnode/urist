@@ -2246,11 +2246,12 @@ class DiffDetector:
     # -- mandates ---------------------------------------------------------
     @staticmethod
     def _mandate_key(mandate: dict[str, Any]) -> str:
-        mid = mandate.get("id")
-        if mid is not None:
-            return f"mandate:{mid}"
-        return "mandate:%s" % json.dumps(mandate, sort_keys=True,
-                                         default=str)
+        # Shared stable identity (justice.mandate_key): the live
+        # mandate has no id and its timeout_counter ticks every
+        # poll, so a whole-record key re-fired the mandate event
+        # on every collect (live shape 2026-12-12, r2-16-rest).
+        from . import justice as _justice
+        return _justice.mandate_key(mandate)
 
     def _diff_mandates(self, state, tick, year):
         events: list[dict[str, Any]] = []

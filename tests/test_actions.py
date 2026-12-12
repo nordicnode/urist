@@ -4284,6 +4284,27 @@ class TestBuildFurniture(unittest.TestCase):
         # Wagon + Carpenters + Still; nothing placed.
         self.assertEqual(len(self.game.buildings), 3)
 
+    def test_cage_refusal_names_make_cage_not_make_bed(self):
+        # R2-16: the refusal fix used to say make_bed for every
+        # kind, so a Cage with no cage item told the model to make
+        # a bed. Live shape: carpenter #7, zero CAGE items.
+        self.game.material["CAGE"] = {"total": 0, "accessible": 0}
+        r = actions.act(self.client, "build_furniture", kind="Cage",
+                        pos=(96, 104, 175), build_timeout=30.0)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("job=make_cage", r.reason)
+        self.assertIn("building #7", r.reason)
+        self.assertNotIn("make_bed", r.reason)
+
+    def test_make_cage_spec_is_live_job_120_wood(self):
+        # MakeCage=120 live df.job_type (re-probed 2026-12-12);
+        # wooden cage = 1 WOOD job_item at the carpenter.
+        spec = actions.JOB_SPECS["make_cage"]
+        self.assertEqual(spec["job_type"], 120)
+        self.assertEqual(spec["skill"], "CARPENTRY")
+        self.assertEqual(spec["job_items"][0]["item_type"], "WOOD")
+
     def test_accessible_bed_builds(self):
         self.game.material["BED"] = {"total": 1, "accessible": 1,
                                      "mat_type": 0, "mat_index": 0}

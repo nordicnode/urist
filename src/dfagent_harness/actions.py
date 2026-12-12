@@ -621,6 +621,19 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                     "job_items": [{"item_type": "WOOD",
                                    "quantity": 1,
                                    "mat_type": -1, "mat_index": -1}]},
+    # R2-16 Cage: MakeCage 120 (live df.job_type, re-probed
+    # 2026-12-12). Wooden cage at the carpenter from 1 log, the
+    # make_casket direct-queue shape (job_items carry the
+    # material; a bare plain job produces nothing). This is the
+    # missing half of the Cage restraint route: FURNITURE_ITEMS
+    # listed Cage since the Chain proof, but no job spec could
+    # produce a cage item, so build_furniture Cage could only
+    # ever fail its precondition.
+    "make_cage": {"job_type": 120, "reaction_name": None,
+                  "skill": "CARPENTRY",
+                  "job_items": [{"item_type": "WOOD",
+                                 "quantity": 1,
+                                 "mat_type": -1, "mat_index": -1}]},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
     # job MakeCrafts, fixture job_types[83] == live 83 — the
     # fixture is indexed by live value since the 2026-12-04
@@ -1070,9 +1083,10 @@ FURNITURE_ITEMS: dict[str, str] = {
     # matching item). Proven live 2026-12-04 on the scratch fort:
     # Chain #10 built at (95, 104, 175) from a stock chain item
     # via build_furniture, construction job cleared, buildings
-    # section reads it back (type_id 27). Cage is listed for the
-    # same route but is live-UNPROVEN: the clean base has no cage
-    # item, so no Cage build has been run.
+    # section reads it back (type_id 27). Cage proven live
+    # 2026-12-12 (r2-16-rest): make_cage at the carpenter made
+    # the cage item, Cage #8 built at (96, 104, 175), buildings
+    # section reads it back (type_id 28).
     "Chain": "CHAIN", "Cage": "CAGE",
 }
 
@@ -6871,28 +6885,43 @@ def build_furniture(client: DFHackClient, kind: str,
         # Name the exact fix, not just "make one first": the model
         # retried build_furniture Bed 4 times across M1 run #10
         # ticks 1 and 4 because the error never said HOW to make
-        # one. queue_job make_bed needs the carpenter's building
-        # id, which the snapshot now carries (buildings list).
+        # one. The fix must name THIS kind's make-job (the old
+        # text said make_bed for every kind, so a Cage failure
+        # told the model to make a bed — R2-16).
+        make_job = {
+            "Bed": "make_bed", "Table": "make_table",
+            "Chair": "make_chair", "Door": "make_door",
+            "Coffin": "make_casket", "Chest": "make_chest",
+            "Cabinet": "make_cabinet", "Cage": "make_cage",
+        }.get(kind)
         carpenter_id = None
-        try:
-            bldgs = _read_section(client, "buildings",
-                                  timeout=timeout)
-            carpenter = next(
-                (b for b in bldgs.get("list") or []
-                 if b.get("type") == "Workshop"
-                 and b.get("subtype") == "Carpenters"),
-                None)
-            carpenter_id = (carpenter or {}).get("id")
-        except Exception:  # noqa: BLE001 - id is best-effort
-            carpenter_id = None
-        if isinstance(carpenter_id, int):
-            fix = (f"make one first: queue_job job=make_bed at "
+        if make_job is not None:
+            try:
+                bldgs = _read_section(client, "buildings",
+                                      timeout=timeout)
+                carpenter = next(
+                    (b for b in bldgs.get("list") or []
+                     if b.get("type") == "Workshop"
+                     and b.get("subtype") == "Carpenters"),
+                    None)
+                carpenter_id = (carpenter or {}).get("id")
+            except Exception:  # noqa: BLE001 - id is best-effort
+                carpenter_id = None
+        if make_job is not None and isinstance(carpenter_id, int):
+            fix = (f"make one first: queue_job job={make_job} at "
                    f"building #{carpenter_id} (the Carpenter's "
-                   f"workshop), then place the {kind} once the bed "
-                   f"item is in stock")
-        else:
+                   f"workshop), then place the {kind} once the "
+                   f"{item_type} item is in stock")
+        elif make_job is not None:
             fix = ("make one first: build a Carpenter's workshop, "
-                   "then queue_job job=make_bed at it")
+                   f"then queue_job job={make_job} at it")
+        elif kind == "Chain":
+            fix = ("make one first: manager order MakeChain at a "
+                   "forge naming the metal (make_chain), then "
+                   "place the Chain once the CHAIN item is in stock")
+        else:
+            fix = (f"make or obtain a {item_type} item first, "
+                   f"then place the {kind}")
         raise _Fail("precondition",
                     f"no {item_type} item in stock to place a {kind} "
                     f"({fix})")

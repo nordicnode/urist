@@ -4031,6 +4031,135 @@ class HistoryWiringTests(unittest.TestCase):
             self.assertEqual(record["events"][4]["caravan_id"], 3)
             self._close(daemon)
 
+    def test_boundary_record_producers_birth_mood_siege_liaison_trade(self):
+        # R2-27 producers: every history kind the bus/journal
+        # already carries lands in the record, with identity.
+        # Shapes are the live ones: strange_mood carries
+        # dwarf_id/dwarf_name/mood_type/stage (events.py mood
+        # diff), a baby citizen_new carries profession "Dwarven
+        # Baby", the eventful invasion carries args=["GOBLIN"],
+        # report announcements carry announcement_type + text
+        # (birth/liaison phrasings from the live corpus in
+        # test_day_events), and a trade is a journaled ok
+        # trade_confirm decision.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            events = [
+                # Mood start, then that dwarf's completion: the
+                # mood_outcome causal pair.
+                {"type": "strange_mood", "tick": 10000, "year": 125,
+                 "data": {"dwarf_id": 44,
+                          "dwarf_name": "Citizen Migrant",
+                          "mood_type": "Fey", "stage": "claimed"}},
+                {"type": "job_completed", "tick": 20000,
+                 "year": 125,
+                 "data": {"job_id": 90, "job_type": "ConstructBed",
+                          "worker_id": 44}},
+                # A baby is a birth (identity = the baby), and
+                # its announcement 100 ticks later is the same
+                # birth, not a second event.
+                {"type": "citizen_new", "tick": 30000, "year": 125,
+                 "data": {"unit_id": 201, "name": "Kib Testbaby",
+                          "profession": "Dwarven Baby"}},
+                {"type": "report", "tick": 30100, "year": 125,
+                 "data": {"text": "Bëmbul Test, Fish Cleaner has "
+                                  "given birth to a girl.",
+                          "announcement_type": "BIRTH_CITIZEN"}},
+                # A birth with no baby diff (daemon down): the
+                # announcement alone still records it.
+                {"type": "report", "tick": 50000, "year": 125,
+                 "data": {"text": "Urist Test, Miner has given "
+                                  "birth to a boy.",
+                          "announcement_type": "BIRTH_CITIZEN"}},
+                # An animal birth is never a citizen birth, typed
+                # or not.
+                {"type": "report", "tick": 51000, "year": 125,
+                 "data": {"text": "The stray dog has given birth "
+                                  "to puppies.",
+                          "announcement_type": "BIRTH_ANIMAL"}},
+                {"type": "report", "tick": 51100, "year": 125,
+                 "data": {"text": "The stray cat has given birth "
+                                  "to kittens."}},
+                # Liaison arrival, typed and untyped.
+                {"type": "report", "tick": 60000, "year": 125,
+                 "data": {"text": "The outpost liaison Dîshmab "
+                                  "Cattentad from Umshadònul has "
+                                  "arrived.",
+                          "announcement_type": "LIAISON_ARRIVAL"}},
+                # Siege: the invasion event, and its prose report
+                # 50 ticks later is the same siege.
+                {"type": "invasion", "tick": 70000, "year": 125,
+                 "data": {"args": ["GOBLIN"]}},
+                {"type": "report", "tick": 70050, "year": 125,
+                 "data": {"text": "The siege has begun!"}},
+                # A typed caravan report is not a liaison, and a
+                # mood announcement is not a second mood (the
+                # strange_mood diff owns mood starts).
+                {"type": "report", "tick": 80000, "year": 125,
+                 "data": {"text": "A caravan from Umshadònul has "
+                                  "arrived.",
+                          "announcement_type": "CARAVAN_ARRIVAL"}},
+                {"type": "report", "tick": 81000, "year": 125,
+                 "data": {"text": "Citizen Migrant has been "
+                                  "taken by a fey mood!",
+                          "announcement_type": "STRANGE_MOOD"}},
+                # Malformed rows never produce an event.
+                {"type": "strange_mood", "tick": True, "year": 125,
+                 "data": {"dwarf_id": 44}},
+                {"type": "report", "tick": 82000, "year": 125,
+                 "data": {"text": 42,
+                          "announcement_type": ["BIRTH_CITIZEN"]}},
+                {"type": "invasion", "tick": 83000, "year": 124,
+                 "data": {"args": ["ELF"]}},
+            ]
+            with open(Path(tmp) / "events.jsonl", "w") as fh:
+                for ev in events:
+                    fh.write(json.dumps(ev) + "\n")
+            # Trade: one ok trade_confirm is a trade; a refused
+            # one and another year's are not.
+            for tick, year, ok in ((65000, 125, True),
+                                   (66000, 125, False),
+                                   (67000, 124, True)):
+                d = Decision(4, "production", "trade", "caravan",
+                             "trade_confirm", {}, "trade:confirm")
+                daemon.journal.log_decision(
+                    d, tick=tick, year=year, ok=ok,
+                    fallback_reason="decider_rule")
+            daemon._write_season_if_ended(self._state(125, 50000,
+                                                      60, 90, 80, 9))
+            daemon._write_season_if_ended(self._state(125, 100800,
+                                                      64, 93, 86, 10))
+            record = read_season_record(Path(tmp), 125, "Spring")
+            kinds = [e["kind"] for e in record["events"]]
+            self.assertEqual(
+                kinds,
+                ["mood", "completion", "birth", "birth", "liaison",
+                 "trade", "siege"])
+            mood, completion, baby, announced, liaison, trade, \
+                siege = record["events"]
+            self.assertEqual(mood["unit_id"], 44)
+            self.assertEqual(mood["dwarf"], "Citizen Migrant")
+            self.assertEqual(mood["detail"], "Fey claimed")
+            self.assertEqual(completion["unit_id"], 44)
+            self.assertEqual(baby["unit_id"], 201)
+            self.assertEqual(baby["dwarf"], "Kib Testbaby")
+            self.assertNotIn("unit_id", announced)
+            self.assertIn("given birth to a boy",
+                          announced["detail"])
+            self.assertIn("outpost liaison", liaison["detail"])
+            self.assertEqual(trade["tick"], 65000)
+            self.assertEqual(siege["detail"], "invasion: GOBLIN")
+            # The stronger causal rule links live-shaped events:
+            # mood -> completion, same unit.
+            from dfagent_harness.history import causal_links
+            links = causal_links(Path(tmp))
+            mood_links = [link for link in links
+                          if link["relation"] == "mood_outcome"]
+            self.assertEqual(len(mood_links), 1)
+            self.assertEqual(mood_links[0]["strength"], "same_unit")
+            self.assertEqual(mood_links[0]["tick_gap"], 10000)
+            self._close(daemon)
+
     def test_jobs_and_buildings_from_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)

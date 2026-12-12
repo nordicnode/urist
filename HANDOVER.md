@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/r2-27-producers` (R2-27 history event producers, UNMERGED; coordinator gates merge/deploy)
+
+Producers for birth/mood/siege/trade/liaison history events
+landed + mood leg live-proved with stronger causal rules;
+remainder: live staging of birth/siege/trade/liaison
+themselves (pinned offline on live-grounded shapes).
+`_season_bus_events`: strange_mood → mood (dwarf_id identity),
+baby citizen_new → birth (baby as unit), invasion → siege,
+typed BIRTH_CITIZEN/LIAISON_ARRIVAL reports → birth/liaison
+(type-first, live-phrasing fallback, animal births never);
+`_season_journal_events`: ok trade_confirm → trade (sequence
+link, no invented caravan id). One-happening dedup: birth
+announcement vs baby diff (2 d), siege report vs invasion
+(1 d). Live VM scratch :98/5001/8770: clean base 125-04-01,
+forced Fey mood unit 5407 → bus strange_mood tick 101802,
+mood cleared + job removed + thirst raised → Drink2
+completion 102498; run-end partial Summer 125 (1 mood),
+causal count 4 incl. mood_outcome same_unit gap 696 and
+need_relieved same_unit gap 585. Suite 8499 passed + 8 known
+worktree install-supervisor failures, ruff clean. Proof:
+`proof/r2-27-producers/PROOF.md`. Scratch torn down verified
+DOWN; main Zokunthob untouched by the track (5000 not
+listening at teardown check, 8766 under a new pid — main
+restart outside this track).
+
 ## 2026-12-12 — branch `track/r2-27-causal` (R2-27 causal linking first slice, UNMERGED; coordinator gates merge/deploy)
 
 Causal slice of R2-27 built + live-proved; row stays OPEN

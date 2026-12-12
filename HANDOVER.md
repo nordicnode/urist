@@ -24,6 +24,25 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/next-step5` (R2-28 skill event pre-fetch, UNMERGED; coordinator gates merge/deploy)
+
+Event pre-fetch half of R2-28 offering built + live-proved;
+row stays OPEN (remainder: automatic deviation detection,
+reflection/dreaming, folding pre-fetched skills into attention
+briefings). Capture may declare `events` (briefing kinds,
+validated; dead/duplicate tags refused, pre-tag records load
+`events: []`); `skills.prefetch_for_event` +
+`GET /v1/skills?event=<kind>` offer promoted skills only —
+candidates never pre-fetched, unknown kind 400 not silent
+empty. Live VM scratch :98/5001/8770: clean base 125-04-01
+tick 101323, make_barrel job 87 captured candidate tagged
+low_drink (pre-fetch count 0), advanced to 101438, job 88
+promoted (pre-fetch low_drink count 1 with both successes,
+invasion 0, bad event combos 400). Suite 8524 passed + 8 known worktree install-supervisor failures (10 passed in main), ruff clean. Proof:
+`proof/next-step5-r2-28/PROOF.md`. Scratch torn down verified
+DOWN (teardown+check rc 0); main Zokunthob untouched
+(5000/8766 still listening).
+
 ## 2026-12-12 — branch `track/next-step4` (R2-28 skill library first slice, UNMERGED; coordinator gates merge/deploy)
 
 Skill-library capture/promotion/offering built + live-proved;

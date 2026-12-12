@@ -9,8 +9,9 @@ run or fort state. One success is a story; two is a skill. A
 candidate that fails on re-test is dropped, not kept as a lesson
 (that is the mistake ledger's job). Skills are DATA, never runtime
 codegen, and are offered on demand (GET /v1/skills) as an option
-with its evidence -- never injected into the snapshot as an
-instruction or a suggestion.
+with its evidence, and pre-fetched on relevant events
+(GET /v1/skills?event=<kind>, promoted skills only) -- never
+injected into the snapshot as an instruction or a suggestion.
 
 This module is that store and its rules, nothing more:
 
@@ -29,6 +30,14 @@ This module is that store and its rules, nothing more:
   dropped (removed), a promoted skill keeps the failure on its
   record and stays a skill.
 - ``list_skills`` / ``get_skill`` read the store back.
+- ``prefetch_for_event(state_dir, event_kind)`` is the event
+  offering: promoted skills whose capture declared that event
+  kind relevant (the optional ``events`` list on the candidate,
+  validated against the briefing kinds in briefings.BRIEFINGS --
+  the kinds attention items actually carry). Candidates are
+  never pre-fetched: one success is not yet a skill to offer
+  unasked. Records captured before event tags existed load with
+  ``events: []`` and are simply never pre-fetched.
 
 Evidence is mechanical, not asserted: every success carries the
 verification metric's before/after values read from the game, and
@@ -38,8 +47,9 @@ What the store cannot do is check that the caller really read
 those values from the game -- that honesty is the capture
 caller's, the same trust boundary as every other journal write.
 Automatic deviation detection (noticing the tactic worked without
-being told) and reflection/dreaming are the remaining R2-28
-halves and are NOT built here.
+being told), reflection/dreaming, and folding pre-fetched skills
+into attention briefings are the remaining R2-28 halves and are
+NOT built here.
 
 Persistence: ``<state_dir>/skills.json``, written atomically
 (temp sibling + rename). A missing file is an empty library; a
@@ -224,10 +234,39 @@ def _validate_evidence(value: Any, verification: dict[str, Any],
     return evidence
 
 
+def event_kinds() -> frozenset[str]:
+    """The event kinds a skill may declare relevant: the briefing
+    kinds (briefings.BRIEFINGS), which are the kinds attention
+    items carry -- a tag outside that set could never pre-fetch,
+    so it is refused at capture instead of stored dead."""
+    from .briefings import BRIEFINGS
+    return frozenset(BRIEFINGS)
+
+
+def _validate_events(value: Any) -> list[str]:
+    if not isinstance(value, list) or len(value) > 20:
+        raise SkillError(
+            "events must be a list of at most 20 event kinds")
+    kinds = event_kinds()
+    for item in value:
+        if not isinstance(item, str) or item not in kinds:
+            raise SkillError(
+                f"events entry {item!r} is not a briefing event "
+                f"kind (one of {sorted(kinds)})")
+    if len(set(value)) != len(value):
+        raise SkillError("events lists a kind twice")
+    return list(value)
+
+
 def _validate_record(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != {
+    # "events" is optional on load: records captured before event
+    # tags existed have no such key and load as never pre-fetched.
+    if not isinstance(value, dict) or not {
             "name", "sequence", "preconditions", "verification",
-            "reason", "status", "successes", "failures"}:
+            "reason", "status", "successes", "failures",
+            } <= set(value) <= {
+            "name", "sequence", "preconditions", "verification",
+            "reason", "status", "successes", "failures", "events"}:
         raise SkillError("stored skill record has the wrong shape")
     name = value["name"]
     if not isinstance(name, str) or not _NAME_RE.match(name):
@@ -270,7 +309,8 @@ def _validate_record(value: Any) -> dict[str, Any]:
             "reason": value["reason"],
             "status": value["status"],
             "successes": successes,
-            "failures": failures}
+            "failures": failures,
+            "events": _validate_events(value.get("events", []))}
 
 
 def store_path(state_dir: Path) -> Path:
@@ -310,12 +350,15 @@ def _save(state_dir: Path, records: list[dict[str, Any]]) -> None:
 def record_candidate(state_dir: Path,
                      payload: Any) -> dict[str, Any]:
     """Persist a candidate skill with its first verified success."""
-    if not isinstance(payload, dict) or set(payload) != {
+    if not isinstance(payload, dict) or not {
             "name", "sequence", "preconditions", "verification",
-            "reason", "evidence"}:
+            "reason", "evidence"} <= set(payload) <= {
+            "name", "sequence", "preconditions", "verification",
+            "reason", "evidence", "events"}:
         raise SkillError(
             "candidate must be an object with name, sequence, "
-            "preconditions, verification, reason and evidence")
+            "preconditions, verification, reason, evidence and "
+            "optional events")
     name = payload["name"]
     if not isinstance(name, str) or not _NAME_RE.match(name):
         raise SkillError(
@@ -331,6 +374,7 @@ def record_candidate(state_dir: Path,
         "successes": [_validate_evidence(
             payload["evidence"], verification, success=True)],
         "failures": [],
+        "events": payload.get("events", []),
     })
     records = _load(state_dir)
     if any(r["name"] == name for r in records):
@@ -400,3 +444,25 @@ def list_skills(state_dir: Path,
 
 def get_skill(state_dir: Path, name: Any) -> dict[str, Any]:
     return _find(_load(state_dir), name)
+
+
+def prefetch_for_event(state_dir: Path,
+                       event_kind: Any) -> list[dict[str, Any]]:
+    """Promoted skills declared relevant to one event kind.
+
+    The wiki-style offering (HARNESS_ROLE 6.2 step 4): when an
+    event of this kind fires, these skills are offered as an
+    option with their evidence. Only promoted skills -- a
+    candidate's single success is not offered unasked -- and only
+    kinds the capture declared; relevance is never guessed from
+    the reason text. An unknown kind is refused by name rather
+    than returning an empty list that reads as "no skill fits".
+    """
+    if not isinstance(event_kind, str) \
+            or event_kind not in event_kinds():
+        raise SkillError(
+            f"event must be a briefing event kind (one of "
+            f"{sorted(event_kinds())}), got {event_kind!r}")
+    return [r for r in _load(state_dir)
+            if r["status"] == "skill"
+            and event_kind in r["events"]]

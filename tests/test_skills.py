@@ -152,6 +152,54 @@ class TestSkillStore(unittest.TestCase):
             skills.record_failure(self.dir, "queue-barrel-job",
                                   _evidence())
 
+    def test_prefetch_offers_promoted_tagged_skills_only(self):
+        # Untagged capture loads with events=[] (pre-tag shape).
+        record = skills.record_candidate(self.dir, _candidate())
+        self.assertEqual(record["events"], [])
+        skills.record_success(self.dir, "queue-barrel-job",
+                              _evidence())
+        self.assertEqual(
+            skills.prefetch_for_event(self.dir, "low_drink"), [])
+        # A tagged candidate is not pre-fetched until promoted.
+        skills.record_candidate(self.dir, _candidate(
+            name="queue-barrel-ahead", events=["low_drink"]))
+        self.assertEqual(
+            skills.prefetch_for_event(self.dir, "low_drink"), [])
+        skills.record_success(self.dir, "queue-barrel-ahead",
+                              _evidence())
+        offered = skills.prefetch_for_event(self.dir, "low_drink")
+        self.assertEqual([r["name"] for r in offered],
+                         ["queue-barrel-ahead"])
+        self.assertEqual(offered[0]["events"], ["low_drink"])
+        self.assertEqual(len(offered[0]["successes"]), 2)
+        # A kind nobody declared is empty; an unknown kind is
+        # refused by name, never a silent empty.
+        self.assertEqual(
+            skills.prefetch_for_event(self.dir, "invasion"), [])
+        for bad in ("bogus_kind", "", None, 7):
+            with self.assertRaises(skills.SkillError):
+                skills.prefetch_for_event(self.dir, bad)
+
+    def test_malformed_events_refused(self):
+        for events in ("low_drink", ["bogus_kind"], ["low_drink",
+                       "low_drink"], [7], [None],
+                       ["low_drink"] * 21):
+            with self.assertRaises(skills.SkillError, msg=str(events)):
+                skills.record_candidate(
+                    self.dir, _candidate(events=events))
+        self.assertEqual(skills.list_skills(self.dir), [])
+        # A stored record with a dead tag fails loudly on load.
+        record = _candidate(events=["bogus_kind"])
+        record.pop("evidence")
+        record.update(status="candidate",
+                      successes=[_evidence(tick_start=1, tick_end=1,
+                                           before=0, after=1)],
+                      failures=[])
+        (self.dir / "skills.json").write_text(json.dumps(
+            {"version": 1, "skills": [record]}))
+        with self.assertRaises(skills.SkillError):
+            skills.list_skills(self.dir)
+
     def test_corrupt_store_fails_loudly(self):
         (self.dir / "skills.json").write_text("{not json")
         with self.assertRaises(skills.SkillError):
@@ -203,9 +251,15 @@ class TestSkillRoutes(unittest.TestCase):
     def test_capture_promote_offer_drop(self):
         status, data = self._req("GET", "/v1/skills")
         self.assertEqual((status, data["count"]), (200, 0))
-        status, data = self._req("POST", "/v1/skills", _candidate())
+        status, data = self._req(
+            "POST", "/v1/skills", _candidate(events=["low_drink"]))
         self.assertEqual(status, 201)
         self.assertEqual(data["status"], "candidate")
+        self.assertEqual(data["events"], ["low_drink"])
+        # Candidates are never pre-fetched.
+        status, data = self._req("GET", "/v1/skills?event=low_drink")
+        self.assertEqual((status, data["count"], data["event"]),
+                         (200, 0, "low_drink"))
         status, _ = self._req("POST", "/v1/skills", _candidate())
         self.assertEqual(status, 409)
         status, data = self._req(
@@ -215,6 +269,16 @@ class TestSkillRoutes(unittest.TestCase):
         self.assertEqual(data["status"], "skill")
         status, data = self._req("GET", "/v1/skills?status=skill")
         self.assertEqual(data["count"], 1)
+        # Promoted + tagged: pre-fetched on its event, not others.
+        status, data = self._req("GET", "/v1/skills?event=low_drink")
+        self.assertEqual((status, data["count"]), (200, 1))
+        self.assertEqual(data["skills"][0]["name"],
+                         "queue-barrel-job")
+        status, data = self._req(
+            "GET", "/v1/skills?event=low_drink&status=skill")
+        self.assertEqual((status, data["count"]), (200, 1))
+        status, data = self._req("GET", "/v1/skills?event=invasion")
+        self.assertEqual((status, data["count"]), (200, 0))
         status, data = self._req("GET", "/v1/skills/queue-barrel-job")
         self.assertEqual(status, 200)
         self.assertEqual(len(data["successes"]), 2)
@@ -222,6 +286,12 @@ class TestSkillRoutes(unittest.TestCase):
         for method, path, body, want in (
                 ("GET", "/v1/skills?status=promoted", None, 400),
                 ("GET", "/v1/skills?bogus=1", None, 400),
+                ("GET", "/v1/skills?event=bogus_kind", None, 400),
+                ("GET", "/v1/skills?event=", None, 400),
+                ("GET", "/v1/skills?event=low_drink&status=candidate",
+                 None, 400),
+                ("POST", "/v1/skills",
+                 _candidate(name="bad-tag", events=["bogus"]), 400),
                 ("GET", "/v1/skills/nope", None, 404),
                 ("POST", "/v1/skills", {"name": "x"}, 400),
                 ("POST", "/v1/skills/nope/success", _evidence(), 404),

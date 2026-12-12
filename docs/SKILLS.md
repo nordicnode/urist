@@ -1,4 +1,4 @@
-# SKILLS.md: the skill library (R2-28, first slice)
+# SKILLS.md: the skill library (R2-28)
 
 Verified reusable action sequences, captured as data. The design
 is GOAL step 6 / HARNESS_ROLE.md section 6.2; this doc is what is
@@ -24,9 +24,15 @@ built, and what is not.
   lesson (that is the mistake ledger's job). A promoted skill
   keeps later failures on its record.
 - Skills are offered on demand with their evidence, as an option
-  the agent may use, adapt, or ignore. They are never injected
-  into the snapshot as an instruction or a suggestion, and never
-  runtime codegen against a live fort.
+  the agent may use, adapt, or ignore, and pre-fetched on
+  relevant events: capture may declare `events` (briefing event
+  kinds, e.g. `low_drink`), and only a promoted skill is ever
+  pre-fetched -- a candidate's single success is not offered
+  unasked. Relevance is declared at capture, never guessed from
+  the reason text; records captured before event tags existed
+  load with `events: []` and are never pre-fetched. Skills are
+  never injected into the snapshot as an instruction or a
+  suggestion, and never runtime codegen against a live fort.
 
 ## Store and routes
 
@@ -36,7 +42,10 @@ or internally inconsistent file (including a hand-promoted skill
 with one success) fails loudly by name.
 
 - `GET /v1/skills` — all records; `?status=candidate|skill`
-  narrows. Any other filter is a 400.
+  narrows. `?event=<kind>` pre-fetches the promoted skills
+  declared relevant to that briefing event kind (response carries
+  `event`); an unknown kind, or `event` with `status=candidate`,
+  is a 400. Any other filter is a 400.
 - `GET /v1/skills/<name>` — one record, 404 when absent.
 - `POST /v1/skills` — record a candidate (201; 409 on a duplicate
   name; 400 on malformed input, an unknown catalog action, or
@@ -56,5 +65,6 @@ with one success) fails loudly by name.
   synthesis over the journal). The history summaries are the
   seasonal/yearly half of that; the trigger and synthesis are not
   built.
-- Pre-fetching relevant skills on events (the wiki-style offering
-  half). On-demand `GET /v1/skills` is the offering that exists.
+- Folding pre-fetched skills into attention briefings
+  automatically. The pre-fetch route exists; nothing attaches
+  its result to a briefing or snapshot yet.

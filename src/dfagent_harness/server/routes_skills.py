@@ -1,7 +1,9 @@
 """Skill-library routes (R2-28): capture and on-demand offering.
 
-GET offers skills/candidates with their evidence; POST records a
-candidate, a further verified success (the second promotes), or a
+GET offers skills/candidates with their evidence (?event=<kind>
+pre-fetches promoted skills declared relevant to that event);
+POST records a candidate, a further verified success (the second
+promotes), or a
 failed re-test (a candidate drops). No game read: the evidence
 values are the caller's mechanical read from the game, validated
 for shape and improvement by dfagent_harness.skills.
@@ -38,14 +40,27 @@ def _call(handler: BaseHTTPRequestHandler, fn: Any,
 
 
 def skills_list(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
-    from ..skills import list_skills
+    from ..skills import list_skills, prefetch_for_event
     status = query.get("status", [None])[0]
-    unknown = sorted(set(query) - {"status"})
+    event = query.get("event", [None])[0]
+    unknown = sorted(set(query) - {"status", "event"})
     if unknown:
         _error(handler, 400, "BAD_REQUEST",
                f"unknown skills filters {unknown}")
         return
+    if event is not None and status not in (None, "skill"):
+        # Pre-fetch offers promoted skills only; asking for
+        # candidates by event is a contradiction, not an empty
+        # result.
+        _error(handler, 400, "BAD_REQUEST",
+               "event pre-fetch offers promoted skills only; "
+               "drop status or use status=skill")
+        return
     def _list() -> dict[str, Any]:
+        if event is not None:
+            records = prefetch_for_event(_state_dir(ctx), event)
+            return {"skills": records, "count": len(records),
+                    "event": event}
         records = list_skills(_state_dir(ctx), status)
         return {"skills": records, "count": len(records)}
     _call(handler, _list)

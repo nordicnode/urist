@@ -166,7 +166,7 @@ LIVE_PLAY_ADDENDUM = """
 LIVE PLAY — you are playing the live fort, one decision per tick:
 - Reply with at most 2 actions. You may reply with zero actions if nothing needs doing.
 - Use ONLY the actions in the catalog below. Do NOT use "query" actions (you cannot query in live play — the observation already has what you need) and do NOT use "task:..." actions (use the catalog action directly, e.g. queue_job to brew).
-- You MAY include "priority" (1-5, 1 = act now), "domain" (threat, needs, nobles, production, expansion), and "goal_key" (a short stable slug like "drink:brew" — reuse the same goal_key when you repeat the same job) on each action. If you omit them the harness derives them from the action itself, so do not guess them.
+- You MAY include "priority" (1-5, 1 = act now), "domain" (threat, needs, nobles, production, expansion), and "goal_key" (a short stable slug like "drink:brew" — reuse the same goal_key when you repeat the same job) on each action, BESIDE "kwargs", never inside it: {"action": "<name>", "kwargs": {...}, "priority": 2, "domain": "needs", "goal_key": "drink:brew", "reason": "<why>"}. "kwargs" holds only the catalog parameters for that action. If you omit them the harness derives them from the action itself, so do not guess them.
 - Build ONLY on a site listed in the Placement section of the observation. A site that is not listed is not verified — do not guess coordinates, and do not build on a tile a building, shrub, or dwarf already occupies. A failed build names a verified alternative: use it.
 - Ids are typed: buildings are bldg_<n>, jobs job_<n>, items item_<n>, dwarves unit_<n>, manager orders order_<n>. Copy the typed id exactly as the observation shows it — a bare number is rejected. Building ids come ONLY from the Buildings section of the observation. NEVER guess a building id: a workshop, farm plot, or stockpile id you invent does not exist. queue_job needs a workshop id, set_farm_crop needs the farm plot's id.
 - Before queueing a workshop job, check the Jobs section's queued counts for that workshop: do NOT queue more of a job that is already queued there — the counts already include your previous ticks' queues. A queued brew already holds 1 empty barrel and 1 brewable plant, so do not count those as available for new brews. Do NOT propose an action the Blocked section lists until its retry time has passed.
@@ -237,6 +237,71 @@ def live_system_prompt() -> str:
 # parse_model_reply (moved from scripts/m1_driver.py, verbatim).
 # ----------------------------------------------------------------------
 
+#: Decision-envelope keys: they ride BESIDE "kwargs" on each
+#: action object ({"action": ..., "kwargs": {...},
+#: "priority": ..., "domain": ..., "goal_key": ...}), never
+#: inside kwargs, which holds only the action's own catalog
+#: parameters.
+ENVELOPE_KEYS = ("priority", "domain", "goal_key")
+
+
+def _promote_envelope_keys(entry: dict) -> dict:
+    """One action object with envelope keys lifted out of kwargs.
+
+    Live 2026-12-11, first qwen4-35b-a3b primary tick: the model
+    put domain / goal_key / priority INSIDE kwargs
+    (``labor_toggle: unknown parameter(s): domain, goal_key,
+    priority``), every proposed action was invalid, and the tick
+    fell back to the rule engine — the prompt's "on each action"
+    did not say beside-vs-inside. The prompt now spells the
+    shape out, and this is the parse-path tolerance for a model
+    that still nests them: an envelope key found in kwargs is
+    removed from kwargs (never passed to action validation) and
+    promoted to the envelope when the envelope lacks it. When
+    both places carry the key the ENVELOPE value wins and the
+    kwargs copy is discarded — one consistent rule, and the
+    envelope is the documented home. Promoted values ride raw:
+    _validate derives + journals a wrong-typed priority /
+    domain / goal_key, so promotion must not pre-validate (or
+    silently fix) them here.
+
+    Exception: a key that is a genuine parameter of the named
+    action stays in kwargs — pull_lever's ``priority`` (bool,
+    pull at high priority) is a catalog parameter, not decision
+    metadata, and stripping it would silently change the pull.
+    Unknown actions / tasks / query / drain_flood have no
+    signature to consult, so their envelope keys promote; the
+    validator still rejects the action itself where it must,
+    and any OTHER unknown kwargs key still rejects as before.
+
+    The input (untrusted model output, possibly shared with
+    the caller's structures) is never mutated; when nothing
+    needs lifting the entry itself is returned. Idempotent, so
+    _validate can re-apply it to actions that
+    never went through parse_model_reply (the external/HAL
+    decider's inbox path)."""
+    if not isinstance(entry, dict):
+        return entry
+    kwargs = entry.get("kwargs")
+    if not isinstance(kwargs, dict):
+        return entry
+    if not any(key in kwargs for key in ENVELOPE_KEYS):
+        return entry
+    name = entry.get("action")
+    legal: set[str] = set()
+    if isinstance(name, str) and name in ACTIONS:
+        legal = set(inspect.signature(ACTIONS[name]).parameters)
+    out = dict(entry)
+    clean_kwargs = dict(kwargs)
+    for key in ENVELOPE_KEYS:
+        if key in clean_kwargs and key not in legal:
+            value = clean_kwargs.pop(key)
+            if key not in out:
+                out[key] = value
+    out["kwargs"] = clean_kwargs
+    return out
+
+
 def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
     """Parse the model's JSON reply. Returns (reasoning, actions).
 
@@ -295,16 +360,20 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
             raise ValueError(
                 "model reply action kwargs is not an object: "
                 f"{str(kwargs)[:200]}")
-        clean.append({"action": a["action"],
-                      "kwargs": kwargs,
-                      "reason": str(a.get("reason", ""))[:300]})
+        entry = {"action": a["action"],
+                 "kwargs": kwargs,
+                 "reason": str(a.get("reason", ""))[:300]}
         # Live-play fields (design §2.1): carried through raw
         # when present; the decider validates them (defaults on
         # bad values). Absent fields stay absent — the driver's
         # exact-equality tests rely on the three-key shape above.
-        for _key in ("priority", "domain", "goal_key"):
+        for _key in ENVELOPE_KEYS:
             if _key in a:
-                clean[-1][_key] = a[_key]
+                entry[_key] = a[_key]
+        # Envelope keys nested inside kwargs (the qwen shape,
+        # 2026-12-11) promote to the envelope / are stripped —
+        # see _promote_envelope_keys for the exact rule.
+        clean.append(_promote_envelope_keys(entry))
     return reasoning, clean
 
 
@@ -1523,6 +1592,13 @@ class ModelDecider:
         out of act(). Sorted like decide(): (priority, domain)."""
         decisions: list[Decision] = []
         for raw in parsed:
+            # Envelope keys nested in kwargs promote/strip here
+            # too: parse_model_reply already did it for model
+            # replies, but the external decider's inbox actions
+            # reach _validate without parsing, and they must not
+            # fail the unknown-parameter check for the same
+            # nesting. Idempotent — a parsed action is unchanged.
+            raw = _promote_envelope_keys(raw)
             name = raw["action"]
             kwargs = dict(raw.get("kwargs") or {})
             reason = raw.get("reason", "") or ""
@@ -1717,6 +1793,15 @@ class ModelDecider:
                                default=str).encode()
                     ).hexdigest()[:8]
                 goal_key = f"{name}:{digest}"
+                if "goal_key" in raw:
+                    # Present-but-invalid (incl. a wrong-typed
+                    # value promoted out of kwargs) journals
+                    # like priority/domain above; absent stays
+                    # silent — derivation is the designed path.
+                    self._note(
+                        f"goal_key {raw.get('goal_key')!r} for "
+                        f"{name} invalid, derived {goal_key}",
+                        tick)
             decision_text = (reason[:120] if reason.strip()
                              else name)
             decisions.append(Decision(

@@ -5731,6 +5731,9 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
                     "FreeInferenceClient",
                     return_value=mock.Mock()):
             daemon._record_snapshot(self._state())
+            # LP-18: writes land on the async worker; drain
+            # inside the mock context so assertions see them.
+            assert daemon._diary_drain(timeout=10)
         return build, writable, merge, write
 
     def _events(self, daemon):
@@ -5812,6 +5815,7 @@ class DiaryCatchUpWiringTests(unittest.TestCase):
                         "FreeInferenceClient",
                         return_value=mock.Mock()):
                 daemon._record_snapshot(self._state())
+                assert daemon._diary_drain(timeout=10)
             self.assertEqual(len(feeds), 4)
             self.assertEqual(merge.call_count, 1)
             # The merge went to the LAST day's feed summary only.
@@ -6029,6 +6033,7 @@ class TestDiaryEnabledKillSwitch(unittest.TestCase):
                         "FreeInferenceClient",
                         return_value=mock.Mock()) as client:
                 daemon._record_snapshot(self._state())
+                assert daemon._diary_drain(timeout=10)
             self.assertEqual(write.call_count, 1)
             self.assertEqual(client.call_count, 1)
             self._close(daemon)
@@ -6109,6 +6114,9 @@ class TestDiaryFailureGapMarker(unittest.TestCase):
             for p in patches:
                 stack.enter_context(p)
             daemon._record_snapshot(self._state())
+            # LP-18: the failure marker lands on the async
+            # worker; drain inside the mock context.
+            assert daemon._diary_drain(timeout=10)
 
     def test_model_failure_writes_dated_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -6178,6 +6186,387 @@ class TestDiaryFailureGapMarker(unittest.TestCase):
             self.assertEqual(text.count("## 0-12-28"), 1)
             self._close(daemon)
 
+
+class DiaryAsyncTests(unittest.TestCase):
+    """LP-18 diary fully async: the tick only enqueues, one FIFO
+    worker owns the model call. A slow writer blocks neither
+    enqueue nor daemon stop; failures journal + mark; dated
+    jobs persist to diary-pending/ and recover on next start;
+    duplicates never write twice; order is enqueue order."""
+
+    def _daemon(self, tmp, **cfg_kw):
+        daemon = Daemon(config=DaemonConfig(**cfg_kw),
+                        state_dir=Path(tmp))
+        daemon.server = None
+        daemon.poller = None
+        daemon.planner = None
+        return daemon
+
+    def _close(self, daemon):
+        daemon._stop_diary_worker()
+        daemon.journal.close()
+        daemon.store.close()
+
+    def _feed(self, date):
+        return {"summary": {"date": date,
+                            "date_words": f"words {date}",
+                            "fort_name": "Test"}}
+
+    def _events(self, daemon):
+        return [(e["kind"], e["detail"])
+                for e in daemon.journal.recent_events()]
+
+    def _mocks(self, write_side=None):
+        write = mock.Mock(side_effect=write_side) \
+            if write_side is not None else mock.Mock()
+        patches = [
+            mock.patch(
+                "dfagent_harness.freeinference.FreeInferenceClient",
+                return_value=mock.Mock()),
+            mock.patch("dfagent_harness.diary.write_ai_entry",
+                       write),
+        ]
+        return write, patches
+
+    def test_slow_writer_never_blocks_enqueue_or_stop(self):
+        # The streaming-runaway shape: writer wedged until
+        # released. Enqueue returns at once, stop() returns at
+        # once, the day stays persisted, and releasing the
+        # writer still lands it exactly once.
+        release = threading.Event()
+        started = threading.Event()
+
+        def slow_write(*a, **k):
+            started.set()
+            release.wait(timeout=30)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = None
+            write, patches = self._mocks(slow_write)
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                t0 = time.monotonic()
+                self.assertTrue(daemon._enqueue_diary_entry(
+                    self._feed("125-04-01")))
+                self.assertLess(time.monotonic() - t0, 2.0)
+                self.assertTrue(started.wait(timeout=10))
+                # Persisted while in flight.
+                self.assertTrue(
+                    (Path(tmp) / "diary-pending"
+                     / "125-04-01.json").exists())
+                t0 = time.monotonic()
+                daemon.stop()
+                self.assertLess(time.monotonic() - t0, 5.0)
+                release.set()
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            self.assertEqual(write.call_count, 1)
+            self.assertFalse(
+                (Path(tmp) / "diary-pending"
+                 / "125-04-01.json").exists())
+            # journal is closed by stop(); read it back raw.
+            import sqlite3
+            rows = list(sqlite3.connect(
+                str(Path(tmp) / "journal.db")).execute(
+                    "SELECT kind, detail FROM daemon_events"))
+            self.assertTrue(any(
+                k == "diary_pending" and "outstanding" in d
+                for k, d in rows))
+            self.assertIn("daemon_stopped", [k for k, _ in rows])
+
+    def test_fifo_order_and_no_duplicates(self):
+        order = []
+        release = threading.Event()
+
+        def write(client, feed, state_dir):
+            if not order:
+                release.wait(timeout=30)
+            order.append(feed["summary"]["date"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            _w, patches = self._mocks(write)
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                for date in ("125-04-01", "125-04-02",
+                             "125-04-03"):
+                    self.assertTrue(
+                        daemon._enqueue_diary_entry(
+                            self._feed(date)))
+                # Duplicate of a queued/in-flight date: dropped,
+                # journaled, never a second write.
+                self.assertFalse(daemon._enqueue_diary_entry(
+                    self._feed("125-04-02")))
+                release.set()
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            self.assertEqual(
+                order,
+                ["125-04-01", "125-04-02", "125-04-03"])
+            dups = [d for k, d in self._events(daemon)
+                    if "duplicate enqueue dropped" in d]
+            self.assertEqual(len(dups), 1)
+            self.assertEqual(
+                list((Path(tmp) / "diary-pending").glob("*.json")),
+                [])
+            self._close(daemon)
+
+    def test_failing_writer_journals_marks_and_continues(self):
+        calls = []
+
+        def write(client, feed, state_dir):
+            calls.append(feed["summary"]["date"])
+            if feed["summary"]["date"] == "125-04-01":
+                raise RuntimeError("model down")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            _w, patches = self._mocks(write)
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                daemon._enqueue_diary_entry(
+                    self._feed("125-04-01"))
+                daemon._enqueue_diary_entry(
+                    self._feed("125-04-02"))
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            # The failure did not kill the queue: day 2 wrote.
+            self.assertEqual(calls, ["125-04-01", "125-04-02"])
+            text = (Path(tmp) / "diary.md").read_text()
+            self.assertIn("## 125-04-01", text)
+            self.assertIn("GAP — no diary entry", text)
+            self.assertIn("the diary writer failed: model down",
+                          text)
+            errors = [d for k, d in self._events(daemon)
+                      if k == "diary_error"
+                      and "diary write failed" in d]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("model down", errors[0])
+            # Marker landed, so no pending file remains.
+            self.assertEqual(
+                list((Path(tmp) / "diary-pending").glob("*.json")),
+                [])
+            self._close(daemon)
+
+    def test_marker_failure_keeps_pending_for_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            _w, patches = self._mocks(
+                mock.Mock(side_effect=RuntimeError("model down")))
+            patches.append(mock.patch(
+                "dfagent_harness.diary.write_failure_marker",
+                side_effect=OSError("disk full")))
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                daemon._enqueue_diary_entry(
+                    self._feed("125-04-01"))
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            self.assertTrue(
+                (Path(tmp) / "diary-pending"
+                 / "125-04-01.json").exists())
+            errors = [d for k, d in self._events(daemon)
+                      if "gap marker write failed" in d]
+            self.assertEqual(len(errors), 1)
+            self._close(daemon)
+
+    def test_pending_recovers_on_next_daemon_oldest_first(self):
+        # Simulate stop/crash mid-queue: persist two days with
+        # no worker run, then a fresh daemon on the same state
+        # dir recovers them in date order.
+        with tempfile.TemporaryDirectory() as tmp:
+            first = self._daemon(tmp)
+            first._stop_diary_worker()
+            # Enqueue while stopping: persisted, not written.
+            self.assertTrue(first._enqueue_diary_entry(
+                self._feed("125-04-02")))
+            self.assertTrue(first._enqueue_diary_entry(
+                self._feed("125-04-01")))
+            first.journal.close()
+            first.store.close()
+
+            second = self._daemon(tmp)
+            order = []
+
+            def write(client, feed, state_dir):
+                order.append(feed["summary"]["date"])
+
+            _w, patches = self._mocks(write)
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                self.assertEqual(
+                    second._recover_diary_pending(), 2)
+                self.assertTrue(second._diary_drain(timeout=10))
+            self.assertEqual(order, ["125-04-01", "125-04-02"])
+            recovered = [d for k, d in self._events(second)
+                         if k == "diary_recovered"]
+            self.assertEqual(len(recovered), 2)
+            self.assertEqual(
+                list((Path(tmp) / "diary-pending").glob("*.json")),
+                [])
+            self._close(second)
+
+    def test_recovery_skipped_when_disabled_or_external(self):
+        # diary_enabled=false live / external writer: pending
+        # files are left untouched, nothing writes.
+        for cfg in ({"diary_enabled": False},
+                    {"diary_writer": "external"}):
+            with tempfile.TemporaryDirectory() as tmp:
+                pending = Path(tmp) / "diary-pending"
+                pending.mkdir()
+                (pending / "125-04-01.json").write_text(
+                    json.dumps({"date": "125-04-01",
+                                "feed": self._feed("125-04-01")}))
+                daemon = self._daemon(tmp, **cfg)
+                write, patches = self._mocks()
+                with contextlib.ExitStack() as stack:
+                    for p in patches:
+                        stack.enter_context(p)
+                    self.assertEqual(
+                        daemon._recover_diary_pending(), 0)
+                    self.assertTrue(
+                        daemon._diary_drain(timeout=10))
+                write.assert_not_called()
+                self.assertTrue(
+                    (pending / "125-04-01.json").exists())
+                self._close(daemon)
+
+    def test_recovery_voids_future_and_quarantines_corrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pending = Path(tmp) / "diary-pending"
+            pending.mkdir()
+            (pending / "125-04-05.json").write_text(json.dumps(
+                {"date": "125-04-05",
+                 "feed": self._feed("125-04-05")}))
+            (pending / "125-04-01.json").write_text("{corrupt")
+            daemon = self._daemon(tmp)
+            daemon._diary_void_after = "125-04-03"
+            write, patches = self._mocks()
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                self.assertEqual(
+                    daemon._recover_diary_pending(), 0)
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            write.assert_not_called()
+            self.assertFalse((pending / "125-04-05.json").exists())
+            self.assertTrue(
+                (pending / "125-04-01.json.bad").exists())
+            details = [d for _k, d in self._events(daemon)]
+            self.assertTrue(any("voided" in d for d in details))
+            self.assertTrue(
+                any("unreadable" in d for d in details))
+            self._close(daemon)
+
+    def test_rewind_voids_queued_day_before_write(self):
+        release = threading.Event()
+        written = []
+
+        def write(client, feed, state_dir):
+            release.wait(timeout=30)
+            written.append(feed["summary"]["date"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            _w, patches = self._mocks(write)
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                daemon._enqueue_diary_entry(
+                    self._feed("125-04-01"))
+                daemon._enqueue_diary_entry(
+                    self._feed("125-04-05"))
+                # Rewind proved while day 1 is in flight.
+                daemon._diary_void_after = "125-04-03"
+                release.set()
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            self.assertEqual(written, ["125-04-01"])
+            self.assertEqual(
+                list((Path(tmp) / "diary-pending").glob("*.json")),
+                [])
+            self.assertTrue(any(
+                "voided" in d for _k, d in self._events(daemon)))
+            self._close(daemon)
+
+    def test_slow_writer_journals_warning(self):
+        release = threading.Event()
+
+        def write(client, feed, state_dir):
+            release.wait(timeout=30)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._DIARY_SLOW_WARN_S = 0.05
+            _w, patches = self._mocks(write)
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                daemon._enqueue_diary_entry(
+                    self._feed("125-04-01"))
+                deadline = time.monotonic() + 10
+                warned = []
+                while time.monotonic() < deadline:
+                    warned = [d for k, d in self._events(daemon)
+                              if "still running" in d]
+                    if warned:
+                        break
+                    time.sleep(0.02)
+                release.set()
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            self.assertEqual(len(warned), 1)
+            self._close(daemon)
+
+
+    def test_deferred_recovery_waits_for_rewind_proof(self):
+        # Start could not read the fort clock: pending days
+        # must not write until a tick's rewind check proves
+        # the fort date (a void future day would resurrect).
+        with tempfile.TemporaryDirectory() as tmp:
+            pending = Path(tmp) / "diary-pending"
+            pending.mkdir()
+            (pending / "125-04-01.json").write_text(json.dumps(
+                {"date": "125-04-01",
+                 "feed": self._feed("125-04-01")}))
+            daemon = self._daemon(tmp)
+            daemon._diary_recovery_deferred = True
+            write, patches = self._mocks()
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                # Malformed clock proves nothing: still deferred.
+                self.assertIsNone(
+                    daemon._check_rewind_from_status({}))
+                self.assertTrue(daemon._diary_recovery_deferred)
+                write.assert_not_called()
+                # Valid clock (125-04-03): recovery fires.
+                daemon._check_rewind_from_status(
+                    {"year": 125, "year_tick": 103200})
+                self.assertFalse(daemon._diary_recovery_deferred)
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            self.assertEqual(write.call_count, 1)
+            self.assertFalse((pending / "125-04-01.json").exists())
+            self._close(daemon)
+
+    def test_persisted_feed_round_trips_exactly(self):
+        # Recovery writes from the JSON-persisted feed, so the
+        # persisted form must carry the feed losslessly for
+        # JSON-shaped feeds (what build_diary_feed returns).
+        feed = self._feed("125-04-01")
+        feed["dwarves"] = [{"unit_id": 7, "name": "Urist",
+                            "changes": [{"kind": "mood",
+                                         "from": 1, "to": 2}]}]
+        feed["summary"]["stocks_end"] = {"drink": 26}
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon._stop_diary_worker()
+            daemon._enqueue_diary_entry(feed)
+            payload = json.loads(
+                (Path(tmp) / "diary-pending"
+                 / "125-04-01.json").read_text())
+            self.assertEqual(payload["feed"], feed)
+            self._close(daemon)
 
 class TickTimingTests(unittest.TestCase):
     """R2-8 tick timing: the "tick done" line carries the
@@ -10327,27 +10716,35 @@ class TestFortEnded(unittest.TestCase):
                 and "tick-watch thread did not exit within" in d
                 for k, d in rows))
 
-    def test_write_diary_entry_times_out_without_wedging_tick(self):
-        # GLM Tier 2: a streaming runaway used to freeze the game
-        # clock for hours on the tick thread. The write runs in a
-        # thread the tick joins for at most _DIARY_WRITE_TIMEOUT_S;
-        # on timeout it raises (the caller's per-day except path
-        # journals + marks the gap) and the tick moves on.
+    def test_enqueue_never_waits_on_slow_writer(self):
+        # LP-18 (supersedes GLM Tier 2's 120 s tick join): a
+        # streaming runaway stalls only the diary queue. The
+        # enqueue returns immediately while the writer is
+        # wedged; releasing it lands the day once.
+        import threading
         import time
 
+        release = threading.Event()
         with tempfile.TemporaryDirectory() as tmp:
             daemon = Daemon(config=DaemonConfig(), state_dir=Path(tmp))
-            daemon._DIARY_WRITE_TIMEOUT_S = 0.1
             started = time.monotonic()
             with mock.patch(
                     "dfagent_harness.freeinference.FreeInferenceClient"), \
                     mock.patch(
                         "dfagent_harness.diary.write_ai_entry",
-                        side_effect=lambda *a, **k: time.sleep(5)):
-                with self.assertRaises(TimeoutError):
-                    daemon._write_diary_entry(
-                        {"summary": {"date": "125-04-01"}})
-            self.assertLess(time.monotonic() - started, 5.0)
+                        side_effect=lambda *a, **k:
+                            release.wait(timeout=30)) as w:
+                self.assertTrue(daemon._enqueue_diary_entry(
+                    {"summary": {"date": "125-04-01",
+                                 "date_words": "1st",
+                                 "fort_name": "Test"}}))
+                self.assertLess(time.monotonic() - started, 2.0)
+                release.set()
+                self.assertTrue(daemon._diary_drain(timeout=10))
+            self.assertEqual(w.call_count, 1)
+            daemon._stop_diary_worker()
+            daemon.journal.close()
+            daemon.store.close()
 
     def test_write_diary_entry_returns_on_fast_write(self):
         # The happy path: a prompt write returns, no timeout, the

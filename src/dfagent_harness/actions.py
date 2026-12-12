@@ -95,6 +95,7 @@ __all__ = [
     "designate_gather",
     "manager_order_create",
     "manager_order_remove",
+    "repair_itemdef_jobs",
     "build_workshop",
     "labor_toggle",
     "queue_job",
@@ -486,7 +487,8 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # keeps rejecting unknown jobs the same way and the disproof
     # stays recorded — the catalog steers the model away from
     # queue_job cook, and the task/planner never emit it.
-    "cook": {"job_type": 115, "reaction_name": None, "skill": "COOK"},
+    "cook": {"job_type": 115, "reaction_name": None, "skill": "COOK",
+             "manager_order_only": "PrepareMeal"},
     # Smelter (plain SmeltOre job 90). Ground truth (live 2026-12-04,
     # smelt-ore track, scratch fort, job #1271 dumped — see
     # docs/ADVANCED_MECHANICS.md §9): the WORKING job is
@@ -516,7 +518,8 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # same way and the disproof stays recorded — the catalog steers
     # the model away from queue_job smelt_ore, and the task/planner
     # never emit it.
-    "smelt_ore": {"job_type": 90, "reaction_name": None, "skill": "SMELT"},
+    "smelt_ore": {"job_type": 90, "reaction_name": None, "skill": "SMELT",
+                  "manager_order_only": "SmeltOre"},
     # MakeWeapon (97) is a MATERIAL-DERIVED product like SmeltOre:
     # the direct queue_job path is UNPROVEN (never attempted — the
     # manager order worked first try, live 2026-12-04, and the
@@ -534,7 +537,8 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # ~60 s after unpausing with one pending, while an idle
     # control survived 211 s — correlation, causation unproven.
     "make_weapon": {"job_type": 97, "reaction_name": None,
-                    "skill": "FORGE_WEAPON"},
+                    "skill": "FORGE_WEAPON",
+                    "manager_order_only": "MakeWeapon"},
     # Carpenter (one log per job).
     "make_bed": {"job_type": 211, "reaction_name": "MAKE WOODEN BED",
                  "skill": "CARPENTRY"},
@@ -664,8 +668,19 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # qty 10000 -> ARMOR +1, and qty 1 for armor/pants/gloves/
     # helm in the same session. A bare Make* job (no job_item)
     # runs its timer and vanishes producing nothing, like the
-    # slab lesson. No subtype choice is observed: the game
-    # picks the garment from the job type.
+    # slab lesson.
+    # The PRODUCT fields are not optional (2026-12-08): the earlier
+    # note here said "no subtype choice is observed: the game picks
+    # the garment from the job type" — WRONG, and it is what kept the
+    # live fort dying. A garment job left with job.item_type /
+    # job.item_subtype at -1 makes DF read raws.itemdefs.<type>[-1]
+    # while rendering the job name (one pointer BEFORE the table),
+    # append that object's name and abort: 40 SIGABRTs, stack
+    # rb_bug (libruby) <- std::string::append <- dwarfmode render,
+    # ~8 s after every unpause. q-menu jobs carry the pair (ARMOR +
+    # "shirt" = the shirt garment), so every garment spec declares
+    # product_item and the queue resolves the subtype index live from
+    # the world raws (raws differ per world; names do not).
     "weave_cloth": {"job_type": 116, "reaction_name": None,
                     "skill": "WEAVING",
                     "job_items": [{"item_type": "THREAD",
@@ -677,37 +692,47 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # included — run under CLOTHESMAKING / the CLOTHESMAKER
     # labor, verified against the fixture's job_skills and
     # unit_labors lists.
-    "make_shoes": {"job_type": 118, "reaction_name": None,
+    "make_shoes": {"job_type_name": "MakeShoes", "job_type": 118, "reaction_name": None,
                    "skill": "CLOTHESMAKING",
                    "resolve_material": "CLOTH",
+                   "product_item": {"item_type": "SHOES",
+                                    "subtype": "shoe"},
                    "job_items": [{"item_type": "CLOTH",
                                   "quantity": 1,
                                   "mat_type": -1,
                                   "mat_index": -1}]},
-    "make_shirt": {"job_type": 101, "reaction_name": None,
+    "make_shirt": {"job_type_name": "MakeArmor", "job_type": 101, "reaction_name": None,
                    "skill": "CLOTHESMAKING",
                    "resolve_material": "CLOTH",
+                   "product_item": {"item_type": "ARMOR",
+                                    "subtype": "shirt"},
                    "job_items": [{"item_type": "CLOTH",
                                   "quantity": 1,
                                   "mat_type": -1,
                                   "mat_index": -1}]},
-    "make_trousers": {"job_type": 103, "reaction_name": None,
+    "make_trousers": {"job_type_name": "MakePants", "job_type": 103, "reaction_name": None,
                       "skill": "CLOTHESMAKING",
                       "resolve_material": "CLOTH",
+                      "product_item": {"item_type": "PANTS",
+                                       "subtype": "trousers"},
                       "job_items": [{"item_type": "CLOTH",
                                      "quantity": 1,
                                      "mat_type": -1,
                                      "mat_index": -1}]},
-    "make_gloves": {"job_type": 117, "reaction_name": None,
+    "make_gloves": {"job_type_name": "MakeGloves", "job_type": 117, "reaction_name": None,
                     "skill": "CLOTHESMAKING",
                     "resolve_material": "CLOTH",
+                    "product_item": {"item_type": "GLOVES",
+                                     "subtype": "glove"},
                     "job_items": [{"item_type": "CLOTH",
                                    "quantity": 1,
                                    "mat_type": -1,
                                    "mat_index": -1}]},
-    "make_helm": {"job_type": 102, "reaction_name": None,
+    "make_helm": {"job_type_name": "MakeHelm", "job_type": 102, "reaction_name": None,
                   "skill": "CLOTHESMAKING",
                   "resolve_material": "CLOTH",
+                  "product_item": {"item_type": "HELM",
+                                   "subtype": "helm"},
                   "job_items": [{"item_type": "CLOTH",
                                  "quantity": 1,
                                  "mat_type": -1,
@@ -770,6 +795,76 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                 "mat_type": -1,
                                 "mat_index": -1}]},
 }
+
+#: df.job_type name -> df.item_type name for every job whose name
+#: DF renders from raws.itemdefs.<type>[job.item_subtype]: the
+#: garment specs (derived from their product_item, so a new
+#: garment spec is covered automatically) plus MakeWeapon, whose
+#: product is caller-chosen and therefore has no product_item.
+#: A job/order of one of these types with item_subtype -1 (or out
+#: of range) reads one pointer before the itemdefs table while
+#: rendering and aborts DF (live 2026-12-08, 40+ SIGABRTs).
+def _itemdef_order_types() -> dict[str, str]:
+    types = {"MakeWeapon": "WEAPON"}
+    for spec in JOB_SPECS.values():
+        product = spec.get("product_item")
+        if product is not None:
+            types[spec["job_type_name"]] = product["item_type"]
+    return types
+
+
+def repair_itemdef_jobs(client: DFHackClient,
+                        timeout: float = 30.0) -> dict[str, Any]:
+    """Heal itemdef-rendered jobs/orders already in the loaded save.
+
+    The queue/order guards stop NEW bare garment/weapon jobs, but
+    a save written before them still carries jobs with
+    item_type/item_subtype -1, and DF aborts ~8 s after unpause
+    rendering one. This scan (repair_itemdef_jobs.lua) rewrites a
+    garment job/order's product pair from its JOB_SPECS product
+    (subtype name resolved in this world's raws), removes a bare
+    MakeWeapon ORDER (which weapon it meant is unknowable), and
+    reports a bare MakeWeapon JOB — or a garment whose subtype
+    name is absent from the raws — as unrepairable, untouched:
+    removeJob leaves a zombie listing (VG-21) and suspending does
+    not stop the render, so the caller must keep the game paused
+    rather than unpause into the abort.
+
+    Returns the helper's report dict (``repaired``,
+    ``removed_orders``, ``unrepairable``, scan counts). A helper
+    failure or a malformed report raises :class:`_Fail` — the
+    caller treats "could not verify" exactly like "unrepairable":
+    do not unpause.
+    """
+    products = [
+        {"job_type": spec["job_type"],
+         "item_type": spec["product_item"]["item_type"],
+         "subtype": spec["product_item"]["subtype"]}
+        for spec in JOB_SPECS.values()
+        if spec.get("product_item") is not None]
+    out = _helper_or_fail(
+        client, "repair_itemdef_jobs.lua",
+        {"products": products,
+         "weapon_job_type": JOB_SPECS["make_weapon"]["job_type"]},
+        timeout=timeout)
+    for key in ("repaired", "removed_orders", "unrepairable"):
+        value = out.get(key)
+        if not isinstance(value, list) or not all(
+                isinstance(entry, dict) for entry in value):
+            raise _Fail(
+                "verification",
+                f"repair_itemdef_jobs returned a malformed "
+                f"{key!r} list: {value!r:.200}")
+    for key in ("scanned_jobs", "scanned_orders"):
+        value = out.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) \
+                or value < 0:
+            raise _Fail(
+                "verification",
+                f"repair_itemdef_jobs returned a malformed "
+                f"{key!r} count: {value!r:.200}")
+    return out
+
 
 #: Furniture kind -> item type that must exist in stock to place it
 #: (the Construct<kind> job consumes the item).
@@ -2974,13 +3069,45 @@ def manager_order_create(client: DFHackClient, job_type: str,
             "(ore_token or mat_index): a bare order smelts "
             "\"unknown material\" and produces no bar "
             "(live 2026-12-04)")
-    if job_type == "MakeWeapon" and item_subtype is None:
+    # Itemdef-rendered job types: the order (and the job it
+    # dispatches) renders its name from
+    # raws.itemdefs.<type>[item_subtype]; a bare pair (-1) reads
+    # index -1 and aborts (garments live 2026-12-08; bare
+    # MakeWeapon orders followed by aborts 2026-12-04). Every such
+    # order must name its item — garment orders included, not
+    # only MakeWeapon. The expected item_type per job type is
+    # derived from JOB_SPECS product_item (plus MakeWeapon), so a
+    # new garment spec is covered without a second list.
+    itemdef_orders = _itemdef_order_types()
+    if job_type in itemdef_orders:
+        want_type = itemdef_orders[job_type]
+        if item_type != want_type or item_subtype is None:
+            raise _Fail(
+                "precondition",
+                f"a {job_type} manager order needs its item named "
+                f"(item_type {want_type!r} + item_subtype): a bare "
+                f"order names no item (which weapon/garment it "
+                f"should make), and the dispatched job would "
+                f"render from itemdefs index -1 and abort the "
+                f"game (live 2026-12-08)")
+    if (item_type is None) != (item_subtype is None):
         raise _Fail(
             "precondition",
-            "a MakeWeapon manager order needs its weapon named "
-            "(item_type + item_subtype): a bare order names no "
-            "weapon, so the game cannot dispatch a specific "
-            "weapon job (live 2026-12-04)")
+            "item_type and item_subtype must be given together: "
+            "a half-named item is the -1 shape that aborts DF "
+            "while rendering the order/job name")
+    if item_type is not None and (not isinstance(item_type, str)
+                                  or not item_type):
+        raise _Fail("precondition",
+                    "item_type must be a df.item_type name")
+    if item_subtype is not None and (
+            not isinstance(item_subtype, int)
+            or isinstance(item_subtype, bool) or item_subtype < 0):
+        raise _Fail(
+            "precondition",
+            f"item_subtype must be a 0-based raws index, got "
+            f"{item_subtype!r}: a negative index reads before the "
+            f"itemdefs table and aborts DF")
     resolved_type = mat_type
     resolved_index = mat_index
     if ore_token is not None and resolved_index is None:
@@ -4381,6 +4508,22 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
                     f"{', '.join(sorted(JOB_SPECS))})")
     if count < 1:
         raise _Fail("precondition", f"count must be >= 1, got {count}")
+    order_only = spec.get("manager_order_only")
+    if order_only is not None:
+        # cook/smelt_ore/make_weapon are manager-order routes, not
+        # direct jobs (live-disproved / unproven direct shapes —
+        # see the spec comments). Refuse here, at the action layer,
+        # not only in the catalog: a direct MakeWeapon job would
+        # carry item_type/item_subtype -1, the exact shape whose
+        # name render reads raws.itemdefs.weapons[-1] and aborts
+        # (the garment crash, 2026-12-08), and a direct cook/smelt
+        # silently produces nothing. The spec stays so the job
+        # name keeps resolving for materials/diagnose/postcondition.
+        raise _Fail(
+            "precondition",
+            f"{job} is not a direct queue_job job: create a "
+            f"manager order instead (manager_order_create with "
+            f"job_type {order_only!r})")
     before = _read_section(client, "buildings", timeout=timeout)
     target = next((b for b in before.get("list") or []
                    if b.get("id") == building_id), None)
@@ -4459,6 +4602,19 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
                            "reaction_name": spec["reaction_name"],
                            "count": count,
                            "do_now": do_now,
+                           # The product a plain Make* job makes
+                           # (garment jobs): DF renders the job
+                           # name from raws.itemdefs.<type>[
+                           # job.item_subtype] and reads index -1
+                           # when the field is unset, then aborts
+                           # (2026-12-08). act_job.lua resolves the
+                           # subtype NAME to this world's index.
+                           "product_item_type":
+                               (spec.get("product_item") or {}).get(
+                                   "item_type"),
+                           "product_subtype":
+                               (spec.get("product_item") or {}).get(
+                                   "subtype"),
                            # Plain jobs that consume a material
                            # (make_slab: 1 stone) carry their
                            # job_items here; without them the game

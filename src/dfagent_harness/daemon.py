@@ -44,7 +44,7 @@ from dfhack_rpc import DFHackClient
 
 from . import farm_plan, observe
 from .actions import (act, get_paused, pause_owner, pause_rpc_lock,
-                     popup_resolver, set_paused,
+                     popup_resolver, repair_itemdef_jobs, set_paused,
                      space_fallback_count)
 from .blocked_sites import BlockedSites, PickedOutAreas
 from .cancel_names import _cancel_names_job, _display_name_from_code
@@ -1918,6 +1918,15 @@ class Daemon:
         # to running and fire an immediate planner tick that
         # unpauses the game. See the DaemonConfig.loop_paused note.
         self._loop_paused = self.config.loop_paused
+        # Itemdef-job repair (2026-12-08 garment crash): pending
+        # until a scan of the loaded fort proves no job/order
+        # carries the item_subtype -1 shape that aborts DF on
+        # unpause. start() pends it and runs the scan before the
+        # poller/planner threads exist; a fort change re-pends
+        # it. While pending and unproven, _unpause_at_tick_end
+        # refuses to unpause. False here: a Daemon that never
+        # start()ed has no fort to protect.
+        self._itemdef_repair_pending = False
         self.started_at = time.time()
         self._last_quicksave = time.time()
         # Async quicksave (2026-12-05): the HTTP route used to call
@@ -2366,6 +2375,13 @@ class Daemon:
         # _vg36c_baseline_at_start): an unreachable DF leaves the
         # baseline to the first planner tick.
         self._vg36c_baseline_at_start()
+        # Heal a save carrying bare garment/weapon jobs BEFORE
+        # the poller or planner can unpause into the itemdefs[-1]
+        # abort (2026-12-08). Unrepairable/unverifiable leaves
+        # the loop paused (in memory only) and the repair pending
+        # for the tick-end gate.
+        self._itemdef_repair_pending = True
+        self._repair_itemdef_jobs()
         self.bus = EventBus(
             maxlen=1000,
             journal_path=self.state_dir / "events.jsonl")
@@ -3267,6 +3283,73 @@ class Daemon:
         self._dialog_tick_value = None
         self._dialog_tick_at = 0.0
 
+    def _repair_itemdef_jobs(self) -> bool:
+        """Scan/repair bare itemdef jobs+orders; True when clean.
+
+        Runs at start() (before poller/planner threads) and from
+        the tick-end unpause gate while pending (fort loaded after
+        start, or a fort change). Clean means the scan ran and
+        left nothing unrepairable; repairs/removals are journaled
+        with job/order ids. Anything else — helper failure,
+        malformed report, unrepairable job — journals loudly,
+        pauses the loop in memory only (never persisted: a
+        restart must re-scan, not inherit a silent hold), and
+        returns False so no caller unpauses. A scan of a fort
+        with nothing loaded (0 jobs, 0 orders) does NOT clear
+        pending: the fort may load later carrying the poison.
+        Never raises.
+        """
+        if self.client is None:
+            return False
+        try:
+            with self.lock:
+                report = repair_itemdef_jobs(self.client)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            self._loop_paused = True
+            self.journal.log_event(
+                "itemdef_repair_failed",
+                f"itemdef job repair could not run ({exc}); loop "
+                f"paused, game left paused — a bare garment/"
+                f"weapon job would abort DF on unpause")
+            print(f"dfh itemdef repair failed: {exc}; loop paused",
+                  flush=True)
+            return False
+        repaired = report.get("repaired") or []
+        removed = report.get("removed_orders") or []
+        unrepairable = report.get("unrepairable") or []
+        if repaired or removed:
+            self.journal.log_event(
+                "itemdef_jobs_repaired",
+                f"repaired {len(repaired)} bare itemdef "
+                f"job(s)/order(s) "
+                f"{[(e.get('kind'), e.get('id'), e.get('job_type')) for e in repaired]}; "
+                f"removed {len(removed)} bare MakeWeapon order(s) "
+                f"{[e.get('id') for e in removed]}")
+        if unrepairable:
+            self._loop_paused = True
+            self.journal.log_event(
+                "itemdef_jobs_unrepairable",
+                f"{len(unrepairable)} bare itemdef job(s)/order(s) "
+                f"cannot be repaired "
+                f"{[(e.get('kind'), e.get('id'), e.get('job_type'), e.get('reason')) for e in unrepairable]}; "
+                f"loop paused, game left paused — unpausing would "
+                f"abort DF rendering the job name")
+            print("dfh itemdef repair: unrepairable bare jobs; "
+                  "loop paused", flush=True)
+            return False
+        if not report.get("scanned_jobs") \
+                and not report.get("scanned_orders"):
+            # Nothing loaded to scan: stay pending, but do not
+            # pause the loop — a daemon started on the title
+            # screen is legitimate; the tick-end gate re-scans
+            # once a fort (with jobs/orders) is there. A fort
+            # with literally zero jobs and zero orders also lands
+            # here and simply re-scans each tick-end: one cheap
+            # Lua walk, and it can never unpause unproven.
+            return True
+        self._itemdef_repair_pending = False
+        return True
+
     def _unpause_at_tick_end(self) -> None:
         """Leave the game running between planner ticks.
 
@@ -3391,6 +3474,15 @@ class Daemon:
                       "the task owns the pause flag)",
                       flush=True)
                 return
+            if getattr(self, "_itemdef_repair_pending", False):
+                # Never unpause into a fort whose itemdef jobs
+                # have not been proven clean this fort-load: a
+                # bare garment/weapon job aborts DF ~8 s after
+                # unpause (2026-12-08). The scan repairs what it
+                # can; unrepairable/unverifiable keeps the game
+                # paused and pauses the loop.
+                if not self._repair_itemdef_jobs():
+                    return
             if get_paused(self.client):
                 try:
                     set_paused(self.client, False, send_space=False)
@@ -3693,6 +3785,17 @@ class Daemon:
         # A fort is loaded: record it for the title signal (a
         # title screen later this run is a fall, not a load).
         self._fort_seen_loaded = True
+        if getattr(self, "_itemdef_repair_pending", False):
+            # Before collect/dialogs/actions: any of them can
+            # unpause (waits, restores), and a bare itemdef job
+            # aborts DF ~8 s after unpause (2026-12-08). Repair
+            # first; unrepairable/unverifiable skips the tick
+            # with the loop paused (see _repair_itemdef_jobs).
+            if not self._repair_itemdef_jobs():
+                print("dfh planner: tick skipped (itemdef job "
+                      "repair not clean; game left paused)",
+                      flush=True)
+                return
         # A modal dialog freezes the tick even when the pause flag is
         # clear (verified live: the outpost liaison meeting left the
         # fort at tick 225920 for 20+ minutes while the planner kept
@@ -5608,6 +5711,10 @@ class Daemon:
             self.journal.log_event(
                 "daemon_error",
                 f"fort-change accounting reset failed: {exc}")
+        # A different fort may carry bare itemdef jobs the
+        # previous fort's scan never saw: re-pend the repair so
+        # the next tick-end unpause re-scans first.
+        self._itemdef_repair_pending = True
         _write_fort_identity(
             self.state_dir / FORT_IDENTITY_FILE, new)
         self.journal.log_event(

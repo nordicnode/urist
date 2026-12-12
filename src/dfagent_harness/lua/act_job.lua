@@ -5,6 +5,19 @@
 -- do_now (bool, default false — set job.flags.do_now, e.g. a
 -- high-priority PullLever: lever.rb sets do_now on a priority
 -- pull, and the harness's queue_job passes it through).
+-- product_item_type (string name or nil) + product_subtype (string
+-- name or nil — both together): the ITEM the plain Make* job makes,
+-- resolved against the world raws (dfhack.items.getSubtypeDef).
+-- REQUIRED for the garment jobs (MakeArmor/MakePants/MakeGloves/
+-- MakeHelm/MakeShoes): their name rendering reads
+-- raws.itemdefs.<type>[job.item_subtype], and a job queued without
+-- that field (item_type/item_subtype left at -1) makes DF read index
+-- -1 of the table — one pointer BEFORE it — then append the name of
+-- that garbage object (live 2026-12-08: 40 SIGABRTs, stack
+-- rb_bug/libruby <- std::string::append <- DF dwarfmode render,
+-- r15 = -1; the fort died ~8 s after every unpause). Setting the
+-- product fields is what the q-menu job carries, so the name renders
+-- and no index is ever -1.
 -- Workshop item jobs (beds, barrels, brewing) are REACTIONS in
 -- 0.47.05, not job types: use job_type 211 (CustomReaction) with
 -- reaction_name e.g. 'BREW_DRINK_FROM_PLANT' or 'MAKE WOODEN BED'.
@@ -24,6 +37,49 @@ local ok, err = pcall(function()
   if type(jt) ~= 'number' then error('job_type must be an int (df.job_type value)') end
   local count = PARAMS.count or 1
   if count < 1 then error('count must be >= 1') end
+  -- Product item of a plain Make* job (see the header). Both fields or
+  -- neither: a half-specified product is a precondition failure, never
+  -- a job the game cannot name.
+  local product_type, product_subtype = nil, nil
+  if PARAMS.product_item_type ~= nil or PARAMS.product_subtype ~= nil then
+    if type(PARAMS.product_item_type) ~= 'string'
+        or df.item_type[PARAMS.product_item_type] == nil then
+      error('unknown product item_type: '
+            .. tostring(PARAMS.product_item_type))
+    end
+    if type(PARAMS.product_subtype) ~= 'string' then
+      error('product_subtype must be a subtype NAME, got '
+            .. tostring(PARAMS.product_subtype))
+    end
+    product_type = df.item_type[PARAMS.product_item_type]
+    local want = PARAMS.product_subtype
+    local n = dfhack.items.getSubtypeCount(product_type)
+    for i = 0, n - 1 do
+      local def = dfhack.items.getSubtypeDef(product_type, i)
+      if def ~= nil and tostring(def.name) == want then
+        product_subtype = i
+        break
+      end
+    end
+    if product_subtype == nil then
+      error('no ' .. PARAMS.product_item_type .. ' subtype named '
+            .. want .. ' in this world\'s raws')
+    end
+  end
+  -- Defense in depth at the Lua layer: an itemdef-rendered job
+  -- type (garments + MakeWeapon) queued without a product pair
+  -- is the -1 crash shape, whoever the caller is. Refuse before
+  -- creating anything; the Python queue path supplies the pair
+  -- for garments and refuses direct MakeWeapon outright.
+  local ITEMDEF_JOB_TYPES = {
+    [df.job_type.MakeArmor] = true, [df.job_type.MakeHelm] = true,
+    [df.job_type.MakePants] = true, [df.job_type.MakeGloves] = true,
+    [df.job_type.MakeShoes] = true, [df.job_type.MakeWeapon] = true}
+  if ITEMDEF_JOB_TYPES[jt] and product_type == nil then
+    error('job_type ' .. tostring(df.job_type[jt])
+          .. ' needs a product item_type/subtype: a bare job '
+          .. 'renders from itemdefs index -1 and aborts DF')
+  end
   local reaction = nil
   if PARAMS.reaction_name ~= nil then
     reaction = nil
@@ -34,6 +90,38 @@ local ok, err = pcall(function()
     end
     if reaction == nil then error('unknown reaction: ' .. tostring(PARAMS.reaction_name)) end
   end
+  -- Validate job_items BEFORE creating any job: the per-copy
+  -- loop below used to validate inside copy 1..n, so a bad spec
+  -- with count > 1 queued earlier copies and then errored — the
+  -- caller read failure while jobs existed.
+  if PARAMS.job_items ~= nil then
+    if type(PARAMS.job_items) ~= 'table' then
+      error('job_items must be an array')
+    end
+    if #PARAMS.job_items == 0 then
+      error('job_items must not be empty')
+    end
+    for _, spec in ipairs(PARAMS.job_items) do
+      if type(spec) ~= 'table' then
+        error('job_items entries must be objects')
+      end
+      if type(spec.item_type) ~= 'string'
+          or df.item_type[spec.item_type] == nil then
+        error('unknown job item_type: ' .. tostring(spec.item_type))
+      end
+      if type(spec.quantity) ~= 'number' or spec.quantity < 1 then
+        error('job item quantity must be >= 1')
+      end
+      if spec.mat_type ~= nil
+          and type(spec.mat_type) ~= 'number' then
+        error('job item mat_type must be a number')
+      end
+      if spec.mat_index ~= nil
+          and type(spec.mat_index) ~= 'number' then
+        error('job item mat_index must be a number')
+      end
+    end
+  end
   local made = {}
   for n = 1, count do
     local job = df.job:new()
@@ -42,6 +130,10 @@ local ok, err = pcall(function()
     job.pos.y = b.centery
     job.pos.z = b.z
     if PARAMS.do_now then job.flags.do_now = true end
+    if product_type ~= nil then
+      job.item_type = product_type
+      job.item_subtype = product_subtype
+    end
     if reaction ~= nil then
       job.reaction_name = reaction.code
       -- DFHack Lua vectors are 0-BASED (ipairs yields ri = 0, 1,

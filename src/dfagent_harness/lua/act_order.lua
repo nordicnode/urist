@@ -49,6 +49,25 @@ local ok, err = pcall(function()
       o.item_type = it
     end
     if PARAMS.item_subtype ~= nil then
+      -- A subtype outside the itemdefs table is the same abort
+      -- shape as -1 (index before/past the table) when DF
+      -- renders the order or the dispatched job. Validate
+      -- against this world's raws before inserting anything.
+      if type(PARAMS.item_subtype) ~= 'number'
+          or PARAMS.item_subtype < 0 then
+        error('item_subtype must be a 0-based raws index, got '
+              .. tostring(PARAMS.item_subtype))
+      end
+      if PARAMS.item_type == nil then
+        error('item_subtype without item_type names no item')
+      end
+      local nsub = dfhack.items.getSubtypeCount(o.item_type)
+      if PARAMS.item_subtype >= nsub then
+        error('item_subtype ' .. tostring(PARAMS.item_subtype)
+              .. ' out of range for ' .. PARAMS.item_type
+              .. ' (' .. tostring(nsub)
+              .. ' subtypes in this world\'s raws)')
+      end
       o.item_subtype = PARAMS.item_subtype
     end
     w.manager_orders:insert('#', o)

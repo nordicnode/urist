@@ -26,6 +26,7 @@ Lifecycle: ``dfh start`` (background, writes pid file),
 
 from __future__ import annotations
 
+import copy
 import faulthandler
 import json
 import os
@@ -143,6 +144,241 @@ TICK_WATCH_INTERVAL_S = 30.0
 # budget returns the verified sites found so far (never an
 # unverified site) and journals once as derive_sites_deadline.
 _DERIVE_SITES_BUDGET_S = 120.0
+
+# Cross-tick derivation caches (tick-collect-latency ranked plan
+# items 1+2): _derive_sites (~60-70 s/tick measured on fort 341)
+# and _derive_gather_box (~65 s on the measured tick) re-probed
+# the same world every planner tick. Both now cache across ticks,
+# keyed on collect data that would change the answer (buildings /
+# centre / areas / blocked sites; gather jobbed set / levels /
+# centre / picked-out areas) and bounded by BOTH a planner-tick
+# TTL and a wall-clock TTL — whichever expires first. The wall
+# bound is the backstop for callers that never advance the
+# planner tick count (the loop-paused snapshot route, where each
+# fetch is a decision tick). A hit never refreshes the derivation
+# stamps (_sites_cache_at / _placement_cache_at stay at derivation
+# time), so freshness readers see the true age. Build and gather
+# actions re-verify at action time (probe_site / probe_plants +
+# the blocked/picked-out memories, which are themselves in the
+# keys), so a within-TTL stale site is a refused action with a
+# fix hint, never a bad build. Partial (deadline-cut) or failed
+# derivations are never cached, and any malformed key or cache
+# entry fails open to a fresh derivation.
+DERIVE_SITES_CACHE_TICKS = 5
+DERIVE_SITES_CACHE_MAX_AGE_S = 1800.0
+GATHER_BOX_CACHE_TICKS = 5
+GATHER_BOX_CACHE_MAX_AGE_S = 1800.0
+
+
+def _cache_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _cache_opt_int(value: Any) -> bool:
+    return value is None or _cache_int(value)
+
+
+def _cache_opt_str(value: Any) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _cache_pos(value: Any, width: int) -> Optional[tuple[int, ...]]:
+    """A width-int position tuple, or None when malformed."""
+    if (isinstance(value, (list, tuple)) and len(value) == width
+            and all(_cache_int(v) for v in value)):
+        return tuple(value)
+    return None
+
+
+def _buildings_fingerprint(state: Any) -> Optional[tuple]:
+    """Occupancy/scoring-relevant buildings fingerprint from the
+    collect, or None when the section is malformed (the caller
+    then does not cache — fail open to deriving every tick, the
+    pre-cache behaviour). Count rides along explicitly: the
+    ranked plan's invalidation is building-count/centre change,
+    and the per-building rows make it strictly stronger (a
+    same-count swap, move, resize or stage change also misses).
+    Missing optional fields read as None (older collects); a
+    present field of the wrong type is malformed, never guessed.
+    """
+    if not isinstance(state, dict):
+        return None
+    section = state.get("buildings")
+    if not isinstance(section, dict):
+        return None
+    listed = section.get("list")
+    if not isinstance(listed, list):
+        return None
+    rows = []
+    for b in listed:
+        if not isinstance(b, dict):
+            return None
+        centre = b.get("center")
+        if centre is not None:
+            centre = _cache_pos(centre, 3)
+            if centre is None:
+                return None
+        categories = b.get("categories")
+        if categories is not None:
+            if not (isinstance(categories, list)
+                    and all(isinstance(c, str) for c in categories)):
+                return None
+            categories = tuple(sorted(categories))
+        row = (b.get("id"), b.get("type"), b.get("subtype"),
+               b.get("x1"), b.get("y1"), b.get("x2"), b.get("y2"),
+               b.get("z"), centre, b.get("zone_kind"),
+               b.get("construction_stage"), categories)
+        if not (_cache_opt_int(row[0]) and _cache_opt_str(row[1])
+                and _cache_opt_str(row[2])
+                and all(_cache_opt_int(v) for v in row[3:8])
+                and _cache_opt_str(row[9])
+                and _cache_opt_int(row[10])):
+            return None
+        rows.append(row)
+    return (len(rows), tuple(sorted(rows, key=repr)))
+
+
+def _areas_fingerprint(areas: Any) -> Optional[tuple]:
+    """Areas fingerprint for the sites key: surface_z plus each
+    area's (id, kind, bbox) in list order (order matters —
+    spatial.surface_area falls back to the first area). None when
+    malformed: no caching, derive as before."""
+    if not isinstance(areas, dict):
+        return None
+    surface_z = areas.get("surface_z")
+    if not _cache_opt_int(surface_z):
+        return None
+    listed = areas.get("areas")
+    if not isinstance(listed, list):
+        return None
+    rows = []
+    for a in listed:
+        if not isinstance(a, dict):
+            return None
+        bbox = a.get("bbox")
+        if bbox is not None and not isinstance(bbox, dict):
+            return None
+        box = tuple((bbox or {}).get(k) for k in
+                    ("x0", "y0", "z0", "x1", "y1", "z1"))
+        if not all(_cache_opt_int(v) for v in box):
+            return None
+        if not (_cache_opt_str(a.get("id"))
+                and _cache_opt_str(a.get("kind"))):
+            return None
+        rows.append((a.get("id"), a.get("kind"), box))
+    return (surface_z, tuple(rows))
+
+
+def _blocked_fingerprint(memory: Any) -> Optional[tuple]:
+    """Live blocked-site records as a key part. A site that
+    failed a build since the derivation must not be re-served
+    from cache, so the memory is in the key. No memory (offline
+    stubs) reads as empty; a broken memory returns None (no
+    caching — fail open)."""
+    if memory is None:
+        return ()
+    try:
+        records = memory.live()
+    except Exception:  # noqa: BLE001 - broken memory: no cache
+        return None
+    if not isinstance(records, list):
+        return None
+    rows = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            return None
+        pos = _cache_pos(rec.get("pos"), 3)
+        if (pos is None or not isinstance(rec.get("kind"), str)
+                or not _cache_int(rec.get("width"))
+                or not _cache_int(rec.get("height"))):
+            return None
+        rows.append((rec["kind"], rec["width"], rec["height"], pos))
+    return tuple(sorted(rows))
+
+
+def _picked_out_fingerprint(memory: Any) -> Optional[tuple]:
+    """Live picked-out gather boxes as a key part (the gather
+    twin of _blocked_fingerprint): a box recorded picked-out
+    since the derivation must not be re-served from cache."""
+    if memory is None:
+        return ()
+    try:
+        records = memory.live()
+    except Exception:  # noqa: BLE001 - broken memory: no cache
+        return None
+    if not isinstance(records, list):
+        return None
+    rows = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            return None
+        box = _cache_pos(rec.get("box"), 6)
+        if box is None:
+            return None
+        rows.append(box)
+    return tuple(sorted(rows))
+
+
+def _gather_jobbed(state: Any) -> Optional[frozenset]:
+    """Tiles with a queued GatherPlants job, from the collect's
+    jobs section — the derivation's "already designated" signal
+    (LP-26) and the gather cache's invalidation key: designating
+    a box spawns jobs, harvesting completes them, and either
+    changes this set. None when the jobs section is missing or
+    malformed (unknown is not "no jobs" for caching purposes:
+    the derivation still fails open toward gathering, it just
+    does not cache). Malformed job entries are skipped exactly
+    as the derivation skips them."""
+    if not isinstance(state, dict):
+        return None
+    section = state.get("jobs")
+    if not isinstance(section, dict):
+        return None
+    listed = section.get("list")
+    if not isinstance(listed, list):
+        return None
+    jobbed = set()
+    for job in listed:
+        if not isinstance(job, dict):
+            continue
+        if job.get("type") != "GatherPlants":
+            continue
+        pos = _cache_pos(job.get("pos"), 3)
+        if pos is not None:
+            jobbed.add(pos)
+    return frozenset(jobbed)
+
+
+def _derivation_cache_fresh(entry: Any, key: Any,
+                            planner_tick: Optional[int],
+                            now: float, max_ticks: int,
+                            max_age_s: float) -> bool:
+    """True when a cached derivation entry may be served: exact
+    key match, within the planner-tick TTL and the wall TTL.
+    Every malformed shape fails open (False — recompute): a
+    non-dict entry, a future/NaN stamp, a planner tick that went
+    backwards (planner reset / fort change) or is known on only
+    one side. Both ticks unknown (offline stubs with no planner)
+    leaves the wall bound as the only TTL."""
+    if key is None or not isinstance(entry, dict):
+        return False
+    if entry.get("key") != key:
+        return False
+    at = entry.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return False
+    age = now - at
+    if not (0.0 <= age <= max_age_s):
+        return False
+    stored_tick = entry.get("planner_tick")
+    if stored_tick is not None and not _cache_int(stored_tick):
+        return False
+    if (stored_tick is None) != (planner_tick is None):
+        return False
+    if stored_tick is not None and planner_tick is not None:
+        if not (0 <= planner_tick - stored_tick < max_ticks):
+            return False
+    return True
 
 
 def default_state_dir() -> Path:
@@ -1980,6 +2216,14 @@ class Daemon:
         # _derive_sites runs on tick 1.)
         self._sites_cache: Optional[dict[str, Any]] = None
         self._sites_cache_at = 0.0
+        # Cross-tick _derive_sites cache entry (ranked plan item
+        # 1): {key, planner_tick, at, value, placement,
+        # placement_at} from the last full derivation, served
+        # while the collect-derived key matches and both TTLs
+        # hold (see DERIVE_SITES_CACHE_*). None until the first
+        # cacheable derivation; a partial/failed derivation
+        # clears it rather than pinning an incomplete answer.
+        self._derive_sites_cache_entry: Optional[dict[str, Any]] = None
         # The tick's HTTP snapshot (snapshot-endpoint-intermittent-
         # failure, 2026-12-05): the same tick state assembled a
         # second time in the live=False wording, for GET
@@ -2036,6 +2280,15 @@ class Daemon:
         # probe would undercount the field — unknown, never a
         # guessed zero).
         self._gather_brewable_unmarked: Optional[int] = None
+        # Cross-tick _derive_gather_box cache entry (ranked plan
+        # item 2): {key, planner_tick, at, box, count} from the
+        # last all-levels-probed derivation, served while the
+        # jobbed set / levels / centre / picked-out key matches
+        # and both TTLs hold (see GATHER_BOX_CACHE_*). A cached
+        # None box (nothing unmarked left) is a real entry: the
+        # tick's cold-cache warm-up re-asks every tick while the
+        # box is None, and the hit makes that re-ask free.
+        self._gather_box_cache_entry: Optional[dict[str, Any]] = None
         # R2-3: one suspended-job diagnoser per daemon run, fed once
         # per planner tick from the full paused collect. Pure state
         # (no I/O), so it lives in __init__ next to the other
@@ -4526,7 +4779,10 @@ class Daemon:
         # re-verifies the site at build time, so a stale entry is
         # handled by the fix hint, not a bad build.
         self._sites_cache = sites
-        self._sites_cache_at = time.monotonic()
+        # _sites_cache_at is stamped by _derive_sites at
+        # derivation time and deliberately NOT refreshed here:
+        # on a cross-tick cache hit the stamp must keep showing
+        # the derivation's true age to the snapshot route.
         # R2-3: diagnose suspended/stuck jobs from this tick's full
         # paused collect, before the planner decides (see
         # _diagnose_suspended_jobs). The bus-event window goes
@@ -7115,6 +7371,19 @@ class Daemon:
             "areas_warmed", f"{_n} areas cached at start")
         return True
 
+    def _planner_tick_count(self) -> Optional[int]:
+        """The planner's tick counter for derivation-cache TTLs,
+        or None when there is no planner / the counter is
+        malformed (offline stubs). None on both sides of a cache
+        entry leaves the wall TTL as the only bound; None on one
+        side only is a miss (see _derivation_cache_fresh)."""
+        planner = getattr(self, "planner", None)
+        ticks = getattr(planner, "ticks", None) \
+            if planner is not None else None
+        if _cache_int(ticks) and ticks >= 0:
+            return ticks
+        return None
+
     def _derive_sites(self, state: dict[str, Any]
                       ) -> Optional[dict[str, Any]]:
         """The planner's workshop/bed/farm/stockpile sites, derived
@@ -7142,6 +7411,23 @@ class Daemon:
         (subtype "bed") — the planner's old bed grid from bed_origin
         proposed a WALL tile (98, 100, 175) live on 2026-11-29, so
         beds come from the probe now, never from a blind grid.
+
+        Cross-tick cache (ranked plan item 1): a full derivation
+        is served again while the collect-derived key (buildings
+        fingerprint, areas, centre, surface_z, reachability
+        origin presence, blocked sites) is unchanged and both
+        TTLs hold (DERIVE_SITES_CACHE_TICKS planner ticks,
+        DERIVE_SITES_CACHE_MAX_AGE_S wall). Citizens moving (the
+        from-point) do not invalidate — reachability was verified
+        from inside the fort, and build actions re-verify each
+        site at build time. A hit restores the placement cache
+        from the derivation (merging any get_placement subtype
+        entries added since) and keeps _sites_cache_at at
+        derivation time; _score_ctx likewise stays the derivation
+        tick's (buildings are key-pinned, threats/entrance age
+        within the TTL). Partial or failed derivations are never
+        cached. The areas warm + anchor still run on a hit (no
+        RPC when areas are warm), so a centre move is seen.
         """
         from . import placement as placement_mod
         from . import sites as sites_mod
@@ -7163,6 +7449,7 @@ class Daemon:
             warm = getattr(self.server, "get_areas", None) \
                 if self.server is not None else None
             if warm is None:
+                self._derive_sites_cache_entry = None
                 return None
             try:
                 areas = warm()
@@ -7174,11 +7461,13 @@ class Daemon:
                 # (kind + error) and the tick continues with no sites.
                 self.journal.log_event(
                     "daemon_error", f"areas warm failed: {exc}")
+                self._derive_sites_cache_entry = None
                 return None
             if not areas:
                 self.journal.log_event(
                     "daemon_error",
                     "areas warm returned no areas")
+                self._derive_sites_cache_entry = None
                 return None
         # The anchor: where the fort actually is (buildings first,
         # then citizens) — NOT the Surface bbox centre (the map
@@ -7188,20 +7477,83 @@ class Daemon:
             centre, surface_z, from_pos = \
                 placement_mod.placement_anchor(state, areas)
         except ValueError:
+            self._derive_sites_cache_entry = None
             return None
         cx, cy = centre
+        # Cross-tick cache check (see the docstring). Any
+        # malformed fingerprint part makes the key None: derive
+        # fresh and do not store, exactly the pre-cache path.
+        _buildings_fp = _buildings_fingerprint(state)
+        _areas_fp = _areas_fingerprint(areas)
+        _blocked_fp = _blocked_fingerprint(
+            getattr(self, "_blocked_sites", None))
+        _cache_key = None
+        if (_buildings_fp is not None and _areas_fp is not None
+                and _blocked_fp is not None
+                and _cache_pos(centre, 2) is not None
+                and _cache_int(surface_z)):
+            _cache_key = (_buildings_fp, _areas_fp, tuple(centre),
+                          surface_z, from_pos is None, _blocked_fp)
+        _planner_tick = self._planner_tick_count()
+        _entry = getattr(self, "_derive_sites_cache_entry", None)
+        if _derivation_cache_fresh(
+                _entry, _cache_key, _planner_tick, time.monotonic(),
+                DERIVE_SITES_CACHE_TICKS,
+                DERIVE_SITES_CACHE_MAX_AGE_S):
+            _value = _entry.get("value")
+            _placement = _entry.get("placement")
+            _placement_at = _entry.get("placement_at")
+            if (isinstance(_value, dict)
+                    and isinstance(_placement, dict)
+                    and not isinstance(_placement_at, bool)
+                    and isinstance(_placement_at, (int, float))):
+                # Restore the derivation's placement cache,
+                # keeping subtype entries get_placement added
+                # since (a refuse search must not be wiped by a
+                # sites hit). Both stamps stay at derivation
+                # time: get_placement's max_age and the route's
+                # freshness check must see the true age of the
+                # restored sites, not the hit time (a subtype
+                # entry kept from a newer search then simply
+                # re-derives on its next query past max_age).
+                _restored = copy.deepcopy(_placement)
+                _current = getattr(self, "_placement_cache", None)
+                if isinstance(_current, dict):
+                    for _k, _v in _current.items():
+                        if _k not in _restored:
+                            _restored[_k] = copy.deepcopy(_v)
+                self._placement_cache = _restored
+                self._placement_cache_at = float(_placement_at)
+                self._sites_cache = copy.deepcopy(_value)
+                self._sites_cache_at = float(_entry["at"])
+                try:
+                    journal = getattr(self, "journal", None)
+                    if journal is not None:
+                        journal.log_event(
+                            "derive_sites_cache",
+                            "hit age_s="
+                            f"{time.monotonic() - _entry['at']:.0f} "
+                            f"planner_tick={_planner_tick} "
+                            f"derived_tick={_entry['planner_tick']}")
+                except Exception:  # noqa: BLE001 - journal only
+                    pass
+                return copy.deepcopy(_value)
+            # Malformed entry payload: fail open to recompute.
+            self._derive_sites_cache_entry = None
         # Score the sites, not just verify them: build the
         # ScoreContext from the state this tick already holds
         # (threats, buildings, noise, traffic, entrance) so the
         # cached sites carry real scores and factor-based whys.
         # A missing piece scores neutral — the builder never
         # raises for absent state.
+        _search_failed = False
         try:
             score_ctx = placement_mod.build_score_context(
                 state, centre, surface_z, store=self.store,
                 dig_site=self._derive_dig_site(state))
         except Exception:  # noqa: BLE001 - neutral context then
             score_ctx = None
+            _search_failed = True
         # Cached for _compute_trading (which runs before this
         # method in the tick): the depot derivation needs the
         # entrance, centre, surface_z and stockpiles, and rebuilding
@@ -7229,6 +7581,7 @@ class Daemon:
                 slice_cache=_slice_cache, deadline=_deadline)
         except Exception:  # noqa: BLE001 - no sites is "no build"
             ws = {"sites": []}
+            _search_failed = True
         if ws.get("deadline_hit"):
             _deadline_hit_kinds.append("workshop")
         try:
@@ -7238,6 +7591,7 @@ class Daemon:
                 slice_cache=_slice_cache, deadline=_deadline)
         except Exception:  # noqa: BLE001 - no sites is "no build"
             sp = {"sites": []}
+            _search_failed = True
         if sp.get("deadline_hit"):
             _deadline_hit_kinds.append("stockpile")
         workshop_sites = [tuple(s["pos"]) for s in ws.get("sites") or []]
@@ -7265,6 +7619,7 @@ class Daemon:
         except Exception:  # noqa: BLE001 - no sites is "no build"
             bed_sites = []
             bed = {"sites": []}
+            _search_failed = True
         if bed.get("deadline_hit"):
             _deadline_hit_kinds.append("furniture:bed")
         self._placement_cache = {
@@ -7316,6 +7671,7 @@ class Daemon:
                     _deadline_hit_kinds.append("farm_plot:underground")
             except Exception:  # noqa: BLE001 - no site is "no build"
                 underground_farm_site = None
+                _search_failed = True
         # Surface farm site (LP-3): derive_sites' fixed offset
         # lands on WALL on this hilly map — the surface build
         # failed there under the old code too (decisions 239/242)
@@ -7338,10 +7694,12 @@ class Daemon:
                 _deadline_hit_kinds.append("farm_plot:surface")
         except Exception:  # noqa: BLE001 - no site is "no build"
             surface_farm_site = None
+            _search_failed = True
         try:
             out = sites_mod.derive_sites(areas, centre, surface_z,
                                           floor_rects=workshop_sites)
         except Exception:  # noqa: BLE001 - no sites is "no build"
+            self._derive_sites_cache_entry = None
             return None
         # The food stockpile box is the first VERIFIED 5x5 stockpile
         # site, not derive_sites' fixed offset.
@@ -7365,6 +7723,26 @@ class Daemon:
                 + ", ".join(_deadline_hit_kinds)
                 + " — returned sites are verified, missing kinds "
                 "read as no build this tick")
+        # Cache only a complete, failure-free derivation under a
+        # well-formed key; anything else clears the entry so the
+        # next tick re-derives instead of pinning a partial or
+        # transiently-empty answer for the TTL. The stamp is
+        # derivation completion; callers must not refresh it on
+        # a hit (the route's freshness check reads it).
+        _derived_at = time.monotonic()
+        self._sites_cache_at = _derived_at
+        if (_cache_key is not None and not _deadline_hit_kinds
+                and not _search_failed):
+            self._derive_sites_cache_entry = {
+                "key": _cache_key,
+                "planner_tick": _planner_tick,
+                "at": _derived_at,
+                "value": copy.deepcopy(out),
+                "placement": copy.deepcopy(self._placement_cache),
+                "placement_at": self._placement_cache_at,
+            }
+        else:
+            self._derive_sites_cache_entry = None
         return out
 
     def get_placement(self, kind: str, width: int, height: int,
@@ -7570,7 +7948,26 @@ class Daemon:
         the derivation returns None instead of re-marking them.
         A missing or malformed jobs section reads as no jobs
         (fail open toward gathering, as before — the planner's
-        backlog gate is the backstop when jobs data is present)."""
+        backlog gate is the backstop when jobs data is present).
+
+        Cross-tick cache (ranked plan item 2): a derivation in
+        which every level probed ok is served again while the
+        key — candidate levels, centre, the GatherPlants jobbed
+        set, the picked-out memory, and the building count — is
+        unchanged and both
+        TTLs hold (GATHER_BOX_CACHE_TICKS planner ticks,
+        GATHER_BOX_CACHE_MAX_AGE_S wall). Designating the box
+        spawns GatherPlants jobs and harvesting completes them,
+        so either changes the jobbed set and misses; a bare
+        designation that has not jobbed yet is not in the
+        collect (designations are not a FAST section), so within
+        the TTL the box can be re-suggested — designate_gather
+        re-probes the shrubs itself and records picked-out on
+        "no shrubs", which is in the key. A missing/malformed
+        jobs section still derives (fail open toward gathering)
+        but never caches. A hit restores the field count with
+        the box and journals a gather_box_diag cache_hit row, so
+        the one-row-per-call observability is kept."""
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
         # LP-21: NO early return on an empty citizen list. The box
@@ -7591,6 +7988,7 @@ class Daemon:
             if not zs:
                 self._log_gather_box_diag(levels, centre, [], None)
                 self._gather_brewable_unmarked = None
+                self._gather_box_cache_entry = None
                 return None
             levels.append(min(zs))
         if centre is None and isinstance(areas, dict):
@@ -7603,23 +8001,53 @@ class Daemon:
         # already designated (the game clears the designation when
         # the job spawns, so the probe's `marked` flag cannot say
         # so). Malformed job entries are skipped, never counted; a
-        # missing jobs section is no jobs, not an error.
-        jobbed: set[tuple[int, int, int]] = set()
-        _jobs_section = state.get("jobs")
-        _jobs_list = (_jobs_section.get("list")
-                      if isinstance(_jobs_section, dict) else None)
-        if isinstance(_jobs_list, list):
-            for _job in _jobs_list:
-                if not isinstance(_job, dict):
-                    continue
-                if _job.get("type") != "GatherPlants":
-                    continue
-                _pos = _job.get("pos")
-                if (isinstance(_pos, (list, tuple)) and len(_pos) == 3
-                        and all(isinstance(v, int)
-                                and not isinstance(v, bool)
-                                for v in _pos)):
-                    jobbed.add((_pos[0], _pos[1], _pos[2]))
+        # missing jobs section is no jobs, not an error — for the
+        # derivation. For the cache key a missing/malformed jobs
+        # section is unknown (None), never "no jobs": it derives
+        # but does not cache.
+        _jobbed_key = _gather_jobbed(state)
+        jobbed: set[tuple[int, int, int]] = (
+            set(_jobbed_key) if _jobbed_key is not None else set())
+        # Cross-tick cache check (see the docstring).
+        _picked_fp = _picked_out_fingerprint(
+            getattr(self, "_picked_out_areas", None))
+        # Building count rides in the key too: a building placed
+        # on the box's shrubs changes what designate_gather will
+        # find, and the count is in the collect. (Count only —
+        # construction-stage churn must not miss every tick.)
+        _bldg_section = state.get("buildings") \
+            if isinstance(state, dict) else None
+        _bldg_list = (_bldg_section.get("list")
+                      if isinstance(_bldg_section, dict) else None)
+        _bldg_count = (len(_bldg_list)
+                       if isinstance(_bldg_list, list) else None)
+        _cache_key = None
+        if (_jobbed_key is not None and _picked_fp is not None
+                and _bldg_count is not None):
+            _cache_key = (tuple(levels),
+                          tuple(centre) if centre is not None else None,
+                          _jobbed_key, _picked_fp, _bldg_count)
+        _planner_tick = self._planner_tick_count()
+        _entry = getattr(self, "_gather_box_cache_entry", None)
+        if _derivation_cache_fresh(
+                _entry, _cache_key, _planner_tick, time.monotonic(),
+                GATHER_BOX_CACHE_TICKS, GATHER_BOX_CACHE_MAX_AGE_S):
+            _box = _entry.get("box")
+            _count = _entry.get("count")
+            if ((_box is None or _cache_pos(_box, 6) is not None)
+                    and (_count is None
+                         or (_cache_int(_count) and _count >= 0))):
+                _box = tuple(_box) if _box is not None else None
+                self._gather_brewable_unmarked = _count
+                self._log_gather_box_diag(
+                    levels, centre,
+                    [f"cache_hit age_s="
+                     f"{time.monotonic() - _entry['at']:.0f} "
+                     f"derived_tick={_entry['planner_tick']}"],
+                    _box)
+                return _box
+            # Malformed entry payload: fail open to recompute.
+            self._gather_box_cache_entry = None
         for surface_z in levels:
             try:
                 probe = _run_helper(
@@ -7726,6 +8154,30 @@ class Daemon:
                 self._picked_out_areas.clear_containing(box)
             except (TypeError, ValueError, AttributeError):
                 pass
+        # Cache only an all-levels-ok derivation under a
+        # well-formed key; a partial/failed probe clears the
+        # entry so the next tick re-probes instead of pinning a
+        # subset-level box (or a guessed count) for the TTL. The
+        # stored key re-reads the picked-out memory AFTER the
+        # clear_containing above, so the next tick's key matches
+        # the post-derivation memory it will actually see.
+        if _cache_key is not None and probe_ok and all(probe_ok):
+            _picked_after = _picked_out_fingerprint(
+                getattr(self, "_picked_out_areas", None))
+            if _picked_after is not None:
+                self._gather_box_cache_entry = {
+                    "key": (_cache_key[0], _cache_key[1],
+                            _cache_key[2], _picked_after,
+                            _cache_key[4]),
+                    "planner_tick": _planner_tick,
+                    "at": time.monotonic(),
+                    "box": box,
+                    "count": self._gather_brewable_unmarked,
+                }
+            else:
+                self._gather_box_cache_entry = None
+        else:
+            self._gather_box_cache_entry = None
         self._log_gather_box_diag(levels, centre, outcomes, box)
         return box
 

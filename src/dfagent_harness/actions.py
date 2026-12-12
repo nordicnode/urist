@@ -73,6 +73,7 @@ from dfhack_rpc.proto import CoreProtocol_pb2 as core
 from dfhack_rpc.proto import RemoteFortressReader_pb2 as rfr
 
 from . import farm_plan, observe
+from .lua_source import load_lua_text
 from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
                     insane_mood_name)
 
@@ -1061,8 +1062,8 @@ def _lua_literal(value: Any) -> str:
 
 def _load_lua(name: str, params: dict[str, Any]) -> str:
     """Shared JSON prelude + PARAMS block + one helper, as one Lua chunk."""
-    prelude = (_LUA_DIR / "json.lua").read_text()
-    helper = (_LUA_DIR / name).read_text()
+    prelude = load_lua_text(_LUA_DIR / "json.lua")
+    helper = load_lua_text(_LUA_DIR / name)
     return prelude + "\nPARAMS = " + _lua_literal(params) + "\n" + helper
 
 

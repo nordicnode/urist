@@ -142,7 +142,7 @@ def _sample_events_after_advance(ctx: ServerContext) -> None:
     if poller is None:
         return
     try:
-        poller.poll_once()
+        poller.poll_once(force=True)
     except Exception:  # noqa: BLE001 - never fail the advance
         pass
 

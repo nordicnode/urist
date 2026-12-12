@@ -2851,6 +2851,25 @@ class EventPoller:
         self._last_poll_at: Optional[float] = None
         self.poll_count = 0
         self.last_poll_ms: Optional[float] = None
+        # Tick-collect-latency: while a planner tick runs, the
+        # game is paused for minutes and this poller used to
+        # lite-collect every paused_interval (10 s) through the
+        # whole tick — each collect holds the daemon lock and
+        # queues its 5-6 section RPCs on DF's single RPC thread
+        # against the tick's own collect/probes/actions (the
+        # 360-452 s ticks on fort 341; an 88 s queue_job under
+        # the same contention). The daemon suppresses poller
+        # collects for the tick's duration: the watcher drain
+        # (file-only, P0 events) still runs every poll, ONE
+        # lite collect is allowed per suppression episode (the
+        # detector still gets a sample of the paused world, so
+        # diff/accounting never starve on a no-action tick),
+        # and explicit samples (post-tick, advance-clock) pass
+        # force=True. Guarded by its own lock: the planner
+        # thread flips it while a poll may hold self.lock.
+        self._suppress_lock = threading.Lock()
+        self._collect_suppressed = False
+        self._suppressed_collect_used = False
 
     @property
     def last_state(self) -> Optional[dict[str, Any]]:
@@ -2887,7 +2906,29 @@ class EventPoller:
         return {"polled_at": self._last_poll_at, "age_s": age,
                 "sections": ages, "stocks": stocks}
 
-    def poll_once(self) -> list[dict[str, Any]]:
+    def set_collect_suppressed(self, suppressed: bool) -> None:
+        """Suppress (or re-allow) background lite collects.
+
+        Called by the daemon around each planner tick. Turning
+        suppression on re-arms the one-collect allowance for the
+        episode; turning it off restores the normal cadence.
+        The watcher drain is never suppressed."""
+        with self._suppress_lock:
+            self._collect_suppressed = bool(suppressed)
+            if suppressed:
+                self._suppressed_collect_used = False
+
+    def _suppression_blocks_collect(self) -> bool:
+        with self._suppress_lock:
+            return (self._collect_suppressed
+                    and self._suppressed_collect_used)
+
+    def _claim_suppressed_collect(self) -> None:
+        with self._suppress_lock:
+            if self._collect_suppressed:
+                self._suppressed_collect_used = True
+
+    def poll_once(self, force: bool = False) -> list[dict[str, Any]]:
         """One poll cycle: drain the watcher log, collect the fast
         sections (plus slow ones when due), diff, publish. Returns the
         events published this cycle. Raises nothing — an RPC failure
@@ -2895,13 +2936,18 @@ class EventPoller:
         returns whatever the watcher drain produced. The whole cycle
         holds the poller's lock, so the daemon's single RPC connection
         is never shared with a concurrent HTTP handler call.
+
+        ``force`` is for explicit samples (the post-tick sample,
+        the advance-clock sample): they collect even while
+        background collects are suppressed for a planner tick.
         """
         from . import observe  # deferred: avoid a cycle at import time
 
         with self.lock:
-            return self._poll_once_locked(observe)
+            return self._poll_once_locked(observe, force=force)
 
-    def _poll_once_locked(self, observe) -> list[dict[str, Any]]:
+    def _poll_once_locked(self, observe,
+                          force: bool = False) -> list[dict[str, Any]]:
         published: list[dict[str, Any]] = []
         # Deaths resolve against the PREVIOUS snapshot (the unit was
         # alive then; it is gone from the game now).
@@ -2983,6 +3029,14 @@ class EventPoller:
                     pass
             except OSError:
                 pass
+        if not force and self._suppression_blocks_collect():
+            # Planner tick in flight and this episode's one
+            # detector sample is already taken: drain-only, the
+            # same shape as the running-game path below (P0
+            # watcher events above still published). No focus /
+            # pause-flag RPC either — those queue on the same
+            # single RPC thread the tick is waiting on.
+            return published
         started = time.time()
         try:
             # Focus first: while the game is loading (title / load /
@@ -3019,6 +3073,11 @@ class EventPoller:
                     if stamped is not None:
                         published.append(stamped)
                 return published
+            # Paused and about to collect: spend this
+            # suppression episode's one allowance (a running-game
+            # return above does not spend it).
+            if not force:
+                self._claim_suppressed_collect()
             sections = list(self.FAST_SECTIONS)
             now = time.time()
             slow_due = (now - self._last_slow_at) >= self.slow_interval

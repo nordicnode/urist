@@ -12,7 +12,8 @@ every 30 s, max 2 actions, every decision journalled with its reason
 | 1 | threat | hostile ≤5 tiles of a citizen: unwinnable and a door can be locked — lock the doors (seal) and wait; unwinnable with no door to lock — hold the fort paused, do not send anyone out; winnable — muster is proposed, never auto-executed |
 | 1 | needs | drink/food critical; a dwarf in distress; a dwarf in a strange mood (attention) |
 | 2 | needs | a strange mood's workshop build / next demanded item |
-| 2 | threat | hostile 6–15 tiles: watch (log only) |
+| 1 | threat | siege-scale hostiles (≥3 at any distance, or 2+ near/critical): create Shelter burrow + civilian alert; lock shelter door once citizens are inside (at once when near/critical); clear map lowers alert and re-opens sealed doors |
+| 2 | threat | hostile 6–15 tiles: watch (log only); sealable-shelter route: dig stair/doorway/room, make+build door, underground Shelter burrow (before any siege) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |
 | 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking or highly stressed dwarf with a deeply unmet Socialize need. Rules 1f/1g/1h/1i also run on model ticks through the safety net (§ below) |
 | 3 | needs | drink/food low (warn level): brew / cook to top up |
@@ -501,7 +502,24 @@ that could unblock it.
 ### Threats
 - Hostile distance is Chebyshev distance from the nearest hostile to
   the nearest citizen. ≤5 tiles: priority 1, pause the game, hold.
-  6–15 tiles: priority 2, log and watch. >15 tiles: no decision.
+  6–15 tiles: priority 2, log and watch. >15 tiles: no decision —
+  except siege scale: ≥3 hostiles at ANY distance (or 2+ near/
+  critical) creates the Shelter burrow if missing and raises the
+  civilian alert (Zokunthob 2026-12-12: 28 undead at ~99 tiles read
+  "far", no decision fired, 8 citizens died before the next tick).
+  Clear map lowers the alert and re-opens doors the seal locked.
+- Sealable shelter route (priority 2, before any siege): a surface
+  camp has no door to seal, so the planner builds one early from
+  the daemon dig site — down-stair, up-stair, a single doorway tile
+  beside the landing (direction probed by the daemon: the one
+  whose tiles stay capped, not breaching open sky on a slope),
+  a 3x3 room behind it (tiles flanking
+  the doorway stay solid, so the doorway is the only entrance),
+  a wooden door in the doorway, and the Shelter burrow over the
+  room. One step per tick, regardless of stone stock; §5's stone
+  dig stands down while the route digs. On a siege trigger the
+  door locks once every citizen is inside the room, or at once
+  when hostiles are near/critical.
 - Responses are shelter-only. There is no military (see below), so
   the planner never sends anyone at a threat, armed or not.
 
@@ -624,7 +642,7 @@ partial state.
 | Bookkeeper / broker appointment | Not implemented. Manager first (it gates all manager orders); the other two use the same `n`-screen path and are a small follow-up. |
 | Manager orders | The planner never creates them (only `run_task`/TASK_DEFS does). Manager-order-worked verification is still open. |
 | Clothing | Implemented (R2-19, rule 4c — see Production above): loom/clothier builds, weave, make shoes/shirt/trousers, WEAVER/CLOTHESMAKER labor wants. Dyeing, milling, processing, shearing, tanning, and quern/millstone/mechanisms have no planner rules yet. |
-| Burrows / civilian alerts | Implemented (R2-15, verified live 2026-12-04): `create_burrow` (direct struct construction) + `set_civilian_alert` (raise/lower); no suspend state in 0.47.05 — assignment / alert is the switch. No planner rule emits shelter steps yet; the model calls the actions directly. |
+| Burrows / civilian alerts | Implemented (R2-15, verified live 2026-12-04): `create_burrow` (direct struct construction) + `set_civilian_alert` (raise/lower); no suspend state in 0.47.05 — assignment / alert is the switch. Planner rules emit the shelter steps (siege alert + sealable-shelter route, see Threats). |
 
 ## Verified live on Athelunol (2026-11-25/26)
 

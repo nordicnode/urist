@@ -93,6 +93,8 @@ __all__ = [
     "watcher_record_to_event",
     "known_arrival_ids_from_journal",
     "known_completed_jobs_from_journal",
+    "event_absolute_tick",
+    "void_bus_journal",
     "same_fort_save",
     "install_watcher",
     "uninstall_watcher",
@@ -153,6 +155,11 @@ EVENT_TYPES = (
     # announcement (theft only — there is no generic CRIME
     # announcement type).
     "crime", "punishment", "mandate_expiring",
+    # LP-25: the rewind void marker — bus rows past the rewound
+    # clock were removed from the journal/ring; this row (stamped
+    # at the rewound clock) keeps seq monotonic across the void
+    # and tells replay clients the timeline was abandoned.
+    "timeline_void",
     # R2-14 (flood wiring): water in fort areas where it should
     # not be. Fired by the daemon's planner tick from
     # flood.flood_event, on a NEW cluster only — never on every
@@ -214,6 +221,113 @@ def make_event(
     if dedup_key is not None:
         event["dedup_key"] = dedup_key
     return event
+
+
+def event_absolute_tick(event: Any) -> Optional[int]:
+    """The absolute tick a bus event is dated at, or None.
+
+    A bus event carries the clock in two halves — ``tick`` is
+    the year-local tick (0..403199) and ``year`` the calendar
+    year (the detector's ``_tick_year``, the watcher's record
+    halves) — so the absolute tick is ``year * 403200 + tick``.
+    Anything malformed (a non-dict event, a missing/non-int/
+    bool half, a year < 1, a tick outside the year) returns
+    None: such a row proves no future, so the rewind void
+    keeps it (fail closed — daemon lifecycle rows carry no
+    clock at all and are wall-clock history, not fort facts).
+    """
+    if not isinstance(event, dict):
+        return None
+    tick = event.get("tick")
+    year = event.get("year")
+    if type(tick) is not int or type(year) is not int:
+        return None
+    if year < 1 or tick < 0 or tick >= 403200:
+        return None
+    return year * 403200 + tick
+
+
+def _require_void_tick(absolute_tick: Any) -> int:
+    if isinstance(absolute_tick, bool) \
+            or not isinstance(absolute_tick, int):
+        raise TypeError(
+            "absolute_tick must be an int, got "
+            f"{type(absolute_tick).__name__}")
+    if absolute_tick < 0:
+        raise ValueError(
+            f"absolute_tick must be >= 0, got {absolute_tick}")
+    return absolute_tick
+
+
+def void_bus_journal(
+        path: Path | str, absolute_tick: int,
+        marker_tick: Optional[int] = None,
+        marker_year: Optional[int] = None
+        ) -> tuple[int, Optional[dict[str, Any]]]:
+    """Void bus-journal rows dated past ``absolute_tick`` (LP-25).
+
+    Rewrites ``events.jsonl`` without the rows whose
+    ``event_absolute_tick`` is past the rewound clock — the
+    run-A events a re-reached day's diary feed, the death
+    backfill and the restart seeds would otherwise read as
+    this timeline's facts. Kept lines are preserved verbatim
+    (malformed lines included: they prove no future), rows
+    AT the tick stay (the shared ancestor moment), and the
+    rewrite is atomic (temp file in the same dir + replace),
+    so a crash mid-void leaves the old journal whole.
+
+    When rows were removed, a ``timeline_void`` marker row is
+    appended, stamped at the rewound clock
+    (``marker_year``/``marker_tick``) with ``seq`` one past
+    the highest seq the journal ever held — seq must never be
+    reused, or an SSE client's Last-Event-ID and every
+    journal reference to a voided seq would silently name a
+    different event after the next restart. Returns
+    ``(removed_count, marker_event_or_None)``. A missing
+    journal voids nothing. A malformed ``absolute_tick``
+    raises and voids nothing.
+    """
+    tick = _require_void_tick(absolute_tick)
+    journal = Path(path)
+    try:
+        lines = journal.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return 0, None
+    kept: list[str] = []
+    removed = 0
+    max_seq = 0
+    for line in lines:
+        event = None
+        try:
+            parsed = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            event = parsed
+            seq = event.get("seq")
+            if type(seq) is int and seq > max_seq:
+                max_seq = seq
+        dated = event_absolute_tick(event) \
+            if event is not None else None
+        if dated is not None and dated > tick:
+            removed += 1
+            continue
+        kept.append(line)
+    if not removed:
+        return 0, None
+    marker = make_event(
+        "timeline_void", "notice",
+        {"voided_after_absolute_tick": tick,
+         "removed": removed},
+        source="daemon", tick=marker_tick, year=marker_year)
+    marker["seq"] = max_seq + 1
+    marker["id"] = f"evt-{max_seq + 1}"
+    kept.append(json.dumps(marker))
+    tmp = journal.with_name(journal.name + ".void-tmp")
+    tmp.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    tmp.replace(journal)
+    return removed, marker
 
 
 # ----------------------------------------------------------------------
@@ -1339,34 +1453,47 @@ class DiffDetector:
         reports/distress/stocks/mandates/moods seed silently.
 
         Unlike :meth:`reset_for_fort` this is the SAME fort, so
-        the restart seeds and activation counters are kept —
-        counters keep dedup keys fresh, and the seeds still
-        describe this fort. The arrival records are void (they
-        are dated in the abandoned future), but every unit
-        already announced — from the records, the seed, or
-        simply present in the rewound state — is folded into
-        ``_known_arrivals`` so the baseline does not re-announce
-        the fort's existing wildlife as newcomers. Completed /
-        event-counted job ids are void: a completion in the
-        abandoned timeline must not corroborate a vanishing job
-        whose id the rewound timeline reuses. A malformed
-        ``state`` degrades to no present-unit seeding, never a
-        raise: the poller calls this mid-poll.
+        the activation counters are kept — counters keep dedup
+        keys fresh. The restart seeds are NOT kept (LP-25):
+        they were read from the bus journal / Store rows the
+        rewind voids, and a seed has no tick, so the void
+        span's arrivals/completions cannot be told from the
+        ancestor timeline's. Keeping them would suppress a
+        genuine arrival/completion in the rewound timeline
+        whose unit/job the abandoned future already announced.
+        The seeds are therefore re-based on the rewound state
+        itself: ``_known_arrivals`` is exactly the non-citizen
+        units present in it (so the baseline does not
+        re-announce the fort's existing wildlife as newcomers,
+        while a unit that arrives later — even one run A
+        announced — announces), ``_known_live_ids`` is its
+        live job ids, and ``_known_completed_jobs`` is empty
+        (the drain offset persists across a rewind, so no
+        replay needs the pair guard; a completion drained
+        after the baseline counts on its own evidence).
+        Completed / event-counted job ids are void: a
+        completion in the abandoned timeline must not
+        corroborate a vanishing job whose id the rewound
+        timeline reuses. A malformed ``state`` degrades to
+        empty seeds, never a raise: the poller calls this
+        mid-poll.
         """
-        for rec in self._arrivals:
-            data = rec.get("data") if isinstance(rec, dict) else None
-            uid = data.get("unit_id") if isinstance(data, dict) \
-                else None
-            if type(uid) is int:
-                self._known_arrivals.add(uid)
+        present: dict = {}
+        live_jobs: dict = {}
         if isinstance(state, dict):
             try:
                 present = _other_units(state)
             except Exception:  # noqa: BLE001 - seeding is advisory
                 present = {}
-            for uid in present:
-                if type(uid) is int:
-                    self._known_arrivals.add(uid)
+            try:
+                live_jobs = _jobs(state)
+            except Exception:  # noqa: BLE001 - seeding is advisory
+                live_jobs = {}
+        self._known_arrivals = {
+            uid for uid in present if type(uid) is int}
+        self._known_live_ids = {
+            jid for jid in live_jobs if type(jid) is int}
+        self._known_completed_jobs = set()
         self._prev = None
         self._completed_ids = {}
         self._event_counted_ids = {}
@@ -2263,12 +2390,17 @@ class EventBus:
                     else:
                         self._key_counts[ekey] = remaining
             subscribers = list(self._subscribers)
-        if self.journal_path is not None:
-            try:
-                with open(self.journal_path, "a") as fh:
-                    fh.write(json.dumps(stamped) + "\n")
-            except OSError:
-                pass
+            # The journal append rides the same lock (LP-25):
+            # seq assignment, ring and file must move together,
+            # or two publishers can append out of seq order and
+            # a rewind void's atomic rewrite can replace the
+            # file under a concurrent append, losing the row.
+            if self.journal_path is not None:
+                try:
+                    with open(self.journal_path, "a") as fh:
+                        fh.write(json.dumps(stamped) + "\n")
+                except OSError:
+                    pass
         for fn in subscribers:
             try:
                 fn(stamped)
@@ -2277,6 +2409,97 @@ class EventBus:
                 import traceback
                 traceback.print_exc()
         return stamped
+
+    def has_future_in_ring(self, absolute_tick: int) -> bool:
+        """True when the ring holds an event dated past
+        ``absolute_tick`` (LP-25 residue check — cheap, in
+        memory; the journal file itself is scanned by
+        :meth:`void_after`). A malformed tick raises."""
+        tick = _require_void_tick(absolute_tick)
+        with self._lock:
+            return any(
+                (dated := event_absolute_tick(event)) is not None
+                and dated > tick for event in self._ring)
+
+    def void_after(self, absolute_tick: int,
+                   marker_tick: Optional[int] = None,
+                   marker_year: Optional[int] = None) -> int:
+        """Void bus residue past ``absolute_tick`` (LP-25):
+        the journal file (:func:`void_bus_journal`) and the
+        in-memory ring/dedup keys together, under the bus
+        lock so no publish can interleave. Returns the number
+        of journal rows removed (ring-only removals — rows
+        already evicted from the file's tail window — are not
+        double-counted; without a journal the ring count is
+        returned).
+
+        Dedup keys of voided rows leave the seen set, so a
+        genuine event in the rewound timeline whose key run A
+        already used (``unit_death:{uid}`` above all) can
+        publish again. ``_seq`` never goes backward: the
+        ``timeline_void`` marker takes the next seq past the
+        journal's highest, is ringed and delivered to
+        subscribers like any event, and keeps seq monotonic
+        across the void and the next restart. Subscribers
+        that already saw a voided row cannot unsee it — the
+        marker is their signal the timeline was abandoned.
+        """
+        tick = _require_void_tick(absolute_tick)
+        marker = None
+        with self._lock:
+            if self.journal_path is not None:
+                removed, marker = void_bus_journal(
+                    self.journal_path, tick,
+                    marker_tick=marker_tick,
+                    marker_year=marker_year)
+            else:
+                removed = 0
+            kept_ring: deque[dict[str, Any]] = deque()
+            ring_removed = 0
+            for event in self._ring:
+                dated = event_absolute_tick(event)
+                if dated is not None and dated > tick:
+                    ring_removed += 1
+                    continue
+                kept_ring.append(event)
+            self._ring = kept_ring
+            if self.journal_path is None:
+                removed = ring_removed
+                if removed:
+                    marker = make_event(
+                        "timeline_void", "notice",
+                        {"voided_after_absolute_tick": tick,
+                         "removed": removed},
+                        source="daemon", tick=marker_tick,
+                        year=marker_year)
+                    self._seq += 1
+                    marker["seq"] = self._seq
+                    marker["id"] = f"evt-{self._seq}"
+            elif marker is not None:
+                # The marker's seq is one past the journal's
+                # highest; the bus counter follows it so the
+                # next publish cannot reuse a voided seq.
+                self._seq = max(self._seq, marker["seq"])
+            if marker is not None:
+                self._ring.append(marker)
+                while len(self._ring) > self.maxlen:
+                    self._ring.popleft()
+            self._key_counts = {}
+            for event in self._ring:
+                key = event.get("dedup_key")
+                if key:
+                    self._key_counts[key] = \
+                        self._key_counts.get(key, 0) + 1
+            subscribers = list(self._subscribers)
+        if marker is not None:
+            for fn in subscribers:
+                try:
+                    fn(marker)
+                except Exception:  # noqa: BLE001 - one bad
+                    # subscriber must not break the void
+                    import traceback
+                    traceback.print_exc()
+        return removed
 
     def subscribe(self, fn: Callable[[dict[str, Any]], None]) -> None:
         with self._lock:

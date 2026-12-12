@@ -246,7 +246,36 @@ ghosts. The `rewind_void` journal row names the caches it cleared
 
 A forward run clears nothing: the check is a no-op, and clearing good
 caches on every tick would throw away a verified site or trade plan.
-The Store's history is never cleared — it is the year tier's evidence.
+
+The Store and the bus journal are voided on the same path (LP-25).
+Rows dated past the rewound clock — trend/unit samples, deaths,
+buildings first seen in the void span, job first-seen rows, and bus
+events (`events.jsonl` + the in-memory ring and its dedup keys) —
+are deleted, because a re-reached day's diary feed, the death
+backfill and the restart seeds read exactly those rows and the
+voided future would re-enter through them. Rows at or before the
+rewound tick are the shared ancestor timeline and stay: the
+pre-rewind Store history is the year tier's evidence and is never
+wiped wholesale by the rewind check (the sample path's
+`clear_timeline` remains only as a safety net). A building spanning
+the rewind keeps its row with `last_seen_tick` clamped to the
+rewound tick. The single-row caches with no absolute tick (snapshot
+baselines, areas, survey) and the cumulative job accounting clear
+whole and re-derive/re-seed on the next tick. Residue past the
+clock is itself proof of a rewind, so a restart after the
+diary/season future was already voided still voids the residue;
+the bus file is scanned on the first check of a run, on any proven
+rewind, and whenever the ring or Store shows residue. When bus
+rows are removed a `timeline_void` marker row stamped at the
+rewound clock takes the next seq, so seq is never reused across
+the void. Derived memory goes with the files: recent events past
+the clock, recorded-death ids whose rows were voided, and ghost
+names (re-seeded from the voided journal); the detector's restart
+seeds are re-based on the rewound state. The `rewind_void` journal
+row names the Store counts and bus rows voided. Two residues are
+deliberately not voided: the watcher log (`dfh-events.jsonl`, in
+the DF dir and shared across forts, its rows carrying no fort
+identity) and `journal.db` (the append-only decision audit).
 
 ## Backup pruning (H9)
 

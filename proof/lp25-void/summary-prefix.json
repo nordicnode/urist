@@ -1,0 +1,296 @@
+{
+  "checks": [
+    {
+      "name": "A0_ancestor_sample",
+      "ok": true,
+      "detail": "trend_ticks=[50501323] abs0=50501323"
+    },
+    {
+      "name": "run_a_advanced",
+      "ok": true,
+      "detail": "tick 101323 -> 107385"
+    },
+    {
+      "name": "run_a_store_residue_exists",
+      "ok": true,
+      "detail": "trends_future=25 unit_future=35"
+    },
+    {
+      "name": "run_a_bus_residue_exists",
+      "ok": true,
+      "detail": "bus_future=24 types=['dwarf_distress', 'job_completed', 'new_arrival', 'unit_death']"
+    },
+    {
+      "name": "world_rewound",
+      "ok": true,
+      "detail": "tick 107385 -> 101323"
+    },
+    {
+      "name": "B_store_future_voided_paused",
+      "ok": true,
+      "detail": "{'trends_future': 0, 'unit_history_future': 0, 'deaths_future': 0, 'job_first_seen_future': 0, 'building_future': 0}"
+    },
+    {
+      "name": "B_ancestor_preserved",
+      "ok": true,
+      "detail": "trend_ticks=[50501323] abs_b=50501323"
+    },
+    {
+      "name": "B_bus_future_voided_paused",
+      "ok": true,
+      "detail": "bus_future=0"
+    },
+    {
+      "name": "B_timeline_void_marker_seq",
+      "ok": true,
+      "detail": "markers=[{'seq': 56, 'id': 'evt-56', 'type': 'timeline_void', 'severity': 'notice', 'urgency': 'routine', 'tick': 101323, 'year': 125, 'at': 1797090955, 'source': 'daemon', 'data': {'voided_after_absolute_tick': 50501323, 'removed': 24}}] run_a_max_seq=55"
+    },
+    {
+      "name": "B_rewind_void_journaled_by_poller",
+      "ok": true,
+      "detail": "['fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue building_history=1, building_history_clamped=1, deaths=9, job_accounting=2, job_first_seen=1, snapshots=28, trends=25, unit_history=35; voided bus journal rows 24; cleared caches placement_cache, sites_cache, trading_cache, last_http_snapshot, last_full_state, score_ctx, nobles_cac"
+    },
+    {
+      "name": "B_run_a_day_feed_clean",
+      "ok": true,
+      "detail": "day=103200 has_events=False reports=[] completions=0"
+    },
+    {
+      "name": "B_status_rewound",
+      "ok": true,
+      "detail": "status tick=101323 direct=101323"
+    },
+    {
+      "name": "C_ancestor_survives_tick",
+      "ok": true,
+      "detail": "trend_ticks=[50501323]"
+    },
+    {
+      "name": "C_snapshot_rewound_timeline",
+      "ok": true,
+      "detail": "code=200 snapshot_tick=101323 direct=101323"
+    },
+    {
+      "name": "D_start_half_voids_residue",
+      "ok": true,
+      "detail": "trends_future=0 deaths_future=0 bus_future=0"
+    },
+    {
+      "name": "D_marker_and_journal",
+      "ok": true,
+      "detail": "markers=2 journal=['fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue deaths=1, job_accounting=2, snapshots=28, trends=1; voided bus journal rows 1; cleared caches none']"
+    },
+    {
+      "name": "E_rereached_span",
+      "ok": true,
+      "detail": "tick 108067 run_a 107385"
+    },
+    {
+      "name": "E_span_rows_are_new_timeline",
+      "ok": false,
+      "detail": "stale=[(58, 'job_vanished')]"
+    }
+  ],
+  "start": {
+    "year": 125,
+    "tick": 101323,
+    "abs": 50501323
+  },
+  "A0_store": {
+    "trends_future": 0,
+    "trends_total": 5,
+    "unit_history_future": 0,
+    "unit_history_total": 7,
+    "deaths_future": 0,
+    "deaths_total": 0,
+    "job_first_seen_future": 0,
+    "job_first_seen_total": 5,
+    "building_future": 0,
+    "building_total": 1,
+    "snapshots_total": 28,
+    "areas_total": 0,
+    "survey_total": 0,
+    "job_accounting_total": 2,
+    "trend_ticks": [
+      50501323
+    ]
+  },
+  "A0_bus_total": 31,
+  "run_a": {
+    "year": 125,
+    "tick": 107385,
+    "abs": 50507385,
+    "store": {
+      "trends_future": 25,
+      "trends_total": 30,
+      "unit_history_future": 35,
+      "unit_history_total": 42,
+      "deaths_future": 9,
+      "deaths_total": 9,
+      "job_first_seen_future": 1,
+      "job_first_seen_total": 1,
+      "building_future": 2,
+      "building_total": 2,
+      "snapshots_total": 28,
+      "areas_total": 0,
+      "survey_total": 0,
+      "job_accounting_total": 2,
+      "trend_ticks": [
+        50501323,
+        50503199,
+        50504399,
+        50505599,
+        50506799,
+        50507383
+      ]
+    },
+    "bus_future": 24,
+    "bus_total": 55,
+    "bus_max_seq": 55
+  },
+  "rewound": {
+    "year": 125,
+    "tick": 101323,
+    "abs": 50501323
+  },
+  "B_store": {
+    "trends_future": 0,
+    "trends_total": 5,
+    "unit_history_future": 0,
+    "unit_history_total": 7,
+    "deaths_future": 0,
+    "deaths_total": 0,
+    "job_first_seen_future": 0,
+    "job_first_seen_total": 5,
+    "building_future": 0,
+    "building_total": 1,
+    "snapshots_total": 0,
+    "areas_total": 0,
+    "survey_total": 0,
+    "job_accounting_total": 2,
+    "trend_ticks": [
+      50501323
+    ]
+  },
+  "B_bus_future": 0,
+  "B_markers": [
+    {
+      "seq": 56,
+      "id": "evt-56",
+      "type": "timeline_void",
+      "severity": "notice",
+      "urgency": "routine",
+      "tick": 101323,
+      "year": 125,
+      "at": 1797090955,
+      "source": "daemon",
+      "data": {
+        "voided_after_absolute_tick": 50501323,
+        "removed": 24
+      }
+    }
+  ],
+  "B_new_events": [
+    {
+      "id": 64,
+      "kind": "pause_guard",
+      "detail": "loop paused but game was running; re-paused"
+    },
+    {
+      "id": 65,
+      "kind": "pause_guard",
+      "detail": "loop paused but game was running; re-paused"
+    },
+    {
+      "id": 66,
+      "kind": "rewind_void",
+      "detail": "fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue building_history=1, building_history_clamped=1, deaths=9, job_accounting=2, job_first_seen=1, snapshots=28, trends=25, unit_history=35; voided bus journal rows 24; cleared caches place"
+    }
+  ],
+  "B_feed_run_a_day": {
+    "day_start": 103200,
+    "has_events": false,
+    "reports": [],
+    "completions": [],
+    "deaths": []
+  },
+  "C_store": {
+    "trends_future": 0,
+    "trends_total": 5,
+    "unit_history_future": 0,
+    "unit_history_total": 7,
+    "deaths_future": 0,
+    "deaths_total": 0,
+    "job_first_seen_future": 0,
+    "job_first_seen_total": 5,
+    "building_future": 0,
+    "building_total": 1,
+    "snapshots_total": 28,
+    "areas_total": 0,
+    "survey_total": 0,
+    "job_accounting_total": 2,
+    "trend_ticks": [
+      50501323
+    ]
+  },
+  "D_store": {
+    "trends_future": 0,
+    "trends_total": 5,
+    "unit_history_future": 0,
+    "unit_history_total": 7,
+    "deaths_future": 0,
+    "deaths_total": 0,
+    "job_first_seen_future": 0,
+    "job_first_seen_total": 3,
+    "building_future": 0,
+    "building_total": 1,
+    "snapshots_total": 0,
+    "areas_total": 0,
+    "survey_total": 0,
+    "job_accounting_total": 2,
+    "trend_ticks": [
+      50501323
+    ]
+  },
+  "D_bus_future": 0,
+  "D_markers": [
+    {
+      "seq": 56,
+      "id": "evt-56",
+      "type": "timeline_void",
+      "severity": "notice",
+      "urgency": "routine",
+      "tick": 101323,
+      "year": 125,
+      "at": 1797090955,
+      "source": "daemon",
+      "data": {
+        "voided_after_absolute_tick": 50501323,
+        "removed": 24
+      }
+    },
+    {
+      "seq": 60,
+      "id": "evt-60",
+      "type": "timeline_void",
+      "severity": "notice",
+      "urgency": "routine",
+      "tick": 101979,
+      "year": 125,
+      "at": 1797091054,
+      "source": "daemon",
+      "data": {
+        "voided_after_absolute_tick": 50501979,
+        "removed": 1
+      }
+    }
+  ],
+  "E": {
+    "year": 125,
+    "tick": 108067,
+    "span_bus_rows": 33,
+    "stale_seq_rows": 1,
+    "marker_seq": 60
+  },
+  "verdict": "FAIL"
+}

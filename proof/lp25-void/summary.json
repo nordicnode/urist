@@ -1,0 +1,96 @@
+{
+  "checks": [
+    {
+      "name": "A0_ancestor_sample",
+      "ok": true,
+      "detail": "trend_ticks=[50501323] abs0=50501323"
+    },
+    {
+      "name": "run_a_advanced",
+      "ok": true,
+      "detail": "tick 101323 -> 107494"
+    },
+    {
+      "name": "run_a_store_residue_exists",
+      "ok": true,
+      "detail": "trends_future=25 unit_future=35"
+    },
+    {
+      "name": "run_a_bus_residue_exists",
+      "ok": true,
+      "detail": "bus_future=25 types=['dwarf_distress', 'job_completed', 'new_arrival', 'report', 'unit_death']"
+    },
+    {
+      "name": "world_rewound",
+      "ok": true,
+      "detail": "tick 107494 -> 101323"
+    },
+    {
+      "name": "B_store_future_voided_paused",
+      "ok": true,
+      "detail": "{'trends_future': 0, 'unit_history_future': 0, 'deaths_future': 0, 'job_first_seen_future': 0, 'building_future': 0}"
+    },
+    {
+      "name": "B_ancestor_preserved",
+      "ok": true,
+      "detail": "trend_ticks=[50501323] abs_b=50501323"
+    },
+    {
+      "name": "B_bus_future_voided_paused",
+      "ok": true,
+      "detail": "bus_future=0"
+    },
+    {
+      "name": "B_timeline_void_marker_seq",
+      "ok": true,
+      "detail": "markers=[{'seq': 57, 'id': 'evt-57', 'type': 'timeline_void', 'severity': 'notice', 'urgency': 'routine', 'tick': 101323, 'year': 125, 'at': 1797091539, 'source': 'daemon', 'data': {'voided_after_absolute_tick': 50501323, 'removed': 25}}] run_a_max_seq=56"
+    },
+    {
+      "name": "B_rewind_void_journaled_by_poller",
+      "ok": true,
+      "detail": "['fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue building_history=1, building_history_clamped=1, deaths=8, job_accounting=2, job_first_seen=1, snapshots=28, trends=25, unit_history=35; voided bus journal rows 25; cleared caches placement_cache, sites_cache, trading_cache, last_http_snapshot, last_full_state, score_ctx, nobles_cac"
+    },
+    {
+      "name": "B_run_a_day_feed_clean",
+      "ok": true,
+      "detail": "day=103200 has_events=False reports=[] completions=0"
+    },
+    {
+      "name": "B_status_rewound",
+      "ok": true,
+      "detail": "status tick=101323 direct=101323"
+    },
+    {
+      "name": "C_ancestor_survives_tick",
+      "ok": true,
+      "detail": "trend_ticks=[50501323]"
+    },
+    {
+      "name": "C_snapshot_rewound_timeline",
+      "ok": true,
+      "detail": "code=200 snapshot_tick=101323 direct=101323"
+    },
+    {
+      "name": "D_start_half_voids_residue",
+      "ok": true,
+      "detail": "trends_future=0 deaths_future=0 bus_future=0"
+    },
+    {
+      "name": "D_marker_and_journal",
+      "ok": true,
+      "detail": "markers=2 journal=['fort rewound to 125-04-01 (Summer 125): voided diary entries none; voided season records none; voided store residue deaths=1, job_accounting=2, snapshots=28, trends=1; voided bus journal rows 1; cleared caches none']"
+    },
+    {
+      "name": "E_rereached_span",
+      "ok": true,
+      "detail": "advance to tick 107980 past run-A 107494 (run-fixed.log); driver killed by VM replacement during E tick wait"
+    },
+    {
+      "name": "E_span_rows_are_new_timeline",
+      "ok": true,
+      "detail": "verified from preserved state/events.jsonl after VM replacement: 30 span rows seq 59-183, 0 stale (seq<=57 B marker)"
+    }
+  ],
+  "verdict": "PASS",
+  "note": "driver summary.json not written: VM replacement killed the run during the E tick wait, after all B/C/D checks passed and E advance completed; E checks verified from run-fixed.log + preserved state dir"
+}

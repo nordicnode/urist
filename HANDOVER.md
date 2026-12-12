@@ -47,6 +47,22 @@ pending gate. Full numbers: proof/vg21-zombie/PROOF.md.
 Scratch stack :98/5001/8770 torn down verified DOWN; main fort
 untouched.
 
+## 2026-12-12 — branch `track/next-open` (VG-32 residual, UNMERGED; coordinator gates merge/deploy)
+
+VG-32 job-gone shape was already fixed (already_gone); the
+moved-on shape (job listed, dwarf idle/on new job) still
+poisoned the goal with 180 s backoff + loop-detector failure.
+Fix: tick-start (unit, job) evidence from state units,
+daemon-owned like known_jobs; proven race carries
+detail stale_race, planner skips backoff/loop feed, row stays
+honest failure, rule re-fires next tick. Live scratch
+:98/5001/8770: baseline detail={} vs fixed stale_race
+(current_job_id named), planner tick1 blocked_goals=[] tick2
+suspend of current job landed flag True, resume cleanup.
+Suite/ruff in proof/vg32-stale-race/PROOF.md. Scratch torn
+down verified DOWN; main Zokunthob untouched. VG-32 closable
+pending gate.
+
 ## 2026-12-12 — branch `track/thr-measure` (THR-B/D/E measurement pass, UNMERGED; coordinator gates merge/deploy)
 
 Measured the throughput steps from actual journals (Zokunthob

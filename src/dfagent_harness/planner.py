@@ -7804,10 +7804,28 @@ class Planner:
         record = {**d.to_dict(),
                   "status": "executed" if effective_ok else "failed",
                   "ok": effective_ok, "result": recorded}
-        self._feed_loop_detector(
-            d, effective_ok, tick, now,
-            fail_reason=recorded if not effective_ok else None,
-            citizens=citizens)
+        # VG-32 stale-suspend race: the action proved from
+        # tick-start evidence that the dwarf WAS on the named
+        # job at collect and had moved on / gone idle by
+        # execution (detail["stale_race"], set only on that
+        # positive evidence — never on a hallucinated pairing
+        # or unreadable state). Nothing was suspended, so the
+        # row stays an honest failure, but it is a race, not a
+        # goal failure: no loop-detector failure feed and no
+        # backoff below, so the eat/construction rule re-fires
+        # next tick on the dwarf's current job instead of
+        # waiting out 180 s while he works hungry (live
+        # decisions 1610/1863: the backoff outlived the idle
+        # boundary and the suspend never landed).
+        _stale_race = (
+            not effective_ok
+            and isinstance(getattr(result, "detail", None), dict)
+            and result.detail.get("stale_race") is True)
+        if not _stale_race:
+            self._feed_loop_detector(
+                d, effective_ok, tick, now,
+                fail_reason=recorded if not effective_ok else None,
+                citizens=citizens)
         self._last_attempt[d.goal_key] = now
         # VG-23: track the eat-suspension map from outcomes. A
         # suspend that landed adds its job to the unit's SET so
@@ -7815,7 +7833,8 @@ class Planner:
         # landed discards just that job. A failed suspend/resume
         # leaves the
         # map untouched — the rule re-fires next tick (after
-        # backoff for a non-transport failure). VG-34: a
+        # backoff for a non-transport failure; a proven VG-32
+        # stale race skips the backoff entirely). VG-34: a
         # suspend/resume rule 1e2 emitted (goal keys
         # needs:construction-suspend: / needs:construction-
         # resume:) belongs to the construction map, not the
@@ -7973,8 +7992,9 @@ class Planner:
             # that keeps failing. When the action reported ok
             # but its postcondition failed, the backoff still
             # fires — that is the case this branch exists for.
-            if (result.error_kind != "transport"
-                    or postcondition_failed):
+            if (not _stale_race
+                    and (result.error_kind != "transport"
+                         or postcondition_failed)):
                 # M5: the blocked entry carries the cause. A
                 # postcondition failure renders the verdict's
                 # reason alone (it names the limiting factor,

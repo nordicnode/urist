@@ -5885,6 +5885,114 @@ class TestSuspendAlreadyGone(unittest.TestCase):
         self.assertEqual(r.error_kind, "precondition")
 
 
+class TestSuspendStaleRaceVG32(unittest.TestCase):
+    """VG-32 residual: the job-gone stale shape was reclassified
+    already-gone, but the moved-on shape (job still listed,
+    dwarf idle or on a new job — live decisions 1610 GatherPlants
+    #5776, 1863 #5784) still failed as a plain precondition and
+    poisoned the eat-suspend goal with 180 s backoff. With
+    tick-start evidence the dwarf WAS on the named job at
+    collect (units.citizens[].job.id — the field the suspend
+    rules derive from), the failure carries detail stale_race
+    so the planner skips backoff/loop-detector. Without that
+    evidence (hallucinated pairing, no state, malformed units)
+    it fails closed with no flag."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.game.jobs = [
+            {"id": 5776, "type": "GatherPlants",
+             "pos": [150, 30, 175], "suspend": False}]
+        self.game.citizens[0]["job"] = {
+            "type": "GatherPlants", "id": 5776,
+            "pos": [150, 30, 175]}
+        self.client = _run_with_fake(self, self.game)
+
+    def _state(self):
+        # Tick-start collect: citizen 1 on job 5776, job listed.
+        return {"jobs": {"list": [dict(self.game.jobs[0])]},
+                "units": {"citizens": [
+                    {"id": 1, "job": {"type": "GatherPlants",
+                                      "id": 5776,
+                                      "pos": [150, 30, 175]}}]}}
+
+    def test_moved_to_new_job_with_evidence_is_stale_race(self):
+        state = self._state()
+        self.game.citizens[0]["job"] = {
+            "type": "GatherPlants", "id": 5784,
+            "pos": [151, 30, 175]}
+        r = actions.act(self.client, "suspend_job", job_id=5776,
+                        unit=1, state=state)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("VG-26 race", r.reason)
+        self.assertTrue(r.detail.get("stale_race"))
+        self.assertEqual(r.detail.get("current_job_id"), 5784)
+        self.assertFalse(self.game.jobs[0]["suspend"])
+
+    def test_idle_with_evidence_is_stale_race(self):
+        state = self._state()
+        self.game.citizens[0]["job"] = None
+        r = actions.act(self.client, "suspend_job", job_id=5776,
+                        unit=1, state=state)
+        self.assertFalse(r.ok)
+        self.assertTrue(r.detail.get("stale_race"))
+        self.assertIsNone(r.detail.get("current_job_id"))
+
+    def test_moved_on_without_evidence_has_no_flag(self):
+        # No state: a direct caller / hallucinated pairing must
+        # not earn the exemption.
+        self.game.citizens[0]["job"] = None
+        r = actions.act(self.client, "suspend_job", job_id=5776,
+                        unit=1)
+        self.assertFalse(r.ok)
+        self.assertNotIn("stale_race", r.detail)
+
+    def test_wrong_pairing_in_state_has_no_flag(self):
+        # State shows a DIFFERENT citizen on the job: the named
+        # pairing was never true at collect.
+        state = self._state()
+        state["units"]["citizens"][0]["id"] = 2
+        self.game.citizens[0]["job"] = None
+        r = actions.act(self.client, "suspend_job", job_id=5776,
+                        unit=1, state=state)
+        self.assertFalse(r.ok)
+        self.assertNotIn("stale_race", r.detail)
+
+    def test_malformed_state_units_have_no_flag(self):
+        for bad in (None, "nope", {"citizens": "nope"},
+                    {"citizens": [{"id": "1", "job": {"id": 5776}}]},
+                    {"citizens": [{"id": 1, "job": {"id": "5776"}}]},
+                    {"citizens": [{"id": True,
+                                   "job": {"id": 5776}}]},
+                    {"citizens": [{"id": 1, "job": None}]}):
+            with self.subTest(bad=bad):
+                state = self._state()
+                state["units"] = bad
+                self.game.citizens[0]["job"] = None
+                r = actions.act(self.client, "suspend_job",
+                                job_id=5776, unit=1, state=state)
+                self.assertFalse(r.ok)
+                self.assertNotIn("stale_race", r.detail)
+
+    def test_citizen_gone_with_evidence_has_no_flag(self):
+        # Gone/dead is not a proven moved-on race.
+        state = self._state()
+        self.game.citizens = [self.game.citizens[1]]
+        r = actions.act(self.client, "suspend_job", job_id=5776,
+                        unit=1, state=state)
+        self.assertFalse(r.ok)
+        self.assertNotIn("stale_race", r.detail)
+
+    def test_model_supplied_known_unit_jobs_ignored(self):
+        self.game.citizens[0]["job"] = None
+        r = actions.act(self.client, "suspend_job", job_id=5776,
+                        unit=1,
+                        known_unit_jobs=frozenset({(1, 5776)}))
+        self.assertFalse(r.ok)
+        self.assertNotIn("stale_race", r.detail)
+
+
 class TestSetItemForbidden(unittest.TestCase):
     """VG-35b: set_item_forbidden sets/clears item.flags.forbid
     in place, with the helper's read-back as the verification

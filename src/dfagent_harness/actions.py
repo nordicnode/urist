@@ -110,6 +110,7 @@ __all__ = [
     "create_stockpile",
     "create_zone",
     "set_coffin_burial",
+    "build_well",
     "STOCKPILE_CATEGORIES",
     "ZONE_KINDS",
     "nobles",
@@ -788,6 +789,26 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                             "quantity": 1,
                                             "mat_type": -1,
                                             "mat_index": -1}]},
+    # R2-12 wells: ConstructBlocks 81 (fixture job_types,
+    # live-derived 2026-12-04; re-probe live — slab lesson).
+    # 1 BOULDER -> 4 blocks at the mason (materials.py ashery
+    # note). Direct shape UNVERIFIED: a bare plain job
+    # vanishes (make_slab proof), so the BOULDER job_item
+    # rides along, same shape as make_slab.
+    "construct_blocks": {"job_type": 81, "reaction_name": None,
+                         "skill": "MASONRY",
+                         "job_items": [{"item_type": "BOULDER",
+                                        "quantity": 1,
+                                        "mat_type": -1,
+                                        "mat_index": -1}]},
+    # R2-12 wells: MakeChain 121 (fixture). Manager-order
+    # ONLY like make_coffin/smelt_ore: the product is
+    # material-derived (1 metal bar + fuel at the forge) and
+    # the direct bare shape is unproven; the order dispatch
+    # itself is UNVERIFIED live (wells PROOF bar).
+    "make_chain": {"job_type": 121, "reaction_name": None,
+                   "skill": "METALCRAFT",
+                   "manager_order_only": "MakeChain"},
     # R2-20 industries (docs/integrations/INTEGRATION-R2-20.md): wood-furnace
     # jobs. Job-type ids are LIVE df.job_type values
     # (MakeCharcoal 186, MakeAsh 187 — design doc chain table).
@@ -6723,6 +6744,135 @@ def set_coffin_burial(client: DFHackClient, building_id: int,
                 "allow_pets": allow_pets})
 
 
+#: Well components: item type -> how to make one (named in
+#: the precondition failure so the model/planner can act).
+WELL_COMPONENTS: dict[str, str] = {
+    "BLOCKS": "construct_blocks at the mason (1 stone -> 4)",
+    "BUCKET": "make_bucket at the carpenter (1 wood, empty)",
+    "CHAIN": "manager order MakeChain (forge: metal bar + fuel)",
+    "TRAPPARTS": "construct_mechanisms at the mechanic (1 wood)",
+}
+
+
+def build_well(client: DFHackClient, pos: tuple[int, int, int],
+               build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+               timeout: float = 30.0) -> ActionResult:
+    """Build one well over verified water (R2-12).
+
+    Preconditions, all re-verified here (never trusted from
+    the caller): the site is open space / downward slope
+    with adjacent floor and a clear column to water >=3/7
+    (probe_well_site.lua), and one accessible block, empty
+    bucket, chain and mechanism exist (probe_material.lua;
+    accessible = not in a building, not reserved — a placed
+    chain restraint or a lye bucket must not count, and the
+    bucket emptiness is stocks.lua's read, UNVERIFIED).
+    Placement is constructBuilding type Well with the
+    block's material filter (act_well.lua, UNVERIFIED: the
+    job's component demands and completion). Verification:
+    the Well appears in buildings, then its construction job
+    clears while it remains. Active/dry is NOT claimed — no
+    read-back for it exists yet.
+    """
+    started = time.monotonic()
+    if not (isinstance(pos, (list, tuple)) and len(pos) == 3
+            and all(isinstance(v, int)
+                    and not isinstance(v, bool) for v in pos)):
+        raise _Fail("precondition",
+                    f"bad pos: {pos!r} (want 3 ints)")
+    site = _run_helper(client, "probe_well_site.lua",
+                       {"x": pos[0], "y": pos[1], "z": pos[2]},
+                       timeout=timeout)
+    if not site.get("ok", False):
+        raise _Fail("transport",
+                    f"well site read-back failed: "
+                    f"{site.get('error')}")
+    if not site.get("free", False):
+        problems = site.get("problems") or []
+        raise _Fail("precondition",
+                    "well site not verified: "
+                    + "; ".join(str(x) for x in problems))
+    block_mat = None
+    for item_type, fix in WELL_COMPONENTS.items():
+        probe = _run_helper(client, "probe_material.lua",
+                            {"item_type": item_type},
+                            timeout=timeout)
+        if not probe.get("ok", False):
+            raise _Fail("transport",
+                        f"material probe failed: "
+                        f"{probe.get('error')}")
+        have = probe.get("accessible", 0)
+        if not isinstance(have, int) or isinstance(have, bool):
+            raise _Fail("transport",
+                        f"material probe malformed for "
+                        f"{item_type}: accessible={have!r}")
+        if have < 1:
+            raise _Fail("precondition",
+                        f"no accessible {item_type} for the "
+                        f"well — make one first: {fix}")
+        if item_type == "BLOCKS":
+            block_mat = (probe.get("mat_type"),
+                         probe.get("mat_index"))
+    before = _read_section(client, "buildings", timeout=timeout)
+    out = _helper_or_fail(
+        client, "act_well.lua",
+        {"x": pos[0], "y": pos[1], "z": pos[2],
+         "mat_type": block_mat[0] if block_mat else None,
+         "mat_index": block_mat[1] if block_mat else None},
+        timeout=timeout)
+    building_id = out.get("id")
+    if not isinstance(building_id, int) \
+            or isinstance(building_id, bool):
+        raise _Fail("verification",
+                    f"act_well returned malformed id: "
+                    f"{building_id!r}")
+    after_place = _read_section(client, "buildings",
+                                timeout=timeout)
+    placed = next((b for b in after_place.get("list") or []
+                   if isinstance(b, dict)
+                   and b.get("id") == building_id), None)
+    if placed is None or placed.get("type") != "Well":
+        raise _Fail("verification",
+                    f"Well #{building_id} placed but not "
+                    f"found as a Well in buildings on re-read")
+    done = _wait_construction(client, building_id,
+                              build_timeout, timeout=timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    base = {"pos": list(pos), "building_id": building_id,
+            "water_z": site.get("water_z"),
+            "water_depth": site.get("water_depth")}
+    if done is None:
+        return ActionResult(
+            ok=False, action="build_well",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": placed},
+            reason=(f"Well #{building_id} placed but "
+                    f"construction did not finish within "
+                    f"{build_timeout}s"),
+            error_kind="timeout", took_ms=took_ms, detail=base)
+    if done.get("cancelled"):
+        return ActionResult(
+            ok=False, action="build_well",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count")},
+            reason=(f"Well #{building_id} placed but the "
+                    f"game cancelled its construction"
+                    f"{_cancel_reason(client, timeout=timeout)}"),
+            error_kind="verification", took_ms=took_ms,
+            detail=base)
+    return ActionResult(
+        ok=True, action="build_well",
+        before={"building_count": before.get("count")},
+        after={"building_count": after_place.get("count"),
+               "building": done["building"]},
+        reason=(f"Well #{building_id} built at {list(pos)} "
+                f"over water {site.get('water_depth')}/7 at "
+                f"z={site.get('water_z')} (active/dry "
+                f"read-back UNVERIFIED)"),
+        took_ms=took_ms, detail=base)
+
+
 def create_burrow(client: DFHackClient, burrow_name: str,
                   rect: tuple[int, int, int, int, int, int],
                   *, assign_all_citizens: bool = False,
@@ -7033,6 +7183,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "create_stockpile": create_stockpile,
     "create_zone": create_zone,
     "set_coffin_burial": set_coffin_burial,
+    "build_well": build_well,
     "create_burrow": create_burrow,
     "set_civilian_alert": set_civilian_alert,
 }

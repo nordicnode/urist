@@ -1174,6 +1174,13 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
         })
     except Exception:  # noqa: BLE001
         _burial_line = ""
+    # R2-12 well line: urgent water security only.
+    try:
+        from .planner import state_summary as _summary_fn
+        from .wells import well_snapshot_line
+        _well_line = well_snapshot_line(_summary_fn(state))
+    except Exception:  # noqa: BLE001
+        _well_line = ""
     if not citizens:
         ghost_line = _ghost_line(ghosts)
         dead_line = _dead_line(dead)
@@ -1227,6 +1234,8 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
         lines.append("  " + dead_line)
     if _burial_line:
         lines.append("  " + _burial_line)
+    if _well_line:
+        lines.append("  " + _well_line)
     if exceptions:
         lines.append("  Exceptions (distressed / wounded / needy):")
         for c in exceptions[:MAX_EXCEPTION_ITEMS]:

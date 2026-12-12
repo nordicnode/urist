@@ -8083,6 +8083,41 @@ class Daemon:
         except Exception:  # noqa: BLE001 - no site is "no build"
             surface_farm_site = None
             _search_failed = True
+        # Well sites (R2-12): open space over water >=3/7 with
+        # a clear column — placement.find_sites cannot derive
+        # these (its sites are FLOOR rects; a well tile is a
+        # hole). Scanned only while no Well exists, bounded
+        # radius around the anchor; failure is no sites, never
+        # a blind well. UNVERIFIED live (probe shape names).
+        well_sites: list[tuple[int, int, int]] = []
+        _has_well = any(
+            isinstance(b, dict) and b.get("type") == "Well"
+            for b in plots)
+        if not _has_well:
+            try:
+                from .actions import _run_helper as _well_helper
+                _wprobe = _well_helper(
+                    self.client, "probe_well_site.lua",
+                    {"cx": cx, "cy": cy, "cz": surface_z,
+                     "radius": 20, "limit": 5,
+                     "from_x": from_pos[0] if from_pos else None,
+                     "from_y": from_pos[1] if from_pos else None,
+                     "from_z": from_pos[2] if from_pos else None},
+                    timeout=15.0)
+                if _wprobe.get("ok"):
+                    for _cand in _wprobe.get("sites") or []:
+                        _pos = (_cand.get("pos")
+                                if isinstance(_cand, dict)
+                                else None)
+                        if isinstance(_pos, (list, tuple)) \
+                                and len(_pos) == 3 and all(
+                                    isinstance(v, int)
+                                    and not isinstance(v, bool)
+                                    for v in _pos):
+                            well_sites.append(tuple(_pos))
+            except Exception:  # noqa: BLE001 - no sites is held
+                well_sites = []
+                _search_failed = True
         try:
             out = sites_mod.derive_sites(areas, centre, surface_z,
                                           floor_rects=workshop_sites)
@@ -8097,6 +8132,7 @@ class Daemon:
         out["underground_farm_site"] = underground_farm_site
         out["farm_site"] = surface_farm_site
         out["bed_sites"] = bed_sites
+        out["well_sites"] = well_sites
         # Region5 stall: a derivation cut short by the budget is
         # partial, never wrong — every site in it was verified —
         # but the planner must be able to tell "no bed sites

@@ -335,6 +335,10 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # (job_skills) -> FORGE_WEAPON (unit_labors) — the worker
     # held all forge labors.
     ("MakeWeapon", None): "FORGE_WEAPON",
+    # R2-12 wells: blocks at the mason; chain at the forge
+    # under METALCRAFT (skill) -> METAL_CRAFT (labor).
+    ("ConstructBlocks", None): "MASON",
+    ("MakeChain", None): "METAL_CRAFT",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -388,6 +392,8 @@ _TYPE_WORKSHOP: dict[str, str] = {
     "ConstructMechanisms": "Mechanics",
     # MakeWeapon runs at the metalsmith's forge.
     "MakeWeapon": "MetalsmithsForge",
+    "ConstructBlocks": "Masons",
+    "MakeChain": "MetalsmithsForge",
 }
 
 #: Job -> its material needs, as (stock key, per job, label).
@@ -462,6 +468,9 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # fuel per weapon; the bar row is metal-specific (see
     # materials._BAR_METAL_1).
     ("MakeWeapon", None): [("metal_bars", 1, "1 metal bar"),
+                          ("fuel_units", 1, "1 fuel")],
+    ("ConstructBlocks", None): [("stone_units", 1, "1 stone")],
+    ("MakeChain", None): [("metal_bars", 1, "1 metal bar"),
                           ("fuel_units", 1, "1 fuel")],
 }
 

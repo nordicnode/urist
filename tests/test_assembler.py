@@ -768,7 +768,11 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         # its clause names the gate plus the labor_toggle
         # unblock step). Same deliberate-addition class as the
         # 1569 note, not catalog drift.
-        self.assertEqual(uncut["tokens"], 1712)
+        # 1872 after wells-water-security (R2-12): +160 for
+        # the no-well attention item + briefing + snapshot
+        # line on this low-drink fixture (prose tightened
+        # first: 2005 -> 1872). Deliberate addition.
+        self.assertEqual(uncut["tokens"], 1872)
 
     def test_no_affordances_env_omits_the_section(self):
         # DFH_NO_AFFORDANCES=1 (affordance A/B re-run,

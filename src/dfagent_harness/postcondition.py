@@ -150,6 +150,10 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     # G1/VG-37: ConstructCoffin 73 (fixture; re-probe live).
     "make_coffin": (73, None),
     "make_craft": (83, None),
+    # R2-12: ConstructBlocks 81 / MakeChain 121 (fixture;
+    # re-probe live, wells PROOF bar).
+    "construct_blocks": (81, None),
+    "make_chain": (121, None),
 }
 
 #: Job-type name for a plain (non-reaction) job, by numeric job_type.
@@ -1017,6 +1021,34 @@ def _check_build_furniture(kwargs: dict[str, Any],
                  f"state_after at all")
 
 
+def _check_build_well(kwargs: dict[str, Any],
+                      before: dict[str, Any],
+                      after: dict[str, Any]) -> Verdict:
+    """build_well verified from buildings: a NEW Well at pos.
+    Water/active state is not in the observe state, so only
+    existence + site are verified — never "active"."""
+    pos = _require_pos(kwargs, "pos")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    before_list = _buildings(before)
+
+    def predicate(b: dict[str, Any]) -> bool:
+        return (b.get("type") == "Well"
+                and _center(b) == pos)
+
+    matched, is_new = _appeared(before_list, after_list,
+                                predicate)
+    if matched and is_new:
+        return _pass(
+            f"Well built at {pos}: "
+            f"{_describe_building(matched[0])}"
+            f"{_new_note(before_list)}; active/dry is not "
+            f"carried in the observe state")
+    return _fail(f"expected a new Well at {pos}; none is new "
+                 f"at that site in state_after")
+
+
 def _check_create_stockpile(kwargs: dict[str, Any],
                             before: dict[str, Any],
                             after: dict[str, Any]) -> Verdict:
@@ -1828,6 +1860,10 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     # (materials.JOB_MATERIALS).
     "make_charcoal": ((("wood_units", 1, "wood"),),),
     "make_ash": ((("wood_units", 1, "wood"),),),
+    # R2-12 wells (materials.JOB_MATERIALS).
+    "construct_blocks": ((("stone_units", 1, "stone"),),),
+    "make_chain": ((("metal_bars", 1, "metal bars"),
+                    ("fuel_units", 1, "fuel")),),
 }
 
 
@@ -2945,6 +2981,7 @@ _CHECKS: dict[str, Any] = {
     "create_stockpile": _check_create_stockpile,
     "create_zone": _check_create_zone,
     "set_coffin_burial": _check_set_coffin_burial,
+    "build_well": _check_build_well,
     "create_burrow": _check_create_burrow,
     "set_civilian_alert": _check_set_civilian_alert,
     "task:brew": _check_task_brew,

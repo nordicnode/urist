@@ -469,6 +469,15 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         summary[_key] = (_v if isinstance(_v, int)
                          and not isinstance(_v, bool) and _v >= 0
                          else None)
+    # Well ledger inputs (R2-12, wells.py): loose components
+    # from stocks.lua, same unknown discipline — no by_type
+    # fallback (placed/reserved components are not stock).
+    for _key in ("blocks_units", "bucket_units", "chain_units",
+                 "mechanism_units"):
+        _v = stocks.get(_key)
+        summary[_key] = (_v if isinstance(_v, int)
+                         and not isinstance(_v, bool) and _v >= 0
+                         else None)
     return summary
 
 
@@ -1708,11 +1717,13 @@ def decide(state: dict[str, Any],
     if sites is None:
         workshop_sites: list[tuple[int, int, int]] = []
         bed_sites: list[tuple[int, int, int]] = []
+        well_sites: list[tuple[int, int, int]] = []
         farm_site = None
         food_box = None
     else:
         workshop_sites = sites.get("workshop_sites") or []
         bed_sites = _bed_sites(sites.get("bed_sites"))
+        well_sites = _bed_sites(sites.get("well_sites"))
         farm_site = sites.get("farm_site")
         food_box = sites.get("food_stockpile_box")
     gather = gather_box
@@ -3992,6 +4003,35 @@ def decide(state: dict[str, Any],
             _burial["action"], dict(_burial["kwargs"]),
             goal_key=_burial["goal_key"]))
 
+    # -- 4a3. Well / water security (R2-12) ------------------------------
+    # One step per tick from wells.next_well_step: components
+    # (block/bucket/mechanism queue_job, chain manager order)
+    # -> build_well at a daemon-verified site (open space over
+    # water >=3/7, clear column; build_well re-verifies).
+    # Urgent (drink warn / wounded) fires without a site as a
+    # named held log; the proactive half waits for a site so
+    # components are never spent on a fort with no water.
+    from .wells import next_well_step as _well_step_fn
+    _well_shops = {}
+    for _kind, _sub in (("mason", "Masons"),
+                        ("carpenter", "Carpenters"),
+                        ("mechanic", "Mechanics")):
+        _shop = _workshop(s, _sub)
+        if _shop is not None and isinstance(_shop.get("id"), int):
+            _well_shops[_kind] = _shop["id"]
+    _well = _well_step_fn(
+        s,
+        well_site=(well_sites[0] if well_sites else None),
+        workshops=_well_shops,
+        workshop_site=_first_free_site(workshop_sites, decisions),
+        manager=manager)
+    if _well is not None and not _blocked(_well["goal_key"]):
+        decisions.append(Decision(
+            _well["priority"], _well["domain"],
+            _well["decision"], _well["reason"],
+            _well["action"], dict(_well["kwargs"]),
+            goal_key=_well["goal_key"]))
+
     # -- 4b. Beds --------------------------------------------------------
     beds = s["building_summary"].get("Bed", 0)
     # Placeable BED items (s["bed_items"]: stocks.lua bed_units —
@@ -5994,6 +6034,53 @@ def _safety_net_decisions(state: dict[str, Any],
             net.append(_credit(_bd))
             claimed.append(_bd)
     except Exception:  # noqa: BLE001 - burial stays out
+        pass
+    # Well (rule 4a3, R2-12): same reasoning as burial — an
+    # urgent water need must not starve on model ticks. Only
+    # the urgent half rides the net (proactive component
+    # production is rule-tick work); site discipline mirrors
+    # burial (first well site no decision claimed).
+    try:
+        from .wells import next_well_step as _well_fn
+        from .wells import well_counts as _well_counts_fn
+        if _well_counts_fn(s)["urgent"]:
+            _wclaimed = {
+                tuple(d.kwargs["pos"]) for d in claimed
+                if isinstance(d.kwargs, dict)
+                and isinstance(d.kwargs.get("pos"), (list, tuple))
+                and len(d.kwargs["pos"]) == 3}
+            _wsite = None
+            if isinstance(sites, dict):
+                for _cand in _bed_sites(sites.get("well_sites")):
+                    if tuple(_cand) not in _wclaimed:
+                        _wsite = _cand
+                        break
+            _wshops = {}
+            for _kind, _sub in (("mason", "Masons"),
+                                ("carpenter", "Carpenters"),
+                                ("mechanic", "Mechanics")):
+                _shop = _workshop(s, _sub)
+                if _shop is not None \
+                        and isinstance(_shop.get("id"), int):
+                    _wshops[_kind] = _shop["id"]
+            _wstep = _well_fn(
+                s, well_site=_wsite, workshops=_wshops,
+                workshop_site=_first_free_site(
+                    workshop_sites, claimed),
+                manager=manager)
+            # Held logs stay rule-tick only: a log every model
+            # tick is journal spam, not a safety net.
+            if _wstep is not None \
+                    and _wstep["action"] != "log" \
+                    and _wstep["goal_key"] not in _blocked:
+                _wd = Decision(
+                    _wstep["priority"], _wstep["domain"],
+                    _wstep["decision"], _wstep["reason"],
+                    _wstep["action"], dict(_wstep["kwargs"]),
+                    goal_key=_wstep["goal_key"])
+                net.append(_credit(_wd))
+                claimed.append(_wd)
+    except Exception:  # noqa: BLE001 - well stays out
         pass
     # Manager appoint (rule 3): the net runs on model ticks, where
     # decide() never runs — without this a missing manager waits

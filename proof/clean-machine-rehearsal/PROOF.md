@@ -186,3 +186,102 @@ never :99/5000/8766 or the live state dir):
 4. `dfh.py stop --state-dir ...`; teardown_scratch teardown;
    verify PIDs gone, ports/display free; append results here and
    drop PARKED only when 1-3 pass as documented.
+
+## Rebase onto main 932b83e (2026-12-11, offline only)
+
+Rebased 23b93b2 (3 commits, base 493a162, 60 behind) onto main
+932b83e. One conflict, twice: README Status — main's current
+decider (Qwen4 35B A3B primary, DeepSeek V4 Flash fallback, both
+FreeInference, shared quota; Free Pi out) merged with the branch's
+S2/S1/S3 fort history, stale year dropped. No scratch DF/daemon/
+Xvfb started this phase (trade track holds the scratch slot), so
+no scratch stack exists to tear down.
+
+Doc-vs-code audit against current code found and fixed:
+
+- README/SETUP never documented fresh-clone daemon defaults:
+  decider `"rule"` (daemon.py default), loop unpaused, diary on
+  (`diary_enabled`/`diary_writer: "llm"`, writes via FreeInference
+  at day boundary, failure marker with no key). Both now state
+  them, how to enable the model decider (`~/.freeinference/
+  api_key.txt` 0600 + `"decider": "llm"` in config.json + restart;
+  qwen4-35b-a3b primary / deepseek-v4-flash fallback), and how to
+  pause the diary (`"diary_enabled": false`, as the live fort
+  runs). README's model paragraph pointed at m1_driver
+  --provider (whose default is still Free Pi); now names the
+  daemon loop as live and m1_driver as the separate older loop.
+  `--display` start, ports 8765/5000 defaults, and second-stack
+  port/display substitution were already documented and verified
+  against dfh.py/embark.py (unchanged since 493a162 except dfh
+  health-ready wait).
+- SETUP told fresh clones to run `ruff check .`, which fails
+  (42 errors in proof/ probe scripts, inherited from main). CI
+  runs `ruff check src scripts tests`; SETUP now says that.
+- **install-supervisor tests were not hermetic** (found by the
+  suite below): TestInstallSupervisorStep2 never seamed
+  URIST_STATE_DIR/URIST_SAVE_DIR, so install-supervisor.sh read
+  the real S2 live-save pointer against the checkout's saves —
+  green only in the main checkout, exit 7 in any worktree or
+  fresh clone. Fixed at the root in the test (empty temp state/
+  save dirs = documented offline pre-flight skip; no guard
+  weakened). A fresh clone's offline suite now passes this file.
+
+Verification: focused tests/test_embark.py 72 passed;
+tests/test_install_supervisor.py + TestStalePid 23 passed;
+ruff check src scripts tests clean. Full offline suite (exact
+AGENTS.md invocation, DFH_WIKI_DIR=/nonexistent): first run
+8127 passed / 9 failed (8 install-supervisor above + 1
+test_dfh stale-pid, which passes focused — live-daemon pid churn
+under load); after the hermetic fix, **8136 passed, 2 skipped,
+13 deselected, 1843 subtests, rc=0** (349s).
+
+## Live rehearsal sequence (ready to run when coordinator frees a slot)
+
+Scratch-only substitutions from the README literal text, recorded
+up front: free display :<D>, RPC <R>, HTTP <H>, state dir <S>
+(never :99/5000/8766 or the live state dir); apt list already
+installed on this VM (record, don't reinstall); diary paused in
+the scratch config (below) so the rehearsal makes no provider
+calls — decider stays the documented rule default.
+
+```sh
+# 0. Pick free D/R/H; confirm free (ss -ltn, ls /tmp/.X11-unix).
+# 1. Fresh clone of this branch tip; follow README Quickstart.
+git clone ~/workspace/df-agent-harness scratch/rehearsal-live/urist
+cd scratch/rehearsal-live/urist
+git checkout track/clean-machine-rehearsal
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cd third_party
+tar --no-same-owner -xjf downloads/df_47_05_linux.tar.bz2
+mv df_linux df_47_05
+tar --no-same-owner -xjf downloads/dfhack-0.47.05-r8-Linux-64bit-gcc-7.tar.bz2 -C df_47_05
+rm df_47_05/libs/libstdc++.so.6 df_47_05/libs/libgcc_s.so.1
+sed -i 's/^\[SOUND:YES\]/[SOUND:NO]/' df_47_05/data/init/init.txt
+cd ..
+# 2. Display + embark --full (long pole: ~1h+ world gen).
+Xvfb :<D> -screen 0 1024x768x24 &
+.venv/bin/python scripts/embark.py --df-dir third_party/df_47_05 \
+    --display :<D> --port <R> --region 1 --full
+#    During gen: -gen DF must listen on <R>, NOT 5000 (ss -ltnp).
+#    Record stack.json (teardown_scratch record) once DF/Xvfb PIDs
+#    are known; daemon PID added after step 4 (re-record).
+# 3. Documented observe (fort paused, fortress mode, quicksaved).
+.venv/bin/python scripts/dfh-observe.py --port <R> --format text
+# 4. Daemon: scratch state dir, diary paused before first start.
+mkdir -p <S> && printf '{"diary_enabled": false}\n' > <S>/config.json
+.venv/bin/python scripts/dfh.py start --display :<D> \
+    --port <H> --df-port <R> --state-dir <S>
+curl http://127.0.0.1:<H>/v1/health
+.venv/bin/python scripts/dfh.py status --state-dir <S>
+curl -H "Authorization: Bearer $(cat <S>/token)" \
+    http://127.0.0.1:<H>/v1/snapshot
+#    Expect: health ready, snapshot of the embarked fort; loop
+#    unpaused by default, so tick advances between snapshots.
+# 5. Stop + teardown, verify PIDs gone and D/R/H free.
+.venv/bin/python scripts/dfh.py stop --state-dir <S>
+.venv/bin/python scripts/teardown_scratch.py teardown \
+    --stack <scratch dir>/stack.json
+```
+
+Append timings/outputs here; drop PARKED only when steps 1-5
+pass as documented.

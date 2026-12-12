@@ -327,6 +327,23 @@ pid file) lives in `~/.config/df-agent-harness/` by default (or
 a second, independent stack. Every route except `/v1/health`
 requires the bearer token from `<state-dir>/token`.
 
+The defaults above are HTTP 8765 and DFHack RPC 5000; a second
+stack beside an existing fort must pick free ports (and a free
+display) and pass them to every command.
+
+Fresh-clone defaults: the daemon decides with the rule engine
+(`"decider": "rule"`) and its loop starts unpaused, so the fort
+plays immediately. For model decisions, put a FreeInference API
+key at `~/.freeinference/api_key.txt` (mode 0600), add
+`"decider": "llm"` to `config.json`, and restart the daemon —
+primary Qwen4 35B A3B (`qwen4-35b-a3b`), fallback DeepSeek V4
+Flash, both FreeInference on one shared quota; Free Pi is not in
+the live chain. The diary defaults on (`"diary_enabled": true`,
+`"diary_writer": "llm"`) and writes via FreeInference at each day
+boundary; with no key it records a failure marker per day rather
+than an entry. Add `"diary_enabled": false` to `config.json` (and
+restart) to pause it — that is how the live fort currently runs.
+
 ## Tests
 
 Offline suite (no game needed) — use this exact invocation; the
@@ -336,7 +353,8 @@ and a looser filter silently drops real tests:
 ```sh
 .venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py' \
   -k "not TestBriefingsLive and not TestCatalogLive and not TestDiagnoseLive and not TestSitesLive and not TestTasksLive and not TestWikiLive"
-.venv/bin/ruff check .
+.venv/bin/ruff check src scripts tests   # the CI lint scope;
+# `ruff check .` also lints proof/ probe scripts and fails on them
 ```
 
 The `*_live.py` tests need a running fort and daemon and fail

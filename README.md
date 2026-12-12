@@ -183,10 +183,21 @@ SIGTERM: stop it by PID (`kill -9 <pid>` after checking
 `/proc/<pid>/cwd` is your `third_party/df_47_05`), never by process
 name, which would kill every Dwarf Fortress on the machine.
 
-Any model can drive it. Pick a provider and model with the driver's
-`--provider` and `--model` flags (see `.venv/bin/python
-scripts/m1_driver.py --help`); nothing in the harness depends on one
-provider.
+Out of the box the daemon decides with the deterministic rule
+engine (`"decider": "rule"`, the default) and its loop starts
+running, so the fort plays as soon as the daemon is up. To let the
+model decide instead, put a FreeInference API key at
+`~/.freeinference/api_key.txt` (mode 0600), add `"decider": "llm"`
+to the state dir's `config.json`, and restart the daemon: the
+primary leg is Qwen4 35B A3B (`qwen4-35b-a3b`), falling back to
+DeepSeek V4 Flash, both through FreeInference on the one account
+quota (Free Pi is not in the live chain). The AI diary is also on
+by default and writes through FreeInference at each day boundary;
+without a key it records a failure marker instead of an entry —
+add `"diary_enabled": false` to `config.json` to pause it.
+`scripts/m1_driver.py` is a separate, older driver loop with its
+own `--provider` / `--model` flags; the daemon loop above is the
+live one.
 
 Wiki lookup is optional: without the external wiki export the
 harness still runs and the wiki routes answer `503

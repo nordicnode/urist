@@ -85,6 +85,19 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
         decl_idx = LUA.index("local brewable_stacks = 0")
         self.assertLess(decl_idx, loop_idx)
 
+    def test_empty_barrels_exclude_forbidden(self):
+        # G6 twin live 2026-12-12: both empty barrels forbidden,
+        # stocks still read empty_barrels=2, so task:brew queued
+        # a job the game cancelled ("Needs empty ...") instead
+        # of failing fast naming have/need. Forbidden barrels
+        # are not brewable capacity — same rule as forbidden
+        # brewable plants and the well components.
+        self.assertIn(
+            "if t == df.item_type.BARREL and is_empty_barrel(it)\n"
+            "        and not it.flags.forbid then",
+            LUA)
+        self.assertIn("empty_barrels = empty_barrels + 1", LUA)
+
     def test_stacks_key_emitted_in_result(self):
         self.assertIn("brewable_stacks = brewable_stacks,", LUA)
 

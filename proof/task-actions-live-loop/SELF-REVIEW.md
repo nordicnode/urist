@@ -80,3 +80,26 @@ merges, after the owed live scratch proof in PROOF.md.
   any file this track touches.
 - Ruff: clean (`src/ tests/ scripts/m1_driver.py`).
 - Scratch stack: none started; nothing to tear down.
+
+## Addendum — task-live-proof (2026-12-12, main c5b630f)
+
+Live proof landed (PROOF.md live section): hal brew executed,
+twin have/need post-fix, llm:qwen4 brew x2 executed, no rule
+fallback. Residual 1 above is discharged.
+
+Diff reviewed as critic: stocks.lua empty_barrels now excludes
+forbidden (one guard + comment), pin test, PROOF/HANDOVER.
+- Untrusted input: none new (lua item flag read, same flag the
+  brewable-plant and well-component counts already read).
+- Error paths: count only decreases when barrels are
+  forbidden; shortage then fails fast naming have/need
+  instead of queueing a cancelling job. No other consumer
+  changes shape (empty_barrels stays an int count).
+- Duplication: mirrors the existing forbid exclusions rather
+  than adding a parallel counter.
+- Stale docs: PROOF/HANDOVER updated; PLANNER.md UNVERIFIED
+  mark for composed tasks can now be cleared by coordinator
+  on merge (not edited here to keep diff to the fix+proof).
+- Residuals named: smelt/weapon token kwargs not live-run
+  (manager appoint fails headless); appoint_noble headless
+  failure recorded in PROOF, not fixed in this track.

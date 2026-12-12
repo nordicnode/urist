@@ -99,6 +99,7 @@ __all__ = [
     "manager_order_create",
     "manager_order_remove",
     "repair_itemdef_jobs",
+    "repair_workshop_jobs",
     "build_workshop",
     "labor_toggle",
     "queue_job",
@@ -922,9 +923,10 @@ def repair_itemdef_jobs(client: DFHackClient,
     and reports a bare JOB of one of those types — or a garment
     whose subtype name is absent from the raws — as
     unrepairable, untouched:
-    removeJob leaves a zombie listing (VG-21) and suspending does
-    not stop the render, so the caller must keep the game paused
-    rather than unpause into the abort.
+    removeJob does not remove an unclaimed workshop job (VG-21,
+    proven 2026-12-12: it only detaches attached items) and
+    suspending does not stop the render, so the caller must keep
+    the game paused rather than unpause into the abort.
 
     Returns the helper's report dict (``repaired``,
     ``removed_orders``, ``unrepairable``, scan counts). A helper
@@ -963,6 +965,57 @@ def repair_itemdef_jobs(client: DFHackClient,
             raise _Fail(
                 "verification",
                 f"repair_itemdef_jobs returned a malformed "
+                f"{key!r} count: {value!r:.200}")
+    return out
+
+
+def repair_workshop_jobs(client: DFHackClient,
+                         timeout: float = 30.0) -> dict[str, Any]:
+    """Heal buildings poisoned by an unclaimable head job (VG-21).
+
+    Workshop dispatch is head-of-line (proven live 2026-12-12,
+    proof/vg21-zombie/PROOF.md): a FireCatapult job heading a
+    Carpenters workshop's jobs list blocked the make_bed behind
+    it for 9,124 ticks with the carpenter idle, before AND after
+    ``dfhack.job.removeJob`` — removeJob is the cancel vmethod,
+    it detaches attached items but leaves an unclaimed job in
+    both ``building.jobs`` and ``world.jobs.list``. The original
+    VG-21 workshop (Mechanics #6, three FireCatapult jobs from
+    the fixture-drift queue, then valid mechanism jobs behind
+    them never claimed) was this shape, not a deleted-struct
+    zombie. A suspended head does not block, and a mismatched
+    but claimable head clears itself, so the scan
+    (repair_workshop_jobs.lua) erases only strict poison: a
+    siege-engine job (Load/Fire Catapult/Ballista) on a
+    non-SiegeEngine building, or a building.jobs entry absent
+    from the world list — and only when unclaimed (no worker,
+    no attached items; claimed poison is reported
+    unrepairable, untouched). Erase + world-node unlink, struct
+    deliberately not deleted (unlink+delete crashed DF once).
+    Dispatch resuming after the erase is live-proven.
+
+    Returns the helper's report dict (``removed``,
+    ``unrepairable``, scan counts). A helper failure or a
+    malformed report raises :class:`_Fail` — the caller treats
+    "could not verify" as not-clean, never as healed.
+    """
+    out = _helper_or_fail(
+        client, "repair_workshop_jobs.lua", {}, timeout=timeout)
+    for key in ("removed", "unrepairable"):
+        value = out.get(key)
+        if not isinstance(value, list) or not all(
+                isinstance(entry, dict) for entry in value):
+            raise _Fail(
+                "verification",
+                f"repair_workshop_jobs returned a malformed "
+                f"{key!r} list: {value!r:.200}")
+    for key in ("scanned_buildings", "scanned_building_jobs"):
+        value = out.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) \
+                or value < 0:
+            raise _Fail(
+                "verification",
+                f"repair_workshop_jobs returned a malformed "
                 f"{key!r} count: {value!r:.200}")
     return out
 
@@ -2861,7 +2914,7 @@ def _plants_action(client: DFHackClient, kind: str,
         #   nothing. Manual unlink+delete of a job struct is NOT used:
         #   it removed one Dig job cleanly, then crashed the game when
         #   applied to three FellTree jobs (probable double-free of a
-        #   struct removeJob had already deleted). See docs/ACTIONS.md.
+        #   struct already freed). See docs/ACTIONS.md.
         tiles = [p["des"] for p in after["plants"]]
         jobs = _run_helper(client, "probe_jobs_at.lua",
                            {"tiles": tiles, "types": [job_type]},
@@ -5784,10 +5837,12 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     Suspending is the harness's established way to stop a job: the
     dwarf abandons it and goes idle, and the job itself is
     untouched, so it can be resumed later. It is NOT a removal:
-    ``dfhack.job.removeJob`` leaves a zombie listing that poisons
-    workshop dispatch (VG-21, proven live 2026-11-30), and a
-    manual unlink+delete of a job struct crashed the game once —
-    neither is ever used here.
+    ``dfhack.job.removeJob`` does not remove an unclaimed job
+    at all (VG-21, proven live 2026-12-12: it only detaches
+    attached items; the job stays listed and dispatchable —
+    and an unclaimable head job blocks its workshop queue),
+    and a manual unlink+delete of a job struct crashed the
+    game once — neither is ever used here.
 
     VG-26 stale race: the decision fires from the planner's
     collect snapshot, but the job can finish or be cancelled in

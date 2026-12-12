@@ -31,8 +31,8 @@
 --     removing it loses only the order.
 --   * Abort-type JOB with an invalid pair, or a garment job whose
 --     subtype name is absent from this world's raws:
---     UNREPAIRABLE. The job is left untouched — removeJob leaves a
---     zombie listing that poisons workshop dispatch (VG-21) and
+--     UNREPAIRABLE. The job is left untouched — removeJob does
+--     not remove an unclaimed job (VG-21, proven 2026-12-12) and
 --     suspending does not stop the name render — and reported, so
 --     the caller keeps the game paused instead of unpausing into
 --     the abort.

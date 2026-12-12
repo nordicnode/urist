@@ -4408,24 +4408,25 @@ class TestQueueJobMaterials(unittest.TestCase):
             [{"item_type": "BOULDER", "quantity": 1,
               "mat_type": -1, "mat_index": -1}])
 
-    def test_cook_carries_no_job_items(self):
-        # 2026-12-04 (bare-plain-jobs): the placeholder was
-        # live-DISPROVED — direct PrepareMeal jobs with 1
-        # placeholder, 2 placeholders, specific ingredients,
-        # +by_manager, or +order_id all produced nothing, while
-        # manager-order jobs cooked. So the spec deliberately
-        # carries no job_items (do not re-add a placeholder: it
-        # would pass the postcondition's items check while the
-        # game produces nothing). queue_job passes None through.
+    def test_cook_is_refused_as_direct_job(self):
+        # 2026-12-04 (bare-plain-jobs): direct PrepareMeal jobs
+        # produced nothing whatever they carried, while
+        # manager-order jobs cooked. 2026-12-08 (garment crash):
+        # the refusal moved into queue_job itself — catalog
+        # steering alone left the direct path queueable, and the
+        # same hole on make_weapon queues the item_subtype -1
+        # shape that aborts DF. Cook routes through a manager
+        # order; queue_job must say so and queue nothing.
         self.game.buildings += [
             {"id": 10, "type": "Workshop", "subtype": "Kitchen",
              "jobs": 0}]
         r = actions.act(self.client, "queue_job", building_id=10,
                         job="cook")
-        self.assertTrue(r.ok, r.reason)
-        self.assertEqual(len(self._queued("act_job.lua")), 1)
-        self.assertIsNone(
-            self._queued("act_job.lua")[0][1]["job_items"])
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+        self.assertIn("manager_order_create", r.reason)
+        self.assertIn("PrepareMeal", r.reason)
+        self.assertEqual(self._queued("act_job.lua"), [])
 
     def test_engrave_slab_passes_job_items(self):
         # 2026-12-04 (bare-plain-jobs): the game's own EngraveSlab
@@ -4665,6 +4666,54 @@ class TestQueueJobResolveMaterial(unittest.TestCase):
         self.assertEqual(
             [c for c in self.game.calls
              if c[0] == "resolve_material.lua"], [])
+
+    def test_garment_job_carries_product_item_subtype(self):
+        # 2026-12-08, live: DF renders a garment job's name from
+        # raws.itemdefs.<type>[job.item_subtype]. A job left at -1
+        # makes DF read index -1 (one pointer BEFORE the table) and
+        # abort — 40 SIGABRTs in the dwarfmode render path. The
+        # queue path must send the product pair the q-menu job
+        # carries.
+        r = actions.act(self.client, "queue_job", building_id=10,
+                        job="make_shirt")
+        self.assertTrue(r.ok, r.reason)
+        params = self._act_job_params()
+        self.assertEqual(params["product_item_type"], "ARMOR")
+        self.assertEqual(params["product_subtype"], "shirt")
+
+    def test_every_garment_spec_declares_its_product(self):
+        from dfagent_harness.actions import JOB_SPECS
+        want = {"make_shoes": ("SHOES", "shoe"),
+                "make_shirt": ("ARMOR", "shirt"),
+                "make_trousers": ("PANTS", "trousers"),
+                "make_gloves": ("GLOVES", "glove"),
+                "make_helm": ("HELM", "helm")}
+        for job, (item_type, subtype) in want.items():
+            with self.subTest(job=job):
+                self.assertEqual(
+                    JOB_SPECS[job]["product_item"],
+                    {"item_type": item_type, "subtype": subtype})
+
+    def test_non_garment_job_sends_no_product(self):
+        # A reaction job carries its product in the reaction; it must
+        # not be given a product item_type it does not have.
+        r = actions.act(self.client, "queue_job", building_id=8,
+                        job="brew", count=1)
+        self.assertTrue(r.ok, r.reason)
+        params = [c for c in self.game.calls
+                  if c[0] == "act_job.lua"][0][1]
+        self.assertIsNone(params["product_item_type"])
+        self.assertIsNone(params["product_subtype"])
+
+    def test_act_job_resolves_subtype_and_refuses_unknown(self):
+        # Regression guard on the real Lua: the subtype index is
+        # looked up in the world's raws by NAME, written to the job,
+        # and an unknown name is a precondition failure — never a
+        # silent -1 (the crash this fix removes).
+        src = (actions._LUA_DIR / "act_job.lua").read_text()
+        self.assertIn("dfhack.items.getSubtypeDef", src)
+        self.assertIn("job.item_subtype = product_subtype", src)
+        self.assertIn("subtype named", src)
 
 
 class TestQueueJobHolderRef(unittest.TestCase):

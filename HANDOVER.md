@@ -38,6 +38,7 @@ Supersedes the Dec 8 wrap-up and every local-machine arrangement. His stack stop
 - CI GREEN eaa4c26 (Offline+Lint). Red chain fixed forward: brewable decode anchor a11b423, catalog caps f7f2dcc, typed-id+burial-living-gate eaa4c26. Burial rule live: decision 4947 held no manager. probe_ms: trading 126s dominates pre_snapshot; stocks.lua 1.9s. Tracks running: task-actions-live-loop, wells, trading-probe-latency.
 - trading-probe-latency + wells-water-security + task-actions-live-loop MERGED (item-values walk bounded, well route, task:* live). .venv self-symlink found/recreated.
 - diary-async + flood-probe-latency MERGED. CI green 246f1f9 before merge; verify after push. Tick: trading 126->50s, pre_snapshot 169->55s, flood 31s next.
+- suspended-postcondition-fixes (LP-5/LP-7) + valuation-fixes (VG-2/3/4/6) MERGED 6d48ee3, focused 601 passed. CI verify after push.
 - Tracks done offline, gate/live owed: trade-caravan-leg `61b2990` (live rehearsal owed), vm-stack-recovery MERGED (live-save pointer replaces stale supervisor pin; recover.sh apt bounded+proxy-aware; suite 7845, focused 179 post-rebase; supervisor handover owed), clean-machine-rehearsal `23b93b2` (rebase+live embark rehearsal owed). Parked depot-plan-radius superseded by trade branch.
 
 ## RESUMED ON VM — 2026-12-08 ~12:20 PT (Mikey's order; budget cap: stop at 100M tokens left)

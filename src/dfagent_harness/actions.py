@@ -114,6 +114,8 @@ __all__ = [
     "create_zone",
     "set_coffin_burial",
     "build_well",
+    "build_pump",
+    "operate_pump",
     "trade_request_trader",
     "trade_move_goods",
     "trade_enter",
@@ -827,6 +829,31 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     "make_chain": {"job_type": 121, "reaction_name": None,
                    "skill": "METALCRAFT",
                    "manager_order_only": "MakeChain"},
+    # R2-12 pumps: MakePipeSection 195 / MakeTrapComponent
+    # 142 (live df.job_type 2026-12-12, fixture agrees). Both
+    # at the carpenter from 1 wood (wiki Pipe section /
+    # trap component). The corkscrew spec carries product_item
+    # TRAPCOMP/'corkscrew' (the subtype DEF name; adjective
+    # 'enormous', id ITEM_TRAPCOMP_ENORMOUSCORKSCREW — live
+    # 2026-12-12): a MakeTrapComponent job without the product
+    # pair renders from itemdefs[-1] and aborts DF (the
+    # garment shape), so the pair is not optional and
+    # act_job.lua resolves the name to this world's index.
+    "make_pipe_section": {"job_type": 195, "reaction_name": None,
+                          "skill": "CARPENTRY",
+                          "job_items": [{"item_type": "WOOD",
+                                         "quantity": 1,
+                                         "mat_type": -1,
+                                         "mat_index": -1}]},
+    "make_corkscrew": {"job_type_name": "MakeTrapComponent",
+                       "job_type": 142, "reaction_name": None,
+                       "skill": "CARPENTRY",
+                       "product_item": {"item_type": "TRAPCOMP",
+                                        "subtype": "corkscrew"},
+                       "job_items": [{"item_type": "WOOD",
+                                      "quantity": 1,
+                                      "mat_type": -1,
+                                      "mat_index": -1}]},
     # R2-20 industries (docs/integrations/INTEGRATION-R2-20.md): wood-furnace
     # jobs. Job-type ids are LIVE df.job_type values
     # (MakeCharcoal 186, MakeAsh 187 — design doc chain table).
@@ -934,12 +961,22 @@ def repair_itemdef_jobs(client: DFHackClient,
     caller treats "could not verify" exactly like "unrepairable":
     do not unpause.
     """
+    # Only specs whose job type uniquely determines the
+    # product (garments) are repair-rewritten. A caller-chosen
+    # -product type (MakeTrapComponent via make_corkscrew,
+    # R2-12 pumps) must NOT be rewritten to the one product
+    # this harness queues: a bare trap-component job meant an
+    # unknown product, and silently turning it into a
+    # corkscrew invents intent — those stay on the
+    # remove-order / report-unrepairable path below.
     products = [
         {"job_type": spec["job_type"],
          "item_type": spec["product_item"]["item_type"],
          "subtype": spec["product_item"]["subtype"]}
         for spec in JOB_SPECS.values()
-        if spec.get("product_item") is not None]
+        if spec.get("product_item") is not None
+        and spec.get("job_type_name")
+        not in _ITEMDEF_REPAIR_TYPES]
     remove_types = [
         {"job_type": job_type_id, "item_type": item_type,
          "job_type_name": name}
@@ -7970,6 +8007,206 @@ def build_well(client: DFHackClient, pos: tuple[int, int, int],
         took_ms=took_ms, detail=base)
 
 
+#: Pump components: (item type, subtype def name or None) ->
+#: how to make one (named in the precondition failure).
+PUMP_COMPONENTS: dict[tuple[str, Optional[str]], str] = {
+    ("BLOCKS", None): "construct_blocks at the mason (1 stone -> 4)",
+    ("PIPE_SECTION", None):
+        "make_pipe_section at the carpenter (1 wood)",
+    ("TRAPCOMP", "corkscrew"):
+        "make_corkscrew at the carpenter (1 wood; enormous "
+        "corkscrew subtype only — other trap components do "
+        "not build a pump)",
+}
+
+
+def build_pump(client: DFHackClient, pos: tuple[int, int, int],
+               direction: str,
+               build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+               timeout: float = 30.0) -> ActionResult:
+    """Build one screw pump (R2-12 pumps/reservoirs).
+
+    ``pos`` is the INPUT tile (fluid enters, operator
+    stands); ``direction`` is the flow direction. Intake is
+    one z below pos-direction, output tile pos+direction,
+    discharge pos+2*direction (pumps.py geometry). All
+    re-verified here, never trusted from the caller: site
+    shape/intake >=2/7/not magma/discharge not wall
+    (probe_pump_site.lua), and one accessible block, pipe
+    section and enormous corkscrew (probe_material.lua,
+    subtype-filtered — a spiked ball is not a corkscrew).
+    Placement is constructBuilding type ScrewPump with the
+    block's material filter and the From* direction
+    (act_pump.lua). Verification: the ScrewPump appears in
+    buildings covering input+output tiles, then its
+    construction job clears while it remains. Pumping is
+    NOT claimed — operate_pump + a depth re-read prove
+    water movement, never this return value.
+    """
+    started = time.monotonic()
+    if not (isinstance(pos, (list, tuple)) and len(pos) == 3
+            and all(isinstance(v, int)
+                    and not isinstance(v, bool) for v in pos)):
+        raise _Fail("precondition",
+                    f"bad pos: {pos!r} (want 3 ints)")
+    if direction not in ("north", "south", "east", "west"):
+        raise _Fail("precondition",
+                    f"bad direction: {direction!r} (want "
+                    f"north/south/east/west, the flow "
+                    f"direction from the input tile)")
+    site = _run_helper(client, "probe_pump_site.lua",
+                       {"x": pos[0], "y": pos[1], "z": pos[2],
+                        "direction": direction},
+                       timeout=timeout)
+    if not site.get("ok", False):
+        raise _Fail("transport",
+                    f"pump site read-back failed: "
+                    f"{site.get('error')}")
+    if not site.get("free", False):
+        problems = site.get("problems") or []
+        raise _Fail("precondition",
+                    "pump site not verified: "
+                    + "; ".join(str(x) for x in problems))
+    block_mat = None
+    for (item_type, subtype_name), fix in \
+            PUMP_COMPONENTS.items():
+        params: dict[str, Any] = {"item_type": item_type}
+        if subtype_name is not None:
+            params["subtype_name"] = subtype_name
+        probe = _run_helper(client, "probe_material.lua",
+                            params, timeout=timeout)
+        if not probe.get("ok", False):
+            raise _Fail("transport",
+                        f"material probe failed: "
+                        f"{probe.get('error')}")
+        have = probe.get("accessible", 0)
+        if not isinstance(have, int) or isinstance(have, bool):
+            raise _Fail("transport",
+                        f"material probe malformed for "
+                        f"{item_type}: accessible={have!r}")
+        if have < 1:
+            label = (f"{item_type} ({subtype_name})"
+                     if subtype_name else item_type)
+            raise _Fail("precondition",
+                        f"no accessible {label} for the "
+                        f"pump — make one first: {fix}")
+        if item_type == "BLOCKS":
+            block_mat = (probe.get("mat_type"),
+                         probe.get("mat_index"))
+    before = _read_section(client, "buildings", timeout=timeout)
+    out = _helper_or_fail(
+        client, "act_pump.lua",
+        {"mode": "build", "x": pos[0], "y": pos[1],
+         "z": pos[2], "direction": direction,
+         "mat_type": block_mat[0] if block_mat else None,
+         "mat_index": block_mat[1] if block_mat else None},
+        timeout=timeout)
+    building_id = out.get("id")
+    if not isinstance(building_id, int) \
+            or isinstance(building_id, bool):
+        raise _Fail("verification",
+                    f"act_pump returned malformed id: "
+                    f"{building_id!r}")
+    after_place = _read_section(client, "buildings",
+                                timeout=timeout)
+    placed = next((b for b in after_place.get("list") or []
+                   if isinstance(b, dict)
+                   and b.get("id") == building_id), None)
+    if placed is None or placed.get("type") != "ScrewPump":
+        raise _Fail("verification",
+                    f"ScrewPump #{building_id} placed but not "
+                    f"found as a ScrewPump in buildings on "
+                    f"re-read")
+    done = _wait_construction(client, building_id,
+                              build_timeout, timeout=timeout)
+    took_ms = round((time.monotonic() - started) * 1000)
+    base = {"pos": list(pos), "direction": direction,
+            "building_id": building_id,
+            "intake": site.get("intake"),
+            "intake_depth": site.get("intake_depth"),
+            "discharge": site.get("discharge"),
+            "reservoir_depth": site.get("reservoir_depth"),
+            "pump_direction": out.get("direction")}
+    if done is None:
+        return ActionResult(
+            ok=False, action="build_pump",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": placed},
+            reason=(f"ScrewPump #{building_id} placed but "
+                    f"construction did not finish within "
+                    f"{build_timeout}s"),
+            error_kind="timeout", took_ms=took_ms, detail=base)
+    if done.get("cancelled"):
+        return ActionResult(
+            ok=False, action="build_pump",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count")},
+            reason=(f"ScrewPump #{building_id} placed but the "
+                    f"game cancelled its construction"
+                    f"{_cancel_reason(client, timeout=timeout)}"),
+            error_kind="verification", took_ms=took_ms,
+            detail=base)
+    return ActionResult(
+        ok=True, action="build_pump",
+        before={"building_count": before.get("count")},
+        after={"building_count": after_place.get("count"),
+               "building": done["building"]},
+        reason=(f"ScrewPump #{building_id} built at input "
+                f"{list(pos)} pumping {direction} (intake "
+                f"{site.get('intake_depth')}/7 below "
+                f"{site.get('intake')}, discharge "
+                f"{site.get('discharge')}); not pumping yet — "
+                f"operate_pump starts manual operation"),
+        took_ms=took_ms, detail=base)
+
+
+def operate_pump(client: DFHackClient, building_id: int,
+                 manual: bool = True,
+                 timeout: float = 30.0) -> ActionResult:
+    """Set a screw pump to manual operation (or stop it).
+
+    Sets building_screw_pumpst.pump_manually (act_pump.lua);
+    the game then posts OperatePump jobs for dwarves with
+    the OPERATE_PUMP labor. Verification is the flag
+    read-back only — water movement is proven by re-reading
+    intake/reservoir depths after ticks pass, never claimed
+    here. Manual operation generates no power and does not
+    run a pump stack.
+    """
+    started = time.monotonic()
+    if not isinstance(building_id, int) \
+            or isinstance(building_id, bool):
+        raise _Fail("precondition",
+                    f"bad building_id: {building_id!r}")
+    if not isinstance(manual, bool):
+        raise _Fail("precondition",
+                    f"manual must be a bool, got {manual!r}")
+    out = _helper_or_fail(
+        client, "act_pump.lua",
+        {"mode": "operate", "building_id": building_id,
+         "manual": manual},
+        timeout=timeout)
+    if out.get("pump_manually") is not manual:
+        raise _Fail("verification",
+                    f"ScrewPump #{building_id} pump_manually "
+                    f"read back {out.get('pump_manually')!r}, "
+                    f"want {manual!r}")
+    took_ms = round((time.monotonic() - started) * 1000)
+    return ActionResult(
+        ok=True, action="operate_pump",
+        before={}, after={"pump_manually": manual},
+        reason=(f"ScrewPump #{building_id} manual operation "
+                + ("on — OperatePump jobs post for "
+                   "OPERATE_PUMP dwarves" if manual else "off")
+                + f" (direction {out.get('direction')}); water "
+                f"movement is proven by depth re-reads, not "
+                f"by this flag"),
+        took_ms=took_ms,
+        detail={"building_id": building_id, "manual": manual,
+                "pump_direction": out.get("direction")})
+
+
 def create_burrow(client: DFHackClient, burrow_name: str,
                   rect: tuple[int, int, int, int, int, int],
                   *, assign_all_citizens: bool = False,
@@ -8281,6 +8518,8 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "create_zone": create_zone,
     "set_coffin_burial": set_coffin_burial,
     "build_well": build_well,
+    "build_pump": build_pump,
+    "operate_pump": operate_pump,
     "trade_request_trader": trade_request_trader,
     "trade_move_goods": trade_move_goods,
     "trade_enter": trade_enter,

@@ -474,7 +474,8 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
     # from stocks.lua, same unknown discipline — no by_type
     # fallback (placed/reserved components are not stock).
     for _key in ("blocks_units", "bucket_units", "chain_units",
-                 "mechanism_units"):
+                 "mechanism_units", "pipe_units",
+                 "corkscrew_units"):
         _v = stocks.get(_key)
         summary[_key] = (_v if isinstance(_v, int)
                          and not isinstance(_v, bool) and _v >= 0
@@ -1719,12 +1720,23 @@ def decide(state: dict[str, Any],
         workshop_sites: list[tuple[int, int, int]] = []
         bed_sites: list[tuple[int, int, int]] = []
         well_sites: list[tuple[int, int, int]] = []
+        pump_sites: list[dict[str, Any]] = []
         farm_site = None
         food_box = None
     else:
         workshop_sites = sites.get("workshop_sites") or []
         bed_sites = _bed_sites(sites.get("bed_sites"))
         well_sites = _bed_sites(sites.get("well_sites"))
+        # Pump sites are dicts (pos + flow direction + depths,
+        # probe_pump_site.lua scan); pumps._valid_site is the
+        # validator, malformed entries drop here.
+        from .pumps import _valid_site as _pump_site_ok
+        _raw_pump_sites = sites.get("pump_sites")
+        if not isinstance(_raw_pump_sites, list):
+            _raw_pump_sites = []
+        pump_sites = [v for v in (_pump_site_ok(e) for e in
+                                  _raw_pump_sites)
+                      if v is not None]
         farm_site = sites.get("farm_site")
         food_box = sites.get("food_stockpile_box")
     gather = gather_box
@@ -4037,6 +4049,34 @@ def decide(state: dict[str, Any],
             _well["action"], dict(_well["kwargs"]),
             goal_key=_well["goal_key"]))
 
+    # -- 4a4. Pump / reservoir fill (R2-12 breadth) ----------------------
+    # One step per tick from pumps.next_pump_step: components
+    # (block mason, pipe/corkscrew carpenter) -> build_pump at
+    # a daemon-verified reservoir-fill site (intake >=2/7
+    # below, discharge over an open pit; build_pump
+    # re-verifies). Only while no well and no pump exist, and
+    # only at a verified site — the automatic route fills a
+    # cistern, it never discharges onto a floor and never
+    # starts pumping (operate_pump is a model decision).
+    from .pumps import next_pump_step as _pump_step_fn
+    _pump_shops = {}
+    for _kind, _sub in (("mason", "Masons"),
+                        ("carpenter", "Carpenters")):
+        _shop = _workshop(s, _sub)
+        if _shop is not None and isinstance(_shop.get("id"), int):
+            _pump_shops[_kind] = _shop["id"]
+    _pump = _pump_step_fn(
+        s,
+        pump_site=(pump_sites[0] if pump_sites else None),
+        workshops=_pump_shops,
+        workshop_site=_first_free_site(workshop_sites, decisions))
+    if _pump is not None and not _blocked(_pump["goal_key"]):
+        decisions.append(Decision(
+            _pump["priority"], _pump["domain"],
+            _pump["decision"], _pump["reason"],
+            _pump["action"], dict(_pump["kwargs"]),
+            goal_key=_pump["goal_key"]))
+
     # -- 4b. Beds --------------------------------------------------------
     beds = s["building_summary"].get("Bed", 0)
     # Placeable BED items (s["bed_items"]: stocks.lua bed_units —
@@ -6086,6 +6126,45 @@ def _safety_net_decisions(state: dict[str, Any],
                 net.append(_credit(_wd))
                 claimed.append(_wd)
     except Exception:  # noqa: BLE001 - well stays out
+        pass
+    # Pump/reservoir (rule 4a4, R2-12 breadth): urgent half
+    # only, same reasoning as the well net above.
+    try:
+        from .pumps import next_pump_step as _pump_fn
+        from .pumps import pump_counts as _pump_counts_fn
+        if _pump_counts_fn(s)["urgent"]:
+            _psite = None
+            if isinstance(sites, dict):
+                from .pumps import _valid_site as _psite_ok
+                _raw = sites.get("pump_sites")
+                for _cand in (_raw if isinstance(_raw, list)
+                              else []):
+                    _v = _psite_ok(_cand)
+                    if _v is not None:
+                        _psite = _v
+                        break
+            _pshops = {}
+            for _kind, _sub in (("mason", "Masons"),
+                                ("carpenter", "Carpenters")):
+                _shop = _workshop(s, _sub)
+                if _shop is not None \
+                        and isinstance(_shop.get("id"), int):
+                    _pshops[_kind] = _shop["id"]
+            _pstep = _pump_fn(
+                s, pump_site=_psite, workshops=_pshops,
+                workshop_site=_first_free_site(
+                    workshop_sites, claimed))
+            if _pstep is not None \
+                    and _pstep["action"] != "log" \
+                    and _pstep["goal_key"] not in _blocked:
+                _pd = Decision(
+                    _pstep["priority"], _pstep["domain"],
+                    _pstep["decision"], _pstep["reason"],
+                    _pstep["action"], dict(_pstep["kwargs"]),
+                    goal_key=_pstep["goal_key"])
+                net.append(_credit(_pd))
+                claimed.append(_pd)
+    except Exception:  # noqa: BLE001 - pump stays out
         pass
     # Manager appoint (rule 3): the net runs on model ticks, where
     # decide() never runs — without this a missing manager waits

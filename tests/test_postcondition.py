@@ -2347,6 +2347,9 @@ class TestCoverage(unittest.TestCase):
         "set_civilian_alert": {"burrow_name": "Shelter"},
         "set_coffin_burial": {"building_id": 41},
         "build_well": {"pos": [95, 95, 175]},
+        "build_pump": {"pos": [98, 109, 175],
+                       "direction": "east"},
+        "operate_pump": {"building_id": 41, "manual": True},
         # Caravan-leg trade: no state carries these effects, so every
         # check is the shared unverifiable-with-reason factory; the
         # kwargs just have to be the actions' own shapes.

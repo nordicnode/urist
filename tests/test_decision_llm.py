@@ -815,7 +815,9 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # did not move for this track.
         # Re-measured 2026-12-11 on the rebased trade branch: live
         # catalog (tasks, no query routes) 46,929 with the seven trade
-        # actions; pin 47,000.
+        # actions; pin 47,000. R2-12 pumps added build_pump +
+        # operate_pump and trimmed manager/workshop/depot prose:
+        # 46,896, omitted [] — cap did not move.
         self.assertLess(len(text), 47000)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])

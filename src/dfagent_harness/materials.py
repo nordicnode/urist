@@ -323,6 +323,10 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # manager-order only, actions.JOB_SPECS make_chain).
     "construct_blocks": [_STONE_1],
     "make_chain": [_BAR_METAL_1, _FUEL_1],
+    # R2-12 pumps: pipe section + corkscrew, 1 wood each at
+    # the carpenter (actions.JOB_SPECS).
+    "make_pipe_section": [_WOOD_1],
+    "make_corkscrew": [_WOOD_1],
     # R2-20 industries: one wood log per job at the wood furnace.
     "make_charcoal": [_WOOD_1],
     "make_ash": [_WOOD_1],

@@ -185,6 +185,39 @@ class TestServer(unittest.TestCase):
                     self.assertEqual(status, 400, bad)
                     self.assertEqual(data["error"]["code"],
                                      "BAD_REQUEST", bad)
+                # Causal links (R2-27): derived across records;
+                # an eventless history links nothing, and q/summary
+                # combined with causal are 400s.
+                status, data = _get("/v1/history?causal=1")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 0)
+                write_season_record(Path(tmp), build_season_record(
+                    125, "Summer", events=[
+                        {"kind": "distress", "tick": 110000,
+                         "unit_id": 7, "dwarf": "Urist",
+                         "detail": "thirst timer 31000 "
+                                   "(drink trigger 20000)"},
+                        {"kind": "death", "tick": 120000,
+                         "unit_id": 7, "dwarf": "Urist",
+                         "detail": "bled out"}]))
+                status, data = _get("/v1/history?causal=1")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 1)
+                self.assertEqual(data["links"][0]["relation"],
+                                 "distress_preceded_death")
+                status, data = _get(
+                    "/v1/history?causal=1&kind=death&dwarf=7")
+                self.assertEqual(status, 200)
+                self.assertEqual(data["count"], 1)
+                for bad in ("/v1/history?causal=",
+                            "/v1/history?causal=yes",
+                            "/v1/history?causal=1&q=death",
+                            "/v1/history?causal=1&summary=year",
+                            "/v1/history?causal=1&kind=party"):
+                    status, data = _get(bad)
+                    self.assertEqual(status, 400, bad)
+                    self.assertEqual(data["error"]["code"],
+                                     "BAD_REQUEST", bad)
             finally:
                 server.shutdown()
                 server.server_close()

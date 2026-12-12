@@ -18,6 +18,7 @@ from dfagent_harness.history import (  # noqa: E402
     SeasonTracker,
     build_season_record,
     build_year_summary,
+    causal_links,
     history_dir,
     list_season_records,
     query_history,
@@ -718,6 +719,191 @@ class TestSearchHistory(unittest.TestCase):
                                 ({"limit": 0}, ValueError)]:
                 with self.assertRaises(exc, msg=repr(kwargs)):
                     search_history(state, "death", **kwargs)
+
+
+class TestCausalLinks(unittest.TestCase):
+    """Causal linking (R2-27 causal half, first slice).
+
+    Event shapes are live-grounded: distress detail is the
+    _distress_for "thirst timer N (drink trigger M)" string,
+    completion detail is the job_completed job_type ("Drink2"),
+    caravan/departure carry caravan_id, arrivals/deaths carry
+    unit_id (the shapes _season_bus_events now preserves).
+    """
+
+    def _state(self, tmp):
+        state = Path(tmp)
+        write_season_record(state, build_season_record(
+            125, "Winter", events=[
+                {"kind": "arrival", "tick": 310000, "unit_id": 7,
+                 "dwarf": "Urist"},
+                {"kind": "distress", "tick": 320000, "unit_id": 7,
+                 "dwarf": "Urist",
+                 "detail": "thirst timer 31000 "
+                           "(drink trigger 20000)"},
+                {"kind": "distress", "tick": 330000, "unit_id": 7,
+                 "dwarf": "Urist",
+                 "detail": "thirst timer 41000 "
+                           "(drink trigger 20000)"},
+                {"kind": "completion", "tick": 331000, "unit_id": 7,
+                 "detail": "Drink2"},
+                {"kind": "completion", "tick": 332000, "unit_id": 7,
+                 "detail": "MakeBed"},
+                {"kind": "caravan", "tick": 340000,
+                 "caravan_id": 3,
+                 "detail": "Human caravan at the depot"},
+            ]))
+        write_season_record(state, build_season_record(
+            126, "Spring", events=[
+                {"kind": "departure", "tick": 5000,
+                 "caravan_id": 3,
+                 "detail": "Human caravan leaving"},
+                {"kind": "death", "tick": 6000, "unit_id": 7,
+                 "dwarf": "Urist", "detail": "bled out"},
+                {"kind": "siege", "tick": 10000,
+                 "detail": "A siege arrived"},
+                {"kind": "death", "tick": 12000, "unit_id": 9,
+                 "dwarf": "Logem", "detail": "shot"},
+                {"kind": "death", "tick": 90000, "unit_id": 10,
+                 "dwarf": "Moldath", "detail": "old age"},
+            ]))
+        return state
+
+    def test_links_across_seasons_with_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            links = causal_links(self._state(tmp))
+            by_rel = {}
+            for link in links:
+                by_rel.setdefault(link["relation"], []).append(link)
+            # Need relief: nearest thirst distress -> Drink2 only;
+            # the MakeBed completion is not relief.
+            relief = by_rel["need_relieved"]
+            self.assertEqual(len(relief), 1)
+            self.assertEqual(relief[0]["cause"]["tick"], 330000)
+            self.assertEqual(relief[0]["effect"]["detail"],
+                             "Drink2")
+            self.assertEqual(relief[0]["strength"], "same_unit")
+            self.assertEqual(relief[0]["tick_gap"], 1000)
+            # Distress -> death crosses the year rollover and
+            # links the NEAREST distress, not both.
+            death = by_rel["distress_preceded_death"]
+            self.assertEqual(len(death), 1)
+            self.assertEqual(
+                (death[0]["cause"]["year"],
+                 death[0]["cause"]["season"]), (125, "Winter"))
+            self.assertEqual(
+                (death[0]["effect"]["year"],
+                 death[0]["effect"]["season"]), (126, "Spring"))
+            # Caravan identity survives the season boundary.
+            caravan = by_rel["caravan_visit_outcome"]
+            self.assertEqual(len(caravan), 1)
+            self.assertEqual(caravan[0]["strength"],
+                             "same_caravan")
+            self.assertEqual(caravan[0]["cause"]["caravan_id"], 3)
+            # Siege window: the near death is a temporal-only
+            # candidate; the far death (old age) gets no link.
+            siege = by_rel["death_during_siege_window"]
+            self.assertEqual(len(siege), 1)
+            self.assertEqual(siege[0]["effect"]["unit_id"], 9)
+            self.assertEqual(siege[0]["strength"],
+                             "temporal_only")
+            # Arrival -> later death is a precondition chain.
+            later = by_rel["same_unit_later"]
+            self.assertEqual(
+                [(link["effect"]["kind"]) for link in later],
+                ["distress", "distress", "death"])
+            self.assertTrue(all(
+                link["strength"] == "precondition"
+                for link in later))
+            # Chronological by effect.
+            effects = [(link["effect"]["year"],
+                        link["effect"]["tick"]) for link in links]
+            self.assertEqual(effects, sorted(effects))
+
+    def test_no_identity_no_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            write_season_record(state, build_season_record(
+                125, "Spring", events=[
+                    # Named cause, id-only effect: unprovable.
+                    {"kind": "distress", "tick": 1000,
+                     "dwarf": "Urist",
+                     "detail": "thirst timer 31000 "
+                               "(drink trigger 20000)"},
+                    {"kind": "death", "tick": 2000, "unit_id": 7},
+                    # Different unit entirely.
+                    {"kind": "distress", "tick": 3000,
+                     "unit_id": 8,
+                     "detail": "hunger timer 51000 "
+                               "(eat trigger 40000)"},
+                    {"kind": "death", "tick": 4000, "unit_id": 7},
+                    # Caravan ids that differ never link.
+                    {"kind": "caravan", "tick": 5000,
+                     "caravan_id": 1},
+                    {"kind": "departure", "tick": 6000,
+                     "caravan_id": 2},
+                ]))
+            self.assertEqual(causal_links(state), [])
+
+    def test_sequence_caravan_and_name_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            write_season_record(state, build_season_record(
+                125, "Autumn", events=[
+                    {"kind": "caravan", "tick": 210000,
+                     "detail": "Dwarven caravan at the depot"},
+                    {"kind": "trade", "tick": 220000,
+                     "detail": "Traded with the dwarves"},
+                    {"kind": "mood", "tick": 230000,
+                     "dwarf": "Logem"},
+                    {"kind": "cancellation", "tick": 240000,
+                     "dwarf": "Logem",
+                     "detail": "Logem cancels Construct "
+                               "Artifact"},
+                ]))
+            links = causal_links(state)
+            by_rel = {link["relation"]: link for link in links}
+            self.assertEqual(
+                by_rel["caravan_visit_outcome"]["strength"],
+                "sequence")
+            self.assertEqual(
+                by_rel["mood_outcome"]["effect"]["kind"],
+                "cancellation")
+
+    def test_filters_limit_and_malformed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._state(tmp)
+            self.assertEqual(
+                [link["relation"] for link in causal_links(
+                    state, kind="departure")],
+                ["caravan_visit_outcome"])
+            self.assertTrue(all(
+                link["effect"]["year"] == 126
+                for link in causal_links(state, year=126)))
+            self.assertTrue(all(
+                7 in (link["cause"].get("unit_id"),
+                      link["effect"].get("unit_id"))
+                for link in causal_links(state, dwarf=7)))
+            self.assertEqual(
+                len(causal_links(state, dwarf="Urist")),
+                len(causal_links(state, dwarf=7)))
+            self.assertEqual(
+                len(causal_links(state, limit=1)), 1)
+            self.assertEqual(causal_links(state, year=999), [])
+            for kwargs, exc in [({"year": 0}, ValueError),
+                                ({"year": True}, TypeError),
+                                ({"season": "Monsoon"}, ValueError),
+                                ({"kind": "party"}, ValueError),
+                                ({"dwarf": ""}, ValueError),
+                                ({"dwarf": -1}, ValueError),
+                                ({"dwarf": 1.5}, TypeError),
+                                ({"limit": 0}, ValueError)]:
+                with self.assertRaises(exc, msg=repr(kwargs)):
+                    causal_links(state, **kwargs)
+            # Derived, not persisted.
+            names = sorted(p.name for p in
+                           (state / "history").glob("*.json"))
+            self.assertEqual(len(names), 2)
 
 
 if __name__ == "__main__":

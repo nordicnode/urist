@@ -6105,18 +6105,34 @@ class Daemon:
         return None
 
     def _season_bus_events(self, tick_start: int,
-                           tick_end: int) -> list[dict[str, Any]]:
+                           tick_end: int,
+                           year: Optional[int] = None
+                           ) -> list[dict[str, Any]]:
         """History events for a tick range, from the daemon's bus
         event journal (state_dir/events.jsonl). Only bus kinds with
         a history equivalent are mapped; deaths come from the Store
         (which holds the cause), never from the bus. A missing or
         unreadable journal means no events — never an invented one.
+
+        Identity is preserved for causal linking (R2-27): a
+        completion's ``worker_id`` becomes the event's
+        ``unit_id``, a caravan event's caravan ``id`` becomes
+        ``caravan_id``, and ``citizen_new`` (a migrant joining the
+        fort) maps to ``arrival`` alongside the non-citizen
+        ``new_arrival`` -- without it, the citizens whose later
+        distress/death the history links had no arrival event at
+        all. Bus ticks are year_ticks, so when ``year`` is given
+        an event stamped with a different year is skipped: the
+        same year_tick in another year is another season's event,
+        not this record's (an unstamped event is kept -- old
+        journals predate the stamp).
         """
         path = self.state_dir / "events.jsonl"
         if not path.exists():
             return []
         mapping = {
             "new_arrival": "arrival",
+            "citizen_new": "arrival",
             "caravan": "caravan",
             "caravan_departed": "departure",
             "dwarf_distress": "distress",
@@ -6139,15 +6155,33 @@ class Daemon:
             if kind is None:
                 continue
             tick = event.get("tick")
-            if not isinstance(tick, int) or not (tick_start <= tick
-                                                 <= tick_end):
+            if not isinstance(tick, int) or isinstance(tick, bool) \
+                    or not (tick_start <= tick <= tick_end):
                 continue
+            if year is not None:
+                event_year = event.get("year")
+                if isinstance(event_year, int) \
+                        and not isinstance(event_year, bool) \
+                        and event_year != year:
+                    continue
             data = event.get("data") or {}
             if not isinstance(data, dict):
                 data = {}
             ev: dict[str, Any] = {"kind": kind, "tick": tick}
+            caravan = data.get("caravan")
+            if isinstance(caravan, dict):
+                cid = caravan.get("id")
+                if isinstance(cid, int) \
+                        and not isinstance(cid, bool) and cid >= 0:
+                    ev["caravan_id"] = cid
             uid = data.get("unit_id")
-            if isinstance(uid, int):
+            if not isinstance(uid, int) or isinstance(uid, bool):
+                # job_completed carries the worker as worker_id
+                # (live shape); without it a completion could
+                # never link to that dwarf's distress or mood.
+                uid = data.get("worker_id")
+            if isinstance(uid, int) and not isinstance(uid, bool) \
+                    and uid >= 0:
                 ev["unit_id"] = uid
                 name = self._season_dwarf_name(uid)
                 if name:
@@ -6338,8 +6372,8 @@ class Daemon:
                 if isinstance(cause, str) and cause:
                     ev["detail"] = cause
                 events.append(ev)
-            events.extend(self._season_bus_events(tick_start,
-                                                  tick_end))
+            events.extend(self._season_bus_events(
+                tick_start, tick_end, year=year))
             jobs, buildings = self._season_jobs_buildings(
                 tick_start, tick_end)
             record = build_season_record(

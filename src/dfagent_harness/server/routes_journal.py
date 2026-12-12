@@ -136,7 +136,8 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
     # an empty list (query_history's contract).
     from ..daemon import default_state_dir
     from ..history import (
-        query_history, query_year_summaries, search_history)
+        causal_links, query_history, query_year_summaries,
+        search_history)
     state_dir = ctx.daemon.state_dir if ctx.daemon is not None \
         else default_state_dir()
     try:
@@ -151,6 +152,31 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
         dwarf_raw = query.get("dwarf", [None])[0]
         summary = query.get("summary", [None])[0]
         question = query.get("q", [None])[0]
+        causal = query.get("causal", [None])[0]
+        if causal is not None:
+            # Causal links (R2-27): derived across season records
+            # at query time. year/season/kind/dwarf narrow the
+            # effect; q/summary are a second, ambiguous view, so
+            # they are a 400 with causal, never silently ignored.
+            if causal != "1":
+                raise ValueError(
+                    f"bad causal: {causal!r} (want '1')")
+            if summary is not None or question is not None:
+                raise ValueError(
+                    "causal=1 takes only year/season/kind/dwarf/"
+                    "limit filters")
+            dwarf_link: Any = None
+            if dwarf_raw is not None:
+                try:
+                    dwarf_link = int(dwarf_raw)
+                except ValueError:
+                    dwarf_link = dwarf_raw
+            links = causal_links(
+                state_dir, year=year, season=season, kind=kind,
+                dwarf=dwarf_link, limit=limit)
+            _json(handler, 200, {"links": links,
+                                 "count": len(links)})
+            return
         if summary is not None:
             # Yearly rolling summaries (R2-27): derived from the
             # season records at query time. Only year/limit narrow

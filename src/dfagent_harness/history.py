@@ -373,44 +373,52 @@ def _fmt_count(value: Optional[int]) -> str:
     return "unknown" if value is None else str(value)
 
 
+def _pop_bit(population: dict[str, Optional[int]]) -> str:
+    pop_start, pop_end = population["start"], population["end"]
+    if pop_start is None and pop_end is None:
+        return "population unknown"
+    if pop_start is None:
+        return f"{pop_end} citizens"
+    if pop_end is None or pop_start == pop_end:
+        return f"{pop_start} citizens"
+    return f"{pop_start} to {pop_end} citizens"
+
+
+def _drink_bit(stocks: dict[str, dict[str, Optional[int]]]) -> str:
+    drink_start = stocks["start"]["drink"]
+    drink_end = stocks["end"]["drink"]
+    if drink_start is None and drink_end is None:
+        return "drink unknown"
+    if drink_start is None:
+        return f"drink {drink_end}"
+    if drink_end is None or drink_start == drink_end:
+        return f"drink {drink_start}"
+    return f"drink {drink_start} to {drink_end}"
+
+
+def _event_counts(events: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for event in events:
+        counts[event["kind"]] = counts.get(event["kind"], 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _event_bit(counts: dict[str, int], period: str) -> str:
+    if not counts:
+        return f"nothing notable happened this {period}"
+    return ", ".join(
+        f"{count} {kind}" + ("s" if count != 1 else "")
+        for kind, count in sorted(counts.items()))
+
+
 def _build_summary(year: int, season: str,
                    population: dict[str, Optional[int]],
                    stocks: dict[str, dict[str, Optional[int]]],
                    events: list[dict[str, Any]],
                    partial: bool) -> str:
-    pop_start, pop_end = population["start"], population["end"]
-    if pop_start is None and pop_end is None:
-        pop_bit = "population unknown"
-    elif pop_start is None:
-        pop_bit = f"{pop_end} citizens"
-    elif pop_end is None:
-        pop_bit = f"{pop_start} citizens"
-    elif pop_start == pop_end:
-        pop_bit = f"{pop_start} citizens"
-    else:
-        pop_bit = f"{pop_start} to {pop_end} citizens"
-    drink_start = stocks["start"]["drink"]
-    drink_end = stocks["end"]["drink"]
-    if drink_start is None and drink_end is None:
-        drink_bit = "drink unknown"
-    elif drink_start is None:
-        drink_bit = f"drink {drink_end}"
-    elif drink_end is None:
-        drink_bit = f"drink {drink_start}"
-    elif drink_start == drink_end:
-        drink_bit = f"drink {drink_start}"
-    else:
-        drink_bit = f"drink {drink_start} to {drink_end}"
-    if not events:
-        event_bit = "nothing notable happened this season"
-    else:
-        counts: dict[str, int] = {}
-        for event in events:
-            counts[event["kind"]] = counts.get(event["kind"], 0) + 1
-        event_bit = ", ".join(
-            f"{count} {kind}" + ("s" if count != 1 else "")
-            for kind, count in sorted(counts.items()))
-    line = f"{season} {year}: {pop_bit}, {drink_bit}; {event_bit}."
+    line = (f"{season} {year}: {_pop_bit(population)}, "
+            f"{_drink_bit(stocks)}; "
+            f"{_event_bit(_event_counts(events), 'season')}.")
     if partial:
         line += " (partial season)"
     return line
@@ -767,6 +775,125 @@ def query_history(state_dir: str | Path, *,
             record["events"] = events
             record["eventless"] = len(events) == 0
         out.append(record)
+    if limit is not None:
+        out = out[-limit:]
+    return out
+
+
+# ----------------------------------------------------------------------
+# Yearly rolling summaries (R2-27 remainder, yearly half)
+# ----------------------------------------------------------------------
+
+def build_year_summary(records: Any) -> dict[str, Any]:
+    """Roll one year's season records up into a yearly summary.
+
+    Derived, never persisted: the summary is computed from the
+    season records on disk at query time, so it can never disagree
+    with them and a rewind that voids season records voids the
+    yearly view with them (no second file to keep in sync, and no
+    yearly ``.json`` for ``list_season_records`` to misread as a
+    season record). ``records`` must be a non-empty list of season
+    records all from one year, at most one per season; each is
+    re-validated, so malformed input fails loudly.
+
+    Honesty rules carry over: population/stocks start come from
+    the earliest recorded season's start and end from the latest
+    recorded season's end, None when that evidence is None (never
+    backfilled from a neighbouring season, never zero). A year is
+    ``complete`` only with all four seasons present and none
+    partial; anything else is ``partial`` and names the seasons
+    actually recorded, so a one-season year never reads as a
+    whole year.
+    """
+    if not isinstance(records, list):
+        raise TypeError(
+            f"records must be a list, got {type(records).__name__}")
+    if not records:
+        raise ValueError("records must not be empty")
+    clean = [validate_season_record(r) for r in records]
+    years = {r["year"] for r in clean}
+    if len(years) != 1:
+        raise ValueError(
+            f"records span multiple years: {sorted(years)}")
+    year = clean[0]["year"]
+    seasons_seen = [r["season"] for r in clean]
+    if len(set(seasons_seen)) != len(seasons_seen):
+        raise ValueError(
+            f"duplicate season records for year {year}: "
+            f"{sorted(seasons_seen)}")
+    clean.sort(key=lambda r: season_index(r["season"]))
+    complete = len(clean) == len(SEASONS) and not any(
+        r["partial"] for r in clean)
+    population = {"start": clean[0]["population"]["start"],
+                  "end": clean[-1]["population"]["end"]}
+    stocks = {"start": dict(clean[0]["stocks"]["start"]),
+              "end": dict(clean[-1]["stocks"]["end"])}
+    events = [e for r in clean for e in r["events"]]
+    counts = _event_counts(events)
+    buildings: dict[str, int] = {}
+    for r in clean:
+        for b in r["buildings"]:
+            buildings[b["kind"]] = buildings.get(b["kind"], 0) \
+                + b["count"]
+    jobs = {"completed": sum(r["jobs"]["completed"] for r in clean),
+            "failed": sum(r["jobs"]["failed"] for r in clean),
+            "by_type": {}}
+    for r in clean:
+        for kind, count in r["jobs"]["by_type"].items():
+            jobs["by_type"][kind] = jobs["by_type"].get(kind, 0) \
+                + count
+    jobs["by_type"] = dict(sorted(jobs["by_type"].items()))
+    seasons = [r["season"] for r in clean]
+    summary = (f"Year {year}: {_pop_bit(population)}, "
+               f"{_drink_bit(stocks)}; "
+               f"{_event_bit(counts, 'year')}.")
+    if not complete:
+        summary += (f" (partial year: {', '.join(seasons)} "
+                    f"recorded)")
+    return {
+        "version": RECORD_VERSION,
+        "year": year,
+        "seasons": seasons,
+        "seasons_complete": sum(1 for r in clean
+                                if not r["partial"]),
+        "complete": complete,
+        "partial": not complete,
+        "population": population,
+        "stocks": stocks,
+        "event_counts": counts,
+        "event_total": len(events),
+        "eventless": len(events) == 0,
+        "buildings": [{"kind": kind, "count": count}
+                      for kind, count in sorted(buildings.items())],
+        "jobs": jobs,
+        "season_summaries": {r["season"]: r["summary"]
+                             for r in clean},
+        "summary": summary,
+    }
+
+
+def query_year_summaries(state_dir: str | Path, *,
+                         year: Optional[int] = None,
+                         limit: Optional[int] = None
+                         ) -> list[dict[str, Any]]:
+    """Yearly rolling summaries, chronologically.
+
+    One summary per year that has at least one season record,
+    derived from those records (see ``build_year_summary``).
+    ``year`` narrows to one year; ``limit`` returns the last N
+    years. A missing history dir returns an empty list.
+    Malformed filter values raise TypeError/ValueError.
+    """
+    if year is not None:
+        _require_int("year", year, 1, None)
+    if limit is not None:
+        _require_int("limit", limit, 1, None)
+    by_year: dict[int, list[dict[str, Any]]] = {}
+    for record in list_season_records(state_dir):
+        if year is not None and record["year"] != year:
+            continue
+        by_year.setdefault(record["year"], []).append(record)
+    out = [build_year_summary(by_year[y]) for y in sorted(by_year)]
     if limit is not None:
         out = out[-limit:]
     return out

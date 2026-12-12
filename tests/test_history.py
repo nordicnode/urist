@@ -17,9 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness.history import (  # noqa: E402
     SeasonTracker,
     build_season_record,
+    build_year_summary,
     history_dir,
     list_season_records,
     query_history,
+    query_year_summaries,
     read_season_record,
     render_season_markdown,
     season_filename,
@@ -465,6 +467,153 @@ class TestFilesAndQuery(unittest.TestCase):
         self.assertEqual(season_filename(126, "Winter"), "126-winter")
         with self.assertRaises(ValueError):
             season_filename(125, "Monsoon")
+
+
+class TestYearSummary(unittest.TestCase):
+    """Yearly rolling summaries (R2-27 yearly half): derived from
+    the season records, never persisted."""
+
+    def _year_125(self):
+        spring = _spring_125()
+        summer = build_season_record(
+            125, "Summer", population_start=9, population_end=9,
+            stocks_start={"drink": 64, "food": 93, "wood": 86},
+            stocks_end={"drink": 40, "food": 80, "wood": 90},
+            events=[{"kind": "caravan", "tick": 150000}],
+            buildings=[{"kind": "Still", "count": 1},
+                       {"kind": "Bed", "count": 3}],
+            jobs={"completed": 10, "failed": 1,
+                  "by_type": {"brew": 4, "make_bed": 3}})
+        autumn = build_season_record(
+            125, "Autumn", population_start=9, population_end=11,
+            stocks_start={"drink": 40, "food": 80, "wood": 90},
+            stocks_end={"drink": 55, "food": 120, "wood": 95},
+            events=[{"kind": "arrival", "tick": 210000,
+                     "dwarf": "Kib"},
+                    {"kind": "arrival", "tick": 220000,
+                     "dwarf": "Logem"}],
+            jobs={"completed": 5, "failed": 0, "by_type": {}})
+        winter = build_season_record(
+            125, "Winter", population_start=11, population_end=11,
+            stocks_start={"drink": 55, "food": 120, "wood": 95},
+            stocks_end={"drink": 30, "food": 60, "wood": 95},
+            jobs={"completed": 2, "failed": 3,
+                  "by_type": {"brew": 1}})
+        return [spring, summer, autumn, winter]
+
+    def test_full_year_aggregates(self):
+        # Shuffled input: the rollup sorts by season itself.
+        records = self._year_125()
+        out = build_year_summary(
+            [records[2], records[0], records[3], records[1]])
+        self.assertEqual(out["year"], 125)
+        self.assertEqual(out["seasons"],
+                         ["Spring", "Summer", "Autumn", "Winter"])
+        self.assertEqual(out["seasons_complete"], 4)
+        self.assertTrue(out["complete"])
+        self.assertFalse(out["partial"])
+        self.assertEqual(out["population"], {"start": 7, "end": 11})
+        self.assertEqual(out["stocks"]["start"]["drink"], 60)
+        self.assertEqual(out["stocks"]["end"]["drink"], 30)
+        self.assertEqual(out["event_counts"],
+                         {"arrival": 3, "caravan": 1, "death": 1})
+        self.assertEqual(out["event_total"], 5)
+        self.assertFalse(out["eventless"])
+        self.assertEqual(out["buildings"],
+                         [{"kind": "Bed", "count": 3},
+                          {"kind": "Still", "count": 2}])
+        self.assertEqual(out["jobs"]["completed"], 58)
+        self.assertEqual(out["jobs"]["failed"], 6)
+        self.assertEqual(out["jobs"]["by_type"],
+                         {"brew": 17, "make_bed": 3})
+        self.assertEqual(set(out["season_summaries"]),
+                         {"Spring", "Summer", "Autumn", "Winter"})
+        self.assertEqual(
+            out["summary"],
+            "Year 125: 7 to 11 citizens, drink 60 to 30; "
+            "3 arrivals, 1 caravan, 1 death.")
+
+    def test_partial_year_names_recorded_seasons(self):
+        out = build_year_summary(self._year_125()[:1])
+        self.assertFalse(out["complete"])
+        self.assertTrue(out["partial"])
+        self.assertEqual(out["seasons"], ["Spring"])
+        self.assertIn("(partial year: Spring recorded)",
+                      out["summary"])
+
+    def test_partial_season_makes_year_partial(self):
+        records = self._year_125()
+        records[3] = build_season_record(
+            125, "Winter", tick_end=350000, partial=True,
+            population_start=11, population_end=11)
+        out = build_year_summary(records)
+        self.assertEqual(out["seasons_complete"], 3)
+        self.assertTrue(out["partial"])
+
+    def test_unknown_evidence_stays_none(self):
+        # Earliest start / latest end are None: never backfilled
+        # from a neighbouring season, never zero.
+        spring = build_season_record(
+            125, "Spring", population_end=9,
+            stocks_end={"drink": 64})
+        summer = build_season_record(
+            125, "Summer", population_start=9,
+            stocks_start={"drink": 64})
+        out = build_year_summary([spring, summer])
+        self.assertEqual(out["population"],
+                         {"start": None, "end": None})
+        self.assertIsNone(out["stocks"]["start"]["drink"])
+        self.assertIsNone(out["stocks"]["end"]["drink"])
+        self.assertTrue(out["eventless"])
+        self.assertIn("population unknown", out["summary"])
+        self.assertIn("nothing notable happened this year",
+                      out["summary"])
+
+    def test_malformed_records(self):
+        spring = _spring_125()
+        for bad, exc in [
+                ("nope", TypeError), (None, TypeError),
+                ([], ValueError), (["nope"], TypeError),
+                ([spring, spring], ValueError),
+                ([spring, build_season_record(126, "Spring")],
+                 ValueError)]:
+            with self.assertRaises(exc, msg=repr(bad)[:60]):
+                build_year_summary(bad)
+
+    def test_query_year_summaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.assertEqual(query_year_summaries(state), [])
+            for record in self._year_125():
+                write_season_record(state, record)
+            write_season_record(
+                state, build_season_record(126, "Spring",
+                                           population_end=12))
+            out = query_year_summaries(state)
+            self.assertEqual([s["year"] for s in out], [125, 126])
+            self.assertTrue(out[0]["complete"])
+            self.assertTrue(out[1]["partial"])
+            self.assertEqual(
+                [s["year"] for s in
+                 query_year_summaries(state, year=126)], [126])
+            self.assertEqual(
+                [s["year"] for s in
+                 query_year_summaries(state, limit=1)], [126])
+            self.assertEqual(
+                query_year_summaries(state, year=999), [])
+            for kwargs, exc in [({"year": 0}, ValueError),
+                                ({"year": "125"}, TypeError),
+                                ({"year": True}, TypeError),
+                                ({"limit": 0}, ValueError),
+                                ({"limit": "1"}, TypeError)]:
+                with self.assertRaises(exc, msg=repr(kwargs)):
+                    query_year_summaries(state, **kwargs)
+            # Derived, not persisted: no yearly file appears, and
+            # the season listing still reads cleanly.
+            names = sorted(p.name for p in
+                           (state / "history").glob("*.json"))
+            self.assertEqual(len(names), 5)
+            self.assertEqual(len(list_season_records(state)), 5)
 
 
 if __name__ == "__main__":

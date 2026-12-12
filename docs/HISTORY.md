@@ -195,6 +195,31 @@ dir returns an empty list, never an error: a new fort has no history
 yet. A corrupt history file is an error, not a silent skip: hiding a
 broken record would hide lost data.
 
+### Yearly rolling summaries (`?summary=year`)
+
+`GET /v1/history?summary=year` returns one rolling summary per year
+that has at least one season record:
+`{"summaries": [...], "count": n}`, chronologically. `year` narrows
+to one year and `limit` returns the last N years; the per-season
+filters (`season`, `kind`, `dwarf`) are a 400 against the aggregate,
+never silently ignored, as is any `summary` value other than `year`.
+
+A yearly summary is **derived at query time** from that year's
+season records (`history.build_year_summary` /
+`query_year_summaries`), never persisted: there is no yearly file
+to disagree with the season files, and a rewind that voids season
+records voids the yearly view with them. It carries the seasons
+recorded, `complete` only when all four seasons are present and
+none is partial (otherwise `partial: true` and the summary line
+names the seasons actually recorded, so a one-season year never
+reads as a whole year), population and stocks from the earliest
+recorded season's start to the latest recorded season's end (null
+where that evidence is null, never backfilled or zero), event
+counts by kind, buildings and jobs summed across the year, each
+season's own summary line, and a derived one-line year summary.
+This is the yearly half of the step-4 remainder (R2-27); general
+question retrieval and full causal linking remain open.
+
 The endpoint is wired: `GET /v1/history` is in the server's route
 table (`server/handler.py`) and served by
 `routes_journal.history_read`. The route contract above is pinned by

@@ -1941,7 +1941,11 @@ emits the read per item, and nothing feeds `build_sell_list`".
   `getItemBaseValue` returns pure base or base x material;
   which weight read (`calculateWeight` vs `weight` field)
   gives the stack weight. All five are live-proof questions
-  (§4), not guesses baked into the code.
+  (§4), not guesses baked into the code. (Settled live
+  2026-11-29, fixed in valuation-fixes VG-2/3/4/6:
+  `getItemBaseValue` is base x material; the matinfo field is
+  `material.material_value`, not `.value`; `calculateWeight`
+  never returns in r8 and the weight field is whole units.)
 
 ## 2. What changed per file
 

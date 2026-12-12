@@ -46,8 +46,11 @@ def _rec(**over):
     rec = {
         "id": 1, "type": "GOBLET", "subtype": 0, "name": "copper goblet",
         "material": "INORGANIC:COPPER", "mat_type": 0, "mat_index": 1,
+        # Live shape (VG-2): getItemBaseValue already includes
+        # the material multiplier — copper goblet base is
+        # 10 form x 2 copper = 20, not the pure form 10.
         "material_value": 2, "quality": 0, "stack_size": 1,
-        "value": 20, "base_value": 10, "weight": 2,
+        "value": 20, "base_value": 20, "weight": 2,
         "weight_source": "calculateWeight",
         "artifact": False, "foreign": False, "on_ground": False,
         "in_container": False, "empty": None, "can_trade": True,
@@ -220,9 +223,31 @@ def test_estimate_uses_base_table_when_probe_omits_it():
     assert estimate_value(rec) == 20
 
 
+def test_estimate_probe_base_does_not_double_count_material():
+    # VG-2 live numbers: copper pick base 44 (22x2), iron pick
+    # base 220 (22x10). Estimate is the base itself at quality
+    # 0 — multiplying by material_value again gave 88 / 2200.
+    rec = _rec(name="copper pick", type="WEAPON", base_value=44,
+               material_value=2, value=44)
+    assert estimate_value(rec) == 44
+    assert normalise_item_record(rec)["value_match"] is True
+    rec = _rec(name="iron pick", type="WEAPON",
+               material="INORGANIC:IRON", base_value=220,
+               material_value=10, value=220)
+    assert estimate_value(rec) == 220
+    # Quality applies to the material-inclusive base:
+    # well-crafted copper goblet floor(20x11/10)+3 = 25.
+    assert estimate_value(_rec(quality=1)) == 25
+
+
 def test_estimate_none_when_an_input_is_missing():
-    # No material value: unestimable, never 0.
-    assert estimate_value(_rec(material_value=None)) is None
+    # No material value but a probe base: estimable (VG-2/3 —
+    # material_value was None for every live record and killed
+    # value_match; the probe base needs no material value).
+    assert estimate_value(_rec(material_value=None)) == 20
+    # No material value and no probe base: unestimable, never 0.
+    assert estimate_value(
+        _rec(material_value=None, base_value=None)) is None
     # No base value and an unmapped type: unestimable.
     assert estimate_value(_rec(base_value=None, type="WIDGET")) is None
     # No stack size: unestimable.
@@ -380,7 +405,10 @@ def test_parse_probe_rejects_malformed(bad):
 
 @pytest.mark.parametrize("token,kind", [
     ("INORGANIC:GRANITE", "stone"),
-    ("INORGANIC:IRON", "stone"),  # benign default: stone and metal
+    ("INORGANIC:IRON", "metal"),  # VG-3: was "stone" live
+    ("INORGANIC:COPPER", "metal"),
+    ("INORGANIC:STEEL", "metal"),
+    ("INORGANIC:STERLING_SILVER", "metal"),
     ("INORGANIC:CALCITE", "flux stone"),  # are both elf-safe
     ("INORGANIC:LIMESTONE", "flux stone"),
     ("WOOD:OAK", "wood"),
@@ -419,7 +447,8 @@ def test_grouping_sums_stacks_and_counts_units():
     assert good["weight"] == 6
     assert good["count"] == 3
     assert good["category"] == "other"
-    assert good["material"] == "stone"
+    assert good["material"] == "metal"
+    assert good["type"] == "GOBLET"
 
 
 def test_grouping_splits_on_quality():
@@ -504,6 +533,109 @@ def test_probe_goods_feed_the_real_sell_list():
     # The wooden barrel is a container and empty, so it lands in
     # sell, not never_sell (no race given, so no elf refusal).
     assert result["never_sell"] == []
+
+
+def test_grouping_weight_zero_counts_one_per_stack():
+    # VG-4: light goods read weight 0 (under 1 whole unit).
+    # Each such stack counts weight 1 (upper bound), so the
+    # group is priced instead of refused.
+    goods = to_sell_list_goods([
+        _rec(id=1, name="silk glove", type="GLOVES", value=30,
+             weight=0, stack_size=1),
+        _rec(id=2, name="silk glove", type="GLOVES", value=30,
+             weight=0, stack_size=1),
+    ])
+    assert goods[0]["weight"] == 2
+    result = build_sell_list(_state(), goods)
+    assert [g["name"] for g in result["sell"]] == ["silk glove"]
+    assert result["sell"][0]["density"] == 30.0
+
+
+def test_refuse_and_zero_value_never_offered():
+    # VG-6 live: partial skeletons, body parts, "Remains"
+    # (value 0.0) were on the sell list.
+    goods = to_sell_list_goods([
+        _rec(id=1, name="Remains", type="REMAINS", value=0,
+             base_value=0, weight=0),
+        _rec(id=2, name="dwarf left lower leg",
+             type="CORPSEPIECE", value=5, base_value=0, weight=3),
+        _rec(id=3, name="partial skeleton", type="CORPSE",
+             value=5, base_value=0, weight=10),
+    ])
+    assert [g["category"] for g in goods] == ["refuse"] * 3
+    result = build_sell_list(_state(), goods)
+    assert result["sell"] == []
+    assert len(result["never_sell"]) == 3
+
+
+def test_essentials_and_drink_reserve_not_offered():
+    # VG-6 live shape: only iron anvil, both copper picks,
+    # dwarven wine while drink is scarce.
+    goods = to_sell_list_goods([
+        _rec(id=1, name="iron anvil", type="ANVIL",
+             material="INORGANIC:IRON", material_value=10,
+             base_value=100, value=100, weight=78),
+        _rec(id=2, name="copper pick", type="WEAPON",
+             base_value=44, value=44, weight=5, stack_size=2),
+        _rec(id=3, name="dwarven wine", type="DRINK",
+             material="PLANT:PLUMP_HELMET:DRINK",
+             material_value=2, base_value=2, value=50,
+             weight=2, stack_size=25),
+    ])
+    result = build_sell_list(_state(), goods)
+    assert result["sell"] == []
+    reasons = {g["name"]: " ".join(g["reasons"])
+               for g in result["never_sell"]}
+    assert "essential anvil" in reasons["iron anvil"]
+    assert "essential pick" in reasons["copper pick"]
+    assert "reserve" in reasons["dwarven wine"]
+
+
+def test_surplus_essentials_can_sell():
+    # 5 picks in one group, keep 2: selling the group of 3
+    # leaves 2, so it is offered; the group of 2 would leave
+    # 3 and is also offered (per-group semantics, as reserves).
+    goods = to_sell_list_goods([
+        _rec(id=1, name="copper pick", type="WEAPON",
+             base_value=44, value=132, weight=15, stack_size=3),
+        _rec(id=2, name="iron pick", type="WEAPON",
+             material="INORGANIC:IRON", material_value=10,
+             base_value=220, value=440, weight=10, stack_size=2),
+        _rec(id=3, name="iron anvil", type="ANVIL",
+             material="INORGANIC:IRON", material_value=10,
+             base_value=100, value=100, weight=78),
+        _rec(id=4, name="steel anvil", type="ANVIL",
+             material="INORGANIC:STEEL", material_value=30,
+             base_value=300, value=300, weight=78),
+    ])
+    result = build_sell_list(_state(), goods)
+    assert {g["name"] for g in result["sell"]} == {
+        "copper pick", "iron pick", "iron anvil", "steel anvil"}
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("base_value", "20"), ("base_value", True),
+    ("material_value", "2"), ("material_value", 2.5),
+])
+def test_estimate_rejects_malformed_probe_base(field, bad):
+    with pytest.raises(TypeError):
+        estimate_value(_rec(**{field: bad}))
+
+
+def test_estimate_rejects_negative_material_value():
+    with pytest.raises(ValueError):
+        estimate_value(_rec(material_value=-1))
+
+
+def test_probe_lua_reads_material_value_field():
+    # VG-3 regression guard: df.material's field is
+    # material_value; .material.value read nil live for all
+    # 3,132 records. No Lua interpreter on the VM, so this
+    # source check plus live re-probe is the guard.
+    repo = Path(__file__).resolve().parent.parent
+    lua = (repo / "src" / "dfagent_harness" / "lua"
+           / "probe_item_values.lua").read_text()
+    assert "decoded.material.material_value" in lua
 
 
 def test_probe_lua_references_only_real_item_types():

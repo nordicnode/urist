@@ -3133,7 +3133,7 @@ class DeriveSellListTests(unittest.TestCase):
             "name": "copper goblet",
             "material": "INORGANIC:COPPER", "mat_type": 0,
             "mat_index": 1, "material_value": 2, "quality": 0,
-            "stack_size": 1, "value": 20, "base_value": 10,
+            "stack_size": 1, "value": 20, "base_value": 20,
             "weight": 2, "weight_source": "calculateWeight",
             "artifact": False, "foreign": False,
             "on_ground": False, "in_container": False,

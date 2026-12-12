@@ -420,6 +420,68 @@ def test_sell_list_renewable_first_within_density():
     assert [g["name"] for g in result["sell"]] == ["mug B", "mug A"]
 
 
+def test_sell_list_weight_zero_priced_at_one():
+    # VG-4: weight 0 = under 1 whole unit; density at weight 1
+    # is a lower bound, and the good is offered.
+    goods = [_good(name="silk thread", category="thread",
+                   material="silk", value=30, weight=0, count=5)]
+    result = build_sell_list(_state(), goods)
+    assert result["sell"][0]["density"] == 30.0
+    assert "lower bound" in result["sell"][0]["reason"]
+
+
+def test_sell_list_zero_value_and_refuse_refused():
+    goods = [_good(name="Remains", category="refuse",
+                   material="bone", value=0, weight=1, count=1),
+             _good(name="worthless trinket", value=0, weight=1)]
+    result = build_sell_list(_state(), goods)
+    assert result["sell"] == []
+    assert len(result["never_sell"]) == 2
+
+
+def test_sell_list_reserve_judged_on_category_total():
+    # VG-6: wine group (25) exceeds a small reserve on its own
+    # but it is ALL the drink; selling it leaves 0.
+    state = _state(status={"population": {"citizens": 2}})
+    goods = [_good(name="dwarven wine", category="drink",
+                   material="plant", value=50, weight=2, count=25)]
+    result = build_sell_list(state, goods)
+    assert result["sell"] == []
+    # Surplus above the reserve does sell: 200 drink, reserve
+    # 20, selling a group of 100 leaves 100.
+    goods = [_good(name="dwarven wine", category="drink",
+                   material="plant", value=200, weight=8,
+                   count=100),
+             _good(name="strawberry wine", category="drink",
+                   material="plant", value=200, weight=8,
+                   count=100)]
+    result = build_sell_list(state, goods)
+    assert len(result["sell"]) == 2
+
+
+def test_sell_list_essentials_kept():
+    goods = [_good(name="iron anvil", type="ANVIL",
+                   material="metal", value=100, weight=78, count=1),
+             _good(name="copper pick", type="WEAPON",
+                   material="metal", value=88, weight=10, count=2),
+             _good(name="iron battle axe", type="WEAPON",
+                   material="metal", value=200, weight=8, count=1),
+             _good(name="toy axe", type="TOY", material="wood",
+                   value=10, weight=1, count=1)]
+    result = build_sell_list(_state(), goods)
+    assert [g["name"] for g in result["sell"]] == ["toy axe"]
+    assert len(result["never_sell"]) == 3
+
+
+@pytest.mark.parametrize("bad", [
+    {"count": -1}, {"count": "2"}, {"count": True},
+    {"type": 7}, {"value": "10"}, {"weight": True},
+])
+def test_sell_list_malformed_goods(bad):
+    with pytest.raises((TypeError, ValueError)):
+        build_sell_list(_state(), [_good(**bad)])
+
+
 def test_sell_list_malformed():
     with pytest.raises(TypeError):
         build_sell_list(_state(), ["not a dict"])

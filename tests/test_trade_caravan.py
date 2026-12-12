@@ -306,13 +306,14 @@ class TestScreenAndSelection(unittest.TestCase):
         out = selection_matches(s, [{"item_id": 4717, "count": 5}],
                                [])
         assert out["ok"] is False
-        assert any("less than the approved" in m
+        assert any("not the approved" in m
                    for m in out["mismatches"])
+        # A zero count is not a stack: the dump is malformed, and
+        # the refusal names it instead of reading it as a selection.
         s = _screen(broker=[{"id": 4717, "count": 0,
                              "selected": True}])
-        out = selection_matches(s, [{"item_id": 4717}], [])
-        assert out["ok"] is False
-        assert any("shows count 0" in m for m in out["mismatches"])
+        with pytest.raises(ValueError, match="count must be >= 1"):
+            selection_matches(s, [{"item_id": 4717}], [])
 
 
 # -- pure: verdicts --------------------------------------------------------
@@ -370,7 +371,7 @@ class TestVerdicts(unittest.TestCase):
                              [{"id": 4717, "count": 4}],
                              [{"item_id": 4717, "count": 2}])
         assert out["ok"] is False
-        assert "left 1, less than the approved 2" in out["reason"]
+        assert "left 1, not the approved 2" in out["reason"]
 
     def test_effect_sold_goods_still_there(self):
         out = effect_verdict([{"id": 4717, "count": 1}],
@@ -395,7 +396,7 @@ class TestVerdicts(unittest.TestCase):
                              [{"id": 9001, "count": 4}],
                              [], [{"item_id": 9001, "count": 5}])
         assert out["ok"] is False
-        assert "gained 2, less than the approved 5" in out["reason"]
+        assert "gained 2, not the approved 5" in out["reason"]
 
     def test_effect_an_unread_count_is_a_refusal(self):
         # No count means the quantity is unproven; never treat it as
@@ -415,6 +416,27 @@ class TestVerdicts(unittest.TestCase):
 # -- the Lua helper --------------------------------------------------------
 
 class TestLuaHelper(unittest.TestCase):
+
+    def test_hardening_tokens(self):
+        # The Lua cannot run offline; pin the mechanisms the critic
+        # round added so a later edit cannot silently drop them.
+        src = LUA.read_text()
+        for token in (
+                "rolled back", "removeJob", "valid_id",
+                "cursor did not move", "buildjob",
+                "tradeability could not be",
+                "could not read the items of depot",
+                "m.entity == car.entity",
+                "has_offer is unreadable",
+                "nothing is selected on either side",
+                "PARAMS.broker_only must be a boolean",
+                "PARAMS.mode must be",
+                "exceeds its stack"):
+            assert token in src, token
+        # The old silent defaults must not come back.
+        assert "depot_items(b) or {}" not in src
+        assert "vs.has_offer ~= 0" not in src
+
 
     def test_names_the_real_structures_and_the_recipe(self):
         src = LUA.read_text()
@@ -483,7 +505,9 @@ class TestTradeActions(unittest.TestCase):
         client = FakeTrade(_depot_dump(), {
             "ok": False, "kind": "precondition",
             "error": "another screen is up (topicmeeting); close it "
-                     "before entering the trade screen"})
+                     "before entering the trade screen"},
+            {"ok": True, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
         with pytest.raises(actions._Fail) as caught:
             actions.trade_enter(client)
         assert caught.value.kind == "precondition"
@@ -493,7 +517,9 @@ class TestTradeActions(unittest.TestCase):
         client = FakeTrade(_depot_dump(), {
             "ok": False, "kind": "verification",
             "error": "the trade screen did not open (focus "
-                     "buildjob/Depot)"})
+                     "buildjob/Depot)"},
+            {"ok": True, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
         with pytest.raises(actions._Fail) as caught:
             actions.trade_enter(client)
         assert caught.value.kind == "verification"
@@ -503,7 +529,9 @@ class TestTradeActions(unittest.TestCase):
         client = FakeTrade(_depot_dump(), {
             "ok": False, "kind": "precondition",
             "error": "the trade screen opened with no traders at the "
-                     "depot"})
+                     "depot"},
+            {"ok": True, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
         with pytest.raises(actions._Fail) as caught:
             actions.trade_enter(client)
         assert caught.value.kind == "precondition"
@@ -631,7 +659,7 @@ class TestTradeActions(unittest.TestCase):
             actions.trade_buy(client, [{"item_id": 9001,
                                         "count": 5}])
         assert caught.value.kind == "verification"
-        assert "less than the requested 5" in caught.value.reason
+        assert "not the requested 5" in caught.value.reason
 
     def test_leave_closes_the_screen(self):
         client = FakeTrade({"ok": True, "feeds": 1,
@@ -658,6 +686,90 @@ class TestTradeActions(unittest.TestCase):
             actions.trade_leave(client)
         assert caught.value.kind == "verification"
         assert "still open after 3 LEAVESCREEN" in caught.value.reason
+
+
+    def test_enter_wrong_depot_screen_is_closed(self):
+        # An already-open screen for another depot must not be
+        # traded on: identity is checked and the screen closed.
+        client = FakeTrade(
+            _depot_dump(),
+            {"ok": True, "already_open": True,
+             "screen": _screen(depot_id=99)},
+            _screen(depot_id=99),
+            {"ok": True, "feeds": 1, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert "screen is for depot #99" in caught.value.reason
+        assert "closed again" in caught.value.reason
+
+    def test_enter_malformed_readback_closes_screen(self):
+        client = FakeTrade(
+            _depot_dump(),
+            {"ok": True, "screen": {"ok": True,
+                                    "is_trade_screen": True}},
+            _screen(),
+            {"ok": True, "feeds": 1, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert caught.value.kind == "transport"
+        assert "closed again" in caught.value.reason
+
+    def test_enter_no_traders_readback_closes_screen(self):
+        client = FakeTrade(
+            _depot_dump(),
+            {"ok": True, "screen": _screen(has_traders=False)},
+            _screen(has_traders=False),
+            {"ok": True, "feeds": 1, "is_trade_screen": False,
+             "focus": "dwarfmode/Default"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_enter(client)
+        assert "shows no traders" in caught.value.reason
+        assert "closed again" in caught.value.reason
+
+    def test_lua_kind_is_sanitised(self):
+        # A Lua kind of "transport" would make the rehearsal restart
+        # the game over a refusal; it must not pass through.
+        client = FakeTrade(_screen(), {
+            "ok": False, "kind": "transport",
+            "error": "the selection failed in Lua"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_sell(client, [{"item_id": 4717}])
+        assert caught.value.kind == "precondition"
+
+    def test_leave_missing_readback_field_fails(self):
+        client = FakeTrade({"ok": True, "feeds": 0,
+                            "focus": "dwarfmode/Default"})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_leave(client)
+        assert caught.value.kind == "verification"
+        assert "malformed" in caught.value.reason
+
+    def test_broker_only_must_be_bool(self):
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_request_trader(FakeTrade(),
+                                         broker_only="yes")
+        assert caught.value.kind == "precondition"
+
+    def test_move_goods_duplicate_job_ids_fail(self):
+        client = FakeTrade(_depot_dump(), {
+            "ok": True, "depot_id": 10,
+            "jobs": [{"item_id": 4717, "job_id": 900},
+                     {"item_id": 4718, "job_id": 900}]})
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_move_goods(
+                client, [{"item_id": 4717}, {"item_id": 4718}])
+        assert caught.value.kind == "verification"
+        assert "one distinct job per item" in caught.value.reason
+
+    def test_confirm_empty_offer_never_confirms(self):
+        client = FakeTrade(_screen(broker=[], trader=[]))
+        with pytest.raises(actions._Fail) as caught:
+            actions.trade_confirm(client, [], [],
+                                  offer_approved=True)
+        assert "empty on both sides" in caught.value.reason
+        assert client.calls == 1
 
     def test_confirm_refused_without_approval(self):
         client = FakeTrade()
@@ -781,6 +893,108 @@ class TestTradeActions(unittest.TestCase):
                                   offer_approved="yes")
         assert caught.value.kind == "precondition"
         assert "must be a bool" in caught.value.reason
+
+
+class TestExactCountsAndMalformed(unittest.TestCase):
+    """Critic round: exact counts, empty offers, malformed dumps."""
+
+    def test_selection_more_than_approved_refuses(self):
+        screen = _screen(
+            broker=[{"id": 4717, "count": 5, "selected": True}],
+            trader=[])
+        out = selection_matches(screen, [{"item_id": 4717,
+                                          "count": 2}], [])
+        assert out["ok"] is False
+        assert "selected 5, not the approved 2" in out["mismatches"][0]
+
+    def test_empty_offer_never_ok(self):
+        screen = _screen(broker=[], trader=[])
+        assert selection_matches(screen, [], [])["ok"] is False
+        assert effect_verdict([], [], [], [])["ok"] is False
+        assert "empty on both sides" in effect_verdict(
+            [], [], [], [])["reason"]
+
+    def test_same_item_both_sides_refuses(self):
+        screen = _screen(
+            broker=[{"id": 4717, "count": 1, "selected": True}],
+            trader=[{"id": 4717, "count": 1, "selected": True}])
+        with pytest.raises(ValueError, match="both sides"):
+            parse_screen_dump(screen)
+        clean = _screen(
+            broker=[{"id": 4717, "count": 1, "selected": True}],
+            trader=[])
+        out = selection_matches(clean, [{"item_id": 4717}],
+                                [{"item_id": 4717}])
+        assert out["ok"] is False
+        assert any("both" in m for m in out["mismatches"])
+
+    def test_effect_more_than_approved_refuses(self):
+        out = effect_verdict([{"id": 4717, "count": 5}], [],
+                             [{"item_id": 4717, "count": 2}], [])
+        assert out["ok"] is False
+        assert "left 5, not the approved 2" in out["reason"]
+        out = effect_verdict([], [{"id": 9001, "count": 9}], [],
+                             [{"item_id": 9001, "count": 5}])
+        assert out["ok"] is False
+        assert "gained 9, not the approved 5" in out["reason"]
+
+    def test_malformed_dump_table(self):
+        cases = [
+            # duplicate / negative / bool / zero-count item rows
+            lambda: parse_depot_dump(_depot_dump(depots=[_depot(
+                items=[{"id": 1, "count": 1},
+                       {"id": 1, "count": 2}])])),
+            lambda: parse_depot_dump(_depot_dump(depots=[_depot(
+                items=[{"id": -1, "count": 1}])])),
+            lambda: parse_depot_dump(_depot_dump(depots=[_depot(
+                items=[{"id": 1, "count": True}])])),
+            lambda: parse_depot_dump(_depot_dump(depots=[_depot(
+                items=[{"id": 1, "count": 0}])])),
+            lambda: parse_depot_dump(_depot_dump(
+                depots=[_depot(), _depot()])),
+            lambda: parse_depot_dump(_depot_dump(
+                caravans=[_caravan(), _caravan()])),
+            lambda: parse_depot_dump(_depot_dump(traders=[5407, 5407])),
+            lambda: parse_depot_dump(_depot_dump(traders=[-1])),
+            lambda: parse_screen_dump(_screen(broker=[
+                {"id": 1, "count": 1, "selected": True},
+                {"id": 1, "count": 1, "selected": False}])),
+            lambda: parse_screen_dump(_screen(depot_id=-3)),
+            lambda: parse_screen_dump(_screen(trader_name=42)),
+            lambda: parse_screen_dump(_screen(counteroffer=[5, 5])),
+            lambda: normalise_items([{"item_id": -1}]),
+            lambda: effect_verdict(
+                [{"id": 1, "count": 1}, {"id": 1, "count": 9}], [],
+                [{"item_id": 1}], []),
+            lambda: effect_verdict([{"count": 1}], [],
+                                   [{"item_id": 1}], []),
+            lambda: effect_verdict("nope", [], [{"item_id": 1}], []),
+        ]
+        for fn in cases:
+            with pytest.raises(ValueError):
+                fn()
+
+    def test_parsed_shape_is_revalidated_not_trusted(self):
+        # A hand-built "already parsed" dict missing keys must be a
+        # ValueError naming the field, not a KeyError in a planner.
+        with pytest.raises(ValueError):
+            plan_move_goods({"depots": [{"id": 10}], "caravans": []},
+                            [{"item_id": 1}])
+        with pytest.raises(ValueError):
+            plan_selection({"is_trade_screen": True}, "sell",
+                           [{"item_id": 1}])
+        with pytest.raises(ValueError):
+            selection_matches({"is_trade_screen": True},
+                              [{"item_id": 1}], [])
+        with pytest.raises(ValueError):
+            plan_move_goods(None, [{"item_id": 1}])
+
+    def test_move_goods_count_refused(self):
+        dump = parse_depot_dump(_depot_dump())
+        plan = plan_move_goods(dump, [{"item_id": 4717, "count": 2}])
+        assert plan["ok"] is False
+        assert any("count is not supported" in r
+                   for r in plan["refusals"])
 
 
 if __name__ == "__main__":

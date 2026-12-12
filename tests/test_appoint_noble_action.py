@@ -122,3 +122,13 @@ def test_registered_in_the_catalog_and_action_defaults():
     assert "appoint_noble" in ACTION_DEFAULTS
     assert actions.ACTIONS["appoint_noble"] is actions.appoint_noble
     assert "appoint_noble" in actions.__all__
+
+
+def test_unit_is_not_truncated_or_negative():
+    # int(15196.9) would silently seat unit 15196; a float, a
+    # negative and a bool are all refusals before any screen opens.
+    for bad in (15196.9, 15196.0, -1, True, None, "15196.9", ""):
+        with pytest.raises(actions._Fail) as caught:
+            actions.appoint_noble(_fake_client(), "manager", bad,
+                                  display=":77")
+        assert caught.value.kind == "precondition", bad

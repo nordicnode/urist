@@ -161,6 +161,9 @@ def normalise_items(items: Any) -> list[dict[str, Any]]:
         rec = _req_dict(raw, f"items[{i}]")
         item_id = _req_int(rec.get("item_id"), f"items[{i}].item_id")
         count = _opt_int(rec.get("count"), f"items[{i}].count")
+        if item_id < 0:
+            raise ValueError(f"items[{i}].item_id must be >= 0, "
+                             f"got {item_id}")
         if count is not None and count < 1:
             raise ValueError(f"items[{i}].count must be >= 1, "
                              f"got {count}")
@@ -177,13 +180,33 @@ def normalise_items(items: Any) -> list[dict[str, Any]]:
 
 # -- depot dump ------------------------------------------------------------
 
+def _check_id_count(item_id: int, count: int | None, field: str,
+                    seen: set[int]) -> None:
+    """One item row's id/count sanity, shared by every item list.
+
+    A duplicate id would let one row silently overwrite another in
+    every id-keyed check downstream (the confirm gate included), a
+    negative id names no game item, and a count below 1 is not a
+    stack. All three are malformed, never guessed at.
+    """
+    if item_id < 0:
+        raise ValueError(f"{field}.id must be >= 0, got {item_id}")
+    if count is not None and count < 1:
+        raise ValueError(f"{field}.count must be >= 1, got {count}")
+    if item_id in seen:
+        raise ValueError(f"{field} lists item #{item_id} twice")
+    seen.add(item_id)
+
+
 def _parse_item_id_list(value: Any, field: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    seen: set[int] = set()
     for i, raw in enumerate(_req_list(value, field)):
         rec = _req_dict(raw, f"{field}[{i}]")
-        out.append({"id": _req_int(rec.get("id"), f"{field}[{i}].id"),
-                    "count": _opt_int(rec.get("count"),
-                                      f"{field}[{i}].count")})
+        item_id = _req_int(rec.get("id"), f"{field}[{i}].id")
+        count = _opt_int(rec.get("count"), f"{field}[{i}].count")
+        _check_id_count(item_id, count, f"{field}[{i}]", seen)
+        out.append({"id": item_id, "count": count})
     return out
 
 
@@ -221,6 +244,7 @@ def _parse_depot_dump(data: Any) -> dict[str, Any]:
         raise ValueError("depot dump failed in Lua: "
                          f"{rec.get('error')!r}")
     depots = []
+    depot_ids: set[int] = set()
     for i, raw in enumerate(_req_list(rec.get("depots"), "depots")):
         d = _req_dict(raw, f"depots[{i}]")
         center = _req_list(d.get("center"), f"depots[{i}].center")
@@ -248,11 +272,19 @@ def _parse_depot_dump(data: Any) -> dict[str, Any]:
             "items": _parse_item_id_list(d.get("items"),
                                          f"depots[{i}].items"),
         })
+        if depots[-1]["id"] < 0:
+            raise ValueError(f"depots[{i}].id must be >= 0")
+        if depots[-1]["id"] in depot_ids:
+            raise ValueError(
+                f"depots lists depot #{depots[-1]['id']} twice")
+        depot_ids.add(depots[-1]["id"])
     caravans = []
+    caravan_ids: set[int] = set()
     for i, raw in enumerate(_req_list(rec.get("caravans"),
                                       "caravans")):
         c = _req_dict(raw, f"caravans[{i}]")
         merchants = []
+        merchant_ids: set[int] = set()
         for j, m in enumerate(_req_list(c.get("merchants"),
                                         f"caravans[{i}].merchants")):
             m = _req_dict(m, f"caravans[{i}].merchants[{j}]")
@@ -266,6 +298,15 @@ def _parse_depot_dump(data: Any) -> dict[str, Any]:
                     m.get("at_depot_job"),
                     f"caravans[{i}].merchants[{j}].at_depot_job"),
             })
+            if merchants[-1]["unit_id"] < 0:
+                raise ValueError(
+                    f"caravans[{i}].merchants[{j}].unit_id "
+                    "must be >= 0")
+            if merchants[-1]["unit_id"] in merchant_ids:
+                raise ValueError(
+                    f"caravans[{i}].merchants lists unit "
+                    f"#{merchants[-1]['unit_id']} twice")
+            merchant_ids.add(merchants[-1]["unit_id"])
         caravans.append({
             "id": _req_int(c.get("id"), f"caravans[{i}].id"),
             "entity": _req_int(c.get("entity"),
@@ -280,32 +321,60 @@ def _parse_depot_dump(data: Any) -> dict[str, Any]:
                 f"caravans[{i}].time_remaining"),
             "merchants": merchants,
         })
+        if caravans[-1]["id"] < 0 or caravans[-1]["entity"] < 0:
+            raise ValueError(
+                f"caravans[{i}].id/entity must be >= 0")
+        if caravans[-1]["id"] in caravan_ids:
+            raise ValueError(
+                f"caravans lists caravan #{caravans[-1]['id']} twice")
+        caravan_ids.add(caravans[-1]["id"])
     traders = [_req_int(v, "traders_at_depot")
                for v in _req_list(rec.get("traders_at_depot"),
                                   "traders_at_depot")]
+    if any(v < 0 for v in traders):
+        raise ValueError("traders_at_depot ids must be >= 0")
+    if len(set(traders)) != len(traders):
+        raise ValueError("traders_at_depot lists a unit twice")
     return {"depots": depots, "caravans": caravans,
             "traders_at_depot": traders}
 
 
 def _as_depot_dump(value: Any) -> dict[str, Any]:
-    """A raw or already-parsed depot dump, parsed.
+    """A raw or already-parsed depot dump, parsed (strictly).
 
-    The actions parse once (strict) and then hand the parsed dict to
-    the planners; a raw helper dict is parsed here. Both shapes are
-    accepted, never re-validated into a false failure.
+    The actions parse once and hand the parsed dict to the planners;
+    a raw helper dict is parsed here. An already-parsed dict is
+    re-validated through the same parser (its shape is a subset of
+    the raw shape): trusting it verbatim let a hand-built or stale
+    dict reach the planners missing keys, where it died as a
+    KeyError instead of a named malformed-input refusal.
     """
-    rec = _req_dict(value, "depot dump")
-    if "ok" not in rec and "depots" in rec and "caravans" in rec:
-        return rec
-    return parse_depot_dump(rec)
+    if isinstance(value, str):
+        return parse_depot_dump(value)
+    if not isinstance(value, dict):
+        raise ValueError(f"depot dump must be a dict, got "
+                         f"{type(value).__name__}")
+    if "ok" not in value and "depots" in value \
+            and "caravans" in value:
+        return parse_depot_dump({**value, "ok": True})
+    return parse_depot_dump(value)
 
 
 def _as_screen(value: Any) -> dict[str, Any]:
-    """A raw or already-parsed trade-screen dump, parsed."""
-    rec = _req_dict(value, "trade-screen dump")
-    if "ok" not in rec and "is_trade_screen" in rec:
-        return rec
-    return parse_screen_dump(rec)
+    """A raw or already-parsed trade-screen dump, parsed (strictly).
+
+    Same rule as :func:`_as_depot_dump`: an already-parsed dict is
+    re-validated, never trusted, so a missing key is a ValueError
+    naming the field, not a KeyError deep in a planner.
+    """
+    if isinstance(value, str):
+        return parse_screen_dump(value)
+    if not isinstance(value, dict):
+        raise ValueError(f"trade-screen dump must be a dict, got "
+                         f"{type(value).__name__}")
+    if "ok" not in value and "is_trade_screen" in value:
+        return parse_screen_dump({**value, "ok": True})
+    return parse_screen_dump(value)
 
 
 def the_depot(dump: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
@@ -322,7 +391,9 @@ def the_depot(dump: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         return None, ("no trade depot on the map — build one first "
                       "(build_depot)")
     if len(depots) > 1:
-        ids = ", ".join(f"#{x.get('id')}" for x in depots)
+        ids = ", ".join(
+            f"#{x.get('id') if isinstance(x, dict) else x!r}"
+            for x in depots)
         return None, (f"more than one trade depot ({ids}); the game "
                       "paths caravans to one of them unpredictably — "
                       "keep exactly one")
@@ -371,11 +442,13 @@ def describe_depot(depot: dict[str, Any]) -> str:
 
 def _parse_side(value: Any, field: str) -> list[dict[str, Any]]:
     out = []
+    seen: set[int] = set()
     for i, raw in enumerate(_req_list(value, field)):
         rec = _req_dict(raw, f"{field}[{i}]")
-        out.append({"id": _req_int(rec.get("id"), f"{field}[{i}].id"),
-                    "count": _opt_int(rec.get("count"),
-                                      f"{field}[{i}].count"),
+        item_id = _req_int(rec.get("id"), f"{field}[{i}].id")
+        count = _opt_int(rec.get("count"), f"{field}[{i}].count")
+        _check_id_count(item_id, count, f"{field}[{i}]", seen)
+        out.append({"id": item_id, "count": count,
                     "selected": _req_bool(
                         rec.get("selected"),
                         f"{field}[{i}].selected")})
@@ -419,6 +492,9 @@ def _parse_screen_dump(data: Any) -> dict[str, Any]:
     }
     if not out["is_trade_screen"]:
         return out
+    for field in ("trade_state", "trader_name", "broker_name"):
+        if rec.get(field) is not None:
+            _req_str(rec.get(field), field)
     out.update({
         "has_traders": _req_bool(rec.get("has_traders"), "has_traders"),
         "is_unloading": _req_bool(rec.get("is_unloading"),
@@ -439,6 +515,19 @@ def _parse_screen_dump(data: Any) -> dict[str, Any]:
                          for v in _req_list(rec.get("counteroffer"),
                                             "counteroffer")],
     })
+    for field in ("depot_id", "caravan_entity"):
+        if out[field] is not None and out[field] < 0:
+            raise ValueError(f"{field} must be >= 0, got {out[field]}")
+    if any(v < 0 for v in out["counteroffer"]):
+        raise ValueError("counteroffer ids must be >= 0")
+    if len(set(out["counteroffer"])) != len(out["counteroffer"]):
+        raise ValueError("counteroffer lists an item twice")
+    both = ({r["id"] for r in out["broker"]}
+            & {r["id"] for r in out["trader"]})
+    if both:
+        raise ValueError(
+            "item(s) on both sides of the trade screen: "
+            + ", ".join(f"#{i}" for i in sorted(both)))
     return out
 
 
@@ -478,6 +567,12 @@ def plan_move_goods(dump: Any, items: Any) -> dict[str, Any]:
     if not specs:
         refusals.append("no items named to move; give at least one "
                         "item id")
+    counted = [s["item_id"] for s in specs if "count" in s]
+    if counted:
+        refusals.append(
+            "count is not supported when moving goods (the whole "
+            "stack is hauled): drop count for "
+            + ", ".join(f"#{i}" for i in counted))
     have = {i["id"] for i in depot.get("items") or []}
     already = [spec["item_id"] for spec in specs
                if spec["item_id"] in have]
@@ -533,8 +628,13 @@ def selection_matches(screen: Any, sell: Any = None,
     ``sell`` and ``buy`` are item lists in the :func:`normalise_items`
     shape (None means "nothing on that side"). The check is exact on
     the set of selected ids (an extra selected stack would trade more
-    than approved) and requires each requested count. Returns
-    ``{"ok", "mismatches", "sell_selected", "buy_selected"}``.
+    than approved) and exact on each requested count: selected MORE
+    than approved is over-trading, exactly as much a refusal as
+    selected less. An offer empty on both sides is never ok (there
+    is nothing to confirm), and one item cannot be on both sides.
+    A spec without a count approves the screen's own quantity for
+    that stack. Returns ``{"ok", "mismatches", "sell_selected",
+    "buy_selected"}``.
     """
     s = _as_screen(screen)
     if not s.get("is_trade_screen"):
@@ -544,6 +644,16 @@ def selection_matches(screen: Any, sell: Any = None,
     sell_specs = normalise_items(sell or [])
     buy_specs = normalise_items(buy or [])
     mismatches: list[str] = []
+    if not sell_specs and not buy_specs:
+        mismatches.append(
+            "the approved offer is empty on both sides; there is "
+            "nothing to confirm")
+    both = ({s["item_id"] for s in sell_specs}
+            & {s["item_id"] for s in buy_specs})
+    for item_id in sorted(both):
+        mismatches.append(
+            f"item #{item_id} is in the approved offer on both "
+            "sides")
 
     def _check(side: str, list_name: str,
                specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -567,10 +677,10 @@ def selection_matches(screen: Any, sell: Any = None,
                     f"count {count!r}")
                 continue
             want = spec.get("count")
-            if want is not None and count < want:
+            if want is not None and count != want:
                 mismatches.append(
-                    f"item #{item_id} is selected {count}, less than "
-                    f"the approved {want}")
+                    f"item #{item_id} is selected {count}, not the "
+                    f"approved {want}")
         for row in selected:
             if row["id"] not in wanted:
                 mismatches.append(
@@ -619,11 +729,28 @@ def _depot_counts(items: Any, field: str) -> dict[int, Optional[int]]:
     treating it as zero.
     """
     out: dict[int, Optional[int]] = {}
-    for i, raw in enumerate(_req_list(items, field)):
-        rec = _req_dict(raw, f"{field}[{i}]")
-        raw_id = rec["id"] if "id" in rec else rec.get("item_id")
-        item_id = _req_int(raw_id, f"{field}[{i}].id")
-        out[item_id] = _opt_int(rec.get("count"), f"{field}[{i}].count")
+    try:
+        rows = _req_list(items, field)
+    except TypeError as exc:
+        raise ValueError(str(exc)) from exc
+    for i, raw in enumerate(rows):
+        try:
+            rec = _req_dict(raw, f"{field}[{i}]")
+            raw_id = rec["id"] if "id" in rec else rec.get("item_id")
+            item_id = _req_int(raw_id, f"{field}[{i}].id")
+            count = _opt_int(rec.get("count"), f"{field}[{i}].count")
+        except TypeError as exc:
+            raise ValueError(str(exc)) from exc
+        if item_id < 0:
+            raise ValueError(f"{field}[{i}].id must be >= 0, "
+                             f"got {item_id}")
+        if count is not None and count < 0:
+            raise ValueError(f"{field}[{i}].count must be >= 0, "
+                             f"got {count}")
+        if item_id in out:
+            raise ValueError(f"{field} lists item #{item_id} twice; "
+                             "one row would overwrite the other")
+        out[item_id] = count
     return out
 
 
@@ -636,12 +763,16 @@ def effect_verdict(before: Any, after: Any, sell: Any = None,
     and ``buy`` are the approved offer in :func:`normalise_items`
     shape.
 
-    Sold goods: the depot's count must fall by at least the approved
+    Sold goods: the depot's count must fall by exactly the approved
     quantity. A partly sold stack may stay in the depot with less —
     the old check demanded the whole stack vanish, which is wrong for
-    a count sale. Bought goods: the depot's count must rise by at
-    least the approved quantity (absent before is zero; bought goods
-    land in the depot).
+    a count sale — but falling by MORE than approved is over-trading
+    and refuses too. Bought goods: the depot's count must rise by
+    exactly the approved quantity (absent before is zero; bought
+    goods land in the depot). A spec without a count approves at
+    least one moving (the confirm path fills in the screen's exact
+    quantity before calling, so the live check is exact end to end).
+    An offer empty on both sides is never ok.
 
     A count the read-back does not give is a refusal, never an
     assumption: without the numbers the trade is not proven. Returns
@@ -650,13 +781,25 @@ def effect_verdict(before: Any, after: Any, sell: Any = None,
     """
     before_counts = _depot_counts(before, "before")
     after_counts = _depot_counts(after, "after")
+    sell_specs = normalise_items(sell or [])
+    buy_specs = normalise_items(buy or [])
     mismatches: list[str] = []
+    if not sell_specs and not buy_specs:
+        mismatches.append(
+            "the approved offer is empty on both sides; no trade "
+            "was approved")
+    both = ({s["item_id"] for s in sell_specs}
+            & {s["item_id"] for s in buy_specs})
+    for item_id in sorted(both):
+        mismatches.append(
+            f"item #{item_id} is in the approved offer on both "
+            "sides")
     sold_rows: list[dict[str, Any]] = []
     bought_rows: list[dict[str, Any]] = []
 
-    for spec in normalise_items(sell or []):
+    for spec in sell_specs:
         item_id = spec["item_id"]
-        wanted = spec.get("count", 1)
+        wanted = spec.get("count")
         before_raw = before_counts.get(item_id, _MISSING)
         after_raw = after_counts.get(item_id, _MISSING)
         before_n = None if before_raw is _MISSING else before_raw
@@ -681,20 +824,20 @@ def effect_verdict(before: Any, after: Any, sell: Any = None,
             after_count = 0 if after_raw is _MISSING else after_n
             assert before_n is not None and after_count is not None
             moved = before_n - after_count
-            ok = moved >= wanted
+            ok = moved >= 1 if wanted is None else moved == wanted
             if not ok:
                 mismatches.append(
-                    f"sold item #{item_id} left {moved}, less than the "
-                    f"approved {wanted}")
+                    f"sold item #{item_id} left {moved}, not the "
+                    f"approved {wanted if wanted is not None else '>= 1'}")
         sold_rows.append({
             "item_id": item_id, "wanted": wanted,
             "before": before_n,
             "after": 0 if after_raw is _MISSING else after_n,
             "moved": moved, "ok": ok})
 
-    for spec in normalise_items(buy or []):
+    for spec in buy_specs:
         item_id = spec["item_id"]
-        wanted = spec.get("count", 1)
+        wanted = spec.get("count")
         before_raw = before_counts.get(item_id, _MISSING)
         after_raw = after_counts.get(item_id, _MISSING)
         before_n = 0 if before_raw is _MISSING else before_raw
@@ -717,11 +860,11 @@ def effect_verdict(before: Any, after: Any, sell: Any = None,
         else:
             assert before_n is not None
             gained = after_n - before_n
-            ok = gained >= wanted
+            ok = gained >= 1 if wanted is None else gained == wanted
             if not ok:
                 mismatches.append(
-                    f"bought item #{item_id} gained {gained}, less than "
-                    f"the approved {wanted}")
+                    f"bought item #{item_id} gained {gained}, not the "
+                    f"approved {wanted if wanted is not None else '>= 1'}")
         bought_rows.append({
             "item_id": item_id, "wanted": wanted,
             "before": before_n, "after": after_n,

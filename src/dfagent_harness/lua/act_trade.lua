@@ -62,9 +62,23 @@ end
 
 local function translated(unit)
   if unit == nil then return "" end
-  local ok, name = pcall(dfhack.TranslateName, unit.name)
+  -- unit.name itself can raise on a shape mismatch; the whole read
+  -- is inside the pcall, not just the translate call.
+  local ok, name = pcall(function()
+    return dfhack.TranslateName(unit.name)
+  end)
   if ok and type(name) == "string" then return name end
   return ""
+end
+
+-- A PARAMS id/count is untrusted: an integer in range, or the op
+-- refuses before writing anything.
+local function is_int(v)
+  return type(v) == "number" and v == math.floor(v)
+end
+
+local function valid_id(v)
+  return is_int(v) and v >= 0
 end
 
 -- The building's own centre; building_actual has centerx/centery.
@@ -137,7 +151,9 @@ local function merchants(cx, cy, cz)
         pcall(function() is_merchant = u.flags1.merchant and true
                                  or false end)
       end
-      if is_merchant and not u.flags1.dead then
+      local dead = true
+      pcall(function() dead = u.flags1.dead and true or false end)
+      if is_merchant and not dead then
         local job = u.job ~= nil and u.job.current_job or nil
         local jt = ""
         if job ~= nil then
@@ -151,9 +167,17 @@ local function merchants(cx, cy, cz)
             at_depot = dx <= 2 and dy <= 2 and u.pos.z == cz
           end)
         end
+        -- The merchant's civilization entity: probe_depot
+        -- attributes a merchant to the caravan of the SAME entity
+        -- only. Unreadable means unattributed, never "every
+        -- caravan's merchant".
+        local entity = nil
+        pcall(function()
+          if type(u.civ_id) == "number" then entity = u.civ_id end
+        end)
         out[#out + 1] = {unit_id = u.id, name = translated(u),
                          at_depot_job = at_depot and true or false,
-                         job = jt}
+                         job = jt, entity = entity}
         if at_depot then traders[#traders + 1] = u.id end
       end
     end
@@ -164,28 +188,48 @@ end
 
 local function side_rows(items, selected, counts)
   local rows = {}
-  local ok = pcall(function()
+  local ok, err = pcall(function()
     for i, item in ipairs(items) do
-      local sel = false
+      -- The selected flag is load-bearing (the confirm gate reads
+      -- it): unreadable is an error, never a default false. The
+      -- count may honestly be nil; the Python verdict refuses an
+      -- unread count instead of assuming one.
+      local sel = selected[i]
+      if type(sel) ~= "boolean" then
+        error("selected flag for item " .. tostring(item.id)
+              .. " is not a boolean")
+      end
       local cnt = nil
-      pcall(function() sel = selected[i] and true or false end)
       pcall(function() cnt = counts[i] end)
+      if cnt ~= nil and type(cnt) ~= "number" then cnt = nil end
       rows[#rows + 1] = {id = item.id, count = cnt,
                          selected = sel}
     end
   end)
-  if not ok then error("could not read a trade-item list") end
+  if not ok then
+    error("could not read a trade-item list: " .. tostring(err))
+  end
   return rows
+end
+
+-- A boolean viewscreen field, strictly: a shape mismatch fails the
+-- dump by name instead of defaulting to false (a defaulted
+-- has_traders=false reads as "no traders", a defaulted
+-- has_offer=true reads as an offer that may not exist).
+local function req_bool(vs, field)
+  local ok, v = pcall(function() return vs[field] end)
+  if not ok or type(v) ~= "boolean" then
+    error("trade screen field " .. field .. " is not a boolean")
+  end
+  return v
 end
 
 local function screen_dump(vs)
   local s = tostring(vs)
   local out = {ok = true, is_trade_screen = false, focus = focus()}
   if not trade_screen(vs) then return out end
-  local has_traders = false
-  pcall(function() has_traders = vs.has_traders and true or false end)
-  local is_unloading = false
-  pcall(function() is_unloading = vs.is_unloading and true or false end)
+  local has_traders = req_bool(vs, "has_traders")
+  local is_unloading = req_bool(vs, "is_unloading")
   local depot_id = nil
   pcall(function()
     if vs.depot ~= nil and vs.depot.id ~= nil then
@@ -210,16 +254,31 @@ local function screen_dump(vs)
     reply = enum_name(df.viewscreen_tradegoodsst.T_trade_reply,
                       vs.trade_reply, "Unknown")
   end)
+  -- has_offer is an int flag in the struct; nil (unreadable) is
+  -- NOT an offer (nil ~= 0 is true in Lua, which is how a missing
+  -- field used to read as has_offer=true).
   local has_offer = false
-  pcall(function() has_offer = vs.has_offer ~= 0 end)
-  local in_right = false
-  pcall(function() in_right = vs.in_right_pane and true or false end)
+  local ok_offer, raw_offer = pcall(function()
+    return vs.has_offer
+  end)
+  if ok_offer and type(raw_offer) == "number" then
+    has_offer = raw_offer ~= 0
+  elseif ok_offer and type(raw_offer) == "boolean" then
+    has_offer = raw_offer
+  else
+    error("trade screen field has_offer is unreadable")
+  end
+  local in_right = req_bool(vs, "in_right_pane")
   local counter = {}
-  pcall(function()
+  local ok_counter, counter_err = pcall(function()
     for _, item in ipairs(vs.counteroffer) do
       counter[#counter + 1] = item.id
     end
   end)
+  if not ok_counter then
+    error("could not read the counteroffer list: "
+          .. tostring(counter_err))
+  end
   out.is_trade_screen = true
   out.has_traders = has_traders
   out.is_unloading = is_unloading
@@ -249,8 +308,16 @@ if op == "probe_depot" then
   for_each_depot(function(b)
     local x, y, z = centre(b)
     if cx == nil then cx, cy, cz = x, y, z end
+    local items = depot_items(b)
+    if items == nil then
+      -- An unreadable depot is not an empty depot: reporting {}
+      -- would let the confirm check "prove" goods left a depot
+      -- nobody read.
+      error("could not read the items of depot #"
+            .. tostring(b.id))
+    end
     local dep = {id = b.id, x = b.x1, y = b.y1, z = b.z,
-                 center = {x, y, z}, items = depot_items(b) or {}}
+                 center = {x, y, z}, items = items}
     pcall(function() dep.accessible = b.accessible end)
     pcall(function() dep.times_used = b.times_used end)
     pcall(function()
@@ -285,14 +352,19 @@ if op == "probe_depot" then
                         car.trade_state, "Unknown")
     end)
     local mine = {}
-    for _, m in ipairs(all_merchants) do mine[#mine + 1] = m end
+    for _, m in ipairs(all_merchants) do
+      if m.entity ~= nil and m.entity == car.entity then
+        mine[#mine + 1] = m
+      end
+    end
     local crec = {id = car.id, entity = car.entity, race = race,
                   civ_name = civ, trade_state = state,
                   time_remaining = car.time_remaining,
                   merchants = mine}
     pcall(function() crec.time_remaining = car.time_remaining end)
     if type(crec.time_remaining) ~= "number" then
-      crec.time_remaining = 0
+      error("caravan #" .. tostring(car.id)
+            .. " time_remaining is unreadable")
     end
     out.caravans[#out.caravans + 1] = crec
   end
@@ -323,32 +395,63 @@ elseif op == "enter" then
                 error = "another screen is up (" .. f .. "); close "
                         .. "it before entering the trade screen"}
     else
-      local depot = df.building.find(PARAMS.depot_id)
+      local depot = nil
+      if valid_id(PARAMS.depot_id) then
+        depot = df.building.find(PARAMS.depot_id)
+      end
       if depot == nil then
         result = {ok = false, kind = "precondition",
                   error = "no building #" .. tostring(PARAMS.depot_id)}
+      elseif depot:getType() ~= df.building_type.TradeDepot then
+        result = {ok = false, kind = "precondition",
+                  error = "building #" .. tostring(PARAMS.depot_id)
+                          .. " is not a trade depot"}
       else
         local x, y, z = centre(depot)
-        pcall(function()
+        -- The cursor move is verified, never swallowed: feeding
+        -- BUILDJOB with the cursor elsewhere opens some other
+        -- building's menu.
+        local cursor_ok = pcall(function()
           df.global.cursor.x = x
           df.global.cursor.y = y
           df.global.cursor.z = z
         end)
+        local cursor_at = false
+        pcall(function()
+          cursor_at = df.global.cursor.x == x
+                      and df.global.cursor.y == y
+                      and df.global.cursor.z == z
+        end)
+        if not cursor_ok or not cursor_at then
+          result = {ok = false, kind = "precondition",
+                    error = "the cursor did not move to depot #"
+                            .. tostring(depot.id) .. " at "
+                            .. x .. "," .. y .. "," .. z
+                            .. "; no keys were sent"}
+        else
         send(top(), "BUILDJOB")
         local menu_focus = focus()
-        local opened = menu_focus ~= f
+        -- The trade key goes only into the buildjob menu it
+        -- belongs to, never into whatever screen happened to
+        -- replace dwarfmode.
+        local opened = menu_focus:lower():find("buildjob") ~= nil
         if opened then
           send(top(), "BUILDJOB_DEPOT_TRADE")
         end
         local after = top()
         local d = screen_dump(after)
-        if d.is_trade_screen and d.has_traders then
+        if d.is_trade_screen and d.has_traders
+           and d.depot_id == depot.id then
           result = {ok = true, screen = d, menu_focus = menu_focus}
         else
           local why
           if not opened then
-            why = "the depot menu did not open (focus stayed "
+            why = "the depot menu did not open (focus "
                   .. menu_focus .. ")"
+          elseif d.is_trade_screen and d.depot_id ~= depot.id then
+            why = "the trade screen opened for depot #"
+                  .. tostring(d.depot_id) .. ", not depot #"
+                  .. tostring(depot.id)
           elseif d.is_trade_screen then
             why = "the trade screen opened with no traders at the "
                   .. "depot"
@@ -358,12 +461,15 @@ elseif op == "enter" then
           end
           -- A refused entry must not leave a modal up: the game
           -- clock stops behind it and every later action waits.
+          -- Whatever non-dwarfmode screen our feeds raised is
+          -- closed, not only trade/buildjob foci; an unreadable
+          -- focus stops the feeds (never feed blind).
           local feeds = 0
-          while trade_screen(top()) and feeds < 3 do
-            send(top(), "LEAVESCREEN")
-            feeds = feeds + 1
-          end
-          while focus():find("buildjob") and feeds < 5 do
+          while feeds < 5 do
+            local now_focus = focus()
+            if now_focus == "" or now_focus:find("^dwarfmode") then
+              break
+            end
             send(top(), "LEAVESCREEN")
             feeds = feeds + 1
           end
@@ -372,6 +478,7 @@ elseif op == "enter" then
                            or "verification",
                     error = why, focus = focus(),
                     menu_focus = menu_focus, closed = feeds}
+        end
         end
       end
     end
@@ -386,6 +493,7 @@ elseif op == "select" then
   else
     local items = PARAMS.items or {}
     local side = PARAMS.side
+    local mode = PARAMS.mode or "select"
     local list, selvec, cntvec
     if side == "sell" then
       list, selvec, cntvec = vs.broker_items, vs.broker_selected,
@@ -393,37 +501,109 @@ elseif op == "select" then
     elseif side == "buy" then
       list, selvec, cntvec = vs.trader_items, vs.trader_selected,
                              vs.trader_count
-    else
-      error("PARAMS.side must be 'sell' or 'buy'")
     end
-    local mode = PARAMS.mode or "select"
-    -- Dry pass: every id must exist before anything is written.
-    local index = {}
-    for i, item in ipairs(list) do index[item.id] = i end
-    local missing = {}
-    for _, spec in ipairs(items) do
-      if index[spec.item_id] == nil then
-        missing[#missing + 1] = spec.item_id
-      end
-    end
-    if #missing > 0 then
+    if list == nil then
       result = {ok = false, kind = "precondition",
-                error = "item(s) not on the " .. side .. " list: "
-                        .. table.concat(missing, ","),
-                missing = missing}
+                error = "PARAMS.side must be 'sell' or 'buy', got "
+                        .. tostring(side)}
+    elseif mode ~= "select" and mode ~= "clear" then
+      result = {ok = false, kind = "precondition",
+                error = "PARAMS.mode must be 'select' or 'clear', "
+                        .. "got " .. tostring(mode)}
+    elseif type(items) ~= "table" then
+      result = {ok = false, kind = "precondition",
+                error = "PARAMS.items must be a list"}
     else
-      local written = {}
+      -- Dry pass: validate every spec (id, count, duplicates,
+      -- presence, count within the stack) before anything is
+      -- written. A count the stack cannot cover is a refusal
+      -- here, not a clamped write the read-back then argues with.
+      local index = {}
+      for i, item in ipairs(list) do index[item.id] = i end
+      local bad = {}
+      local seen = {}
       for _, spec in ipairs(items) do
-        local i = index[spec.item_id]
-        selvec[i] = (mode == "select")
-        if spec.count ~= nil then cntvec[i] = spec.count end
-        written[#written + 1] = spec.item_id
+        if type(spec) ~= "table" or not valid_id(spec.item_id) then
+          bad[#bad + 1] = "bad item spec " .. tostring(
+            type(spec) == "table" and spec.item_id or spec)
+        elseif seen[spec.item_id] then
+          bad[#bad + 1] = "item #" .. spec.item_id
+                          .. " listed twice"
+        elseif spec.count ~= nil
+               and not (is_int(spec.count) and spec.count >= 1) then
+          bad[#bad + 1] = "item #" .. spec.item_id
+                          .. " count must be an int >= 1"
+        elseif index[spec.item_id] == nil then
+          bad[#bad + 1] = "item #" .. spec.item_id
+                          .. " is not on the " .. side .. " list"
+        elseif spec.count ~= nil then
+          local stack = stack_count(list[index[spec.item_id]])
+          if stack ~= nil and spec.count > stack then
+            bad[#bad + 1] = "item #" .. spec.item_id .. " count "
+                            .. spec.count .. " exceeds its stack "
+                            .. stack
+          end
+        end
+        if type(spec) == "table" and valid_id(spec.item_id) then
+          seen[spec.item_id] = true
+        end
       end
-      if mode == "clear" and #items == 0 then
-        for i = 0, #list - 1 do selvec[i] = false end
+      if mode == "select" and #items == 0 then
+        bad[#bad + 1] = "no items named to select"
       end
-      local d = screen_dump(vs)
-      result = {ok = true, written = written, screen = d}
+      if #bad > 0 then
+        result = {ok = false, kind = "precondition",
+                  error = "cannot select: "
+                          .. table.concat(bad, "; ")}
+      else
+        -- Snapshot, write under pcall, roll back on any failure:
+        -- a half-written selection is exactly the over-trade the
+        -- confirm gate exists to refuse, so it must not be left
+        -- behind by a failed select either.
+        local targets = {}
+        if mode == "clear" and #items == 0 then
+          for i = 0, #list - 1 do targets[#targets + 1] = {i = i} end
+        else
+          for _, spec in ipairs(items) do
+            targets[#targets + 1] = {i = index[spec.item_id],
+                                     id = spec.item_id,
+                                     count = spec.count}
+          end
+        end
+        local snapshot = {}
+        for _, tg in ipairs(targets) do
+          snapshot[#snapshot + 1] = {i = tg.i, sel = selvec[tg.i],
+                                     cnt = cntvec[tg.i]}
+        end
+        local written = {}
+        local wok, werr = pcall(function()
+          for _, tg in ipairs(targets) do
+            selvec[tg.i] = (mode == "select")
+            if tg.count ~= nil then cntvec[tg.i] = tg.count end
+            if tg.id ~= nil then
+              written[#written + 1] = tg.id
+            end
+          end
+        end)
+        if not wok then
+          local restored = 0
+          for _, snap in ipairs(snapshot) do
+            local rok = pcall(function()
+              selvec[snap.i] = snap.sel
+              cntvec[snap.i] = snap.cnt
+            end)
+            if rok then restored = restored + 1 end
+          end
+          result = {ok = false, kind = "verification",
+                    error = "the selection write failed ("
+                            .. tostring(werr) .. "); rolled back "
+                            .. restored .. " of " .. #snapshot
+                            .. " row(s)"}
+        else
+          local d = screen_dump(vs)
+          result = {ok = true, written = written, screen = d}
+        end
+      end
     end
   end
 
@@ -434,6 +614,30 @@ elseif op == "confirm" then
               error = "the trade screen is not open (focus "
                       .. focus() .. ")"}
   else
+    -- Nothing selected on either side is not a trade to confirm;
+    -- refuse before the key feed, not after it.
+    local selected = 0
+    local sok = pcall(function()
+      for i = 0, #vs.broker_items - 1 do
+        if vs.broker_selected[i] then
+          selected = selected + 1
+        end
+      end
+      for i = 0, #vs.trader_items - 1 do
+        if vs.trader_selected[i] then
+          selected = selected + 1
+        end
+      end
+    end)
+    if not sok then
+      result = {ok = false, kind = "verification",
+                error = "could not read the selection before "
+                        .. "confirming; no key was sent"}
+    elseif selected == 0 then
+      result = {ok = false, kind = "precondition",
+                error = "nothing is selected on either side; "
+                        .. "there is no offer to confirm"}
+    else
     send(vs, "TRADE_TRADE")
     local after = top()
     local d = screen_dump(after)
@@ -446,10 +650,14 @@ elseif op == "confirm" then
     else
       result = {ok = true, screen = d}
     end
+    end
   end
 
 elseif op == "move_goods" then
-  local depot = df.building.find(PARAMS.depot_id)
+  local depot = nil
+  if valid_id(PARAMS.depot_id) then
+    depot = df.building.find(PARAMS.depot_id)
+  end
   if depot == nil then
     result = {ok = false, kind = "precondition",
               error = "no building #" .. tostring(PARAMS.depot_id)}
@@ -462,14 +670,31 @@ elseif op == "move_goods" then
     -- Dry pass: find and check every item before creating a job.
     local found = {}
     local bad = {}
+    if type(items) ~= "table" or #items == 0 then
+      bad[#bad + 1] = {id = "none", why = "no items named"}
+      items = {}
+    end
+    local seen = {}
     for i, spec in ipairs(items) do
+      if type(spec) ~= "table" or not valid_id(spec.item_id) then
+        bad[#bad + 1] = {id = tostring(
+          type(spec) == "table" and spec.item_id or spec),
+          why = "bad item spec"}
+      elseif seen[spec.item_id] then
+        bad[#bad + 1] = {id = spec.item_id, why = "listed twice"}
+      elseif spec.count ~= nil then
+        bad[#bad + 1] = {id = spec.item_id,
+                         why = "count is not supported when moving "
+                               .. "goods (the whole stack is hauled)"}
+      else
+      seen[spec.item_id] = true
       local item = df.item.find(spec.item_id)
       if item == nil then
         bad[#bad + 1] = {id = spec.item_id, why = "no such item"}
       else
-        local tradeable = true
+        -- A canTrade failure is "unproven", never "tradeable".
         local okc, can = pcall(dfhack.items.canTrade, item)
-        if okc then tradeable = can and true or false end
+        local tradeable = okc and can and true or false
         if item.flags == nil then
           bad[#bad + 1] = {id = spec.item_id, why = "no item flags"}
         elseif item.flags.forbid then
@@ -482,12 +707,17 @@ elseif op == "move_goods" then
         elseif item.flags.in_building then
           bad[#bad + 1] = {id = spec.item_id,
                            why = "already in a building"}
+        elseif not okc then
+          bad[#bad + 1] = {id = spec.item_id,
+                           why = "tradeability could not be "
+                                 .. "verified"}
         elseif not tradeable then
           bad[#bad + 1] = {id = spec.item_id,
                            why = "cannot be traded"}
         else
           found[i] = item
         end
+      end
       end
     end
     if #bad > 0 then
@@ -501,33 +731,62 @@ elseif op == "move_goods" then
                         .. table.concat(parts, "; "), bad = bad}
     else
       local jobs = {}
+      local created = {}
       local x, y, z = centre(depot)
-      for i, spec in ipairs(items) do
-        local item = found[i]
-        local holder = df.general_ref_building_holderst:new()
-        holder.building_id = depot.id
-        local job = df.job:new()
-        job.job_type = df.job_type.BringItemToDepot
-        job.pos.x = x
-        job.pos.y = y
-        job.pos.z = z
-        -- The autotrade.cpp recipe: Hauled item ref + building
-        -- holder + depot.jobs + linkIntoWorld. Without the holder
-        -- the game kills itself when a dwarf claims the job.
-        job.items:insert('#', {new = true, item = item,
-                               role = df.job_item_ref.T_role.Hauled})
-        depot.jobs:insert('#', job)
-        job.general_refs:insert('#', holder)
-        dfhack.job.linkIntoWorld(job, true)
-        jobs[#jobs + 1] = {item_id = item.id, job_id = job.id}
+      local wok, werr = pcall(function()
+        for i, spec in ipairs(items) do
+          local item = found[i]
+          local holder = df.general_ref_building_holderst:new()
+          holder.building_id = depot.id
+          local job = df.job:new()
+          job.job_type = df.job_type.BringItemToDepot
+          job.pos.x = x
+          job.pos.y = y
+          job.pos.z = z
+          -- The autotrade.cpp recipe: Hauled item ref + building
+          -- holder + depot.jobs + linkIntoWorld. Without the holder
+          -- the game kills itself when a dwarf claims the job.
+          job.items:insert('#', {new = true, item = item,
+                                 role = df.job_item_ref.T_role.Hauled})
+          depot.jobs:insert('#', job)
+          job.general_refs:insert('#', holder)
+          dfhack.job.linkIntoWorld(job, true)
+          created[#created + 1] = job
+          jobs[#jobs + 1] = {item_id = item.id, job_id = job.id}
+        end
+      end)
+      if not wok then
+        -- Roll back the jobs already created: a half-marked move
+        -- reported as a failure would still haul half the goods.
+        local removed = 0
+        for _, job in ipairs(created) do
+          local rok = pcall(function()
+            for j = #depot.jobs - 1, 0, -1 do
+              if depot.jobs[j] == job then
+                depot.jobs:erase(j)
+              end
+            end
+            dfhack.job.removeJob(job)
+          end)
+          if rok then removed = removed + 1 end
+        end
+        result = {ok = false, kind = "verification",
+                  error = "creating the hauling jobs failed ("
+                          .. tostring(werr) .. "); rolled back "
+                          .. removed .. " of " .. #created
+                          .. " job(s)"}
+      else
+        result = {ok = true, jobs = jobs,
+                  depot_id = depot.id, center = {x, y, z}}
       end
-      result = {ok = true, jobs = jobs,
-                depot_id = depot.id, center = {x, y, z}}
     end
   end
 
 elseif op == "request_trader" then
-  local depot = df.building.find(PARAMS.depot_id)
+  local depot = nil
+  if valid_id(PARAMS.depot_id) then
+    depot = df.building.find(PARAMS.depot_id)
+  end
   if depot == nil then
     result = {ok = false, kind = "precondition",
               error = "no building #" .. tostring(PARAMS.depot_id)}
@@ -535,15 +794,38 @@ elseif op == "request_trader" then
     result = {ok = false, kind = "precondition",
               error = "building #" .. tostring(PARAMS.depot_id)
                       .. " is not a trade depot"}
+  elseif type(PARAMS.broker_only) ~= "boolean" then
+    result = {ok = false, kind = "precondition",
+              error = "PARAMS.broker_only must be a boolean, got "
+                      .. tostring(PARAMS.broker_only)}
   else
-    local broker_only = PARAMS.broker_only and true or false
-    depot.trade_flags.trader_requested = true
-    depot.trade_flags.anyone_can_trade = not broker_only
-    result = {ok = true, depot_id = depot.id,
-              trader_requested =
-                depot.trade_flags.trader_requested and true or false,
-              anyone_can_trade =
-                depot.trade_flags.anyone_can_trade and true or false}
+    local broker_only = PARAMS.broker_only
+    local old_requested = depot.trade_flags.trader_requested
+    local old_anyone = depot.trade_flags.anyone_can_trade
+    local wok, werr = pcall(function()
+      depot.trade_flags.trader_requested = true
+      depot.trade_flags.anyone_can_trade = not broker_only
+    end)
+    local read_requested =
+      depot.trade_flags.trader_requested and true or false
+    local read_anyone =
+      depot.trade_flags.anyone_can_trade and true or false
+    if not wok or not read_requested
+       or read_anyone ~= (not broker_only) then
+      pcall(function()
+        depot.trade_flags.trader_requested = old_requested
+        depot.trade_flags.anyone_can_trade = old_anyone
+      end)
+      result = {ok = false, kind = "verification",
+                error = "the trader request flags did not read "
+                        .. "back as set ("
+                        .. tostring(werr) .. "); restored the "
+                        .. "previous flags"}
+    else
+      result = {ok = true, depot_id = depot.id,
+                trader_requested = read_requested,
+                anyone_can_trade = read_anyone}
+    end
   end
 
 else

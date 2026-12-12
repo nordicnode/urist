@@ -121,3 +121,76 @@ against "make unknown material armor/pants".
 - Ruff clean on all touched Python files.
 - Full offline suite NOT run (focused only, per track brief);
   coordinator gate owes the exact AGENTS invocation.
+
+### Ready-to-run sequence (live-proofs-prep, 2026-12-12, main 37abcae)
+
+Status: merged 97d8096 (branch 5153bfd); HANDOVER 2026-12-11
+"MakeShield/Ammo/TrapComponent/Toy/Tool bare-order guards,
+live check owed on scratch". Owed exactly: per-type bare
+render/dispatch behaviour + named-order dispatch/product +
+garment cancel names; then guard/repair-scan adjustment per
+evidence. This is the one sequence that may crash DF by
+design — scratch only, one type per fresh save copy.
+
+Common stack (all four live-proofs-prep items; run ONE at a time —
+the scratch slot is serial). From the MAIN checkout (scratch DF
+tree is gitignored there), free display/ports substituted
+consistently if :98/5001/8770 are busy; never :99/5000/8766:
+
+```sh
+cd ~/workspace/df-agent-harness
+STATE=~/.config/df-agent-harness-scratch-small-fixes-$(date +%Y%m%d%H%M%S)
+DFDIR=$PWD/scratch/m2-embark/df
+Xvfb :98 -screen 0 1024x768x24 >/tmp/xvfb98-small-fixes.log 2>&1 &
+.venv/bin/python scripts/reload_fort.py <save-with-manager> --exact \
+    --df-dir "$DFDIR" --df-port 5001 --display :98
+(cd "$DFDIR" && ./dfhack-run lua \
+  'print("PROBE-OK df="..dfhack.getDFVersion().." dfhack="..dfhack.getDFHackVersion())')
+# expect PROBE-OK df=v0.47.05 linux64 dfhack=0.47.05-r8, fort paused
+.venv/bin/python scripts/scratch_daemon.py --state-dir "$STATE" \
+    --df-dir "$DFDIR" --http-port 8770 --df-port 5001 --display :98 init
+env -u DFH_AGENT_TOKEN .venv/bin/python scripts/scratch_daemon.py \
+    --state-dir "$STATE" --df-dir "$DFDIR" \
+    --http-port 8770 --df-port 5001 --display :98 start
+until curl -s http://127.0.0.1:8770/v1/health | grep -q '"ready": true'; do sleep 2; done
+.venv/bin/python scripts/teardown_scratch.py record --track small-fixes \
+    --df-dir "$DFDIR" --state-dir "$STATE" --display :98 \
+    --http-port 8770 --df-port 5001 \
+    --daemon-pid "$(cat "$STATE/daemon.pid")" \
+    --df-pid <df-pid> --xvfb-pid <xvfb-pid> --out "$STATE/stack.json"
+TOKEN=$(cat "$STATE/token")
+snap() { curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/v1/snapshot; }
+```
+
+Teardown (always, pass or fail): `scratch_daemon.py ... stop`,
+then `teardown_scratch.py teardown --stack "$STATE/stack.json"`;
+record PIDs gone + ports/display free in this file with the
+before/after numbers and decision/job ids. A run that cannot
+meet a precondition stops and records that — it does not
+manufacture state on the live fort.
+
+For EACH of MakeShield, MakeAmmo, MakeTrapComponent,
+MakeToy, MakeTool (fresh save copy each):
+1. Baseline paused: record orders/jobs; resolve a valid
+   subtype index live from raws for the named leg (never
+   guess; ipairs off-by-one lesson).
+2. BARE leg: create the order bypassing the Python guard
+   (act_order.lua directly via dfhack-run, item_type/
+   item_subtype unset), unpause, observe >=2 min. Record:
+   (a) abort? (signal + log tail), (b) job dispatched with
+   what item_type/item_subtype, (c) rendered order/job name.
+3. NAMED leg (fresh copy if 2 aborted): manager_order_create
+   via daemon with item_type + resolved subtype; assert
+   dispatch + product item appears.
+4. Verdict per type: aborts -> stays guarded AND extend
+   repair_itemdef_jobs scan to it (pre-existing bare orders
+   in saves are currently unhealed — known gap above);
+   bare-safe/fixed-name -> drop from
+   _ITEMDEF_ORDER_TYPES_EXTRA with evidence cited here.
+5. Garment cancel names: queue make_shirt/make_trousers
+   mat -1, cancel, compare announcement vs "make unknown
+   material armor/pants".
+6. Record per-type table here; do not close on fewer than
+   all five types.
+
+Precondition save: a fort with manager appointed and workshops able to dispatch shield/ammo/trapcomp/toy/tool jobs (forge/craftsdwarf as applicable); SAVE AND RESTORE the scratch save between types — a bare order may abort DF.

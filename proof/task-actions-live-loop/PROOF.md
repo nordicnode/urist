@@ -160,3 +160,72 @@ it), so there is nothing to tear down. Coordinator/successor:
 
 Until step 3–4 land, G6 is implemented-but-unproven live; do not
 close it on the offline tests alone (uniform bar).
+
+### Ready-to-run sequence (live-proofs-prep, 2026-12-12, main 37abcae)
+
+Status: merged 6ebb857 (branch 695d439); gap G6 OPEN
+(refresh 2026-12-12: "NOT live-proven, G6 stays open until
+scratch run"). Owed exactly: one llm-credited task:brew tick
+executed live + the broken-precondition twin, both without
+rule fallback. Offline chain (stub model->validator->planner
+->stub runner->journal) is already proven above; do not
+re-prove it live, prove the real runner/game half.
+
+Common stack (all four live-proofs-prep items; run ONE at a time —
+the scratch slot is serial). From the MAIN checkout (scratch DF
+tree is gitignored there), free display/ports substituted
+consistently if :98/5001/8770 are busy; never :99/5000/8766:
+
+```sh
+cd ~/workspace/df-agent-harness
+STATE=~/.config/df-agent-harness-scratch-task-actions-$(date +%Y%m%d%H%M%S)
+DFDIR=$PWD/scratch/m2-embark/df
+Xvfb :98 -screen 0 1024x768x24 >/tmp/xvfb98-task-actions.log 2>&1 &
+.venv/bin/python scripts/reload_fort.py <save-with-still> --exact \
+    --df-dir "$DFDIR" --df-port 5001 --display :98
+(cd "$DFDIR" && ./dfhack-run lua \
+  'print("PROBE-OK df="..dfhack.getDFVersion().." dfhack="..dfhack.getDFHackVersion())')
+# expect PROBE-OK df=v0.47.05 linux64 dfhack=0.47.05-r8, fort paused
+.venv/bin/python scripts/scratch_daemon.py --state-dir "$STATE" \
+    --df-dir "$DFDIR" --http-port 8770 --df-port 5001 --display :98 init
+env -u DFH_AGENT_TOKEN .venv/bin/python scripts/scratch_daemon.py \
+    --state-dir "$STATE" --df-dir "$DFDIR" \
+    --http-port 8770 --df-port 5001 --display :98 start
+until curl -s http://127.0.0.1:8770/v1/health | grep -q '"ready": true'; do sleep 2; done
+.venv/bin/python scripts/teardown_scratch.py record --track task-actions \
+    --df-dir "$DFDIR" --state-dir "$STATE" --display :98 \
+    --http-port 8770 --df-port 5001 \
+    --daemon-pid "$(cat "$STATE/daemon.pid")" \
+    --df-pid <df-pid> --xvfb-pid <xvfb-pid> --out "$STATE/stack.json"
+TOKEN=$(cat "$STATE/token")
+snap() { curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/v1/snapshot; }
+```
+
+Teardown (always, pass or fail): `scratch_daemon.py ... stop`,
+then `teardown_scratch.py teardown --stack "$STATE/stack.json"`;
+record PIDs gone + ports/display free in this file with the
+before/after numbers and decision/job ids. A run that cannot
+meet a precondition stops and records that — it does not
+manufacture state on the live fort.
+
+1. Baseline: snap shows Still + brewable + empty barrel,
+   drink recorded. Configure scratch daemon decider=llm with
+   stub transport (or HAL/external inbox) proposing exactly
+   {"action":"task:brew","kwargs":{"count":1},
+   "reason":"drink low"}; resume loop for ONE tick, re-pause.
+2. Assert journal: one decision row, decider llm/hal (not
+   rule), fallback_reason null, action task:brew executed;
+   brew job completes / drink +5 on fresh snap; NO
+   all_actions_invalid or model_action_rejected row.
+3. Break precondition (forbid barrels/plants, or no-Still
+   save), same proposal: one failed task:brew row naming
+   have/need shortage (or no still), still llm-credited,
+   still no rule row.
+4. Optional breadth (same stack): task:smelt_ore with
+   ore_token and task:make_weapon with
+   mat_token/product/item_subtype via the same route —
+   proves kwargs forwarding live, not just brew.
+5. Record decision ids + drink before/after; flip G6 only
+   on 2+3.
+
+Precondition save: a fort with a Still, >=1 brewable plant stack, >=1 empty barrel, drink low.

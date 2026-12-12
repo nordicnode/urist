@@ -110,3 +110,74 @@ uniform bar this item stays OPEN until the scratch run lands.
    missing chain — each refused named, nothing placed.
 6. Teardown via teardown_scratch.py; record PIDs/ports
    free here before merge.
+
+### Ready-to-run sequence (live-proofs-prep, 2026-12-12, main 37abcae)
+
+Status: merged d487df7 (branch d8da4c6); gap R2-12 OPEN
+(refresh 2026-12-12: "stays OPEN until scratch run;
+pumps/reservoirs still open breadth"). Unmerged
+track/r2-12-wells 4d1bf8d is pure-logic pumps/reservoirs,
+never wired — this proof covers the WELL route only;
+pumps/reservoirs need their own wiring track + proof, they
+are not proved by a well. Owed exactly: UNVERIFIED 1-5 above.
+
+Common stack (all four live-proofs-prep items; run ONE at a time —
+the scratch slot is serial). From the MAIN checkout (scratch DF
+tree is gitignored there), free display/ports substituted
+consistently if :98/5001/8770 are busy; never :99/5000/8766:
+
+```sh
+cd ~/workspace/df-agent-harness
+STATE=~/.config/df-agent-harness-scratch-wells-$(date +%Y%m%d%H%M%S)
+DFDIR=$PWD/scratch/m2-embark/df
+Xvfb :98 -screen 0 1024x768x24 >/tmp/xvfb98-wells.log 2>&1 &
+.venv/bin/python scripts/reload_fort.py <save-with-water-below> --exact \
+    --df-dir "$DFDIR" --df-port 5001 --display :98
+(cd "$DFDIR" && ./dfhack-run lua \
+  'print("PROBE-OK df="..dfhack.getDFVersion().." dfhack="..dfhack.getDFHackVersion())')
+# expect PROBE-OK df=v0.47.05 linux64 dfhack=0.47.05-r8, fort paused
+.venv/bin/python scripts/scratch_daemon.py --state-dir "$STATE" \
+    --df-dir "$DFDIR" --http-port 8770 --df-port 5001 --display :98 init
+env -u DFH_AGENT_TOKEN .venv/bin/python scripts/scratch_daemon.py \
+    --state-dir "$STATE" --df-dir "$DFDIR" \
+    --http-port 8770 --df-port 5001 --display :98 start
+until curl -s http://127.0.0.1:8770/v1/health | grep -q '"ready": true'; do sleep 2; done
+.venv/bin/python scripts/teardown_scratch.py record --track wells \
+    --df-dir "$DFDIR" --state-dir "$STATE" --display :98 \
+    --http-port 8770 --df-port 5001 \
+    --daemon-pid "$(cat "$STATE/daemon.pid")" \
+    --df-pid <df-pid> --xvfb-pid <xvfb-pid> --out "$STATE/stack.json"
+TOKEN=$(cat "$STATE/token")
+snap() { curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/v1/snapshot; }
+```
+
+Teardown (always, pass or fail): `scratch_daemon.py ... stop`,
+then `teardown_scratch.py teardown --stack "$STATE/stack.json"`;
+record PIDs gone + ports/display free in this file with the
+before/after numbers and decision/job ids. A run that cannot
+meet a precondition stops and records that — it does not
+manufacture state on the live fort.
+
+1. Baseline: snap Water line/attention no_well (urgent),
+   stocks chain/bucket/mechanism/blocks vs raw items,
+   sites.well_sites contains the channel tile. No well_sites
+   entry over known water = derivation bug, stop and record.
+2. Enum probe: ConstructBlocks=81, MakeChain=121,
+   building Well=18. Mismatch = fix pins first.
+3. Resume loop; assert component steps in order
+   (block/bucket/mechanism queue_job, chain manager order
+   MakeChain dispatch at forge consuming bar+fuel), each
+   count rising, no duplicates while in flight, then
+   build_well: Well in buildings, ConstructBuilding job
+   demands exactly the 4 components (dump job_items),
+   completes, components consumed.
+4. Use bar: drink=0 or wounded dwarf — Drink/GiveWater job
+   uses the well (bucket travel observed in jobs/reports).
+   "Built" alone does not close R2-12's well half.
+5. Negatives (each refused named, nothing placed): site
+   over <3/7, floored column, magma below, missing chain,
+   lye/milk bucket only.
+6. Record numbers/ids; R2-12 stays OPEN for
+   pumps/reservoirs regardless — note that in the register.
+
+Precondition save: a fort with water >=3/7 below an open/channel tile, drink low or wounded>0, mason/carpenter/mechanic or sites for them, stone+wood+metal bar+fuel+manager for the chain.

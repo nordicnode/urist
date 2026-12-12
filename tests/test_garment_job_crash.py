@@ -145,6 +145,43 @@ class TestManagerOrderItemdefGuards(unittest.TestCase):
                 self.assertTrue(named.ok, named.reason)
 
 
+    def test_malformed_order_inputs_refused(self):
+        # 2026-12-12 live-proofs-prep audit: amount="2" crashed
+        # TypeError, amount=True/1.5 and mat_index="x"/True
+        # reached Lua, job_type=[...] crashed unhashable, and
+        # SmeltOre mat_index=-1 bypassed the bare-order guard
+        # (-1 IS the bare shape). Every shape is a named
+        # precondition and creates no order.
+        cases = [
+            {"job_type": "ConstructCoffin", "amount": "2"},
+            {"job_type": "ConstructCoffin", "amount": True},
+            {"job_type": "ConstructCoffin", "amount": 1.5},
+            {"job_type": "ConstructCoffin", "amount": 0},
+            {"job_type": "ConstructCoffin", "amount": None},
+            {"job_type": ["MakeShield"], "amount": 1},
+            {"job_type": None, "amount": 1},
+            {"job_type": "", "amount": 1},
+            {"job_type": 73, "amount": 1},
+            {"job_type": "SmeltOre", "amount": 1,
+             "mat_index": -1},
+            {"job_type": "SmeltOre", "amount": 1,
+             "mat_index": "189"},
+            {"job_type": "SmeltOre", "amount": 1,
+             "mat_index": True},
+            {"job_type": "SmeltOre", "amount": 1,
+             "mat_type": -2, "mat_index": 189},
+            {"job_type": "MakeChain", "amount": 1,
+             "mat_index": 1.5},
+        ]
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs):
+                r = actions.act(self.client,
+                                "manager_order_create", **kwargs)
+                self.assertFalse(r.ok)
+                self.assertEqual(r.error_kind, "precondition")
+        self.assertEqual(self.game.orders, [])
+
+
 class TestRepairContract(unittest.TestCase):
     """repair_itemdef_jobs: params from JOB_SPECS, malformed
     helper output fails closed (never 'clean')."""

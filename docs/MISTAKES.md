@@ -6,6 +6,12 @@ that mechanism: a mistake ledger, the rules for what enters it, how a
 mistake becomes a lesson, and how the lesson reaches the AI at the exact
 tick it matters.
 
+**Status (reconciled R2-25, 2026-12-12): design, not built.** No
+`mistakes` table, lesson routes, or `record_lesson` action exist in
+the code today; §9's phases are all still ahead, and every
+live-verification bar in them is UNVERIFIED. §1's audit facts have
+been corrected where the code moved since it was written.
+
 This is the mirror image of the skill library. The skill library is the
 positive side: verified ways of doing things that work. The ledger is the
 negative side: verified ways of doing things that do not work, and the fix
@@ -25,19 +31,20 @@ nothing remembered the failure from one tick to the next.
 
 The driver's feedback window is one tick long. `m1_driver.py` keeps the
 previous tick's action outcomes in `last_action_results`, feeds the last
-four lines into the next prompt, and then clears the list. A failure is
-visible for exactly one tick. A failure from two ticks ago is gone.
+`MAX_ACTIONS_PER_TICK` (6) lines into the next prompt, and then clears
+the list. A failure is visible for exactly one tick. A failure from two
+ticks ago is gone.
 
 The rest of the system has the same shape:
 
 - `diagnose.py` (`diagnose_failure`) matches a failed action and its
   reason against known causes and returns a fix in plain words, or None
   when the cause is unknown. It is stateless: it diagnoses this failure
-  and forgets it. Its docstring says the caller records the failure
-  "so the loop detector can still see it", but no loop detector exists.
-  The only mentions of one in the code are two comments
-  (`planner.py:854`, `diagnose.py:13`). GOAL.md step 4 lists the loop
-  detector as a missing component.
+  and forgets it. A loop detector has since been built
+  (`src/dfagent_harness/loop_detector.py`, fed by the planner once
+  per executed action), so repeated planner failures are detected —
+  but detection is not a lesson: nothing turns the loop into a
+  recorded mistake the model is shown before it repeats one.
 - The planner records decisions in `journal.db` (`decisions` table: action,
   reason, goal_key, ok, result, tick, year) and waits out a 180 second
   backoff after a failure. The backoff stops the planner retrying, but it

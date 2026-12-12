@@ -35,10 +35,12 @@ labour, and the line is capability, not authority:
 When the line is drawn that way, heavy lifting and freedom stop
 conflicting. The harness does more so the AI can decide more, not less.
 
-## 2. What exists today (audit, 2026-11-27)
+## 2. What exists today (audit, 2026-11-27; reconciled R2-25, 2026-12-12)
 
-Verified against the code and docs, not from memory. Line references are
-to the repo at the time of writing.
+Verified against the code and docs, not from memory. The original
+audit's line references are stale and have been dropped where they
+no longer pointed at the code described; facts that changed since
+the audit are corrected in place and marked with their date.
 
 ### 2.1 The guidance the harness already gives
 
@@ -111,19 +113,18 @@ to reject is asserted in code comments, not in the words the model
 reads. That is a gap: a freedom the model is never told about is a
 freedom it will not use.
 
-### 2.3 The snapshot: problems only
+### 2.3 The snapshot: problems, plus opportunities
 
 `src/dfagent_harness/attention.py`, `build_attention()`: threats
 first, then low stocks, then new arrivals, sorted P0-first. The
 snapshot's attention section is a list of what is wrong, what
-changed, what needs acting on. There is no opportunities section.
-A grep for "opportunit" across `src/`, `scripts/`, and `docs/`
-finds nothing except one briefing line (caravan: "no penalty, just
-a missed opportunity") and a line in docs/MIGRANTS.md. The model
-cannot improvise on what it cannot see, and today it cannot see a
-surplus, an idle skilled dwarf, a caravan's arrival as an opening,
-a season change, or a vein the survey found, except as a raw
-number in a section it is not pointed at.
+changed, what needs acting on. At the original audit there was no
+opportunities section; one has since been built
+(`_opportunities` in `assembler.py`, at most 3 items, facts only —
+§7(e)), so a surplus, an idle skilled dwarf, or a caravan's
+arrival can now surface as an opening. Whether the section
+changes model behaviour is UNVERIFIED: no ablation has measured
+it.
 
 The snapshot does carry a goals section (`assembler.py`, `_goals()`),
 and the per-tick prompt carries the last turn's action outcomes
@@ -137,29 +138,41 @@ to reach.
 
 `scripts/m1_driver.py`:
 
-- `MAX_ACTIONS_PER_TICK = 2`, `TICK_WINDOW` default 150 game ticks
-  per decision tick, 8 decision ticks per in-game day.
+- `MAX_ACTIONS_PER_TICK = 6` (raised from 2, Throughput D,
+  2026-12-01; the planner's separate `planner_max_actions` cap is
+  still 2), `DEFAULT_WINDOW` 150 game ticks per decision tick, 8
+  decision ticks per in-game day.
 - `STALL_ESCALATE_TICKS = 3`: after 3 consecutive ticks with no
   actions, the prompt gains an escalation block: "You have returned
   no actions for N turns in a row. That is not acceptable: a fort
   always has something to do. Look at the observation's suggestion.
   It names the single most urgent problem and the exact action to
   take. Do that action now, with the parameters the suggestion
-  gives." (lines 714-722).
+  gives." 
 - `STALL_FALLBACK_TICKS = 6`: after 6 idle ticks, the driver runs
-  the snapshot's suggestion itself (lines 1076-1104), logs it as a
-  `fallback` action, and resets the stall counter.
+  the snapshot's suggestion itself, logs it as a `fallback` action,
+  and resets the stall counter only when the fallback succeeded
+  (see below).
 - A query-only tick counts as idle: queries do not count toward the
-  2-action limit, but a tick spent only querying is an idle tick
+  action limit, but a tick spent only querying is an idle tick
   (the assembler's own comment, line 450: "M1 ticks 1 and 4 burned
   idle ticks asking what..."). The model is punished in scoring
   for using the freedom mechanism the harness gives it to learn.
-- The stall counter resets only when the fallback actually runs
-  a parseable suggestion: `self.stall_ticks = 0` sits inside the
-  `if parsed is not None:` branch. When no suggestion parses, the
-  counter keeps climbing and the driver retries the same no-op
-  fallback every tick, logging nothing about it. Verified by
-  reading lines 1076-1104.
+- The stall counter resets only when the fallback actually
+  succeeds. The original audit found the reset firing after a
+  fallback attempt that raised, hiding the stall (R2-25); that was
+  fixed and live-proved 2026-12-08 (`proof/m1-stall-counter-reset/`).
+  The remainder — a fallback task returning `ok: False` or a
+  malformed result also resetting — was fixed 2026-12-12:
+  `fallback_succeeded()` in `scripts/m1_driver.py` requires an
+  explicit boolean `ok: True` for a task fallback (a completed
+  dict result for a query fallback). On any failure the counter
+  keeps climbing, the fallback is retried on the next idle turn,
+  and the escalation stays on. When no suggestion parses, the
+  counter likewise keeps climbing; the driver still logs nothing
+  specific about the unparseable suggestion (the
+  `fallback_unavailable` log proposed in §7(b) is UNVERIFIED —
+  not built).
 
 ### 2.5 The daemon's planner and the missing fallback
 
@@ -785,11 +798,14 @@ punishes the agent for the idle ticks on top of it.
   action: it does not count toward suggestion-following (the
   harness acting is not the model obeying), and it does not
   count as a model action in the run's action tally.
-- The reset bug is fixed: the stall counter resets only when
-  the fallback actually ran. When no suggestion parses, the
-  driver logs `fallback_unavailable` with the reason, and the
-  counter keeps climbing, the silence is the bug, not the
-  counting.
+- The reset bug is fixed (2026-12-08, live-proved; the
+  `ok: False` / malformed-result remainder 2026-12-12): the stall
+  counter resets only when the fallback actually succeeded. When
+  no suggestion parses, the counter keeps climbing; the proposed
+  `fallback_unavailable` log line is UNVERIFIED — not built, so
+  the silence remains. The `waiting_for` signal and the
+  escalation rewrite above are likewise UNVERIFIED — no
+  `waiting_for` field exists in the reply schema today.
 - The daemon-side fallback from GOAL.md (§2.5) is built as part
   of this work, not left as a promise: while a model run is in
   progress, the daemon watches the same stall signal and, on
@@ -846,11 +862,14 @@ cannot produce a tactic.
   the one thing M1 exists to prove. What changes is that the
   order is defeasible, and the defeat is recorded.
 
-### (d) Max 2 actions per tick: pacing, not a freedom constraint
+### (d) Max actions per tick: pacing, not a freedom constraint
 
-**The facts.** `MAX_ACTIONS_PER_TICK = 2`, 150 game ticks per
-decision tick, 8 decision ticks per day. The planner has the
-same cap (`planner_max_actions: 2`). The cap is a rate limit on
+**The facts (updated 2026-12-12).** The driver cap is now
+`MAX_ACTIONS_PER_TICK = 6` (Throughput D, 2026-12-01), 150 game
+ticks per decision tick, 8 decision ticks per day. The planner's
+cap remains `planner_max_actions: 2`. The original text below
+argued about a cap of 2; the pacing argument is unchanged, the
+number is not. The cap is a rate limit on
 game time, not on ideas: the model can queue any action, it
 just cannot do eight things at once. The game is paused while
 it decides, so spreading a multi-step plan across ticks costs
@@ -867,10 +886,10 @@ machinery: a tick spent on two queries and zero actions is an
 idle tick (§2.4), so the model is rationed on actions and
 penalised for thinking.
 
-**Verdict: keep 2 as the default, make it a variable the eval can test, and never present it as a rule about what the model may want.**
+**Verdict: keep the cap as a pacing parameter, make it a variable the eval can test, and never present it as a rule about what the model may want.**
 
-- 2 stays the default. It is a pacing parameter, and the doc
-  names it as one.
+- The cap (6 for the driver, 2 for the planner) is a pacing
+  parameter, and the doc names it as one.
 - The eval varies it: the ablation (§8) runs the same model
   and scenario at 2 and at 4 actions per tick, and the
   manifest records the value. If 4 plays better without
@@ -885,9 +904,14 @@ penalised for thinking.
 
 ### (e) The snapshot surfaces problems only: add opportunities, as facts, not instructions
 
-**The facts.** Attention is threats, low stocks, new arrivals:
-what is wrong, what changed, what needs acting on. There is no
-opportunities section anywhere in the code (§2.3). The model
+**The facts (updated 2026-12-12).** Attention is threats, low
+stocks, new arrivals: what is wrong, what changed, what needs
+acting on. An opportunities section now exists in the snapshot
+(`_opportunities` in `assembler.py`, at most
+`MAX_OPPORTUNITIES = 3` items), built to the rules in the verdict
+below; whether it changes model behaviour is UNVERIFIED (no
+ablation has measured it). At the original audit there was no
+such section and the model
 cannot see a surplus, an idle skilled dwarf, a caravan as an
 opening, a season change, or a survey find, except as a raw
 number it is not pointed at.

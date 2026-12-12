@@ -715,6 +715,29 @@ def parse_suggestion(text: str | None) -> tuple[str, str] | None:
     return None
 
 
+def fallback_succeeded(kind: str, res: object) -> bool:
+    """Whether a stall-fallback result counts as progress (R2-25).
+
+    A task fallback succeeds only on an explicit boolean
+    ``ok: True``: ``ok: False`` means the task ran but its
+    verification failed, so nothing was achieved and resetting
+    the stall counter would hide the stall exactly as an errored
+    fallback did. A malformed result (non-dict, missing ``ok``,
+    or a non-boolean ``ok`` such as ``1``/``"true"``) is not
+    evidence of progress either. A query fallback carries no
+    ``ok`` field — its result is the queried record — so a
+    completed dict result is the success signal there; anything
+    else is malformed.
+    """
+    if not isinstance(res, dict):
+        return False
+    if kind == "task":
+        return res.get("ok") is True
+    if kind == "query":
+        return True
+    return False
+
+
 def diary_decision_text(name: str, kwargs: dict,
                         workshop_kind: str | None = None
                         ) -> str | None:
@@ -2377,29 +2400,40 @@ class M1Driver:
                                 res = self.daemon.run_task(name)
                             else:
                                 res = self.daemon.query(name)
+                            succeeded = fallback_succeeded(kind, res)
+                            res_ok = (res.get("ok")
+                                      if isinstance(res, dict)
+                                      else None)
+                            reason = (str(res.get("reason")
+                                          or res.get("detail", ""))
+                                      if isinstance(res, dict)
+                                      else f"malformed result: {res!r}")
                             self._log("action", name=f"{kind}:{name}",
-                                      ok=res.get("ok"),
-                                      reason=str(res.get("reason")
-                                                 or res.get("detail", ""))[:200])
+                                      ok=res_ok,
+                                      reason=reason[:200])
                             self.last_action_results.append(
                                 f"{kind}:{name} -> "
-                                f"{'OK' if res.get('ok') else 'FAILED'}: "
-                                f"{str(res.get('reason') or res.get('detail', ''))[:200]}")
-                            self.actions_taken += 1
-                            # The reset lives INSIDE the try: it
-                            # fires only when the fallback call
-                            # actually completed. An attempt that
-                            # raised ran nothing — resetting here
-                            # (the old position, after the
-                            # try/except) hid the stall: the
-                            # counter restarted at 0, the
-                            # escalation vanished for three turns,
-                            # and the fallback was not retried for
-                            # six more idle ticks (R2-25). On an
-                            # error the counter keeps counting, so
-                            # the fallback is retried on the next
-                            # idle turn and the escalation stays on.
-                            self.stall_ticks = 0
+                                f"{'OK' if succeeded else 'FAILED'}: "
+                                f"{reason[:200]}")
+                            # The reset fires only when the
+                            # fallback actually achieved something
+                            # (fallback_succeeded): a task whose
+                            # verification failed (ok: False), a
+                            # malformed result, or an attempt that
+                            # raised all ran nothing useful —
+                            # resetting on any of them hid the
+                            # stall: the counter restarted at 0,
+                            # the escalation vanished for three
+                            # turns, and the fallback was not
+                            # retried for six more idle ticks
+                            # (R2-25). On failure the counter keeps
+                            # counting, so the fallback is retried
+                            # on the next idle turn and the
+                            # escalation stays on. actions_taken
+                            # likewise counts only successes.
+                            if succeeded:
+                                self.actions_taken += 1
+                                self.stall_ticks = 0
                         except Exception as exc:
                             self._log("action_error",
                                       name=f"{kind}:{name}",

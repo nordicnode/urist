@@ -24,6 +24,27 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/next-step` (R2-29 save checkpoints, UNMERGED; coordinator gates merge)
+
+Save checkpoints outside the DF save dir built + live-proved:
+`checkpoints.py` (create/verify/list/restore, manifest with
+per-file sha256, atomic create, verify-before-touch restore
+with temp-sibling re-verify + swap, root-inside-save-tree /
+existing-name / symlink / malformed-manifest refusals) +
+`scripts/checkpoint.py` CLI + `docs/CHECKPOINTS.md`. Live VM
+scratch :98/5001/8770: clean base tick 101323 citizens 7
+drink 38 checkpointed (505 files, 18,283,240 B), fort advanced
+to tick 101969 + quicksaved over the save, corrupt-checkpoint
+restore refused with destination untouched, restore +
+reload_fort returned tick/citizens/drink/date identical to
+checkpoint state. Hazard found + documented: stop the daemon
+before restoring over the live save (shutdown quicksave would
+overwrite restored files). Suite 8481 passed + 8 known
+worktree install-supervisor failures (10 passed in main),
+ruff clean. R2-29 closable pending gate.
+Proof: `proof/next-step-r2-29/PROOF.md`. Scratch torn down
+verified DOWN; main Zokunthob untouched.
+
 ## 2026-12-12 — branch `track/lp25-void` (LP-25 Store/bus voiding, UNMERGED; coordinator gates merge/deploy)
 
 Store/bus-journal residue past the rewound clock is now voided

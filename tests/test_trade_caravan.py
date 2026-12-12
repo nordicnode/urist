@@ -357,71 +357,61 @@ class TestVerdicts(unittest.TestCase):
         assert "unattested" in out["reason"]
         assert "Result17" in out["reason"]
 
-    def test_effect_sold_and_bought_quantities(self):
+    def test_effect_ownership_flips(self):
+        # Live shape (2026-12-12): both sides stay in the depot,
+        # flags.trader flips, counts unchanged.
         out = effect_verdict(
-            [{"id": 4717, "count": 5}],
-            [{"id": 4717, "count": 3},
-             {"id": 9001, "count": 5}],
-            [{"item_id": 4717, "count": 2}],
+            [{"id": 4717, "count": 1, "trader": False},
+             {"id": 9001, "count": 5, "trader": True}],
+            [{"id": 4717, "count": 1, "trader": True},
+             {"id": 9001, "count": 5, "trader": False}],
+            [{"item_id": 4717, "count": 1}],
             [{"item_id": 9001, "count": 5}])
         assert out["ok"] is True
-        assert out["sold"][0]["moved"] == 2
-        assert out["bought"][0]["gained"] == 5
+        assert out["sold"][0]["trader_after"] is True
+        assert out["bought"][0]["trader_after"] is False
 
-    def test_effect_a_partly_sold_stack_may_stay(self):
-        # The old check demanded the whole id vanish; a count sale
-        # leaves the rest of the stack in the depot.
-        out = effect_verdict([{"id": 4717, "count": 5}],
-                             [{"id": 4717, "count": 4}],
-                             [{"item_id": 4717}])
-        assert out["ok"] is True
-        assert out["sold"][0]["after"] == 4
-
-    def test_effect_short_sale_is_named(self):
-        out = effect_verdict([{"id": 4717, "count": 5}],
-                             [{"id": 4717, "count": 4}],
-                             [{"item_id": 4717, "count": 2}])
+    def test_effect_ownership_did_not_move(self):
+        out = effect_verdict(
+            [{"id": 4717, "count": 1, "trader": False}],
+            [{"id": 4717, "count": 1, "trader": False}],
+            [{"item_id": 4717}])
         assert out["ok"] is False
-        assert "left 1, not the approved 2" in out["reason"]
+        assert "ownership did not move" in out["reason"]
 
-    def test_effect_sold_goods_still_there(self):
-        out = effect_verdict([{"id": 4717, "count": 1}],
-                             [{"id": 4717, "count": 1}],
-                             [{"item_id": 4717}])
+    def test_effect_partial_stack_not_proven(self):
+        out = effect_verdict(
+            [{"id": 4717, "count": 5, "trader": False}],
+            [{"id": 4717, "count": 5, "trader": True}],
+            [{"item_id": 4717, "count": 2}])
         assert out["ok"] is False
-        assert "left 0" in out["reason"]
+        assert "partial-stack" in out["reason"]
 
     def test_effect_sold_item_missing_before(self):
-        out = effect_verdict([], [{"id": 4717, "count": 1}],
+        out = effect_verdict([], [{"id": 4717, "count": 1,
+                                   "trader": True}],
                              [{"item_id": 4717}])
         assert out["ok"] is False
         assert "not in the depot read-back before" in out["reason"]
 
-    def test_effect_bought_item_must_arrive(self):
+    def test_effect_bought_item_must_be_there(self):
         out = effect_verdict([], [], [], [{"item_id": 9001}])
         assert out["ok"] is False
-        assert "did not arrive at the depot" in out["reason"]
+        assert "not in the depot read-back before" in out["reason"]
 
-    def test_effect_short_buy_is_named(self):
-        out = effect_verdict([{"id": 9001, "count": 2}],
-                             [{"id": 9001, "count": 4}],
-                             [], [{"item_id": 9001, "count": 5}])
-        assert out["ok"] is False
-        assert "gained 2, not the approved 5" in out["reason"]
-
-    def test_effect_an_unread_count_is_a_refusal(self):
-        # No count means the quantity is unproven; never treat it as
-        # zero or as a pass.
-        out = effect_verdict([{"id": 4717, "count": None}],
-                             [{"id": 9001, "count": 1}],
-                             [{"item_id": 4717}], [{"item_id": 9001}])
+    def test_effect_an_unread_count_or_flag_is_a_refusal(self):
+        out = effect_verdict(
+            [{"id": 4717, "count": None, "trader": False}],
+            [{"id": 4717, "count": 1, "trader": True}],
+            [{"item_id": 4717}])
         assert out["ok"] is False
         assert "no count for sold item #4717" in out["reason"]
-        assert "cannot be verified" in out["reason"]
-        out = effect_verdict([], [{"id": 9001, "count": None}],
-                             [], [{"item_id": 9001}])
+        out = effect_verdict(
+            [{"id": 9001, "count": 1}],
+            [{"id": 9001, "count": 1, "trader": False}],
+            [], [{"item_id": 9001}])
         assert out["ok"] is False
-        assert "no count for bought item #9001" in out["reason"]
+        assert "no trader flag for bought item #9001" in out["reason"]
 
 
 # -- the Lua helper --------------------------------------------------------
@@ -908,41 +898,43 @@ class TestTradeActions(unittest.TestCase):
         client = FakeTrade(_screen(
             broker=[{"id": 4717, "count": 1, "selected": True}],
             trader=[{"id": 9001, "count": 5, "selected": True}]),
-            _depot_dump(depots=[_depot(items=[{"id": 4717,
-                                             "count": 1}])]),
+            _depot_dump(depots=[_depot(items=[
+                {"id": 4717, "count": 1, "trader": False},
+                {"id": 9001, "count": 5, "trader": True}])]),
             {"ok": True, "screen": _screen(
                 reply="TradeAccepted",
                 broker=[{"id": 4717, "count": 1, "selected": False}],
                 trader=[{"id": 9001, "count": 5,
                          "selected": False}])},
-            _depot_dump(depots=[_depot(items=[{"id": 9001,
-                                             "count": 5}])]))
+            _depot_dump(depots=[_depot(items=[
+                {"id": 4717, "count": 1, "trader": True},
+                {"id": 9001, "count": 5, "trader": False}])]))
         out = actions.trade_confirm(
             client, [{"item_id": 4717}], [{"item_id": 9001}],
             offer_approved=True)
         assert out.ok is True
         assert out.after["reply"] == "TradeAccepted"
-        assert out.after["sold"][0]["moved"] == 1
-        assert out.after["bought"][0]["gained"] == 5
+        assert out.after["sold"][0]["trader_after"] is True
+        assert out.after["bought"][0]["trader_after"] is False
         assert out.detail["effect"]["ok"] is True
 
     def test_confirm_accepted_but_goods_still_there(self):
         client = FakeTrade(_screen(
             broker=[{"id": 4717, "count": 1, "selected": True}],
             trader=[{"id": 9001, "count": 5, "selected": True}]),
-            _depot_dump(depots=[_depot(items=[{"id": 4717,
-                                             "count": 1}])]),
+            _depot_dump(depots=[_depot(items=[
+                {"id": 4717, "count": 1, "trader": False},
+                {"id": 9001, "count": 5, "trader": True}])]),
             {"ok": True, "screen": _screen(reply="TradeAccepted")},
-            _depot_dump(depots=[_depot(items=[{'id': 4717,
-                                              'count': 1},
-                                             {'id': 9001,
-                                              'count': 5}])]))
+            _depot_dump(depots=[_depot(items=[
+                {"id": 4717, "count": 1, "trader": False},
+                {"id": 9001, "count": 5, "trader": True}])]))
         with pytest.raises(actions._Fail) as caught:
             actions.trade_confirm(
                 client, [{"item_id": 4717}], [{"item_id": 9001}],
                 offer_approved=True)
         assert caught.value.kind == "verification"
-        assert "left 0" in caught.value.reason
+        assert "ownership did not move" in caught.value.reason
         assert caught.value.evidence["effect"]["sold"][0]["ok"] is False
 
     def test_confirm_screen_closed_without_reply(self):
@@ -1003,14 +995,20 @@ class TestExactCountsAndMalformed(unittest.TestCase):
         assert any("both" in m for m in out["mismatches"])
 
     def test_effect_more_than_approved_refuses(self):
-        out = effect_verdict([{"id": 4717, "count": 5}], [],
-                             [{"item_id": 4717, "count": 2}], [])
+        # Approved count beyond the stack, and a stack that
+        # changed size, are both unproven.
+        out = effect_verdict(
+            [{"id": 4717, "count": 5, "trader": False}],
+            [{"id": 4717, "count": 5, "trader": True}],
+            [{"item_id": 4717, "count": 9}], [])
         assert out["ok"] is False
-        assert "left 5, not the approved 2" in out["reason"]
-        out = effect_verdict([], [{"id": 9001, "count": 9}], [],
-                             [{"item_id": 9001, "count": 5}])
+        assert "partial-stack" in out["reason"]
+        out = effect_verdict(
+            [{"id": 9001, "count": 5, "trader": True}],
+            [{"id": 9001, "count": 9, "trader": False}],
+            [], [{"item_id": 9001, "count": 5}])
         assert out["ok"] is False
-        assert "gained 9, not the approved 5" in out["reason"]
+        assert "partial-stack" in out["reason"]
 
     def test_malformed_dump_table(self):
         cases = [

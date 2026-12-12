@@ -117,8 +117,16 @@ local function depot_items(b)
   local ok = pcall(function()
     for _, ref in ipairs(b.contained_items) do
       if ref.item ~= nil then
+        -- Ownership is the trade effect: both sides' goods stay
+        -- in contained_items, flags.trader flips (live-verified
+        -- 2026-12-12).
+        local trader = nil
+        pcall(function()
+          trader = ref.item.flags.trader and true or false
+        end)
         out[#out + 1] = {id = ref.item.id,
-                         count = stack_count(ref.item)}
+                         count = stack_count(ref.item),
+                         trader = trader}
       end
     end
   end)
@@ -731,6 +739,22 @@ elseif op == "confirm" then
       result = {ok = true, screen = d}
     end
     end
+  end
+
+elseif op == "dialog_ok" then
+  -- DFHack's confirm plugin intercepts TRADE_TRADE with a
+  -- "Confirm trade" dialog (Enter: Ok) that is not a
+  -- viewscreen and not Lua-visible (live-verified 2026-12-12).
+  -- The wrapper feeds this only when the reply is still
+  -- Welcome after a settle, i.e. the dialog is what is up.
+  local vs = top()
+  if not trade_screen(vs) then
+    result = {ok = false, kind = "precondition",
+              error = "the trade screen is not open (focus "
+                      .. focus() .. ")"}
+  else
+    send(vs, "SELECT")
+    result = {ok = true, focus = focus()}
   end
 
 elseif op == "move_goods" then

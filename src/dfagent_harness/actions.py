@@ -4616,11 +4616,12 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
 
     Verification: the game's own ``trade_reply`` must be
     TradeAccepted; a counteroffer, a refusal or an unattested reply is
-    a named failure. Then the depot read-back must show the approved
-    quantities actually moved: every sold item's count down by exactly
-    its approved count (a partly sold stack may stay with less), and
-    every bought item's count up by exactly its approved count. A
-    count the game does not report is a failure, never an assumption.
+    a named failure. Then the depot read-back must show ownership
+    actually moved: both sides' goods stay in the depot and
+    ``flags.trader`` flips (live-verified 2026-12-12), so every sold
+    item must read trader=true after and every bought item
+    trader=false, stack counts unchanged. A partial-stack trade is
+    not proven by this read-back and fails by name.
     The harness never seizes and never gifts. A failed confirm leaves
     the screen up (the agent may change the offer); close it with
     trade_leave when the agent is done.
@@ -4686,15 +4687,36 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
         raise _Fail("verification",
                     "the game's reply is unreadable: "
                     f"{exc}") from exc
-    if after_screen.get("trade_reply") in (None, "None", "Unknown") \
+    if after_screen.get("trade_reply") in (
+            None, "None", "Unknown", "Welcome") \
             and not after_screen.get("has_offer"):
-        # TRADE_TRADE may process on the next game tick like the
-        # other trade-screen keys (live-verified for enter/leave
-        # 2026-12-12); settle before judging the reply.
+        # TRADE_TRADE processes on the next game tick like the
+        # other trade-screen keys (live-verified 2026-12-12:
+        # reply still Welcome immediately after the feed);
+        # settle before judging the reply.
         after_screen = _trade_settle(
             client, timeout,
             lambda sc: sc.get("trade_reply") not in
-            (None, "None", "Unknown") or bool(sc.get("has_offer")),
+            (None, "None", "Unknown", "Welcome")
+            or bool(sc.get("has_offer")),
+            settle_s=min(5.0, timeout))
+    if after_screen.get("trade_reply") == "Welcome" \
+            and not after_screen.get("has_offer"):
+        # Still Welcome after a settle: DFHack's confirm plugin
+        # is holding a "Confirm trade" dialog over the screen
+        # (live-verified 2026-12-12; the dialog is not a
+        # viewscreen). SELECT is its Ok key. With the plugin
+        # disabled the reply moves on the settle above and this
+        # feed never happens.
+        out = _trade_op(client, "dialog_ok", timeout=timeout)
+        if out.get("ok") is not True:
+            _trade_raise(out, "verification",
+                         "the confirm dialog feed failed")
+        after_screen = _trade_settle(
+            client, timeout,
+            lambda sc: sc.get("trade_reply") not in
+            (None, "None", "Unknown", "Welcome")
+            or bool(sc.get("has_offer")),
             settle_s=min(5.0, timeout))
     verdict = trade_caravan.reply_verdict(
         after_screen.get("trade_reply", "Unknown"))
@@ -4728,9 +4750,9 @@ def trade_confirm(client: DFHackClient, sell: Any = None,
                "sold": effect["sold"], "bought": effect["bought"],
                "mismatches": effect["mismatches"]},
         reason=(f"trade accepted by the game ({verdict['reply']}); "
-                f"the depot counts show {len(effect['sold'])} sold "
-                f"and {len(effect['bought'])} bought item(s) moved by "
-                "exactly the approved amounts"),
+                f"the depot read-back shows ownership moved for "
+                f"{len(effect['sold'])} sold and "
+                f"{len(effect['bought'])} bought item(s)"),
         took_ms=round((time.monotonic() - started) * 1000),
         detail={"sell": sell_specs, "buy": buy_specs,
                 "reply": verdict["reply"],

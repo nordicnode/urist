@@ -206,7 +206,11 @@ def _parse_item_id_list(value: Any, field: str) -> list[dict[str, Any]]:
         item_id = _req_int(rec.get("id"), f"{field}[{i}].id")
         count = _opt_int(rec.get("count"), f"{field}[{i}].count")
         _check_id_count(item_id, count, f"{field}[{i}]", seen)
-        out.append({"id": item_id, "count": count})
+        trader = rec.get("trader")
+        if trader is not None and not isinstance(trader, bool):
+            raise ValueError(
+                f"{field}[{i}].trader must be a bool, got {trader!r}")
+        out.append({"id": item_id, "count": count, "trader": trader})
     return out
 
 
@@ -719,16 +723,9 @@ def reply_verdict(reply: Any) -> dict[str, Any]:
 _MISSING = object()
 
 
-def _depot_counts(items: Any, field: str) -> dict[int, Optional[int]]:
-    """Item id -> stack count from a depot item list.
-
-    Entries are the depot dump's ``{"id": int, "count": int | None}``
-    or a plan's ``{"item_id": int, "count": ...}``. ``count`` is
-    optional because a read-back may not give it; None means "the
-    game did not say" and :func:`effect_verdict` refuses instead of
-    treating it as zero.
-    """
-    out: dict[int, Optional[int]] = {}
+def _depot_rows(items: Any, field: str) -> dict[int, dict[str, Any]]:
+    """Item id -> {count, trader} from a depot item list."""
+    out: dict[int, dict[str, Any]] = {}
     try:
         rows = _req_list(items, field)
     except TypeError as exc:
@@ -747,40 +744,40 @@ def _depot_counts(items: Any, field: str) -> dict[int, Optional[int]]:
         if count is not None and count < 0:
             raise ValueError(f"{field}[{i}].count must be >= 0, "
                              f"got {count}")
+        trader = rec.get("trader")
+        if trader is not None and not isinstance(trader, bool):
+            raise ValueError(f"{field}[{i}].trader must be a bool, "
+                             f"got {trader!r}")
         if item_id in out:
             raise ValueError(f"{field} lists item #{item_id} twice; "
                              "one row would overwrite the other")
-        out[item_id] = count
+        out[item_id] = {"count": count, "trader": trader}
     return out
 
 
 def effect_verdict(before: Any, after: Any, sell: Any = None,
                    buy: Any = None) -> dict[str, Any]:
-    """Did the trade move the approved quantities, both ways?
+    """Did the trade move the approved goods, both ways?
 
     ``before`` and ``after`` are the depot's item lists
-    (``{"id", "count"}``) read before and after the confirm; ``sell``
-    and ``buy`` are the approved offer in :func:`normalise_items`
-    shape.
+    (``{"id", "count", "trader"}``) read before and after the
+    confirm; ``sell`` and ``buy`` are the approved offer.
 
-    Sold goods: the depot's count must fall by exactly the approved
-    quantity. A partly sold stack may stay in the depot with less —
-    the old check demanded the whole stack vanish, which is wrong for
-    a count sale — but falling by MORE than approved is over-trading
-    and refuses too. Bought goods: the depot's count must rise by
-    exactly the approved quantity (absent before is zero; bought
-    goods land in the depot). A spec without a count approves at
-    least one moving (the confirm path fills in the screen's exact
-    quantity before calling, so the live check is exact end to end).
-    An offer empty on both sides is never ok.
-
-    A count the read-back does not give is a refusal, never an
-    assumption: without the numbers the trade is not proven. Returns
-    ``{"ok", "mismatches", "sold", "bought", "reason"}``; the rows
-    carry before, after, wanted and moved per item.
+    The proof is ownership, not depot membership: both sides'
+    goods stay in the depot's contained_items and
+    ``flags.trader`` flips (live-verified 2026-12-12: sold axe
+    trader false->true, bought clay true->false, counts and
+    depot membership unchanged). A sold item must read
+    trader=false before and trader=true after, a bought item
+    the reverse, with the stack count unchanged and the
+    approved count covering the whole stack. A partial-stack
+    trade is not proven by this read-back and is named as
+    such, never assumed. An unread count or trader flag is a
+    refusal. Returns ``{"ok", "mismatches", "sold", "bought",
+    "reason"}``.
     """
-    before_counts = _depot_counts(before, "before")
-    after_counts = _depot_counts(after, "after")
+    before_rows = _depot_rows(before, "before")
+    after_rows = _depot_rows(after, "after")
     sell_specs = normalise_items(sell or [])
     buy_specs = normalise_items(buy or [])
     mismatches: list[str] = []
@@ -794,85 +791,69 @@ def effect_verdict(before: Any, after: Any, sell: Any = None,
         mismatches.append(
             f"item #{item_id} is in the approved offer on both "
             "sides")
-    sold_rows: list[dict[str, Any]] = []
-    bought_rows: list[dict[str, Any]] = []
 
-    for spec in sell_specs:
+    def _check(spec: dict[str, Any], side: str) -> dict[str, Any]:
         item_id = spec["item_id"]
         wanted = spec.get("count")
-        before_raw = before_counts.get(item_id, _MISSING)
-        after_raw = after_counts.get(item_id, _MISSING)
-        before_n = None if before_raw is _MISSING else before_raw
-        after_n = None if after_raw is _MISSING else after_raw
-        moved: Optional[int] = None
-        ok = False
-        if before_raw is _MISSING:
-            mismatches.append(
-                f"sold item #{item_id} is not in the depot read-back "
-                "before the trade")
-        elif before_n is None:
-            mismatches.append(
-                f"the depot read-back gives no count for sold item "
-                f"#{item_id} before the trade, so the quantity cannot "
-                "be verified")
-        elif after_raw is not _MISSING and after_n is None:
-            mismatches.append(
-                f"the depot read-back gives no count for sold item "
-                f"#{item_id} after the trade, so the quantity cannot "
-                "be verified")
-        else:
-            after_count = 0 if after_raw is _MISSING else after_n
-            assert before_n is not None and after_count is not None
-            moved = before_n - after_count
-            ok = moved >= 1 if wanted is None else moved == wanted
-            if not ok:
-                mismatches.append(
-                    f"sold item #{item_id} left {moved}, not the "
-                    f"approved {wanted if wanted is not None else '>= 1'}")
-        sold_rows.append({
+        b = before_rows.get(item_id)
+        a = after_rows.get(item_id)
+        want_before = side == "bought"
+        row: dict[str, Any] = {
             "item_id": item_id, "wanted": wanted,
-            "before": before_n,
-            "after": 0 if after_raw is _MISSING else after_n,
-            "moved": moved, "ok": ok})
-
-    for spec in buy_specs:
-        item_id = spec["item_id"]
-        wanted = spec.get("count")
-        before_raw = before_counts.get(item_id, _MISSING)
-        after_raw = after_counts.get(item_id, _MISSING)
-        before_n = 0 if before_raw is _MISSING else before_raw
-        after_n = None if after_raw is _MISSING else after_raw
-        gained: Optional[int] = None
-        ok = False
-        if before_raw is not _MISSING and before_n is None:
+            "before": None if b is None else b["count"],
+            "after": None if a is None else a["count"],
+            "trader_before": None if b is None else b["trader"],
+            "trader_after": None if a is None else a["trader"],
+            "ok": False}
+        if b is None:
             mismatches.append(
-                f"the depot read-back gives no count for bought item "
-                f"#{item_id} before the trade, so the quantity cannot "
-                "be verified")
-        elif after_raw is _MISSING:
+                f"{side} item #{item_id} is not in the depot "
+                "read-back before the trade")
+        elif a is None:
             mismatches.append(
-                f"bought item #{item_id} did not arrive at the depot")
-        elif after_n is None:
+                f"{side} item #{item_id} is not in the depot "
+                "read-back after the trade")
+        elif b["count"] is None or a["count"] is None:
             mismatches.append(
-                f"the depot read-back gives no count for bought item "
-                f"#{item_id} after the trade, so the quantity cannot "
-                "be verified")
+                f"the depot read-back gives no count for {side} "
+                f"item #{item_id}, so the quantity cannot be "
+                "verified")
+        elif b["trader"] is None or a["trader"] is None:
+            mismatches.append(
+                f"the depot read-back gives no trader flag for "
+                f"{side} item #{item_id}, so ownership cannot be "
+                "verified")
+        elif b["trader"] is not want_before:
+            mismatches.append(
+                f"{side} item #{item_id} already read "
+                f"trader={b['trader']} before the trade")
+        elif a["trader"] is want_before:
+            mismatches.append(
+                f"{side} item #{item_id} still reads "
+                f"trader={a['trader']} after the trade; ownership "
+                "did not move")
+        elif a["count"] != b["count"]:
+            mismatches.append(
+                f"{side} item #{item_id} stack count changed "
+                f"{b['count']} -> {a['count']}; a partial-stack "
+                "trade is not proven by this read-back")
+        elif wanted is not None and wanted != b["count"]:
+            mismatches.append(
+                f"{side} item #{item_id} approved count {wanted} "
+                f"does not cover its stack {b['count']}; a "
+                "partial-stack trade is not proven by this "
+                "read-back")
         else:
-            assert before_n is not None
-            gained = after_n - before_n
-            ok = gained >= 1 if wanted is None else gained == wanted
-            if not ok:
-                mismatches.append(
-                    f"bought item #{item_id} gained {gained}, not the "
-                    f"approved {wanted if wanted is not None else '>= 1'}")
-        bought_rows.append({
-            "item_id": item_id, "wanted": wanted,
-            "before": before_n, "after": after_n,
-            "gained": gained, "ok": ok})
+            row["ok"] = True
+        return row
 
+    sold_rows = [_check(spec, "sold") for spec in sell_specs]
+    bought_rows = [_check(spec, "bought") for spec in buy_specs]
     return {"ok": not mismatches, "mismatches": mismatches,
             "sold": sold_rows, "bought": bought_rows,
             "reason": ("; ".join(mismatches) if mismatches else
-                       f"the approved quantities moved: "
-                       f"{len(sold_rows)} sold, {len(bought_rows)} "
-                       "bought")}
+                       "ownership moved as approved: "
+                       f"{len(sold_rows)} sold, "
+                       f"{len(bought_rows)} bought")}
+
+

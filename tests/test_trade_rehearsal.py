@@ -100,13 +100,16 @@ class FakeActions:
                 "ok": True, "mismatches": [],
                 "sold": [{"item_id": s["item_id"],
                           "wanted": s.get("count", 1),
-                          "before": 1, "after": 0,
-                          "moved": 1, "ok": True} for s in sell],
+                          "before": 1, "after": 1,
+                          "trader_before": False,
+                          "trader_after": True,
+                          "ok": True} for s in sell],
                 "bought": [{"item_id": b["item_id"],
                             "wanted": b.get("count", 1),
-                            "before": 0,
+                            "before": b.get("count", 1),
                             "after": b.get("count", 1),
-                            "gained": b.get("count", 1),
+                            "trader_before": True,
+                            "trader_after": False,
                             "ok": True} for b in buy]}
             return Res(after={"reply": "TradeAccepted"},
                        detail={"trade_reply": "TradeAccepted",
@@ -479,21 +482,26 @@ class TestStepRefusals(unittest.TestCase):
                 return Res(False, "refused",
                            {"trade_reply": "RefusedLoss"})
             effect = {"ok": False,
-                      "mismatches": ["sold item #4717 left 0, less "
-                                     "than the approved 1"],
+                      "mismatches": ["sold item #4717 still reads "
+                                     "trader=False after the trade; "
+                                     "ownership did not move"],
                       "sold": [{"item_id": 4717, "wanted": 1,
-                                "before": 1, "after": 1, "moved": 0,
+                                "before": 1, "after": 1,
+                                "trader_before": False,
+                                "trader_after": False,
                                 "ok": False}],
                       "bought": [{"item_id": 9001, "wanted": 2,
-                                  "before": 0, "after": 2,
-                                  "gained": 2, "ok": True}]}
+                                  "before": 2, "after": 2,
+                                  "trader_before": True,
+                                  "trader_after": False,
+                                  "ok": True}]}
             return Res(detail={"trade_reply": "TradeAccepted",
                                "effect": effect})
         game.actions.overrides["trade_confirm"] = confirm
         result, rows = _run(game)
         self.assertFalse(result.ok)
         self.assertEqual(result.failed_step, "accepted_offer")
-        self.assertIn("left 0",
+        self.assertIn("ownership did not move",
                       [r for r in rows if r["kind"] == "step"][-1]["detail"])
 
     def test_accepted_offer_refused_is_a_failure(self):
@@ -972,9 +980,15 @@ class TestRealActionContract(unittest.TestCase):
             _screen(), {"ok": True, "screen": _screen()},
             _screen(), {"ok": True, "screen": _screen()},
             _screen(),
-            _depot_dump(items=[{"id": 4717, "count": 3}]),
+            _depot_dump(items=[{"id": 4717, "count": 3,
+                                "trader": False},
+                               {"id": 9001, "count": 5,
+                                "trader": True}]),
             {"ok": True, "screen": _screen(trade_reply="TradeAccepted")},
-            _depot_dump(items=[{"id": 9001, "count": 5}]),
+            _depot_dump(items=[{"id": 4717, "count": 3,
+                                "trader": True},
+                               {"id": 9001, "count": 5,
+                                "trader": False}]),
         )
         ctx = self._ctx(
             client, _depot_dump(), open_=True,
@@ -982,8 +996,8 @@ class TestRealActionContract(unittest.TestCase):
                     "buy_items": [{"item_id": 9001, "count": 5}]})
         ev = tr._step_accepted_offer(ctx)  # noqa: SLF001
         self.assertEqual(ev["reply"], "TradeAccepted")
-        self.assertEqual(ev["effect"]["sold"][0]["moved"], 3)
-        self.assertEqual(ev["effect"]["bought"][0]["gained"], 5)
+        self.assertEqual(ev["effect"]["sold"][0]["trader_after"], True)
+        self.assertEqual(ev["effect"]["bought"][0]["trader_after"], False)
 
     def test_step_ten_fails_when_the_bought_count_is_short(self):
         client = ScriptedClient(
@@ -991,9 +1005,15 @@ class TestRealActionContract(unittest.TestCase):
             _screen(), {"ok": True, "screen": _screen()},
             _screen(), {"ok": True, "screen": _screen()},
             _screen(),
-            _depot_dump(items=[{"id": 4717, "count": 3}]),
+            _depot_dump(items=[{"id": 4717, "count": 3,
+                                "trader": False},
+                               {"id": 9001, "count": 5,
+                                "trader": True}]),
             {"ok": True, "screen": _screen(trade_reply="TradeAccepted")},
-            _depot_dump(items=[{"id": 9001, "count": 2}]),
+            _depot_dump(items=[{"id": 4717, "count": 3,
+                                "trader": True},
+                               {"id": 9001, "count": 5,
+                                "trader": True}]),
         )
         ctx = self._ctx(
             client, _depot_dump(), open_=True,
@@ -1001,7 +1021,7 @@ class TestRealActionContract(unittest.TestCase):
                     "buy_items": [{"item_id": 9001, "count": 5}]})
         with self.assertRaises(tr.StepFail) as caught:
             tr._step_accepted_offer(ctx)  # noqa: SLF001
-        self.assertIn("gained 2, not the approved 5",
+        self.assertIn("ownership did not move",
                       caught.exception.detail)
 
 

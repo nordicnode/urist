@@ -24,6 +24,25 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/r2-23-rewind` (R2-23 live rewind proof + poller half, UNMERGED; coordinator gates merge/deploy)
+
+Live rewind on VM scratch :134/5034/8834 (clean base, run A tick
+113546, reload pristine 101323 via reload_fort, daemon up, loop
+paused): pre-fix /v1/status followed the poller to 101323 but
+/v1/snapshot served the void 113546 snapshot (age 64.5 s), health
+named void absolute tick 50513546, detector journaled 13 spurious
+new_arrival rows — rewind check ran only at start/tick. Fix: poller
+backward-clock detection (absolute ticks, malformed fails closed)
+resets detector to fresh baseline (reset_for_rewind: arrivals void,
+announced/present units known, completed ids void) and calls
+_check_rewind_from_status before the diff; cache drop also resets
+tick-watch + drops waiting external decision. Fixed rerun PASS all
+checks: rewind_void journaled by poller before any tick, snapshot/
+status/health on rewound timeline, zero spurious arrivals, tick +
+restart legs void diary/seasons. Suite 8410 passed, 2 skipped, 13 deselected, 1941 subtests; 8 failed, all test_install_supervisor.py::TestInstallSupervisorStep2 — the known worktree-env failures (same file: 10 passed in the main checkout, verified this track), ruff clean.
+R2-23 closable pending gate. Proof: `proof/r2-23-rewind/PROOF.md`.
+Scratch torn down verified DOWN; main Zokunthob untouched.
+
 ## 2026-12-12 — branch `track/r2-33-embark` (R2-33 embark live test end to end, UNMERGED; coordinator gates merge)
 
 `test_embark_live.py` run end to end on VM scratch (:133/RPC 5033, pristine S2 seed-110276 `world.dat` backup as sole save, no fresh gen): first run 3/4 — rect move failed, rect stuck (12,12) wanting (12,13). Root cause live-probed: rect key movement caps at rect_max 15 (rect_min 12 for 4x4), finder leaves rect at cap, test unconditionally moved down. Fixes: test moves cursor/rect in a direction with headroom and is env-parameterised (`DFH_TEST_PORT`/`DFH_TEST_DISPLAY`/`DFH_EMBARK_DF_DIR`, live markers :99/5000 refused); `move_rect_to` fails fast after 12 no-movement rounds naming overlay/cap (live-verified 7.3 s at cap); `scripts/embark.py` launch env pins `SDL_VIDEODRIVER=x11` (2026-12-06 Wayland follow-up). Second run 4/4 in 19.79 s from the cap. Suite 8405 passed + 8 known worktree install-supervisor failures (10 passed in main), ruff clean, stack recorded + torn down DOWN (teardown+check rc 0), main Zokunthob untouched. R2-33 closable pending coordinator gate. Proof: `proof/r2-33-embark/PROOF.md`.

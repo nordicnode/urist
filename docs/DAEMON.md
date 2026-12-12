@@ -223,16 +223,26 @@ says so in its detail ("pause flag unreadable; last known unpaused
 A rewind reloads an older save. The diary and the season records past
 the fort's date are voided (LP-24); the caches built on that timeline
 are voided with them (`Daemon._invalidate_timeline_caches`, called
-from `_check_rewind_from_status` only when something was voided). The
-cleared caches are the placement cache, the sites cache, the moods
-cache, the thread-reach cache, the trade plan cache, the nobles probe
-cache, the ghosts cache, the flood-connectivity cache, and the last
-HTTP snapshot — a snapshot with a 600 s max age would otherwise serve
-the void timeline for up to ten minutes. Each is re-derived on its
-own next tick or time gate, so the cost is one re-derive, and a
-snapshot taken straight after the reload cannot name the old fort's
-site, caravan, moods or ghosts. The `rewind_void` journal row names
-the caches it cleared (or says `none`), so the event is auditable.
+from `_check_rewind_from_status` on any rewind — a backward fort
+clock counts even when no diary/season record exists to void). The
+check runs at daemon start, on every planner tick, and from the
+poller when it observes the clock move backward between polls: the
+poller half covers a DF relaunch on an older save while the daemon
+survives with the loop paused, where neither start nor tick has run
+(live 2026-12-12: `/v1/snapshot` served the void tick for its full
+600 s max age, and the detector diffed the rewound state against the
+future baseline, journaling spurious arrivals; the poller now resets
+the detector to a fresh baseline before diffing). The cleared caches
+are the placement, sites, moods, thread-reach, trade plan, depot/farm
+plan, item-values, nobles probe, ghosts and flood-connectivity
+caches, the last full state, the score context, the season start,
+the server spatial cache, the tick-watch state (so `/v1/health`
+stops naming the void tick), any waiting external decision, and the
+last HTTP snapshot. Each is re-derived on its own next tick or time
+gate, so the cost is one re-derive, and a snapshot taken straight
+after the reload cannot name the old fort's site, caravan, moods or
+ghosts. The `rewind_void` journal row names the caches it cleared
+(or says `none`), so the event is auditable.
 
 A forward run clears nothing: the check is a no-op, and clearing good
 caches on every tick would throw away a verified site or trade plan.

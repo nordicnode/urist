@@ -1327,6 +1327,58 @@ class DiffDetector:
         self._arrival_activations = {}
         self._poll_index = 0
 
+    def reset_for_rewind(self, state: Any) -> None:
+        """Clear the diff memory of the void timeline (R2-23).
+
+        A same-fort reload to an older save rewinds the clock;
+        diffing the rewound state against the future baseline
+        invents events that never happened in this timeline
+        (live 2026-12-12: 13 ``new_arrival`` rows for units
+        present in the rewound save but absent from the future
+        sample). The next :meth:`detect` is a fresh baseline:
+        reports/distress/stocks/mandates/moods seed silently.
+
+        Unlike :meth:`reset_for_fort` this is the SAME fort, so
+        the restart seeds and activation counters are kept —
+        counters keep dedup keys fresh, and the seeds still
+        describe this fort. The arrival records are void (they
+        are dated in the abandoned future), but every unit
+        already announced — from the records, the seed, or
+        simply present in the rewound state — is folded into
+        ``_known_arrivals`` so the baseline does not re-announce
+        the fort's existing wildlife as newcomers. Completed /
+        event-counted job ids are void: a completion in the
+        abandoned timeline must not corroborate a vanishing job
+        whose id the rewound timeline reuses. A malformed
+        ``state`` degrades to no present-unit seeding, never a
+        raise: the poller calls this mid-poll.
+        """
+        for rec in self._arrivals:
+            data = rec.get("data") if isinstance(rec, dict) else None
+            uid = data.get("unit_id") if isinstance(data, dict) \
+                else None
+            if type(uid) is int:
+                self._known_arrivals.add(uid)
+        if isinstance(state, dict):
+            try:
+                present = _other_units(state)
+            except Exception:  # noqa: BLE001 - seeding is advisory
+                present = {}
+            for uid in present:
+                if type(uid) is int:
+                    self._known_arrivals.add(uid)
+        self._prev = None
+        self._completed_ids = {}
+        self._event_counted_ids = {}
+        self._distress = {}
+        self._wounds = {}
+        self._seen_reports = set()
+        self._prev_moods = []
+        self._mood_started = {}
+        self._stock_state = {"drink": "ok", "food": "ok"}
+        self._seen_mandates = set()
+        self._arrivals = []
+
     @property
     def arrivals(self) -> list[dict[str, Any]]:
         """Arrival records in emission order (see __init__).
@@ -2798,7 +2850,9 @@ class EventPoller:
                      ] = None,
                  fort_name: Optional[str] = None,
                  on_fort_change: Optional[
-                     Callable[[str, str], None]] = None) -> None:
+                     Callable[[str, str], None]] = None,
+                 on_clock_rewind: Optional[
+                     Callable[[Any], None]] = None) -> None:
         self.client = client
         self.bus = bus
         self.drainer = drainer
@@ -2827,6 +2881,16 @@ class EventPoller:
         # Store's per-fort accounting there); None means the
         # detector still resets, only the Store side is skipped.
         self.on_fort_change = on_fort_change
+        # R2-23: called with the collect's status when the fort
+        # clock moves BACKWARD between polls (a same-fort reload
+        # to an older save while the daemon survived). The daemon
+        # voids the diary/season future and drops the timeline
+        # caches there; without it those only happened at daemon
+        # start or on a planner tick, so with the loop paused
+        # /v1/snapshot served the void timeline for up to its
+        # 600 s max age (live 2026-12-12). None = detector reset
+        # only, exactly the pre-fix cache behaviour.
+        self.on_clock_rewind = on_clock_rewind
         self.detector = DiffDetector(
             known_arrival_ids=known_arrival_ids,
             accounting=accounting,
@@ -3123,6 +3187,31 @@ class EventPoller:
             status = state.get("status")
             if not isinstance(status, dict):
                 status = {}
+            # R2-23 poller half: a backward fort clock between
+            # polls is a rewind the daemon survived (DF relaunched
+            # on an older save, loop possibly paused, so neither
+            # the start half nor a planner tick has run). Reset
+            # the detector BEFORE this state is diffed — diffing
+            # it against the future baseline invents arrivals /
+            # deaths / job outcomes from the void timeline — and
+            # hand the status to the daemon, which voids the
+            # diary/season future and drops the timeline caches
+            # (incl. the HTTP snapshot). Absolute ticks, so the
+            # New Year wrap (403199 -> 0, year + 1) is forward,
+            # never a rewind. A malformed clock on either side
+            # proves nothing and resets nothing. A failing
+            # callback must not kill the poll or the diff.
+            prev_abs = absolute_tick_from_state(prev_state) \
+                if prev_state is not None else None
+            new_abs = absolute_tick_from_state(state)
+            if prev_abs is not None and new_abs is not None \
+                    and new_abs < prev_abs:
+                self.detector.reset_for_rewind(state)
+                if self.on_clock_rewind is not None:
+                    try:
+                        self.on_clock_rewind(status)
+                    except Exception:  # noqa: BLE001 - advisory
+                        pass
             changed = self.detector.note_fort(status.get("save_dir"))
             if changed is not None and self.on_fort_change is not None:
                 try:

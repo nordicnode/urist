@@ -1,0 +1,55 @@
+start clock year=125 tick=107403 citizens={'threats': 0, 'total_active_units': 57, 'animals': 43, 'ghosts': 0, 'dead': 0, 'citizens': 7, 'jobless': 6} drink=None
+advance slice 1: code=200 before=107403 after=110433
+advance slice 2: code=200 before=110433 after=113437
+run A clock year=125 tick=113437 (+6034)
+PASS run_a_advanced: tick 107403 -> 113437
+loop resume code=200
+loop pause code=200
+[A_run_a] status={'code': 200, 'tick': 113546, 'year': 125, 'population': 7, 'drink': 32, 'freshness': {'polled_at': 1797089224.1260664, 'age_s': 4.2, 'sections': {'status': 4.2, 'units': 4.2, 'jobs': 4.2, 'reports': 4.2, 'justice': 4.2, 'stocks': 4.2, 'mandates': 4.2}, 'stocks': 'fresh'}} snapshot={'code': 200, 'fresh': False, 'snapshot_tick': 113546, 'tick': 113546, 'age_s': 1.4} health={'code': 200, 'tick_stagnant_last_tick': 50513546, 'ready': True}
+PASS A_snapshot_names_run_a: snapshot_tick=113546 tick=113546 start=107403
+PASS A_status_names_run_a: status tick=113546 direct=113546
+seeded diary 125-04-03 + complete Summer/Autumn 125
+reloading r223-clean via reload_fort.py (DF kill/relaunch, daemon up, loop paused) — load-save alone refuses outside the title screen, and DF kill/relaunch is the production rewind shape
+reload: --exact, loading r223-clean as given
+reload: crash evidence preserved to logs/df-crashes/ (*-20261212-152709.log)
+killing DF ...
+reload: leaving other DF processes alone: [23269]
+reload: killed DF pids [33822] in /home/hatch/workspace/df-agent-harness/scratch/r2-23-rewind/df
+launching ./dfhack ...
+RPC up; waiting for the title screen before skipping the intro ...
+loading save r223-clean ...
+loaded: focus=dwarfmode/Default date=125-04-01 paused=True citizens=7 drink=38 food=32 wood=123
+reload: GUARD 1 OK — post-load pause state verified: paused=True
+reload: GUARD 2 OK — drink 38 >= 10 floor (date 125-04-01, 7 citizens)
+
+[15:28:03] teardown_scratch: stack recorded: /home/hatch/workspace/df-agent-harness/scratch/r2-23-rewind/stack.json
+teardown_scratch:   daemon: 33857
+teardown_scratch:   df: 34368
+teardown_scratch:   xvfb: 33808
+rewound clock year=125 tick=101323 citizens={'jobless': 2, 'citizens': 7, 'dead': 0, 'ghosts': 0, 'animals': 25, 'total_active_units': 37, 'threats': 0}
+PASS world_rewound: tick 113546 -> 101323
+[B_immediate_paused] status={'code': 200, 'tick': 101323, 'year': 125, 'population': 7, 'drink': 38, 'freshness': {'polled_at': 1797089277.328095, 'age_s': 6.1, 'sections': {'status': 6.1, 'units': 6.1, 'jobs': 6.1, 'reports': 6.1, 'justice': 6.1, 'stocks': 6.1, 'mandates': 6.1}, 'stocks': 'fresh'}} snapshot={'code': 200, 'fresh': False, 'snapshot_tick': 113546, 'tick': 113546, 'age_s': 56.5} health={'code': 200, 'tick_stagnant_last_tick': 50513546, 'ready': True}
+[B_after_poller_paused] status={'code': 200, 'tick': 101323, 'year': 125, 'population': 7, 'drink': None, 'freshness': {'polled_at': 1797089290.8162582, 'age_s': 0.6, 'sections': {'status': 0.6, 'units': 0.6, 'jobs': 0.6, 'reports': 0.6, 'justice': 0.6, 'stocks': 14.1, 'mandates': 14.1}, 'stocks': 'fresh'}} snapshot={'code': 200, 'fresh': False, 'snapshot_tick': 113546, 'tick': 113546, 'age_s': 64.5} health={'code': 200, 'tick_stagnant_last_tick': 50513546, 'ready': True}
+B new journal events: [{'id': 93, 'kind': 'pause_guard', 'detail': 'loop paused but game was running; re-paused'}, {'id': 94, 'kind': 'pause_guard', 'detail': 'loop paused but game was running; re-paused'}, {'id': 95, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5488)'}, {'id': 96, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5489)'}, {'id': 97, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5492)'}, {'id': 98, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5493)'}, {'id': 99, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5494)'}, {'id': 100, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5501)'}, {'id': 101, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5502)'}, {'id': 102, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5511)'}, {'id': 103, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5512)'}, {'id': 104, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5497)'}, {'id': 105, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5498)'}, {'id': 106, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5499)'}, {'id': 107, 'kind': 'new_arrival', 'detail': 'a newcomer arrived (unit 5500)'}]
+PASS B_status_not_void_timeline: status tick=101323 direct=101323 void was 113546
+FAIL B_snapshot_not_void_timeline: code=200 snapshot_tick=113546 tick=113546 direct=101323 void was 113546
+loop resume (tick leg) code=200
+loop pause code=200
+PASS C_rewind_void_journaled: ["fort rewound to 125-04-01 (Summer 125): voided diary entries ['125-04-03']; voided season records Summer 125, Autumn 125; cleared caches placement_cache, sites_cache, trading_cache, last_http_snapshot, last_full_state, nobles_cache, placement_cache_at, sites_cache_at, spatial_cache"]
+PASS C_diary_future_voided: future present=False
+PASS C_season_future_voided: summer=gone autumn=gone
+[C_after_tick] status={'code': 200, 'tick': 101323, 'year': 125, 'population': 7, 'drink': None, 'freshness': {'polled_at': 1797089341.1265852, 'age_s': 0.9, 'sections': {'status': 0.9, 'units': 0.9, 'jobs': 0.9, 'reports': 0.9, 'justice': 0.9, 'stocks': 3.9, 'mandates': 3.9}, 'stocks': 'fresh'}} snapshot={'code': 200, 'fresh': False, 'snapshot_tick': 101323, 'tick': 101323, 'age_s': 41.8} health={'code': 200, 'tick_stagnant_last_tick': 50501323, 'ready': True}
+PASS C_snapshot_not_void_timeline: snapshot_tick=101323 rewound=101323 direct=101323 void was 113546
+PASS C_status_consistent: status tick=101323 direct=101323 pop=7 start citizens=7
+seeded diary 125-04-03 + complete Summer/Autumn 125
+restarting daemon pid 33857 (SIGTERM)
+[15:29:38] daemon pid 34705 on 8834
+[15:30:02] daemon ready
+[15:30:03] teardown_scratch: stack recorded: /home/hatch/workspace/df-agent-harness/scratch/r2-23-rewind/stack.json
+teardown_scratch:   daemon: 34705
+teardown_scratch:   df: 34368
+teardown_scratch:   xvfb: 33808
+PASS D_start_half_voids_before_tick: future present=False rewind rows=["fort rewound to 125-04-01 (Summer 125): voided diary entries ['125-04-03']; voided season records Summer 125, Autumn 125; cleared caches none"]
+[D_after_restart] status={'code': 200, 'tick': 101962, 'year': 125, 'population': 7, 'drink': 35, 'freshness': {'polled_at': 1797089379.6475377, 'age_s': 23.7, 'sections': {'status': 23.7, 'units': 23.7, 'jobs': 23.7, 'reports': 23.7, 'justice': 23.7, 'stocks': 23.7, 'mandates': 23.7}, 'stocks': 'stale'}} snapshot={'code': 503, 'fresh': None, 'snapshot_tick': None, 'tick': None, 'age_s': None} health={'code': 200, 'tick_stagnant_last_tick': None, 'ready': True}
+PASS D_status_consistent: status tick=101962 direct=101962
+verdict FAIL summary /home/hatch/workspace/df-agent-harness/scratch/r2-23-rewind/summary.json

@@ -24,6 +24,24 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/vg35-attempt5` (VG-35 bar met live, UNMERGED; coordinator gates merge/deploy)
+
+Journaled suspend → re-suspend → resume-all on VM scratch
+:98/5001/8770: decisions 20 (suspend haul #88, tick 101664),
+27 (re-suspend haul #89, 101795), 32+33 (resume both, 101903),
+mechanic #10 stage 3, one Mechanics workshop, no prune.
+Two root causes fixed: (1) flag-only stockpiles accept
+nothing — create_stockpile now populates category sub-vectors
+(settles STOCKPILES.md §3.2; planner food stockpile was inert);
+(2) suspend flag does not interrupt the worker — suspend_job
+now detaches via dfhack.job.removeWorker(job, 0) and verifies
+no worker remains (attempts 1–4 "vanish" was completion).
+Suite 8400 passed + 8 proven worktree-environment
+install_supervisor failures, ruff clean. VG-35 closable
+pending gate. Full numbers: proof/vg35-attempt5/PROOF.md.
+Scratch torn down verified DOWN; main fort down since VM
+replacement ~13:50 UTC, untouched by this track.
+
 ## 2026-12-12 — branch `track/vg21-zombie` (VG-21 mechanism proven + repair, UNMERGED; coordinator gates merge/deploy)
 
 VG-21 is not a zombie: workshop dispatch is head-of-line, and

@@ -5907,9 +5907,15 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     it on re-read — the shared body of :func:`suspend_job` and
     :func:`resume_job` (VG-23).
 
-    Suspending is the harness's established way to stop a job: the
-    dwarf abandons it and goes idle, and the job itself is
-    untouched, so it can be resumed later. It is NOT a removal:
+    Suspending stops a job: the flag is set AND the worker is
+    detached (dfhack.job.removeWorker), because the flag alone
+    does not interrupt a dwarf already on the job — VG-35
+    attempt 5 live 2026-12-12: rule 1e2 flag-suspended Rakust's
+    haul jobs #88/#114/#135/#140 (decisions 20/53/66/77 ok=1),
+    he worked each to completion and took the next haul, and
+    the pending mechanic construction never claimed. The job
+    itself stays listed suspended, so it can be resumed later.
+    It is NOT a removal:
     ``dfhack.job.removeJob`` does not remove an unclaimed job
     at all (VG-21, proven live 2026-12-12: it only detaches
     attached items; the job stays listed and dispatchable —
@@ -6068,7 +6074,8 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     base = {"job_id": job_id,
             "job_type": out.get("job_type")
             or target_before.get("type"),
-            "suspend": suspend, "unit": unit}
+            "suspend": suspend, "unit": unit,
+            "worker_removed": out.get("worker_removed")}
     if unit_name is not None:
         base["unit_name"] = unit_name
     if target_after is None:
@@ -6096,6 +6103,17 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
                     f"list on re-read after {verb}"),
             error_kind="verification", took_ms=took_ms, detail=base)
     after_flag = target_after.get("suspend") is True
+    if suspend and target_before.get("worker") is not None \
+            and target_after.get("worker") is not None:
+        return ActionResult(
+            ok=False, action="suspend_job",
+            before={"suspend": before},
+            after={"suspend": after_flag},
+            reason=(f"job #{job_id} flag set but worker "
+                    f"#{target_after.get('worker')} is still on "
+                    f"it — the flag alone does not interrupt the "
+                    f"dwarf (VG-35 attempt 5)"),
+            error_kind="verification", took_ms=took_ms, detail=base)
     if after_flag != suspend:
         return ActionResult(
             ok=False, action=("suspend_job" if suspend
@@ -6138,9 +6156,11 @@ def suspend_job(client: DFHackClient, job_id: int,
     of the VG-26 precondition failure; without it a missing job
     fails closed as before.
 
-    Verification: the flag reads set on the jobs-section re-read.
-    The dwarf working the job abandons it and goes idle; the job
-    stays listed and can be resumed with :func:`resume_job`.
+    Verification: the flag reads set on the jobs-section re-read
+    and, when a worker was on the job, no worker remains on it
+    (the flag alone does not interrupt the dwarf — VG-35
+    attempt 5). The job stays listed and can be resumed with
+    :func:`resume_job`.
     Immediately before writing, the action re-verifies from fresh
     reads that the job still exists and — when ``unit`` is given —
     that the dwarf is still on it (VG-26); a stale job or a dwarf
@@ -7560,10 +7580,12 @@ def link_lever(client: DFHackClient, lever_id: int, target_id: int,
 
 
 #: Stockpile categories (settings.flags names, verified live on a
-#: fresh stockpile 2026-11-26). The category flag is what the action
-#: sets; the category's sub-vectors are left as constructBuilding
-#: leaves them (see act_stockpile.lua for the open sub-vector
-#: question).
+#: fresh stockpile 2026-11-26; 'ore' shares the stone flag and
+#: 'corpses' has no sub-struct of its own — live struct dump
+#: 2026-12-12). The action sets the category flag AND populates
+#: the category's sub-vectors: flag-only stockpiles accept nothing
+#: and spawn no haul jobs (VG-35 attempt 5, live 2026-12-12; see
+#: act_stockpile.lua).
 STOCKPILE_CATEGORIES: frozenset[str] = frozenset({
     "food", "wood", "stone", "refuse", "furniture", "animals",
     "armor", "bars_blocks", "cloth", "coins", "finished_goods",
@@ -7591,9 +7613,11 @@ def create_stockpile(client: DFHackClient, category: str,
 
     The route (verified live 2026-11-26): dfhack.buildings.
     constructBuilding with type=Stockpile and abstract=true, the
-    category flag set on the stockpile's settings, then
-    dfhack.job.checkBuildingsNow(). A stockpile is abstract — it
-    exists at once, no construction job. The site is verified
+    category flag set on the stockpile's settings and the
+    category's sub-vectors populated (flag alone accepts nothing:
+    zero haul jobs in 2000+ ticks, VG-35 attempt 5 live
+    2026-12-12), then dfhack.job.checkBuildingsNow(). A stockpile
+    is abstract — it exists at once, no construction job. The site is verified
     first (probe + reachability); on a site-not-free failure the
     error names a verified alternative site.
     """
@@ -7633,6 +7657,15 @@ def create_stockpile(client: DFHackClient, category: str,
                            "category": category},
                           timeout=timeout)
     building_id = out["building_id"]
+    if out.get("flag_set") is not True \
+            or not out.get("settings_populated"):
+        raise _Fail("verification",
+                    f"stockpile #{building_id} placed but its "
+                    f"{category} settings were not populated "
+                    f"(flag_set={out.get('flag_set')!r}, "
+                    f"settings_populated="
+                    f"{out.get('settings_populated')!r}); a "
+                    f"flag-only stockpile accepts nothing")
     after_place = _read_section(client, "buildings", timeout=timeout)
     placed = next((b for b in after_place.get("list") or []
                    if b.get("id") == building_id), None)
@@ -7649,7 +7682,10 @@ def create_stockpile(client: DFHackClient, category: str,
                 f"({pos[0]},{pos[1]},{pos[2]}) ({width}x{height})"),
         took_ms=round((time.monotonic() - started) * 1000),
         detail={"category": category, "pos": list(pos),
-                "size": [width, height], "building_id": building_id})
+                "size": [width, height], "building_id": building_id,
+                "settings_populated":
+                    list(out.get("settings_populated") or []),
+                "vector_size": out.get("vector_size")})
 
 
 def create_zone(client: DFHackClient, zone_type: str,

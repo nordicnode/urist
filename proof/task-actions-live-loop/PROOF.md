@@ -229,3 +229,103 @@ manufacture state on the live fort.
    on 2+3.
 
 Precondition save: a fort with a Still, >=1 brewable plant stack, >=1 empty barrel, drink low.
+
+## Live proof — run 2026-12-12 (track/task-live-proof, main c5b630f)
+
+**PASS, full G6 bar: llm-credited task:brew executed live with
+drink rising and no rule fallback, plus the
+broken-precondition twin naming have/need.** Scratch stack
+Xvfb :98 / RPC 5001 / HTTP 8770, state
+`~/.config/df-agent-harness-scratch-task-20261212`, stack.json
+recorded there (daemon 15113 at teardown, DF 13960, Xvfb
+13751). Main fort Zokunthob never touched (:99/5000/8766,
+DF 7350 / daemon 13260 throughout). Fort: clean base
+125-04-01 copied to `task-clean-20261212` in the scratch DF
+tree, loaded paused tick 101323, drink 38, 7 citizens,
+PROBE-OK df=v0.47.05 dfhack=0.47.05-r8. The clean base has
+no Still: built via harness action API (`build_workshop`
+still at 97,104,175 -> Still #8 stage 3). Baseline fresh
+snapshot tick 102680: drink 33, brewable 3 stacks (12
+plants), empty barrels 3.
+
+### Evidence (journal decisions, scratch journal.db)
+
+1. HAL/external route (deterministic): single proposal
+   `task:brew {count:1}` -> decision 2, decider `hal`,
+   fallback_reason null, executed ok, "brew x1 completed on
+   building #8" (28.2 s). Drink 33 -> 43 (+10: one 2-plant
+   stack at 5 drink/plant), brewable 3 -> 2 stacks, empty
+   barrels 3 -> 2. No all_actions_invalid /
+   model_action_rejected event. (Decision 1 was a safety-net
+   ui:appoint_noble addition, failed "no Dwarf Fortress
+   window found on display :98" — not a fallback for the
+   proposal; see note below.)
+2. Broken-precondition twin, pre-fix: both empty barrels
+   forbidden (DFHack setup, scratch only; barrel ids
+   1017/1018). Stocks still read empty barrels 2 — root
+   cause below. Same proposal -> decision 3, hal, fallback
+   null, failed: brew queued then cancelled by the game
+   ("cancels Brew drink from plant: Needs empty ...")
+   instead of failing fast with have/need.
+3. Twin post-fix: fresh snapshot empty barrels 0, BLOCKED
+   brew "need 1 empty barrel, have 0". Same proposal ->
+   decision 11, hal, fallback null, failed:
+   "cannot brew: material shortage — need 1 empty barrel,
+   have 0 — queue make_barrel at the carpenter #7 ...".
+   (Decision 4 in between was a backoff suppression of the
+   identical proposal 67 s after decision 3; decisions 5-10
+   were one rule tick, no_hal_decision, when a pause landed
+   after the next tick had started at planner_interval 10 s
+   — interval raised to 60 s for the rerun.)
+4. LLM route (real model): decider=llm, loop resumed one
+   tick at tick 110074 (drink 42, brewable 2 stacks/10
+   plants, empty barrels 2). Decision 14:
+   `task:brew {count:2}`, decider `llm:qwen4-35b-a3b`,
+   fallback_reason null, executed ok, "brew x2 completed
+   on building #8" (46.5 s); model reason named the exact
+   precondition arithmetic. Drink 42 -> 92 (+50: two
+   5-plant stacks), brewable 2 -> 0 stacks. Decision 15
+   designate_gather also llm-credited executed; decision 13
+   safety-net appoint_noble deferred (budget cap). No rule
+   fallback row for either proposal.
+
+Optional breadth (smelt_ore / make_weapon kwargs) NOT run:
+both need an appointed manager, and ui:appoint_noble fails
+on this headless scratch ("no Dwarf Fortress window found
+on display :98", decisions 1/12) — no manager, no
+smelter/forge, no stone on the clean base. Kwargs forwarding
+is proven live for count (1 and 2 above); token kwargs stay
+offline-proven only. The appoint_noble headless failure is
+recorded, not fixed here (outside G6).
+
+### Root cause fixed (with test)
+
+stocks.lua `empty_barrels` counted forbidden barrels as
+brewable capacity (brewable plants and well components
+already excluded forbidden). A brew against forbidden-only
+barrels queued a doomed job and cancelled in-game instead
+of failing fast naming have/need — and every brew
+availability number (snapshot BLOCKED line, planner,
+task check) overstated capacity. Fix: `empty_barrels`
+counts only non-forbidden empty barrels. Pin:
+`test_brewable_stacks.py::test_empty_barrels_exclude_forbidden`
+(static lua pin, same style as the brewable-stack pins;
+execution proof is the twin above, pre/post).
+
+### Gate
+
+- Focused: test_brewable_stacks 18 passed. Ruff clean
+  (CI invocation `ruff check src scripts tests`).
+- Full offline suite (exact AGENTS.md invocation): 8362
+  passed, 2 skipped, 8 failed — all 8
+  test_install_supervisor Step2 (known worktree artifact,
+  same 8 as burial/wells live proofs; pass in main
+  checkout). Coordinator merged-tree run is authoritative.
+- Teardown: daemon 15113 stopped, DF 13960 SIGKILLed,
+  Xvfb 13751 SIGTERM/exited; teardown rc 0, check rc 0,
+  ports 5001/8770 free, display :98 gone. Stack file:
+  `~/.config/df-agent-harness-scratch-task-20261212/stack.json`.
+
+G6 closable on this evidence (llm + hal executed rows,
+broken-precondition have/need row, no rule fallback).
+Register flip is the coordinator's.

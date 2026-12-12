@@ -456,7 +456,15 @@ local ok, err = pcall(function()
       edible_raw_units = edible_raw_units + qty
       edible_raw_stacks = edible_raw_stacks + 1
     end
-    if t == df.item_type.BARREL and is_empty_barrel(it) then
+    -- Forbidden empty barrels are NOT brewable capacity: the
+    -- game cancels their brew ("Needs empty ..."), so counting
+    -- them queues a doomed job instead of failing fast with the
+    -- have/need shortage (task-live-proof G6 twin, 2026-12-12:
+    -- both empty barrels forbidden, stocks still read 2, brew
+    -- queued and cancelled). Same rule as brewable plants and
+    -- the well components above.
+    if t == df.item_type.BARREL and is_empty_barrel(it)
+        and not it.flags.forbid then
       empty_barrels = empty_barrels + 1
     end
     if t == df.item_type.PLANT and plant_is_brewable(it) then

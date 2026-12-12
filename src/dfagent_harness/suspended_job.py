@@ -93,11 +93,22 @@ fundamental block is named, not the most recent one):
     CustomReaction BREW_* -> BREWER, PrepareMeal -> COOK). Labor
     names are the ``df.unit_labor`` enum names, all present in the
     live runtime fixture. Needs the age gate.
-``breaking_point``
-    VG-49: every idle holder of the needed labor is at breaking
-    point (stress category 0) or mood-insane — or, for a job with
-    no attributable labor, every citizen in the fort is idle and
-    breaking/insane. The dwarf-side state explains the stall: a
+``breaking_point`` / ``no_able_worker``
+    VG-49 + LP-5: every holder of the needed labor is blocked
+    from work — at breaking point (stress category 0),
+    mood-insane, or a patient resting (current job ``Rest``) —
+    or, for a job with no attributable labor (``GiveWater`` has
+    no labor token in 0.47.05) or no labor holder at all, every
+    citizen in the fort is so blocked. ``no_able_worker`` is
+    the patient-only shape (a sane resting patient is not at
+    breaking point); any breaking/insane citizen in the set
+    keeps ``breaking_point``. Blocked counts idle citizens and
+    citizens on a self-care job (Rest/Eat/Drink/Sleep/
+    CleanSelf): LP-5's sole citizen was the patient himself,
+    busy resting, so the old idle-only check fell through to
+    ``unknown`` for RecoverWounded/GiveWater. A blocked citizen
+    busy on a WORK job does not count — his queue is the
+    explanation (VG-34). The dwarf-side state explains the stall: a
     breaking dwarf cancels jobs in breakdowns (tantrum /
     depression / oblivious) and takes no work, and an insane dwarf
     takes no jobs at all — so the job sits, not because the site
@@ -308,6 +319,12 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # LEVER-1 wiring: a PullLever job is worked by a dwarf with
     # the PULL_LEVER labor (a real unit_labor in the fixture).
     ("PullLever", None): "PULL_LEVER",
+    # LP-5: recovering a wounded dwarf is staffed by the
+    # RECOVER_WOUNDED labor (hospital.HEALTHCARE_ROLES). GiveWater
+    # is deliberately absent: 0.47.05 has no feed-patients labor
+    # token (hospital.py), so it is diagnosed by the
+    # every-citizen-blocked branch, not by an invented labor.
+    ("RecoverWounded", None): "RECOVER_WOUNDED",
     # R2-19 clothing: WEAVING -> WEAVER, CLOTHESMAKING ->
     # CLOTHESMAKER (both labors in the fixture). There is no
     # SHOEMAKER labor in 0.47.05 — shoes run under the
@@ -501,7 +518,16 @@ _JOB_MATERIAL_ALTERNATIVES: dict[
 #: Causes, in the order they are checked. The first match wins.
 CAUSES = ("suspended", "worker_gone", "workshop_missing",
           "no_material", "queue_wait", "no_worker",
-          "breaking_point", "not_taken", "unknown")
+          "breaking_point", "no_able_worker", "not_taken",
+          "unknown")
+
+#: Current-job types that are self-care, not work: a citizen on
+#: one is not progressing a work queue, so a breaking/insane/
+#: patient citizen on one is still blocked from taking the
+#: stuck job (LP-5). A citizen busy on any other job type is
+#: working, and his queue explains the wait (VG-34).
+_SELF_CARE_JOBS = frozenset(
+    {"Rest", "Eat", "Drink", "Drink2", "Sleep", "CleanSelf"})
 
 
 def _is_int(value: Any) -> bool:
@@ -612,25 +638,84 @@ def _stress_category(citizen: dict[str, Any]) -> Optional[int]:
     return None
 
 
+def _current_job_type(citizen: dict[str, Any]) -> Optional[str]:
+    job = citizen.get("job") if isinstance(citizen, dict) else None
+    if isinstance(job, dict):
+        job_type = job.get("type")
+        if isinstance(job_type, str) and job_type:
+            return job_type
+    return None
+
+
+def _patient_reason(citizen: dict[str, Any]) -> Optional[str]:
+    """"patient (resting...)" when the citizen's current job is
+    Rest — the game-side evidence he is recovering from wounds
+    and cannot take work (LP-5) — else None. A wound count
+    alone is NOT enough: a minorly wounded dwarf still works,
+    so wounds only annotate a Rest already observed. Malformed
+    wound fields annotate nothing, never raise."""
+    if _current_job_type(citizen) != "Rest":
+        return None
+    count = citizen.get("wound_count")
+    if not _is_int(count) or count < 0:
+        wounds = citizen.get("wounds")
+        count = len(wounds) if isinstance(wounds, list) else None
+    if _is_int(count) and count > 0:
+        return f"patient (resting, {count} wound(s))"
+    return "patient (resting)"
+
+
 def _unavailable_reason(citizen: dict[str, Any]) -> Optional[str]:
     """Why this citizen cannot work, or None when the state does
-    not say so: "insane (mood <name>)" for a mood-insane dwarf,
-    "breaking point (stress category 0)" for a category-0 dwarf.
-    Mood wins when both are present (insanity is the harder
-    state). A category-1 (highly stressed) dwarf is NOT
-    unavailable — he can still work — so he returns None here
+    not say so: "insane (mood <name>)", "breaking point (stress
+    category 0)", and/or "patient (resting...)" (LP-5), joined
+    when several hold — the sole-citizen shape is often patient
+    AND breaking, and naming only one hides the other. A
+    category-1 (highly stressed) dwarf is NOT unavailable — he
+    can still work — so he returns None here (unless resting)
     and is named separately by the not_taken detail."""
     if not isinstance(citizen, dict):
         return None
+    reasons: list[str] = []
     if _is_mood_insane(citizen):
         name = citizen.get("mood_name")
         if not isinstance(name, str) or not name:
             mood = citizen.get("mood")
             name = f"mood {mood}" if _is_int(mood) else "insane"
-        return f"insane ({name})"
-    if _stress_category(citizen) == 0:
-        return "breaking point (stress category 0)"
+        reasons.append(f"insane ({name})")
+    elif _stress_category(citizen) == 0:
+        reasons.append("breaking point (stress category 0)")
+    patient = _patient_reason(citizen)
+    if patient is not None:
+        reasons.append(patient)
+    return "; ".join(reasons) if reasons else None
+
+
+def _blocked_reason(citizen: dict[str, Any]) -> Optional[str]:
+    """The unavailable reason when it actually blocks this
+    citizen from taking work, else None. Idle counts; so does
+    a self-care current job (LP-5: the patient is busy Resting,
+    a breaking dwarf may be busy Eating — neither is working a
+    queue). Busy on a work job does not count (VG-34: his queue
+    is the explanation), and a busy citizen whose current job
+    type is unreadable does not count either — unknown is not
+    positive evidence."""
+    reason = _unavailable_reason(citizen)
+    if reason is None:
+        return None
+    if citizen.get("idle") is True:
+        return reason
+    if _current_job_type(citizen) in _SELF_CARE_JOBS:
+        return reason
     return None
+
+
+def _dwarf_side_cause(reasons: list[str]) -> str:
+    """``no_able_worker`` for the patient-only shape, else
+    ``breaking_point`` (any insane/breaking citizen present)."""
+    if reasons and all(r.startswith("patient") for r in reasons):
+        return "no_able_worker"
+    return "breaking_point"
 
 
 def _id_set(value: Any, what: str) -> set[int]:
@@ -1245,11 +1330,55 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
             "same job at this workshop; a deeper queue only "
             "waits longer.")
 
-    # No worker: no citizen has the labor the job needs.
+    # No worker / dwarf-side (VG-49 + LP-5): the dwarf-side
+    # state first. When every holder of the labor is blocked
+    # from work (breaking/insane/patient-resting, idle or on a
+    # self-care job — _blocked_reason), the stall is the dwarf,
+    # not the site (live: journal 15751, job #5982; LP-5: the
+    # sole citizen was the resting patient, so RecoverWounded
+    # sat "unknown"). The same verdict pre-empts no_worker when
+    # nobody holds the labor but every citizen is blocked:
+    # telling the model to enable a labor on the patient is a
+    # futile fix. Only positive evidence counts: a citizen with
+    # no stress record, sane mood and no Rest job is unknown,
+    # never blocked; a blocked citizen busy on a work job is
+    # queueing (VG-34), not blocked.
     labor = _labor_for(job)
     if labor is not None:
         holders = _labor_holders(labor, state)
         checks.append(f"labor {labor}: {len(holders)} holder(s)")
+        _pool = holders if holders else _citizens(state)
+        _blocked = [(c, _blocked_reason(c)) for c in _pool]
+        _blocked = [(c, r) for c, r in _blocked if r is not None]
+        for c, reason in _blocked:
+            checks.append(
+                f"{'holder' if holders else 'citizen'} "
+                f"{c.get('name') or c.get('id')}: {reason}")
+        if _pool and len(_blocked) == len(_pool):
+            _who = "; ".join(
+                f"{c.get('name') or c.get('id')} ({r})"
+                for c, r in _blocked[:3])
+            _cause = _dwarf_side_cause([r for _c, r in _blocked])
+            _labor_txt = (
+                f"every holder of the {labor} labor is unable "
+                "to work" if holders else
+                f"no citizen has the {labor} labor enabled and "
+                "every citizen in the fort is unable to work, "
+                "so enabling it on one of them would not help")
+            return verdict(
+                _cause,
+                f"Job {job_id} ({job_type}"
+                f"{' / ' + reaction if reaction else ''}) has sat "
+                f"unassigned for {pending_ticks} ticks, but "
+                f"{_labor_txt} — {_who}. A dwarf in this state "
+                "takes no work jobs (breakdowns cancel jobs; an "
+                "insane dwarf takes none; a resting patient "
+                "cannot treat himself), so the job sits for a "
+                "dwarf-side reason, not a site-side one.",
+                "Leave the job where it is — the site is not "
+                "the problem. No dwarf can work until the "
+                "patient recovers, stress recovers, or migrants "
+                "arrive; do not queue more of the same job.")
         if not holders:
             return verdict(
                 "no_worker",
@@ -1259,47 +1388,11 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                 f"it enabled — nobody can ever take the job.",
                 f"Enable the {labor} labor on a citizen (action "
                 f"labor_toggle, labor {labor}).")
-        # A holder exists. VG-49: the dwarf-side state first.
-        # When every idle holder is at breaking point (stress
-        # category 0) or mood-insane, the stall is the dwarf, not
-        # the site — a breaking dwarf cancels jobs in breakdowns
-        # and takes no work, an insane dwarf takes none at all —
-        # so no-path must not be the verdict (live: journal
-        # 15751, job #5982). Only positive evidence counts: a
-        # holder with no stress record and no insane mood is
-        # unknown, never breaking.
-        idle = [h for h in holders if h.get("idle")]
-        checks.append(f"labor {labor}: {len(idle)} holder(s) idle")
+        idle = [h for h in holders
+                if h.get("idle") is True
+                and _blocked_reason(h) is None]
+        checks.append(f"labor {labor}: {len(idle)} able holder(s) idle")
         if idle:
-            _unavail = [(h, _unavailable_reason(h)) for h in idle]
-            _unavail = [(h, r) for h, r in _unavail if r is not None]
-            for h, reason in _unavail:
-                checks.append(
-                    f"holder {h.get('name') or h.get('id')}: "
-                    f"{reason}")
-            if len(_unavail) == len(idle):
-                _who = "; ".join(
-                    f"{h.get('name') or h.get('id')} ({r})"
-                    for h, r in _unavail[:3])
-                _names = ", ".join(
-                    str(h.get("name") or h.get("id"))
-                    for h, _r in _unavail[:3])
-                return verdict(
-                    "breaking_point",
-                    f"Job {job_id} ({job_type}) has sat unassigned "
-                    f"for {pending_ticks} ticks, but {_names} "
-                    f"{'has' if len(_unavail) == 1 else 'have'} the "
-                    f"{labor} labor and "
-                    f"{'is' if len(_unavail) == 1 else 'are'} idle "
-                    f"— {_who}. A dwarf in this state takes no work "
-                    "jobs (breakdowns cancel jobs; an insane dwarf "
-                    "takes none), so the job sits for a dwarf-side "
-                    "reason, not a site-side one.",
-                    "Leave the job where it is — the site is not "
-                    "the problem. The dwarf cannot work until his "
-                    "stress recovers (or a calmer dwarf or "
-                    "migrants arrive); do not queue more of the "
-                    "same job.")
             # A probed path excludes the no-path verdict: the
             # cause is not in the state, so fall through to
             # unknown with the probe result in the checks.
@@ -1351,13 +1444,13 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                 checks.append(
                     f"path: pathing was not probed for job {job_id}")
                 _path_unprobed = True
-            # A probed path — or an unprobed one — with no breaking
-            # holder falls through to unknown below — do NOT return
-            # None here (the busy-queue return is the else branch,
-            # not the fall-through).
+            # A probed path — or an unprobed one — falls through
+            # to unknown below — do NOT return None here (the
+            # busy-queue return is the else branch).
         else:
-            # Every holder is busy: the job is waiting in the queue,
-            # not stuck. No diagnosis.
+            # No able idle holder, and not every holder is
+            # blocked: an able holder is busy on a work job, so
+            # this job is waiting in his queue, not stuck.
             return None
 
     # No labor attributable from this job and nothing else
@@ -1365,38 +1458,38 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     # (VG-33: ConstructBuilding DOES have a labor gate, but it is
     # material-determined and the job record carries no material,
     # so no labor is attributable here — the string says that,
-    # not "no gate".) VG-49: a labor-less job on a fort where
-    # every citizen is idle and breaking/insane stalls for the
-    # same dwarf-side reason as the breaking_point branch above
-    # (live: construction jobs #5953/#5977/#5983 on the 1-dwarf
-    # fort) — name it instead of "unknown", but only when every
-    # citizen is positively unavailable AND idle: a busy citizen
-    # is working, so his job queue is the explanation, not his
-    # stress (the VG-34 shape stays unknown).
+    # not "no gate". GiveWater likewise has no labor token.)
+    # VG-49 + LP-5: a labor-less job on a fort where every
+    # citizen is blocked from work (breaking/insane/patient-
+    # resting, idle or on a self-care job) stalls for the same
+    # dwarf-side reason as the labor branch above (live:
+    # construction jobs #5953/#5977/#5983 on the 1-dwarf fort;
+    # LP-5: GiveWater for the sole resting patient) — name it
+    # instead of "unknown". A citizen busy on a work job is
+    # working, so his queue is the explanation (VG-34 stays
+    # unknown).
     if labor is None:
         checks.append("labor: no labor attributable from this job")
         _all = _citizens(state)
-        if _all and all(
-                c.get("idle")
-                and _unavailable_reason(c) is not None
-                for c in _all):
+        _blocked_all = [(c, _blocked_reason(c)) for c in _all]
+        if _all and all(r is not None for _c, r in _blocked_all):
             _who = "; ".join(
-                f"{c.get('name') or c.get('id')} is "
-                f"{_unavailable_reason(c)}"
-                for c in _all[:3])
+                f"{c.get('name') or c.get('id')} is {r}"
+                for c, r in _blocked_all[:3])
             return verdict(
-                "breaking_point",
+                _dwarf_side_cause([r for _c, r in _blocked_all
+                                   if r is not None]),
                 f"Job {job_id} ({job_type}"
                 f"{' / ' + reaction if reaction else ''}) has sat "
                 f"unassigned for {pending_ticks} ticks and no labor "
                 "can be attributed to it from the job alone — but "
-                "every citizen in the fort is idle and unable to "
-                f"work ({_who}), so the job sits for the same "
+                "every citizen in the fort is unable to work "
+                f"({_who}), so the job sits for the same "
                 "dwarf-side reason, not a site-side one.",
                 "Leave the job where it is — the site is not the "
-                "problem. The fort has no able dwarf until stress "
-                "recovers or migrants arrive; do not queue more "
-                "of the same job.")
+                "problem. The fort has no able dwarf until the "
+                "patient recovers, stress recovers, or migrants "
+                "arrive; do not queue more of the same job.")
     _path_txt = ""
     _suggestion = (
         "Inspect the job live (its position, its building, whether "
@@ -1762,11 +1855,14 @@ class SuspendedJobDiagnoser:
             labor = _labor_for(job)
             if labor is None:
                 continue
-            # LP-21: an insane holder takes no orders, so he is
-            # never a probe origin — when he is the only idle
-            # holder, the job is not a candidate at all.
+            # LP-21 + LP-5: an insane or breaking-point holder
+            # takes no work, so he is never a probe origin —
+            # probing a path for him wastes the probe and can
+            # misattribute his stall to pathing. When he is the
+            # only idle holder, the job is not a candidate.
             idle = [h for h in _labor_holders(labor, state)
-                    if h.get("idle") and not _is_mood_insane(h)]
+                    if h.get("idle") is True
+                    and _unavailable_reason(h) is None]
             if not idle:
                 continue
             origins: list[dict[str, Any]] = []

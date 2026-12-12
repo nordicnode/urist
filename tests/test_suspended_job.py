@@ -1892,5 +1892,173 @@ class TestDiagnoserSuppressedSet(unittest.TestCase):
         self.assertEqual(d.stuck_now(), [])
 
 
+
+class TestDiagnosePatientBreakingLP5(unittest.TestCase):
+    """LP-5: RecoverWounded/GiveWater sat "unknown" because the
+    only able dwarf was the patient (busy Resting, so not idle)
+    or breaking. The cause must be named at the root."""
+
+    def _patient(self, breaking=True, labors=("RECOVER_WOUNDED",),
+                 **over):
+        citizen = _citizen(
+            id=5073, name="Logem Uzolònul", idle=False,
+            job={"type": "Rest", "id": 9, "pos": [97, 97, 175]},
+            labors=list(labors),
+            stress=({"level": 100000, "category": 0} if breaking
+                    else {"level": 0, "category": 3}),
+            wound_count=1, wounds=[{"id": 1, "parts": 2}])
+        citizen.update(over)
+        return citizen
+
+    def test_sole_breaking_patient_is_named_not_unknown(self):
+        for job_type in ("RecoverWounded", "GiveWater",
+                         "ConstructBuilding"):
+            with self.subTest(job_type=job_type):
+                out = diagnose_job(
+                    _job(id=5800, type=job_type),
+                    _state(citizens=[self._patient()]), _old())
+                self.assertEqual(out["cause"], "breaking_point")
+                self.assertIn("patient (resting", out["detail"])
+                self.assertIn("breaking point", out["detail"])
+                self.assertNotIn("none of the known causes",
+                                 out["detail"])
+                # Never auto-suppressed: the fix is recovery,
+                # not suspending the hospital job.
+                out["pending_ticks"] = 99999
+                self.assertFalse(eligible_for_suppression(out))
+
+    def test_sole_sane_patient_is_no_able_worker(self):
+        # A sane resting patient is not at breaking point; the
+        # cause name must not claim he is.
+        for job_type in ("RecoverWounded", "GiveWater"):
+            with self.subTest(job_type=job_type):
+                out = diagnose_job(
+                    _job(id=5800, type=job_type),
+                    _state(citizens=[self._patient(breaking=False)]),
+                    _old())
+                self.assertEqual(out["cause"], "no_able_worker")
+                self.assertIn("patient (resting, 1 wound(s))",
+                              out["detail"])
+
+    def test_patient_without_labor_is_not_no_worker(self):
+        # Nobody holds RECOVER_WOUNDED and the only citizen is
+        # the patient: "enable the labor" on him is futile, so
+        # the dwarf-side cause pre-empts no_worker.
+        out = diagnose_job(
+            _job(id=5800, type="RecoverWounded"),
+            _state(citizens=[self._patient(breaking=False,
+                                           labors=())]),
+            _old())
+        self.assertEqual(out["cause"], "no_able_worker")
+        self.assertIn("would not help", out["detail"])
+        self.assertNotIn("labor_toggle", out["suggestion"])
+
+    def test_able_citizen_without_labor_still_no_worker(self):
+        able = _citizen(id=2, name="Able", labors=[],
+                        stress={"level": 0, "category": 3})
+        out = diagnose_job(
+            _job(id=5800, type="RecoverWounded"),
+            _state(citizens=[self._patient(breaking=False,
+                                           labors=()), able]),
+            _old())
+        self.assertEqual(out["cause"], "no_worker")
+
+    def test_able_idle_holder_rules_over_patient(self):
+        # A second, able holder can recover the patient: the
+        # stall is not dwarf-side.
+        able = _citizen(id=2, name="Able",
+                        labors=["RECOVER_WOUNDED"],
+                        stress={"level": 0, "category": 3})
+        out = diagnose_job(
+            _job(id=5800, type="RecoverWounded"),
+            _state(citizens=[self._patient(breaking=False), able]),
+            _old(), probed={5800})
+        self.assertEqual(out["cause"], "not_taken")
+
+    def test_breaking_holder_on_self_care_job_is_blocked(self):
+        holder = _citizen(
+            id=5073, name="Logem", idle=False,
+            job={"type": "Eat", "id": 9, "pos": [97, 97, 175]},
+            labors=["MINE"],
+            stress={"level": 100000, "category": 0})
+        out = diagnose_job(_job(), _state(citizens=[holder]),
+                           _old())
+        self.assertEqual(out["cause"], "breaking_point")
+
+    def test_breaking_holder_busy_on_work_is_queue(self):
+        # VG-34 guard: busy on a work job, his queue explains
+        # the wait — no dwarf-side verdict.
+        holder = _citizen(
+            id=5073, name="Logem", idle=False,
+            job={"type": "FellTree", "id": 9, "pos": [97, 97, 175]},
+            labors=["MINE"],
+            stress={"level": 100000, "category": 0})
+        self.assertIsNone(
+            diagnose_job(_job(), _state(citizens=[holder]),
+                         _old()))
+
+    def test_blocked_idle_plus_able_busy_holder_is_queue(self):
+        # One breaking idle holder does not explain the stall
+        # while an able holder is busy working: the job waits
+        # in the able holder's queue.
+        breaking = _citizen(
+            id=1, name="Breaking", labors=["MINE"],
+            stress={"level": 100000, "category": 0})
+        able_busy = _citizen(
+            id=2, name="Able", idle=False,
+            job={"type": "Dig", "id": 9, "pos": [90, 90, 175]},
+            labors=["MINE"],
+            stress={"level": 0, "category": 3})
+        self.assertIsNone(diagnose_job(
+            _job(), _state(citizens=[breaking, able_busy]),
+            _old()))
+
+    def test_wounded_idle_holder_is_not_a_patient(self):
+        # Wounds alone do not block: a minorly wounded idle
+        # dwarf still works. Only a Rest job is patient evidence.
+        holder = _citizen(
+            labors=["MINE"], wound_count=2,
+            wounds=[{"id": 1, "parts": 1}],
+            stress={"level": 0, "category": 3})
+        out = diagnose_job(_job(), _state(citizens=[holder]),
+                           _old(), probed={1})
+        self.assertEqual(out["cause"], "not_taken")
+
+    def test_malformed_patient_fields_never_raise(self):
+        cases = [
+            # (citizen overrides, expected cause)
+            ({"wound_count": "one", "wounds": "x"},
+             "no_able_worker"),
+            ({"wound_count": True, "wounds": None},
+             "no_able_worker"),
+            ({"wound_count": -3, "wounds": []},
+             "no_able_worker"),
+            ({"job": "Rest"}, "unknown"),
+            ({"job": {"type": 7}}, "unknown"),
+            ({"job": None, "idle": "yes"}, "unknown"),
+        ]
+        for over, want in cases:
+            with self.subTest(over=over):
+                citizen = self._patient(breaking=False, **over)
+                out = diagnose_job(
+                    _job(id=5800, type="GiveWater"),
+                    _state(citizens=[citizen]), _old())
+                self.assertEqual(out["cause"], want)
+
+    def test_breaking_idle_holder_is_not_probe_candidate(self):
+        # LP-5/LP-21: probing a path from a breaking dwarf
+        # misattributes his stall to pathing.
+        d = SuspendedJobDiagnoser()
+        holder = _citizen(
+            labors=["MINE"], pos=[90, 90, 175],
+            stress={"level": 100000, "category": 0})
+        d.probe_candidates(_state(tick=100, jobs=[_job()],
+                                  citizens=[holder]))
+        self.assertEqual(
+            d.probe_candidates(
+                _state(tick=100 + _old(), jobs=[_job()],
+                       citizens=[holder])), [])
+
+
 if __name__ == "__main__":
     unittest.main()

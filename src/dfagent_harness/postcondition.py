@@ -34,6 +34,11 @@ Three outcomes, deliberately distinct:
 
 Checks are appearance / delta checks between the two states: a
 building that appears, a job count that rises, a stock that moves.
+Job-appearance checks (queue_job, lever jobs, plant designations)
+judge by job IDENTITY, not net count (LP-7): a pre-existing
+matching job completing concurrently cancels the new job out of
+the count delta while its id sits in the after list, and the old
+delta verdict false-failed a queue that had landed.
 The caller must supply a *promptly* collected ``state_after`` — a
 state collected a tick later can false-fail a transient effect (a
 queued job that already completed, drink that thirsty dwarves
@@ -410,6 +415,69 @@ def _count_jobs(state: dict[str, Any], job_type: int,
                and _job_matches(j, job_type, reaction))
 
 
+def _valid_job_id(job: dict[str, Any]) -> int | None:
+    job_id = job.get("id")
+    if isinstance(job_id, int) and not isinstance(job_id, bool):
+        return job_id
+    return None
+
+
+def _job_delta(before_jobs: list[dict[str, Any]],
+               after_jobs: list[dict[str, Any]]
+               ) -> tuple[int, int, list[int], list[int]]:
+    """(landed, cleared, new_ids, gone_ids) for matched jobs.
+
+    LP-7: a net count delta false-fails when a pre-existing
+    matching job completes concurrently with the action — queue
+    x1 with 2 brews before, 1 completes and the new one lands:
+    counts go 2 -> 2 (delta 0) and the old verdict said fail
+    while the new job sat in the list. Identity is the
+    evidence: matching ids in ``after`` that were not matching
+    in ``before`` landed, whatever the net count did; matching
+    ids that vanished cleared, whatever replaced them.
+
+    ``landed`` is the larger of the new-id count and the
+    effective count delta, so a matched job with a missing/
+    malformed id (identity unknowable) still counts through
+    the delta exactly as before. Effective counts deduplicate
+    valid ids, so a duplicated list entry cannot manufacture
+    a second landed job. ``cleared`` is the mirror image.
+    """
+    def effective(jobs: list[dict[str, Any]]) -> int:
+        ids = {_valid_job_id(j) for j in jobs}
+        ids.discard(None)
+        malformed = sum(1 for j in jobs
+                        if _valid_job_id(j) is None)
+        return len(ids) + malformed
+
+    before_ids = {_valid_job_id(j) for j in before_jobs}
+    before_ids.discard(None)
+    after_ids = {_valid_job_id(j) for j in after_jobs}
+    after_ids.discard(None)
+    new_ids = sorted(after_ids - before_ids)
+    gone_ids = sorted(before_ids - after_ids)
+    delta = effective(after_jobs) - effective(before_jobs)
+    landed = max(delta, len(new_ids))
+    cleared = max(-delta, len(gone_ids))
+    return landed, cleared, new_ids, gone_ids
+
+
+def _identity_note(new_ids: list[int], gone_ids: list[int]) -> str:
+    """The LP-7 clause naming new/gone matching job ids, or ""
+    when identity adds nothing to the count delta."""
+    parts = []
+    if new_ids:
+        parts.append(
+            "new matching job id(s) "
+            + ", ".join(str(i) for i in new_ids[:5]))
+    if gone_ids:
+        parts.append(
+            "matching job id(s) gone (completed/cancelled "
+            "concurrently) "
+            + ", ".join(str(i) for i in gone_ids[:5]))
+    return "; " + "; ".join(parts) if parts else ""
+
+
 def _item_units(state: dict[str, Any], item_type: str) -> int | None:
     """Units of one item type from the items section, or None."""
     section = _section(state, "items")
@@ -729,42 +797,37 @@ def _check_build_lever(kwargs: dict[str, Any],
         f"state_after at all")
 
 
-def _count_jobs_named(state: dict[str, Any],
-                      job_type_name: str) -> int | None:
-    """Jobs of one type NAME in the jobs list (the list carries
-    the name; the numeric id is fixture-derived and drifts —
-    the 146/148 and 147/149 gaps — so the name is the match
-    here, not the number)."""
-    entries = _job_list(state)
-    if entries is None:
-        return None
-    return sum(1 for j in entries
-               if isinstance(j, dict)
-               and j.get("type") == job_type_name)
-
-
 def _check_lever_job(kwargs: dict[str, Any],
                      before: dict[str, Any],
                      after: dict[str, Any],
                      job_type_name: str, what: str) -> Verdict:
     """One new lever job of ``job_type_name`` in the jobs list.
 
-    A job that already completed between the states leaves the
-    list, so this check needs a promptly collected state_after
-    — a late state can false-fail a finished job. The reason
-    names the numbers so that case is recognisable.
+    LP-7: identity, not net count — a pre-existing lever job
+    completing concurrently must not cancel the new one out
+    of the verdict (see _job_delta). A job that itself
+    completed between the states still leaves no trace, so
+    this check needs a promptly collected state_after.
     """
-    n_before = _count_jobs_named(before, job_type_name)
-    n_after = _count_jobs_named(after, job_type_name)
-    if n_before is None or n_after is None:
+    before_list = _job_list(before)
+    after_list = _job_list(after)
+    if before_list is None or after_list is None:
         return _cannot("one of the states has no jobs section")
+    before_jobs = [j for j in before_list
+                   if j.get("type") == job_type_name]
+    after_jobs = [j for j in after_list
+                  if j.get("type") == job_type_name]
+    n_before, n_after = len(before_jobs), len(after_jobs)
     delta = n_after - n_before
-    if delta >= 1:
+    landed, _cleared, new_ids, gone_ids = _job_delta(
+        before_jobs, after_jobs)
+    note = _identity_note(new_ids, gone_ids)
+    if landed >= 1:
         return _pass(f"{what}: {job_type_name} jobs "
-                     f"{n_before} -> {n_after} (delta {delta})")
+                     f"{n_before} -> {n_after} (delta {delta}){note}")
     return _fail(f"expected 1 new {job_type_name} job ({what}), "
                  f"but matching jobs went {n_before} -> {n_after} "
-                 f"(delta {delta})")
+                 f"(delta {delta}){note}")
 
 
 def _check_pull_lever(kwargs: dict[str, Any],
@@ -1554,27 +1617,32 @@ def _check_plant_designation(kwargs: dict[str, Any],
     if before_list is None or after_list is None:
         return _cannot("one of the states has no jobs section")
 
-    def count(entries: list[dict[str, Any]]) -> int:
-        return sum(1 for j in entries
-                   if isinstance(j, dict)
-                   and j.get("type") == job_type_name)
-
-    n_before = count(before_list)
-    n_after = count(after_list)
+    before_jobs = [j for j in before_list
+                   if j.get("type") == job_type_name]
+    after_jobs = [j for j in after_list
+                  if j.get("type") == job_type_name]
+    n_before, n_after = len(before_jobs), len(after_jobs)
+    # LP-7: identity, not net count — a FellTree/GatherPlants
+    # job completing (or spawning) concurrently must not cancel
+    # the designation's own jobs out of the verdict.
+    landed, cleared, new_ids, gone_ids = _job_delta(
+        before_jobs, after_jobs)
+    note = _identity_note(new_ids, gone_ids)
     if mark:
-        if n_after > n_before:
+        if landed >= 1:
             return _pass(
                 f"{job_type_name} jobs appeared: {n_before} -> "
-                f"{n_after}")
+                f"{n_after}{note}")
         return _fail(
             f"expected {job_type_name} jobs to appear, but the "
-            f"count went {n_before} -> {n_after}")
-    if n_after < n_before:
+            f"count went {n_before} -> {n_after}{note}")
+    if cleared >= 1:
         return _pass(
-            f"{job_type_name} jobs cleared: {n_before} -> {n_after}")
+            f"{job_type_name} jobs cleared: {n_before} -> "
+            f"{n_after}{note}")
     return _fail(
         f"expected {job_type_name} jobs to clear, but the count "
-        f"went {n_before} -> {n_after}")
+        f"went {n_before} -> {n_after}{note}")
 
 
 def _check_designate_chop(kwargs: dict[str, Any],
@@ -1939,14 +2007,15 @@ def _queue_stock(state: dict[str, Any], key: str) -> int | None:
         and not isinstance(value, bool) else None
 
 
-def _queue_shortfall_suffix(job: str, count: int, delta: int,
+def _queue_shortfall_suffix(job: str, count: int, landed: int,
                             after: dict[str, Any]) -> str:
     """The limiting-factor clause for a queue_job shortfall
     (M6), appended to the delta-only fail reason — or "" when
     the stocks cannot name one.
 
-    The ask is ``count`` copies; ``delta`` landed, so
-    ``count - delta`` are missing. A requirement row binds when
+    The ask is ``count`` copies; ``landed`` landed (LP-7:
+    new matching ids, not the net count delta), so
+    ``count - landed`` are missing. A requirement row binds when
     its stock cannot cover the whole ask (have < per_job *
     count): the tightest such row is named ("2 short — only 8
     empty barrels in stock"), so the correct fix follows from
@@ -1975,7 +2044,7 @@ def _queue_shortfall_suffix(job: str, count: int, delta: int,
     exactly as before — and a malformed stacks value degrades
     the same way, never a raise.
     """
-    shortfall = count - delta
+    shortfall = count - landed
     if shortfall <= 0:
         return ""
     alternatives = _QUEUE_JOB_MATERIALS.get(job)
@@ -2055,6 +2124,10 @@ def _check_queue_job(kwargs: dict[str, Any],
             f"{', '.join(sorted(_JOB_SPECS))}); the verifier cannot "
             f"name what to look for")
     job_type, reaction = spec
+    before_list = _job_list(before)
+    after_list = _job_list(after)
+    if before_list is None or after_list is None:
+        return _cannot("one of the states has no jobs section")
     if reaction is None:
         # Plain job (cook, slab, craft): match by NAME, not by
         # the fixture-derived number — the number used to drift
@@ -2067,45 +2140,46 @@ def _check_queue_job(kwargs: dict[str, Any],
         # name is the drift detector. No name on file falls
         # back to the numeric match (never a silent pass).
         plain_name = _PLAIN_JOB_TYPE_NAMES.get(job_type)
-        if plain_name is not None:
-            n_before = _count_jobs_named(before, plain_name)
-            n_after = _count_jobs_named(after, plain_name)
-            if n_before is None or n_after is None:
-                return _cannot(
-                    "one of the states has no jobs section")
-            delta = n_after - n_before
-            if delta >= count:
-                return _pass(
-                    f"queued {job} x{count} on building "
-                    f"#{kwargs['building_id']}: {plain_name} jobs "
-                    f"{n_before} -> {n_after} (delta {delta})")
-            return _fail(
-                f"expected {count} new {job} job(s) "
-                f"({plain_name}) on building "
-                f"#{kwargs['building_id']}, but {plain_name} jobs "
-                f"went {n_before} -> {n_after} (delta {delta})"
-                f"{_queue_shortfall_suffix(job, count, delta, after)}")
-    n_before = _count_jobs(before, job_type, reaction)
-    n_after = _count_jobs(after, job_type, reaction)
-    if n_before is None or n_after is None:
-        return _cannot("one of the states has no jobs section")
+    else:
+        plain_name = None
+    if plain_name is not None:
+        def matches(entry: dict[str, Any]) -> bool:
+            return entry.get("type") == plain_name
+        label = f"{plain_name} jobs"
+        expected = (f"expected {count} new {job} job(s) "
+                    f"({plain_name}) on building "
+                    f"#{kwargs['building_id']}, but {plain_name} jobs")
+    else:
+        def matches(entry: dict[str, Any]) -> bool:
+            return _job_matches(entry, job_type, reaction)
+        label = "matching jobs"
+        expected = (f"expected {count} new {job} job(s) on building "
+                    f"#{kwargs['building_id']} (job_type {job_type}"
+                    f"{', reaction ' + reaction if reaction else ''}), "
+                    "but matching jobs")
+    before_jobs = [j for j in before_list if matches(j)]
+    after_jobs = [j for j in after_list if matches(j)]
+    n_before, n_after = len(before_jobs), len(after_jobs)
     delta = n_after - n_before
-    # A job that already completed between the states leaves the
-    # list, so this check needs a promptly collected state_after —
-    # a late state can false-fail a finished job. The reason names
-    # the numbers so that case is recognisable.
-    if delta >= count:
+    # LP-7: identity, not net count. A pre-existing matching
+    # job completing concurrently cancels the new job out of
+    # the delta (2 -> 2) while the new job id sits in the
+    # list — that was a false fail, and it fed the planner a
+    # backoff for a queue that had landed. Landed counts new
+    # matching ids (see _job_delta); the shortfall clause is
+    # computed from landed, not delta, for the same reason.
+    landed, _cleared, new_ids, gone_ids = _job_delta(
+        before_jobs, after_jobs)
+    note = _identity_note(new_ids, gone_ids)
+    if landed >= count:
         return _pass(
             f"queued {job} x{count} on building "
-            f"#{kwargs['building_id']}: matching jobs "
-            f"{n_before} -> {n_after} (delta {delta})")
+            f"#{kwargs['building_id']}: {label} "
+            f"{n_before} -> {n_after} (delta {delta}){note}")
     return _fail(
-        f"expected {count} new {job} job(s) on building "
-        f"#{kwargs['building_id']} (job_type {job_type}"
-        f"{', reaction ' + reaction if reaction else ''}), but "
-        f"matching jobs went {n_before} -> {n_after} "
-        f"(delta {delta})"
-        f"{_queue_shortfall_suffix(job, count, delta, after)}")
+        f"{expected} went {n_before} -> {n_after} "
+        f"(delta {delta}){note}"
+        f"{_queue_shortfall_suffix(job, count, landed, after)}")
 
 
 def _check_job_suspended(kwargs: dict[str, Any],

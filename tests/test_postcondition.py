@@ -2456,5 +2456,133 @@ class TestJobSpecsDrift(unittest.TestCase):
         self.assertEqual(_JOB_SPECS["engrave_slab"], (213, None))
 
 
+
+class TestConcurrentCompletionLP7(unittest.TestCase):
+    """LP-7: a pre-existing matching job completing concurrently
+    cancels the new job out of the count delta; identity (new
+    matching ids) is the verdict evidence, not the net count."""
+
+    def _brew(self, job_id):
+        return _job(job_id, type="CustomReaction", job_type=211,
+                    reaction="BREW_DRINK_FROM_PLANT")
+
+    def test_queue_passes_when_sibling_completes_concurrently(self):
+        # 2 -> 2 (delta 0): brew 101 completed, brew 103 landed.
+        out = verify(
+            "queue_job",
+            {"building_id": 8, "job": "brew", "count": 1},
+            _state(jobs=[self._brew(101), self._brew(102)]),
+            _state(jobs=[self._brew(102), self._brew(103)]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("2 -> 2 (delta 0)", out.reason)
+        self.assertIn("new matching job id(s) 103", out.reason)
+        self.assertIn("gone", out.reason)
+
+    def test_queue_passes_when_count_falls_but_new_job_landed(self):
+        out = verify(
+            "queue_job",
+            {"building_id": 8, "job": "brew", "count": 1},
+            _state(jobs=[self._brew(101), self._brew(102),
+                         self._brew(103)]),
+            _state(jobs=[self._brew(103), self._brew(104)]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_plain_queue_passes_on_concurrent_completion(self):
+        def craft(job_id):
+            return _job(job_id, type="MakeCrafts", job_type=83)
+        out = verify(
+            "queue_job",
+            {"building_id": 21, "job": "make_craft", "count": 1},
+            _state(jobs=[craft(201), craft(202)]),
+            _state(jobs=[craft(202), craft(203)]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("new matching job id(s) 203", out.reason)
+
+    def test_partial_landing_still_fails_with_true_shortfall(self):
+        # Asked x3, 2 landed, 2 old completed: delta 0, but the
+        # shortfall is 1, not 3.
+        out = verify(
+            "queue_job",
+            {"building_id": 8, "job": "brew", "count": 3},
+            _state(jobs=[self._brew(101), self._brew(102)]),
+            _state(jobs=[self._brew(103), self._brew(104)],
+                   stocks={"empty_barrels": 0,
+                           "brewable_stacks": 9,
+                           "by_material": [
+                               {"type": "PLANT",
+                                "material":
+                                    "PLANT:PLUMP_HELMET:DRINK",
+                                "units": 9, "brewable": True}]}))
+        self.assertEqual(out.outcome, FAIL)
+        self.assertIn("1 short", out.reason)
+
+    def test_no_new_id_still_fails(self):
+        out = verify(
+            "queue_job",
+            {"building_id": 8, "job": "brew", "count": 1},
+            _state(jobs=[self._brew(101), self._brew(102)]),
+            _state(jobs=[self._brew(102)]))
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_lever_passes_on_concurrent_completion(self):
+        def pull(job_id):
+            return _job(job_id, type="PullLever", job_type=149)
+        out = verify("pull_lever", {"lever_id": 12},
+                     _state(jobs=[pull(5)]),
+                     _state(jobs=[pull(6)]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("new matching job id(s) 6", out.reason)
+
+    def test_chop_passes_on_concurrent_completion(self):
+        def fell(job_id):
+            return _job(job_id, type="FellTree", job_type=36)
+        out = verify(
+            "designate_chop",
+            {"box": [90, 90, 175, 100, 100, 175]},
+            _state(jobs=[fell(1), fell(2)]),
+            _state(jobs=[fell(2), fell(3)]))
+        self.assertEqual(out.outcome, PASS)
+
+    def test_unmark_passes_when_new_job_spawns_concurrently(self):
+        def gather(job_id):
+            return _job(job_id, type="GatherPlants", job_type=57)
+        out = verify(
+            "designate_gather",
+            {"box": [90, 90, 175, 100, 100, 175], "mark": False},
+            _state(jobs=[gather(1), gather(2)]),
+            _state(jobs=[gather(2), gather(3)]))
+        self.assertEqual(out.outcome, PASS)
+        self.assertIn("gone", out.reason)
+
+    def test_malformed_job_ids_degrade_to_delta(self):
+        # Missing/bool/string ids: identity unknowable, the
+        # count delta governs exactly as before; never a raise,
+        # never a manufactured pass from a duplicate entry.
+        no_id = {"type": "CustomReaction", "job_type": 211,
+                 "reaction": "BREW_DRINK_FROM_PLANT",
+                 "pos": [0, 0, 0]}
+        cases = [
+            # (before, after, count, outcome)
+            ([], [dict(no_id)], 1, PASS),
+            ([dict(no_id)], [dict(no_id)], 1, FAIL),
+            ([], [self._brew(True)], 1, PASS),
+            ([], [self._brew("103")], 1, PASS),
+            # Duplicate entry of one new job is one job, not two.
+            ([], [self._brew(103), self._brew(103)], 2, FAIL),
+            ([], [self._brew(103), self._brew(103)], 1, PASS),
+            # Non-dict entries are dropped, not crashed on.
+            ([], ["junk", None, self._brew(103)], 1, PASS),
+        ]
+        for before, after, count, want in cases:
+            with self.subTest(before=before, after=after,
+                              count=count):
+                out = verify(
+                    "queue_job",
+                    {"building_id": 8, "job": "brew",
+                     "count": count},
+                    _state(jobs=before), _state(jobs=after))
+                self.assertEqual(out.outcome, want)
+
+
 if __name__ == "__main__":
     unittest.main()

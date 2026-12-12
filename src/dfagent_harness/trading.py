@@ -781,6 +781,47 @@ def _reserve_for(item: dict[str, Any],
     return None
 
 
+#: Essential tool classes and how many the fort keeps (VG-6:
+#: the live sell list offered the fort's ONLY iron anvil and
+#: BOTH copper picks). A good in one of these classes is
+#: refused when selling its whole group would leave fewer
+#: than the reserve in the fort. Picks/axes are WEAPON
+#: subtypes, told apart by the probe description name
+#: ("copper pick", "iron battle axe" — live names).
+ESSENTIAL_RESERVES: dict[str, int] = {
+    "anvil": 1, "pick": 2, "axe": 2,
+}
+
+
+def _essential_class(item: dict[str, Any]) -> str | None:
+    """Essential class of one good, or None (VG-6).
+
+    ``type`` is the DF item type when the caller carries it
+    (valuation.to_sell_list_goods does); a typed non-weapon
+    (a toy axe) is never an essential tool. Untyped goods
+    fall back to the name alone.
+    """
+    item_type = item.get("type")
+    if item_type is not None:
+        item_type = _require_str(item_type, "item type")
+    name = item.get("name")
+    if not isinstance(name, str):
+        return None
+    lowered = name.lower()
+    if item_type == "ANVIL" or lowered.endswith(" anvil") \
+            or lowered == "anvil":
+        if item_type in (None, "ANVIL"):
+            return "anvil"
+        return None
+    if item_type not in (None, "WEAPON"):
+        return None
+    if lowered.endswith(" pick") or lowered == "pick":
+        return "pick"
+    if lowered.endswith(" axe") or lowered == "axe":
+        return "axe"
+    return None
+
+
 def build_sell_list(state: Any, items: Any, *,
                     race: Any = None,
                     wood_reserve: Any = None,
@@ -822,6 +863,30 @@ def build_sell_list(state: Any, items: Any, *,
     reserves = _reserves(stocks, _citizens(st),
                          wood_reserve=wood_reserve,
                          season_extra=season_extra)
+    # VG-6: reserves and essential guards compare against the
+    # fort's TOTAL of the category/class, not this group's
+    # count alone — selling a group is refused when it would
+    # leave the fort below the reserve. (The old per-group
+    # check offered dwarven wine while drink was scarce: the
+    # wine group alone exceeded a small reserve.) Malformed
+    # counts are skipped here; the main loop raises on them.
+    category_totals: dict[str, int] = {}
+    essential_totals: dict[str, int] = {}
+    for raw in goods:
+        if not isinstance(raw, dict):
+            continue
+        count = raw.get("count")
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or count < 0:
+            count = 1 if count is None else 0
+        category = raw.get("category")
+        if isinstance(category, str):
+            category_totals[category] = \
+                category_totals.get(category, 0) + count
+        essential = _essential_class(raw)
+        if essential is not None:
+            essential_totals[essential] = \
+                essential_totals.get(essential, 0) + count
 
     sell: list[dict[str, Any]] = []
     never_sell: list[dict[str, Any]] = []
@@ -854,14 +919,38 @@ def build_sell_list(state: Any, items: Any, *,
                 reasons.append("container is not empty: it is the "
                                "delivery mechanism, not the "
                                "merchandise")
-        # Reserves: never sell below the fort's own need (§5.1).
+        # Refuse is never merchandise (VG-6: partial skeletons,
+        # body parts and "Remains" were offered live).
+        if category == "refuse":
+            reasons.append("refuse: corpses and body parts are "
+                           "never sold")
+        # Reserves: never sell below the fort's own need
+        # (§5.1), judged on the category total (VG-6).
         reserve = _reserve_for(item, reserves)
         count = item.get("count")
         if count is not None:
             count = _require_int(count, f"item {i} count")
-            if reserve is not None and count <= reserve:
-                reasons.append(f"below the reserve ({count} in "
-                               f"stock, reserve {reserve})")
+            if count < 0:
+                raise ValueError(
+                    f"item {i} count must be >= 0, got {count}")
+        group_count = count if count is not None else 1
+        if reserve is not None and category is not None:
+            total = category_totals.get(category, group_count)
+            if total - group_count < reserve:
+                reasons.append(
+                    f"below the reserve (selling {group_count} "
+                    f"of {total} {category} would leave "
+                    f"{total - group_count}, reserve {reserve})")
+        # Essentials: keep the fort's anvil/picks/axes (VG-6).
+        essential = _essential_class(item)
+        if essential is not None:
+            keep = ESSENTIAL_RESERVES[essential]
+            total = essential_totals.get(essential, group_count)
+            if total - group_count < keep:
+                reasons.append(
+                    f"essential {essential}: selling "
+                    f"{group_count} of {total} would leave "
+                    f"{total - group_count}, keep {keep}")
         # No live value, no weight, or no count: never priced
         # on a guess.
         value = item.get("value")
@@ -869,15 +958,30 @@ def build_sell_list(state: Any, items: Any, *,
             reasons.append("no live value read: cannot be priced")
         else:
             value = _require_number(value, f"item {i} value")
+            if value <= 0:
+                # VG-6: zero-value goods (Remains at 0.0) were
+                # offered; there is nothing to gain selling them.
+                reasons.append("zero value: nothing to gain "
+                               "selling it")
         weight = item.get("weight")
+        weight_note = ""
         if weight is None:
             reasons.append("no weight: value density cannot be "
                            "computed")
         else:
             weight = _require_number(weight, f"item {i} weight")
-            if weight <= 0:
-                reasons.append("weight is not positive: value "
+            if weight < 0:
+                reasons.append("weight is negative: value "
                                "density cannot be computed")
+            elif weight == 0:
+                # VG-4: weight is whole DF units; 0 means the
+                # good weighs under 1 unit (gloves, thread,
+                # seeds — 114 live goods refused). Price its
+                # density at weight 1: an upper-bound weight,
+                # so density is a lower bound, never inflated.
+                weight = 1
+                weight_note = (" (weight under 1 unit; density "
+                               "is a lower bound)")
 
         if reasons:
             never_sell.append({"name": name, "reasons": reasons})
@@ -894,7 +998,8 @@ def build_sell_list(state: Any, items: Any, *,
             "density": round(density, 3),
             "renewable": bool(item.get("renewable", False)),
             "reason": f"value {value:g} / weight {weight:g} "
-                      f"= {density:.2f} per unit weight",
+                      f"= {density:.2f} per unit weight"
+                      f"{weight_note}",
         })
 
     # Value density, highest first; renewable goods first

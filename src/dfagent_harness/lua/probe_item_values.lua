@@ -25,10 +25,16 @@
 -- N x the unit value if it is a stack total).
 --
 -- BASE VALUE: dfhack.items.getItemBaseValue(type, subtype, material,
--- mat_index). OPEN: whether it returns the pure form base or base
--- already multiplied by the material value — live proof compares
--- it against the wiki table (e.g. a copper goblet: 10 pure, 20 if
--- material is included). The Python estimator assumes pure base.
+-- mat_index). SETTLED live 2026-11-29 (VG-2): it returns base
+-- ALREADY multiplied by the material value (copper pick 44 =
+-- 22 form x 2 copper; iron pick 220 = 22 x 10). The Python
+-- estimator must not multiply by material_value again.
+--
+-- MATERIAL VALUE (VG-3): the df.material field is
+-- material_value, NOT value. Reading decoded.material.value
+-- yielded nil for all 3,132 live records (token decode worked,
+-- so iron items were labelled "stone" by the Python fallback).
+-- mat_value() below reads material_value first.
 --
 -- WEIGHT: there is NO dfhack.items.getWeight in 0.47.05 (checked
 -- against the 0.47.05-r6 Lua API and the libdfhack.so symbols).
@@ -37,9 +43,11 @@
 -- it:calculateWeight() first, then it.weight, both pcall-guarded,
 -- and records which read worked in weight_source. A record with no
 -- weight still parses — build_sell_list refuses it ("no weight"),
--- it is never priced on a guessed weight. Live proof must confirm
--- which read gives the stack weight (a single mug vs a stack of
--- 10 bolts is the check).
+-- it is never priced on a guessed weight. Live 2026-11-29
+-- (VG-4): calculateWeight never returned a value in r8 (all
+-- 3,132 records weight_field) and the field is whole units, so
+-- light goods read 0; the Python side prices weight 0 at an
+-- upper-bound weight of 1 per stack instead of refusing.
 --
 -- TRADER EXCLUSION: the is_trader_held walk is copied from
 -- stocks.lua/wealth.lua (a visiting caravan's goods sit in
@@ -108,6 +116,16 @@ local ok, err = pcall(function()
     return f.artifact and not f.in_inventory and not f.in_building
       and not f.in_job and not f.owned
   end
+  local function mat_value(decoded)
+    if decoded == nil then return nil end
+    local v = dfh_try(function()
+      return decoded.material.material_value
+    end, nil)
+    if v ~= nil then return v end
+    return dfh_try(function()
+      return decoded.material.value
+    end, nil)
+  end
   local function mat_token(it)
     local decoded = dfh_try(function()
       return dfhack.matinfo.decode(it:getMaterial(), it:getMaterialIndex())
@@ -116,10 +134,7 @@ local ok, err = pcall(function()
     local tok = dfh_try(function()
       return dfhack.matinfo.getToken(decoded)
     end, nil)
-    local mval = dfh_try(function()
-      return decoded.material.value
-    end, nil)
-    return tok, mval
+    return tok, mat_value(decoded)
   end
   local function read_weight(it)
     local w = dfh_try(function() return it:calculateWeight() end, nil)
@@ -203,9 +218,7 @@ local ok, err = pcall(function()
               itok = dfh_try(function()
                 return dfhack.matinfo.getToken(dec)
               end, nil)
-              ival = dfh_try(function()
-                return dec.material.value
-              end, nil)
+              ival = mat_value(dec)
             end
           end
           decos[#decos+1] = {

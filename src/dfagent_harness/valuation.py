@@ -22,10 +22,11 @@ per-item value read existed. This module is the read, in two parts:
     export): ``floor(base x material x quality_mult) +
     quality_bonus + sum(decorations)``, all in integer math,
     rounded down at each step. :func:`estimate_value` applies it
-    to a probe record when the record carries every input
-    (``base_value``, ``material_value``, ``quality``,
-    ``decorations``, ``stack_size``); when any input is missing
-    it returns None — an unestimable item is never priced on a
+    to a probe record when the record carries the inputs it
+    needs (probe ``base_value`` — material-inclusive, VG-2 —
+    ``quality``, ``decorations``, ``stack_size``;
+    ``material_value`` only for table-base/decoration/meal
+    pricing); when a needed input is missing it returns None — an unestimable item is never priced on a
     guess, it is flagged ``value_match: None`` and the live value
     still stands. A mismatch between live and estimate is a
     signal (bad formula input, or a formula the live game
@@ -38,15 +39,20 @@ Formula inputs and where each comes from (all per item):
   attacks; ammo ``SIZE/200 + 1`` per unit). Source: the probe's
   ``dfhack.items.getItemBaseValue`` call, or the
   :data:`BASE_VALUES` table when the probe did not emit one.
-  OPEN: live proof must confirm whether ``getItemBaseValue``
-  returns the pure form base or base already multiplied by the
-  material value (the doc wording is ambiguous) — see
-  docs/integrations/INTEGRATION.md. Until that is settled the estimator treats
-  it as the pure base.
+  SETTLED live 2026-11-29 (VG-2): ``getItemBaseValue`` returns
+  base ALREADY multiplied by the material value (copper pick
+  44 = 22 form x 2 copper; iron pick 220 = 22 x 10).
+  :func:`estimate_value` therefore does NOT multiply a probe
+  ``base_value`` by ``material_value`` again; only a
+  :data:`BASE_VALUES` table base (pure form) is multiplied.
 * ``material_value`` — the ``MATERIAL_VALUE`` of what the item
   is made of (wood 1, copper 2, iron/silver 10, steel/gold 30,
   adamantine 300, ...). Source: the probe's matinfo decode
-  (``decoded.material.value``), else None.
+  (``decoded.material.material_value`` — VG-3: the field is
+  ``material_value``, not ``value``; reading ``.value`` yielded
+  None for all 3,132 live records), else None. With a probe
+  ``base_value`` the estimate no longer needs it (VG-2); it is
+  still required for table-base, decoration and meal pricing.
 * ``quality`` — 0 none, 1 well-crafted, 2 finely-crafted,
   3 superior, 4 exceptional, 5 masterful; artifacts carry
   ``artifact: True`` and use the artifact row (x20, +300)
@@ -154,7 +160,7 @@ AMMO_TYPES = frozenset({"AMMO"})
 #: their base comes from the probe's ``getItemBaseValue`` call.
 BASE_VALUES: dict[str, int] = {
     # No quality levels.
-    "CORPSE": 0, "REMAINS": 0,
+    "CORPSE": 0, "REMAINS": 0, "CORPSEPIECE": 0,
     "GLOB": 1, "SEEDS": 1, "DRINK": 1, "POWDER": 1, "EXTRACT": 1,
     "FISH": 2, "FISH_RAW": 2, "MEAT": 2, "EGG": 2, "PLANT": 2,
     "LEAVES": 2,
@@ -200,6 +206,18 @@ FLUX_STONE_IDS = frozenset({
     "CALCITE", "CHALK", "DOLOMITE", "LIMESTONE", "MARBLE",
 })
 
+#: Metal inorganic ids: ``material_kind`` maps these to
+#: ``"metal"`` (VG-3: INORGANIC:IRON fell through to the
+#: ``"stone"`` default, so the iron pick was labelled stone).
+METAL_IDS = frozenset({
+    "IRON", "COPPER", "STEEL", "SILVER", "GOLD", "BRONZE",
+    "BRASS", "TIN", "LEAD", "ZINC", "NICKEL", "PLATINUM",
+    "ALUMINUM", "ADAMANTINE", "BISMUTH_BRONZE", "PIG_IRON",
+    "STERLING_SILVER", "ROSE_GOLD", "ELECTRUM", "BLACK_BRONZE",
+    "BILLON", "PEWTER", "LAY_PEWTER", "TRIFLE_PEWTER",
+    "FINE_PEWTER", "BISMUTH",
+})
+
 #: Container item types: a good of one of these is sold only
 #: when empty (``build_sell_list`` §5.1).
 CONTAINER_TYPES = frozenset({"BARREL", "BIN", "BOX", "BAG", "CAGE"})
@@ -225,6 +243,7 @@ TYPE_CATEGORIES: dict[str, str] = {
     "COIN": "coins",
     "SEEDS": "seeds",
     "CORPSE": "refuse", "REMAINS": "refuse",
+    "CORPSEPIECE": "refuse",
     "AMMO": "ammo", "BOLT": "ammo",
     "WEAPON": "weapons",
     "ARMOR": "armor", "SHOES": "armor", "HELM": "armor",
@@ -496,9 +515,10 @@ def compute_meal_value(meal_quality: Any,
 def estimate_value(record: Any) -> int | None:
     """Formula value of one probe record, or None if unestimable.
 
-    Needs ``base_value`` (probe ``getItemBaseValue``, or the
-    :data:`BASE_VALUES` table by ``type``), ``material_value``,
-    ``quality`` and ``stack_size``. Any of those missing (None)
+    Needs ``base_value`` (probe ``getItemBaseValue`` — already
+    material-inclusive, VG-2 — or the :data:`BASE_VALUES` table
+    by ``type``, which additionally needs ``material_value``),
+    ``quality`` and ``stack_size``. A missing required input
     returns None — never a guessed number. A record whose
     ``type`` is a prepared meal (``FOOD`` with
     ``meal_ingredients``) is estimated by
@@ -527,13 +547,25 @@ def estimate_value(record: Any) -> int | None:
         if main_mat is None:
             return None
         return compute_meal_value(quality, main_mat, ings, stack)
-    base = rec.get("base_value")
-    if base is None and item_type is not None:
-        base = BASE_VALUES.get(item_type)
-    if base is None:
-        return None
     mat = rec.get("material_value")
-    if mat is None:
+    if mat is not None:
+        mat = _require_int(mat, "material_value")
+        if mat < 0:
+            raise ValueError(
+                f"material_value must be >= 0, got {mat}")
+    base = rec.get("base_value")
+    if base is not None:
+        # VG-2: a probe base_value already includes the material
+        # multiplier (copper pick 44 = 22 x 2). Multiplying by
+        # material_value again double-counts it. The material
+        # value is not needed on this path at all.
+        base = _require_int(base, "base_value")
+        return compute_stack_value(
+            base, 1, stack, quality, rec.get("decorations"),
+            artifact=artifact, item_type=item_type)
+    if item_type is not None:
+        base = BASE_VALUES.get(item_type)
+    if base is None or mat is None:
         return None
     return compute_stack_value(
         base, mat, stack, quality, rec.get("decorations"),
@@ -821,6 +853,8 @@ def material_kind(material_token: Any) -> str:
         for part in upper.split(":"):
             if part in FLUX_STONE_IDS:
                 return "flux stone"
+            if part in METAL_IDS:
+                return "metal"
         return "stone"
     return token.lower()
 
@@ -851,8 +885,11 @@ def to_sell_list_goods(records: Any, *,
     plus the refusal flags ``build_sell_list`` /
     ``trade_screen.sellable`` read: ``artifact`` (any stack),
     ``mandated`` (any stack under a mandate),
-    ``last_tool`` / ``last_seeds`` (False — the value probe
-    cannot know them; see docs/integrations/INTEGRATION.md), ``stolen`` (False
+    ``type`` (DF item type — ``build_sell_list``'s essential
+    guard reads it, VG-6), ``last_tool`` / ``last_seeds``
+    (False — the essential/reserve guards in
+    ``build_sell_list`` compute from totals instead),
+    ``stolen`` (False
     — same), ``contains_banned`` (True when the good or its
     container holds a banned token; needs ``banned_tokens``,
     else False), ``container_material`` (coarse kind of the
@@ -889,6 +926,7 @@ def to_sell_list_goods(records: Any, *,
         if group is None:
             group = {
                 "name": rec["name"],
+                "type": rec["type"],
                 "category": category_for_type(rec["type"]),
                 "material": material_kind(rec["material"]),
                 "material_token": rec["material"],
@@ -915,6 +953,15 @@ def to_sell_list_goods(records: Any, *,
             group["value"] += rec["value"]
         if rec["weight"] is None:
             group["weight_missing"] = True
+        elif rec["weight"] == 0:
+            # VG-4: the weight field is whole DF weight units;
+            # light goods (gloves, thread, seeds...) read 0,
+            # i.e. true stack weight is under 1 unit. Count 1
+            # per such stack: an upper-bound weight, so the
+            # density build_sell_list derives is a lower bound,
+            # never an overstatement — and the good is no
+            # longer refused outright (114 live goods were).
+            group["weight"] += 1
         else:
             group["weight"] += rec["weight"]
         group["count"] += rec["stack_size"]
@@ -943,6 +990,7 @@ def to_sell_list_goods(records: Any, *,
                 sorted(group["_container_tokens"])[0])
         goods.append({
             "name": group["name"],
+            "type": group["type"],
             "category": group["category"],
             "material": group["material"],
             "value": None if group["value_missing"]

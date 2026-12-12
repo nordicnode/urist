@@ -204,6 +204,7 @@ __all__ = [
     "plan_jail",
     "staffing",
     "mandate_watch",
+    "mandate_key",
     "justice_event",
     "occupied_from_punishments",
     "parse_justice_probe",
@@ -212,26 +213,23 @@ __all__ = [
 ]
 
 
-#: Crime mode numbers, from the LIVE 0.47.05-r8 df.crime_type enum
-#: (probed by number -1..30 on the scratch fort, 2026-12-04): the
-#: enum has exactly these values, plus one screen label. This is
-#: NOT the df-structures master list (19 values) — master
-#: disagrees with the live binary and must never be copied here.
-#: Mode 5 has NO r8 enum name, but the justice screen labels
-#: mode-5 cases "Disorderly Conduct" (live 2026-12-04: all three
-#: of Avuz's tantrum-assault cases, mode 5, shown as Disorderly
-#: Conduct on the open-cases tab) — that screen label is the
-#: entry here, marked as such. Any other fortress-crime mode
-#: number is still UNMAPPED: the first live crime's raw mode is
-#: reported as a number, and an entry is added here only after a
-#: live crime dump or the screen shows what the game calls it.
-#: Unknown is None, never a guessed name.
+#: Fortress-crime mode numbers, mapped ONLY from live crimes.
+#: The r8 df.crime_type enum (NONE=-1, Bribery=0,
+#: BringIntoNetwork=1, Corruption=2, Embezzlement=3, probed
+#: 2026-12-04) does NOT name fortress crimes: mode 5 has no enum
+#: name yet is Disorderly Conduct on the justice screen (live
+#: 2026-12-04), and mode 0 is a production-mandate violation,
+#: not Bribery (live 2026-12-12, r2-16-rest: mayor's Make
+#: mandate expired unfulfilled, crime id 0 mode 0, criminal
+#: Rakust, discovered+sentenced at creation). The enum names
+#: were shipped here until that crime proved them false in
+#: summaries/events. Any other mode number is UNMAPPED until a
+#: live crime or the screen names it. Unknown is None.
 CRIME_MODE_NAMES: dict[int, str] = {
     -1: "NONE",
-    0: "Bribery",
-    1: "BringIntoNetwork",
-    2: "Corruption",
-    3: "Embezzlement",
+    # Live mandate-violation crime (2026-12-12), not the enum's
+    # "Bribery".
+    0: "Violation of Production Order",
     # Screen label, not an enum value (live 2026-12-04).
     5: "Disorderly Conduct",
 }
@@ -243,12 +241,18 @@ CRIME_MODE_NAMES: dict[int, str] = {
 #: ticks-left figure is (limit - counter) * 10.
 MANDATE_EXPIRING_FRACTION = 0.25
 
-#: Mandate modes, as the struct names them (df.mandate.xml). Only
-#: a STRING mode is ever named: an int mode is reported raw, never
-#: mapped — the int -> name mapping is struct-level, UNVERIFIED
-#: live (no live mandate has ever been read).
+#: Mandate modes, as the struct names them (df.mandate.xml). A
+#: STRING mode is named as-is. An int mode is mapped ONLY where a
+#: live mandate proved the number: mode 0 is Export (live
+#: 2026-12-12, r2-16-rest: mayor's mandate mode 0 arrived with
+#: the NEW_MANDATE announcement "has imposed a ban on certain
+#: exports"; mode 1 is Make, same run, announcement "has
+#: mandated the construction of certain goods"; there is no
+#: df.mandate_mode enum in r8). Guild's number is still
+#: UNVERIFIED live and stays raw.
 MANDATE_MODE_NAMES: frozenset[str] = frozenset(
     {"Export", "Make", "Guild"})
+MANDATE_MODE_BY_INT: dict[int, str] = {0: "Export", 1: "Make"}
 
 #: Crime names on the wiki "Justice" page, in the page's order.
 CRIMES: tuple[str, ...] = (
@@ -679,13 +683,22 @@ def _validate_punishment(punishment: Any) -> dict[str, Any]:
     raw = punishment.get("raw")
     if raw is not None:
         _require_dict(raw, "punishment raw")
+    # Live p.beating is an INT counter, not a bool (0 at
+    # sentencing, 10 during the beating phase, 2026-12-12
+    # mandate-violation punishment). The strict bool validator
+    # raised on it, dropping the whole justice section and the
+    # punishment event with it. Accept a non-negative int,
+    # normalised to bool (non-zero = beating phase); anything
+    # else still raises.
+    beating = punishment.get("beating")
+    if _is_int(beating) and beating >= 0:
+        beating = beating != 0
     return {
         "criminal": _opt_int(punishment.get("criminal"),
                              "punishment criminal"),
         "officer": _opt_int(punishment.get("officer"),
                             "punishment officer"),
-        "beating": _opt_bool(punishment.get("beating"),
-                             "punishment beating"),
+        "beating": _opt_bool(beating, "punishment beating"),
         "hammer_strikes": _opt_int(punishment.get("hammer_strikes"),
                                    "punishment hammer_strikes"),
         "prison_counter": _opt_int(punishment.get("prison_counter"),
@@ -1903,15 +1916,34 @@ def staffing(citizens: list[dict[str, Any]],
     }
 
 
-def _mandate_key(mandate: Any) -> str:
-    """A stable key for one mandate (the mandate event's dedup):
-    its id when it has one, else the whole record as JSON."""
+def mandate_key(mandate: Any) -> str:
+    """A stable key for one mandate (event dedup).
+
+    The live mandate struct has NO id (proven 2026-12-12,
+    r2-16-rest), so identity is the mandate's fixed fields:
+    issuer, mode, item, material, amounts total, timeout limit.
+    The volatile fields (timeout_counter, amount_remaining) are
+    EXCLUDED — the old whole-record key changed every poll as
+    the counter ticked, so the mandate / mandate_expiring events
+    re-fired on every collect for the mandate's whole life.
+    """
     if isinstance(mandate, dict):
         mid = mandate.get("id")
         if mid is not None:
             return f"mandate:{mid}"
+        identity = {
+            k: mandate.get(k) for k in (
+                "unit_id", "mode", "item_type", "item_subtype",
+                "mat_type", "mat_index", "amount_total",
+                "timeout_limit", "punish_multiple")}
+        return "mandate:%s" % json.dumps(identity, sort_keys=True,
+                                         default=str)
     return "mandate:%s" % json.dumps(mandate, sort_keys=True,
                                      default=str)
+
+
+def _mandate_key(mandate: Any) -> str:
+    return mandate_key(mandate)
 
 
 def mandate_watch(mandates: Any, *,
@@ -1931,8 +1963,11 @@ def mandate_watch(mandates: Any, *,
     gives no warning of its own). An expiring unfulfilled mandate
     is a warning, never an auto-order: fulfilling it is the
     model's call. A mandate with no timeout limit has unknown
-    time left, never a guessed deadline; a mode that is an int is
-    reported raw, never mapped to a name (UNVERIFIED live)."""
+    time left, never a guessed deadline; an int mode is named
+    only where live-proven (0 = Export, 2026-12-12) and reported
+    raw otherwise. The live record's item_type/item_subtype are
+    ints — the names ride item_type_name / item_subtype_id from
+    mandates.lua."""
     mandates = _require_list(mandates, "mandates")
     if isinstance(expiring_fraction, bool) \
             or not isinstance(expiring_fraction, (int, float)):
@@ -1947,10 +1982,10 @@ def mandate_watch(mandates: Any, *,
     for mandate in mandates:
         mandate = _require_dict(mandate, "mandate")
         mode = mandate.get("mode")
-        if isinstance(mode, str) and mode in MANDATE_MODE_NAMES:
+        if isinstance(mode, str):
             mode_name: Optional[str] = mode
-        elif isinstance(mode, str):
-            mode_name = mode
+        elif _is_int(mode):
+            mode_name = MANDATE_MODE_BY_INT.get(mode)
         else:
             mode_name = None
         amount_total = _opt_int(mandate.get("amount_total"),
@@ -1972,7 +2007,13 @@ def mandate_watch(mandates: Any, *,
             and fraction_left <= expiring_fraction
         item_type = mandate.get("item_type")
         item_subtype = mandate.get("item_subtype")
-        if isinstance(item_type, str) and item_type:
+        item_type_name = mandate.get("item_type_name")
+        item_subtype_id = mandate.get("item_subtype_id")
+        if isinstance(item_type_name, str) and item_type_name:
+            item = item_type_name
+            if isinstance(item_subtype_id, str) and item_subtype_id:
+                item += f" ({item_subtype_id})"
+        elif isinstance(item_type, str) and item_type:
             item = item_type
             if isinstance(item_subtype, str) and item_subtype:
                 item += f" ({item_subtype})"
@@ -1984,16 +2025,22 @@ def mandate_watch(mandates: Any, *,
             sentence = {
                 "hammerstrikes": punishment.get("hammerstrikes"),
                 "prison_time": punishment.get("prison_time"),
+                "give_beating": punishment.get("give_beating"),
             }
         out.append({
             "key": _mandate_key(mandate),
             "id": mandate.get("id"),
+            "unit_id": mandate.get("unit_id")
+            if _is_int(mandate.get("unit_id")) else None,
             "mode": mode,
             "mode_name": mode_name,
             "item": item,
-            "item_type": item_type
-            if isinstance(item_type, str) else None,
-            "item_subtype": item_subtype
+            "item_type": item_type_name
+            if isinstance(item_type_name, str)
+            else item_type if isinstance(item_type, str) else None,
+            "item_subtype": item_subtype_id
+            if isinstance(item_subtype_id, str)
+            else item_subtype
             if isinstance(item_subtype, str) else None,
             "mat_type": mandate.get("mat_type"),
             "mat_index": mandate.get("mat_index"),
@@ -2076,8 +2123,12 @@ def justice_event(prev_state: Any, curr_state: Any, *,
         if tick is not None:
             record["tick"] = tick
         events.append(record)
+    # Identity excludes prison_counter: it counts down as the
+    # sentence progresses (live 3360 -> 0, 2026-12-12) and
+    # including it re-fired the punishment event mid-sentence.
     prev_pun = {(p.get("criminal"), p.get("officer"),
-                 p.get("hammer_strikes"), p.get("prison_counter"))
+                 p.get("hammer_strikes"),
+                 tuple(p.get("victims") or ()))
                 for p in prev_section["punishments"]}
     # No punishment id exists, so a sentence re-entering a
     # previously truncated queue cannot be told from a new
@@ -2088,7 +2139,7 @@ def justice_event(prev_state: Any, curr_state: Any, *,
             break
         key = (punishment.get("criminal"), punishment.get("officer"),
                punishment.get("hammer_strikes"),
-               punishment.get("prison_counter"))
+               tuple(punishment.get("victims") or ()))
         if key in prev_pun:
             continue
         record = {"kind": "punishment"}

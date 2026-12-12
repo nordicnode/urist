@@ -10,10 +10,12 @@
 --     df.global.world.incidents.all reads; df.global.ui.punishments
 --     reads (empty on the clean base).
 --   * df.crime_type has exactly 4 live values (NONE=-1, Bribery=0,
---     BringIntoNetwork=1, Corruption=2, Embezzlement=3). The probe
---     dumps mode as a RAW NUMBER plus the live-enum name when it
---     resolves; the Python side names a mode only from its live
---     map, never from a df-structures master table.
+--     BringIntoNetwork=1, Corruption=2, Embezzlement=3) but those
+--     names do NOT name fortress crimes (mode 0 is a production-
+--     mandate violation live 2026-12-12, mode 5 is Disorderly
+--     Conduct). The probe dumps mode as a RAW NUMBER only
+--     (mode_name nil); the Python side names a mode only from
+--     its live-crime map.
 --   * Officers read the fortress entity's assignments_by_type for
 --     LAW_ENFORCEMENT=1 and EXECUTIONS=13 (live numerics), the same
 --     shape as probe_nobles.lua (which also reports them).
@@ -82,8 +84,7 @@ local ok, err = pcall(function()
   -- One full crime record (the pre-bound shape, plus
   -- witness_count). Only ever called for selected crimes.
   local function crime_record(c)
-    local mode_name = dfh_try(function()
-      return tostring(df.crime_type[c.mode]) end, nil)
+    local mode_name = nil  -- enum names misname fortress crimes
     local pun = {}
     pcall(function()
       pun.hammerstrikes = c.punishment.hammerstrikes
@@ -288,7 +289,13 @@ local ok, err = pcall(function()
       out.justice.punishments[#out.justice.punishments + 1] = {
         criminal = dfh_try(function() return p.criminal end, nil),
         officer = dfh_try(function() return p.officer end, nil),
-        beating = dfh_try(function() return p.beating end, nil),
+        beating = dfh_try(function()
+          -- live field is an int counter (0 at sentencing,
+          -- 10 during the beating phase, 2026-12-12), not a
+          -- Lua bool: non-zero = beating phase
+          return p.beating == true
+            or (type(p.beating) == 'number' and p.beating ~= 0)
+          end, nil),
         hammer_strikes = dfh_try(function() return p.hammer_strikes end, nil),
         prison_counter = dfh_try(function() return p.prison_counter end, nil),
         time_to_assign = dfh_try(function() return p.time_to_assign end, nil),
@@ -351,8 +358,20 @@ local ok, err = pcall(function()
   if first ~= nil then
     out.justice.guard.first_id = dfh_try(
       function() return first.id end, nil)
-    out.justice.guard.first_name = dfh_try(
-      function() return tostring(first.name) end, nil)
+    -- first.name is a language_name struct: tostring() gave a
+    -- pointer string live (2026-12-12). The alias is the
+    -- player-visible squad name; fall back to the translated
+    -- generated name, else nil — never a pointer.
+    out.justice.guard.first_name = dfh_try(function()
+      if first.alias ~= nil and first.alias ~= '' then
+        return first.alias
+      end
+      local translated = dfhack.TranslateName(first.name)
+      if translated ~= nil and translated ~= '' then
+        return translated
+      end
+      return nil
+    end, nil)
   end
 end)
 if not ok then

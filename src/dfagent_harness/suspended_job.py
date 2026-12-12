@@ -367,6 +367,8 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # R2-12 pumps: pipe/corkscrew at the carpenter.
     ("MakePipeSection", None): "CARPENTER",
     ("MakeTrapComponent", None): "CARPENTER",
+    # R2-16: MakeCage at the carpenter (live 2026-12-12).
+    ("MakeCage", None): "CARPENTER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -423,6 +425,7 @@ _TYPE_WORKSHOP: dict[str, str] = {
     "ConstructBlocks": "Masons",
     "MakeChain": "MetalsmithsForge",
     "MakePipeSection": "Carpenters",
+    "MakeCage": "Carpenters",
     "MakeTrapComponent": "Carpenters",
 }
 
@@ -504,6 +507,7 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
                           ("fuel_units", 1, "1 fuel")],
     ("MakePipeSection", None): [("wood_units", 1, "1 wood")],
     ("MakeTrapComponent", None): [("wood_units", 1, "1 wood")],
+    ("MakeCage", None): [("wood_units", 1, "1 wood")],
 }
 
 #: Alternative material sets, OR over sets — the jobs whose

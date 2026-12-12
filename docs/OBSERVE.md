@@ -244,9 +244,12 @@ never silent. Each crime record: `{id, mode, mode_name, punishment, criminal, ac
 victim, criminal_hf, accused_hf, victim_hf, flags, incident_id,
 event_year, event_time, discovered_year, discovered_time, site,
 entity, item_id, witnesses, agreement_id, raw}` — `mode` is the raw
-number (the live r8 `df.crime_type` enum has exactly 4 values +
-NONE, no 5; mode 5 is "Disorderly Conduct" per the justice
-screen's case label, live 2026-12-04), the crime struct has no
+number (the r8 `df.crime_type` enum names do NOT name fortress
+crimes: mode 5 is "Disorderly Conduct" per the justice screen,
+live 2026-12-04, and mode 0 is a production-mandate violation,
+not the enum's "Bribery", live 2026-12-12; `mode_name` is nil
+from the probe and Python names modes only from its live-crime
+map), the crime struct has no
 `accused` field and no victim unit id (only `victim_hf`; the
 victim unit id comes from the linked incident), `flags` is the
 `crime_flag` dump (`sentenced` / `discovered` / `needs_trial`
@@ -262,7 +265,9 @@ world_y, world_z, raw}` — type 0 is Death, type 1 is Crime, and a
 Crime incident links to its crime by `crime_id`. `punishments` is
 `ui.punishments`, the ACTIVE sentences queue: each `{criminal,
 officer, beating, hammer_strikes, prison_counter, time_to_assign,
-chain, victims, victim_count, raw}` — `chain` is the restraint building id.
+chain, victims, victim_count, raw}` — `chain` is the restraint
+building id, `beating` is a bool normalised from the live int
+counter (0 at sentencing, 10 in the beating phase, 2026-12-12).
 A record appears on the run after conviction and clears
 once delivered; a prison sentence with no valid jail
 downgrades to a beating (live 2026-12-04: Avuz's 1-month
@@ -276,14 +281,23 @@ first_name}` — the first squad in `ui.squads.list` is the fortress
 guard by the wiki's rule. Mandates are NOT in this section: they
 come from the existing `mandates.lua` probe on the poller's slow
 cadence (`state["mandates"]`), and the daemon attaches the poller's
-latest read to the planner tick state. An empty `crimes` list is
+latest read to the planner tick state. Live mandate shape
+(2026-12-12, r2-16-rest): no `id`, no `flags`; `{unit_id, mode,
+item_type, item_subtype, item_type_name, item_subtype_id,
+mat_type, mat_index, amount_total, amount_remaining,
+timeout_counter, timeout_limit, punish_multiple, punishment:
+{hammerstrikes, prison_time, give_beating}}` — mode 0 = Export,
+1 = Make (announcement-proven; no `df.mandate_mode` enum in r8),
+`timeout_counter` counts once per 10 frames. An empty `crimes` list is
 valid (no crimes recorded); a failed probe is a collect error, never
 a silent empty list. Verified live 2026-12-04 on the scratch fort:
 first with no crime (crimes 0, incidents 1 — a real Death
 incident — punishments 0, justice_active false, officers
 vacant), then with 3 real crimes + a conviction + a served
 beating (case 0 sentenced, punishment record seen live,
-cases 1–2 still open); no live mandate has been read yet.
+cases 1–2 still open); mandates, mandate expiry/violation, and
+the punishment event firing were proven live 2026-12-12
+(proof/r2-16-rest).
 The incident `victim_hf` / `criminal_hf` are `incident_hfid`
 compounds — the probe reads `.hfid`, and the validator
 degrades any other shape to None rather than dropping the

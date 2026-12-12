@@ -1612,6 +1612,7 @@ class TestTablesGrounded(unittest.TestCase):
                             195: "MakePipeSection",
                             142: "MakeTrapComponent",
                             121: "MakeChain",
+                            120: "MakeCage",
                             73: "ConstructCoffin"}.get(
                                 spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
@@ -1648,6 +1649,7 @@ class TestTablesGrounded(unittest.TestCase):
                             195: "MakePipeSection",
                             142: "MakeTrapComponent",
                             121: "MakeChain",
+                            120: "MakeCage",
                             97: "MakeWeapon"}.get(
                                 spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))

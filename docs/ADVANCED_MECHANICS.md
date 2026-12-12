@@ -904,6 +904,50 @@ attention item.
   interrogation via the justice screen, and the report /
   Intelligence tab result — read-back only; the harness never
   initiates it.
+- **R2-16 remainder update (2026-12-12, proof/r2-16-rest)**:
+  MANDATE_READBACK + expiry PROVEN — mayor appointed
+  programmatically (row fill + buckets) issued NO mandate in
+  ~35k ticks and `mandate_timeout` never decremented until the
+  histfig position link was inserted; the link IS constructible
+  via `df.new(df.histfig_entity_link_positionst)` (type object,
+  not the string name that fails "invalid option"), after which
+  `getNoblePositions` reads the appointee and mandates issue.
+  Live mandate: no `id`/`flags`, mode 0 = Export / 1 = Make
+  (announcement-proven, no `df.mandate_mode` enum),
+  `timeout_counter` once per 10 frames, punishment compound
+  `{hammerstrikes, prison_time, give_beating}`. Export expiry
+  ends clean (MANDATE_ENDS, no crime); Make expiry unfulfilled
+  creates a mode-0 crime (Violation of Production Order — NOT
+  the `df.crime_type` enum's "Bribery"; enum names 0–3 removed
+  from `CRIME_MODE_NAMES`) discovered+sentenced at creation,
+  but ONLY with `justice_active` true — appointments+links
+  alone did not flip it in ~35k ticks (flip mechanism still
+  open; the proof set it as recorded manufacture).
+  PUNISHMENT event firing PROVEN live (crime+punishment events
+  on the violation transition, entry clearing after the
+  beating); two defects fixed on the way: live `p.beating` is
+  an int counter (0 sentencing, 10 beating phase) that the
+  strict bool validator rejected, dropping the section, and
+  `prison_counter` in the dedup key re-fired the event
+  mid-sentence (3360 → 0). Mandate dedup keys likewise had to
+  exclude the ticking `timeout_counter` (no mandate `id`
+  exists). Cage PROVEN: new `make_cage` job spec (MakeCage
+  120, carpenter, 1 wood) → Cage #8 built via
+  `build_furniture`. GUARD_SQUAD: captain appointment alone
+  creates NO squad (`squad_count` 0); a constructed squad
+  (captain leader, assignment `squad_id`, world+ui lists,
+  histfig squad link, unit military fields) reads back
+  `{squad_count: 1, first_id: 0, first_name: "Fortress Guard"}`
+  after fixing `first_name` (was a `language_name` pointer
+  string). DUNGEON positive STILL OPEN, raw-96 negative
+  strengthened: two prison sentences (4mo+4 hammer, 2mo+5
+  hammer, the second with the guard squad present) downgraded
+  to beatings with Chain+Cage inside a raw-96 civzone,
+  `chain: -1` never assigned — raw 96 is not honoured as a
+  dungeon by the sentencing path, or jailing needs a further
+  piece not yet identified. INTERROGATION still open:
+  InterrogateSubject = 242 exists, no harness route,
+  initiation is justice-screen UI with a captain + open case.
 
 ## 9. Industries — production chains (R2-20)
 

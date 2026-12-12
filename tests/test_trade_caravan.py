@@ -466,6 +466,21 @@ class TestLuaHelper(unittest.TestCase):
         assert "TRADE_SEIZE" not in src
         assert "TRADE_OFFER" not in src
 
+    def test_returned_lists_are_dfh_arr_wrapped(self):
+        # Live-found 2026-12-11: the harness JSON encoder only
+        # encodes dfh_arr()-wrapped tables as arrays; plain tables
+        # arrived as {"1": ...} dicts and parse_depot_dump refused
+        # a real depot. Every list the helper returns must wrap.
+        src = LUA.read_text()
+        for token in ("depots = dfh_arr()", "caravans = dfh_arr()",
+                      "traders_at_depot = dfh_arr()",
+                      "center = dfh_arr({x, y, z})",
+                      "local rows = dfh_arr()",
+                      "local counter = dfh_arr()",
+                      "local jobs = dfh_arr()",
+                      "local written = dfh_arr()"):
+            assert token in src, token
+
 
 # -- actions ---------------------------------------------------------------
 

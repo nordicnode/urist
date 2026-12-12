@@ -103,7 +103,7 @@ local function stack_count(item)
 end
 
 local function depot_items(b)
-  local out = {}
+  local out = dfh_arr()
   local ok = pcall(function()
     for _, ref in ipairs(b.contained_items) do
       if ref.item ~= nil then
@@ -139,8 +139,8 @@ end
 
 -- Merchants on the map, and which of them stand at a depot centre.
 local function merchants(cx, cy, cz)
-  local out = {}
-  local traders = {}
+  local out = dfh_arr()
+  local traders = dfh_arr()
   local ok = pcall(function()
     for _, u in ipairs(df.global.world.units.all) do
       local is_merchant = false
@@ -187,7 +187,7 @@ local function merchants(cx, cy, cz)
 end
 
 local function side_rows(items, selected, counts)
-  local rows = {}
+  local rows = dfh_arr()
   local ok, err = pcall(function()
     for i, item in ipairs(items) do
       -- The selected flag is load-bearing (the confirm gate reads
@@ -269,7 +269,7 @@ local function screen_dump(vs)
     error("trade screen field has_offer is unreadable")
   end
   local in_right = req_bool(vs, "in_right_pane")
-  local counter = {}
+  local counter = dfh_arr()
   local ok_counter, counter_err = pcall(function()
     for _, item in ipairs(vs.counteroffer) do
       counter[#counter + 1] = item.id
@@ -302,8 +302,9 @@ local function run()
 local result = nil
 
 if op == "probe_depot" then
-  local out = {ok = true, depots = {}, caravans = {},
-               traders_at_depot = {}}
+  local out = {ok = true, depots = dfh_arr(),
+               caravans = dfh_arr(),
+               traders_at_depot = dfh_arr()}
   local cx, cy, cz = nil, nil, nil
   for_each_depot(function(b)
     local x, y, z = centre(b)
@@ -317,7 +318,7 @@ if op == "probe_depot" then
             .. tostring(b.id))
     end
     local dep = {id = b.id, x = b.x1, y = b.y1, z = b.z,
-                 center = {x, y, z}, items = items}
+                 center = dfh_arr({x, y, z}), items = items}
     pcall(function() dep.accessible = b.accessible end)
     pcall(function() dep.times_used = b.times_used end)
     pcall(function()
@@ -351,7 +352,7 @@ if op == "probe_depot" then
       state = enum_name(df.caravan_state.T_trade_state,
                         car.trade_state, "Unknown")
     end)
-    local mine = {}
+    local mine = dfh_arr()
     for _, m in ipairs(all_merchants) do
       if m.entity ~= nil and m.entity == car.entity then
         mine[#mine + 1] = m
@@ -520,7 +521,7 @@ elseif op == "select" then
       -- here, not a clamped write the read-back then argues with.
       local index = {}
       for i, item in ipairs(list) do index[item.id] = i end
-      local bad = {}
+      local bad = dfh_arr()
       local seen = {}
       for _, spec in ipairs(items) do
         if type(spec) ~= "table" or not valid_id(spec.item_id) then
@@ -575,7 +576,7 @@ elseif op == "select" then
           snapshot[#snapshot + 1] = {i = tg.i, sel = selvec[tg.i],
                                      cnt = cntvec[tg.i]}
         end
-        local written = {}
+        local written = dfh_arr()
         local wok, werr = pcall(function()
           for _, tg in ipairs(targets) do
             selvec[tg.i] = (mode == "select")
@@ -669,7 +670,7 @@ elseif op == "move_goods" then
     local items = PARAMS.items or {}
     -- Dry pass: find and check every item before creating a job.
     local found = {}
-    local bad = {}
+    local bad = dfh_arr()
     if type(items) ~= "table" or #items == 0 then
       bad[#bad + 1] = {id = "none", why = "no items named"}
       items = {}
@@ -730,7 +731,7 @@ elseif op == "move_goods" then
                 error = "cannot move goods to the depot: "
                         .. table.concat(parts, "; "), bad = bad}
     else
-      local jobs = {}
+      local jobs = dfh_arr()
       local created = {}
       local x, y, z = centre(depot)
       local wok, werr = pcall(function()
@@ -777,7 +778,7 @@ elseif op == "move_goods" then
                           .. " job(s)"}
       else
         result = {ok = true, jobs = jobs,
-                  depot_id = depot.id, center = {x, y, z}}
+                  depot_id = depot.id, center = dfh_arr({x, y, z})}
       end
     end
   end

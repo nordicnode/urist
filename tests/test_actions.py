@@ -829,19 +829,27 @@ class FakeGame:
                         f"{params['job_id']}"}
             was = target.get("suspend") is True
             worker_removed = None
+            detach = None
             if not self.suspend_noop:
                 target["suspend"] = params["suspend"]
-                # VG-35 attempt 5: suspend also detaches the
-                # worker (flag alone does not interrupt him).
+                # VG-35 attempt 5 + hunger-preemption: suspend
+                # also detaches the worker (flag alone does not
+                # interrupt him; removeWorker alone only detaches
+                # workshop jobs, so the helper unlinks the
+                # UNIT_WORKER ref for the rest).
                 if params["suspend"] \
                         and target.get("worker") is not None:
                     worker_removed = target["worker"]
                     target["worker"] = None
+                    detach = "unlink"
             return {"ok": True, "action": "job-suspend",
                     "job_id": target["id"],
                     "job_type": target["type"],
                     "suspend": params["suspend"], "was": was,
-                    "worker_removed": worker_removed}
+                    "worker_removed": worker_removed,
+                    "detach": detach,
+                    "worker_after": target.get("worker")
+                    if params["suspend"] else None}
         if name == "act_item_forbid.lua":
             # Mirrors the real helper: find the item by id, refuse
             # a missing item or one outside the in-play set, set

@@ -6002,13 +6002,24 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
     :func:`resume_job` (VG-23).
 
     Suspending stops a job: the flag is set AND the worker is
-    detached (dfhack.job.removeWorker), because the flag alone
-    does not interrupt a dwarf already on the job — VG-35
-    attempt 5 live 2026-12-12: rule 1e2 flag-suspended Rakust's
-    haul jobs #88/#114/#135/#140 (decisions 20/53/66/77 ok=1),
-    he worked each to completion and took the next haul, and
-    the pending mechanic construction never claimed. The job
-    itself stays listed suspended, so it can be resumed later.
+    detached, because the flag alone does not interrupt a dwarf
+    already on the job — VG-35 attempt 5 live 2026-12-12: rule
+    1e2 flag-suspended Rakust's haul jobs #88/#114/#135/#140
+    (decisions 20/53/66/77 ok=1), he worked each to completion
+    and took the next haul, and the pending mechanic
+    construction never claimed. The detach is general, not
+    dfhack.job.removeWorker alone: that call only removes a
+    workshop job's worker (its second argument is a cooldown)
+    and returns false, changing nothing, for GatherPlants and
+    kin — live decisions 698/699 (hunger ~39k mid-GatherPlants,
+    suspend ok=0, worker still attached) and scratch-proven
+    paused on GatherPlants #89. The Lua helper tries
+    removeWorker first, then unlinks the UNIT_WORKER
+    general_ref and the worker's current_job, and reports the
+    route (detail ``detach``) and any worker still attached
+    (``worker_after``); the re-read verification below fails
+    the suspend when a worker remains. The job itself stays
+    listed suspended, so it can be resumed later.
     It is NOT a removal:
     ``dfhack.job.removeJob`` does not remove an unclaimed job
     at all (VG-21, proven live 2026-12-12: it only detaches
@@ -6169,7 +6180,9 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
             "job_type": out.get("job_type")
             or target_before.get("type"),
             "suspend": suspend, "unit": unit,
-            "worker_removed": out.get("worker_removed")}
+            "worker_removed": out.get("worker_removed"),
+            "detach": out.get("detach"),
+            "worker_after": out.get("worker_after")}
     if unit_name is not None:
         base["unit_name"] = unit_name
     if target_after is None:
@@ -6205,8 +6218,9 @@ def _set_job_suspended(client: DFHackClient, job_id: int,
             after={"suspend": after_flag},
             reason=(f"job #{job_id} flag set but worker "
                     f"#{target_after.get('worker')} is still on "
-                    f"it — the flag alone does not interrupt the "
-                    f"dwarf (VG-35 attempt 5)"),
+                    f"it — the detach did not take (the flag "
+                    f"alone does not interrupt the dwarf; "
+                    f"VG-35 attempt 5 / hunger-preemption)"),
             error_kind="verification", took_ms=took_ms, detail=base)
     if after_flag != suspend:
         return ActionResult(

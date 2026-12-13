@@ -2117,6 +2117,31 @@ def _broker_appoint_decision(
         goal_key="nobles:broker")
 
 
+def _merge_suspended_maps(*maps: Any) -> dict[int, set[int]]:
+    """Union of resume maps (unit -> job-id set) for the
+    boundary rules' ``other_suspended``: a unit suspended by
+    ANY other rule is skipped, so no two rules double-claim
+    one suspension. Malformed entries are dropped, never
+    raised over (the survival rules validate again)."""
+    out: dict[int, set[int]] = {}
+    for m in maps:
+        if not isinstance(m, dict):
+            continue
+        for uid, value in m.items():
+            if not isinstance(uid, int) or isinstance(uid, bool):
+                continue
+            if isinstance(value, int) \
+                    and not isinstance(value, bool):
+                out.setdefault(uid, set()).add(value)
+            elif isinstance(value, (set, list, tuple, frozenset)):
+                ids = {j for j in value
+                       if isinstance(j, int)
+                       and not isinstance(j, bool)}
+                if ids:
+                    out.setdefault(uid, set()).update(ids)
+    return out
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
@@ -2137,6 +2162,7 @@ def decide(state: dict[str, Any],
            farm_plan: Optional[dict[Any, Any]] = None,
            logged_farm_fallow: Optional[Any] = None,
            eat_suspended: Optional[dict[int, set[int]]] = None,
+           drink_suspended: Optional[dict[int, set[int]]] = None,
            construction_suspended: Optional[dict[int, Any]] = None,
            logged_suspended_constructions: Optional[Any] = None,
            suspended_reachable: Optional[Any] = None,
@@ -2976,11 +3002,36 @@ def decide(state: dict[str, Any],
         for _eb in eat_boundary_actions(
                 _citizens_present, s["jobs"], eat_now,
                 eat_suspended=eat_suspended,
-                other_suspended=construction_suspended):
+                other_suspended=_merge_suspended_maps(
+                    construction_suspended, drink_suspended)):
             decisions.append(Decision(
                 _eb["priority"], _eb["domain"], _eb["decision"],
                 _eb["reason"], _eb["action"], _eb["kwargs"],
                 goal_key=_eb["goal_key"]))
+
+    # -- 1e4. Survival: drink boundary (hunger-preemption) -------
+    # The thirst mirror of 1e: Drink does not preempt mid-job
+    # (live scratch 2026-12-12: thirst 26001 -> 26935 across
+    # GatherPlants #101, Drink2 only at the boundary), so a
+    # thirsty dwarf on one very long suspendable job is freed
+    # at thirst >= 30000 with drink in stock, chain links are
+    # re-suspended, and all suspended jobs resume once he has
+    # drunk (thirst below 5000). The Planner holds the resume
+    # map (``drink_suspended``) exactly like the eat map; each
+    # boundary rule skips units another rule suspended, so the
+    # maps never double-claim one suspension. Gated on
+    # not-_last_dwarf_insane like 1e.
+    if not _last_dwarf_insane:
+        from .survival import drink_boundary_actions
+        for _db in drink_boundary_actions(
+                _citizens_present, s["jobs"], s["drink"],
+                drink_suspended=drink_suspended,
+                other_suspended=_merge_suspended_maps(
+                    construction_suspended, eat_suspended)):
+            decisions.append(Decision(
+                _db["priority"], _db["domain"], _db["decision"],
+                _db["reason"], _db["action"], _db["kwargs"],
+                goal_key=_db["goal_key"]))
 
     # -- 1e2. Construction boundary (VG-34) -------------------------
     # The same starvation shape as 1e, generalized beyond hunger:
@@ -3034,7 +3085,8 @@ def decide(state: dict[str, Any],
         for _cb in construction_boundary_actions(
                 _citizens_present, s["jobs"], s["buildings"],
                 construction_suspended=construction_suspended,
-                eat_suspended=eat_suspended):
+                eat_suspended=_merge_suspended_maps(
+                    eat_suspended, drink_suspended)):
             decisions.append(Decision(
                 _cb["priority"], _cb["domain"], _cb["decision"],
                 _cb["reason"], _cb["action"], _cb["kwargs"],
@@ -6110,15 +6162,17 @@ class Journal:
         return self._decisions_from_rows(rows)
 
     @_locked
-    def eat_suspend_history(self, limit: int = 200
-                            ) -> list[dict[str, Any]]:
-        """The eat rule's own suspend/resume rows, newest first.
+    def _boundary_suspend_history(self, key_prefix: str,
+                                  limit: int = 200
+                                  ) -> list[dict[str, Any]]:
+        """A boundary rule's own suspend/resume rows, newest
+        first (``key_prefix`` is "needs:eat" or "needs:drink").
 
-        Run-review item 6: the Planner rebuilds its
-        ``_eat_suspended`` resume map from these at construction,
-        so a restart does not lose the pending resumes. Only
-        suspend_job/resume_job rows whose goal_key is the eat
-        rule's own (needs:eat-suspend: / needs:eat-resume:) —
+        Run-review item 6: the Planner rebuilds its boundary
+        resume maps from these at construction, so a restart
+        does not lose the pending resumes. Only
+        suspend_job/resume_job rows whose goal_key is the
+        rule's own (<prefix>-suspend: / <prefix>-resume:) —
         a model suspend, a construction suspend, or any other
         rule's record stays out. ``limit`` is validated like
         any public read parameter: a non-int (bools included)
@@ -6133,10 +6187,23 @@ class Journal:
         rows = self._db.execute(
             "SELECT " + self._DECISION_COLUMNS + " FROM decisions "
             "WHERE action IN ('suspend_job', 'resume_job') "
-            "AND (goal_key LIKE 'needs:eat-suspend:%' "
-            "OR goal_key LIKE 'needs:eat-resume:%') "
-            "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            "AND (goal_key LIKE ? OR goal_key LIKE ?) "
+            "ORDER BY id DESC LIMIT ?",
+            (key_prefix + "-suspend:%",
+             key_prefix + "-resume:%", limit)).fetchall()
         return self._decisions_from_rows(rows)
+
+    def eat_suspend_history(self, limit: int = 200
+                            ) -> list[dict[str, Any]]:
+        """The eat rule's suspend/resume rows (see
+        :meth:`_boundary_suspend_history`)."""
+        return self._boundary_suspend_history("needs:eat", limit)
+
+    def drink_suspend_history(self, limit: int = 200
+                              ) -> list[dict[str, Any]]:
+        """The drink rule's suspend/resume rows (see
+        :meth:`_boundary_suspend_history`)."""
+        return self._boundary_suspend_history("needs:drink", limit)
 
     @_locked
     def craft_futility_history(self, limit: int = 200
@@ -7509,6 +7576,16 @@ class Planner:
                 self.journal.eat_suspend_history())
         except Exception:  # noqa: BLE001 - never kill startup
             self._eat_suspended = {}
+        # Drink boundary (hunger-preemption): the thirst mirror
+        # of the eat map, rebuilt from the journal the same way
+        # so a restart does not lose pending drink resumes.
+        self._drink_suspended: dict[int, set[int]] = {}
+        try:
+            from .survival import rebuild_drink_suspended
+            self._drink_suspended = rebuild_drink_suspended(
+                self.journal.drink_suspend_history())
+        except Exception:  # noqa: BLE001 - never kill startup
+            self._drink_suspended = {}
         # VG-34 construction boundary: the same shape for jobs
         # rule 1e2 suspended and not yet resumed — VG-35, unit ->
         # SET of job ids (one entry per re-suspension), because
@@ -7755,6 +7832,7 @@ class Planner:
             farm_plan=farm_plan,
             logged_farm_fallow=self._farm_fallow_logged,
             eat_suspended=self._eat_suspended,
+            drink_suspended=self._drink_suspended,
             construction_suspended=self._construction_suspended,
             logged_suspended_constructions=
             self._suspended_construction_logged,
@@ -8038,6 +8116,7 @@ class Planner:
                 farm_plan=farm_plan,
                 logged_farm_fallow=self._farm_fallow_logged,
                 eat_suspended=self._eat_suspended,
+                drink_suspended=self._drink_suspended,
                 construction_suspended=self._construction_suspended,
                 logged_suspended_constructions=
                 self._suspended_construction_logged,
@@ -8055,6 +8134,18 @@ class Planner:
             return
         _candidates = [d for d in _rule
                        if is_escalation_candidate(d)]
+        # Boundary suspend/resume first (hunger-preemption): a
+        # dwarf stuck mid-long-job past the eat/drink suspend
+        # line is the immediate need — cooking or brewing more
+        # supply does not free him, and tracking only the top
+        # supply candidate let the boundary need starve behind
+        # it (live decisions 698-701: failed model suspends,
+        # then cook/gather, the rule eat-suspend never took
+        # over). Supply candidates keep their relative order
+        # behind the boundary ones.
+        _candidates.sort(key=lambda d: 0 if (
+            isinstance(d.goal_key, str) and d.goal_key.startswith(
+                ("needs:eat-", "needs:drink-"))) else 1)
         if not _candidates:
             self._survival_ignored.clear()
             self._survival_pending_families.clear()
@@ -8081,9 +8172,10 @@ class Planner:
         # credit the landing. A suspend of a different job or
         # unit is not the need - it stays unaddressed.
         self._survival_exact_target = None
-        if (_family == "food"
+        if (_family in ("eat", "thirst")
                 and isinstance(_need.goal_key, str)
-                and _need.goal_key.startswith("needs:eat-")):
+                and _need.goal_key.startswith(
+                    ("needs:eat-", "needs:drink-"))):
             _target = (_need.kwargs.get("job_id"),
                        _need.kwargs.get("unit"))
             if _target[0] is not None and _target[1] is not None:
@@ -8099,7 +8191,8 @@ class Planner:
                         # judged at the next ladder run.
                         self._survival_pending_families.add(_family)
                         self._survival_exact_target = (
-                            _d.action, _target[0], _target[1])
+                            _d.action, _target[0], _target[1],
+                            _family)
                         break
         # The count: last tick's confirmed failure (+1), plus
         # this tick's ignore (+1) - a proposal this tick adds
@@ -8121,8 +8214,23 @@ class Planner:
             fort_save_dir)
         _immediate = survival_immediate(s["citizen_list"],
                                         _death_needs)
-        if _count < SURVIVAL_IGNORE_TICKS and not (_immediate
-                                                  and _count >= 1):
+        # Boundary suspend/resume fires on the FIRST
+        # unaddressed tick (hunger-preemption): the step is
+        # reversible, rule mode fires it instantly, and the
+        # two-tick patience at live planner cadence (~2400
+        # game ticks between decisions 697 and 698) is ~4800
+        # hunger — a dwarf suspended at the 30000 line would
+        # be freed near 34800 only if nothing credited the
+        # family meanwhile, and past the ~39726 Eat threshold
+        # when supply work did. The model still gets its tick:
+        # an exact-target proposal holds the count (judged by
+        # landing next tick), so this fires only when the model
+        # did not take the boundary step itself.
+        _boundary = (_family in ("eat", "thirst")
+                     and not family_addressed(_family,
+                                              model_families))
+        if _count < SURVIVAL_IGNORE_TICKS and not (
+                (_immediate or _boundary) and _count >= 1):
             return
         _injected = Decision(
             1, _need.domain, _need.decision,
@@ -8330,50 +8438,40 @@ class Planner:
             self.journal.log_event(
                 "planner_error", f"prune_eat_suspended failed: {exc}",
                 tick=tick)
-        # VG-35: normalize legacy one-record construction-map
-        # values (unit -> int, the VG-34 shape) to sets before
-        # decide() runs, so the suspend/resume bookkeeping below
-        # only ever sees sets. A malformed value drops out here
-        # (the prune below would drop it too, with a journal
-        # event — this path stays silent, it is a shape
-        # migration, not a vanished job).
-        for _uid, _value in list(
-                self._construction_suspended.items()):
-            if isinstance(_value, set):
-                continue
-            if isinstance(_value, int) \
-                    and not isinstance(_value, bool):
-                self._construction_suspended[_uid] = {_value}
-            elif isinstance(_value, (list, tuple, frozenset)):
-                _ids = {j for j in _value
-                        if isinstance(j, int)
-                        and not isinstance(j, bool)}
-                if _ids:
-                    self._construction_suspended[_uid] = _ids
+        try:
+            self._prune_drink_suspended(state)
+        except Exception as exc:  # noqa: BLE001 - prune is advisory
+            self.journal.log_event(
+                "planner_error",
+                f"prune_drink_suspended failed: {exc}",
+                tick=tick)
+        # VG-35: normalize legacy one-record resume-map values
+        # (unit -> int) to sets before decide() runs, for all
+        # three boundary maps (construction, eat, drink), so
+        # the suspend/resume bookkeeping below only ever sees
+        # sets. A malformed value drops out here (the prunes
+        # would drop it too, with a journal event — this path
+        # stays silent, it is a shape migration, not a
+        # vanished job).
+        for _map in (self._construction_suspended,
+                     self._eat_suspended,
+                     self._drink_suspended):
+            for _uid, _value in list(_map.items()):
+                if isinstance(_value, set):
+                    continue
+                if isinstance(_value, int) \
+                        and not isinstance(_value, bool):
+                    _map[_uid] = {_value}
+                elif isinstance(_value, (list, tuple, frozenset)):
+                    _ids = {j for j in _value
+                            if isinstance(j, int)
+                            and not isinstance(j, bool)}
+                    if _ids:
+                        _map[_uid] = _ids
+                    else:
+                        del _map[_uid]
                 else:
-                    del self._construction_suspended[_uid]
-            else:
-                del self._construction_suspended[_uid]
-        # Chain gap: same normalization for the eat map (unit ->
-        # SET since the chain-gap fix; a legacy VG-23 int value
-        # reads as a one-element set). A malformed value drops
-        # out here, silent like the construction migration.
-        for _uid, _value in list(self._eat_suspended.items()):
-            if isinstance(_value, set):
-                continue
-            if isinstance(_value, int) \
-                    and not isinstance(_value, bool):
-                self._eat_suspended[_uid] = {_value}
-            elif isinstance(_value, (list, tuple, frozenset)):
-                _ids = {j for j in _value
-                        if isinstance(j, int)
-                        and not isinstance(j, bool)}
-                if _ids:
-                    self._eat_suspended[_uid] = _ids
-                else:
-                    del self._eat_suspended[_uid]
-            else:
-                del self._eat_suspended[_uid]
+                    del _map[_uid]
         # VG-34: same for construction-suspension records.
         try:
             self._prune_construction_suspended(state)
@@ -9013,12 +9111,13 @@ class Planner:
             landed = model_survival_families([d])
             if (not landed
                     and self._survival_exact_target is not None):
-                _t_action, _t_job, _t_unit = \
-                    self._survival_exact_target
+                _t = self._survival_exact_target
+                _t_action, _t_job, _t_unit = _t[0], _t[1], _t[2]
+                _t_family = _t[3] if len(_t) > 3 else "eat"
                 if (d.action == _t_action
                         and d.kwargs.get("job_id") == _t_job
                         and d.kwargs.get("unit") == _t_unit):
-                    landed = {"food"}
+                    landed = {_t_family}
             self._survival_landed_this_tick |= landed
         record = {**d.to_dict(),
                   "status": "executed" if effective_ok else "failed",
@@ -9125,9 +9224,21 @@ class Planner:
                     "needs:construction-suspend:") or \
                     d.goal_key.startswith(
                         "needs:construction-resume:")
+                # Drink boundary (hunger-preemption): its own
+                # resume trigger (thirst below the resume line),
+                # so its keys route to the drink map; every
+                # other landed suspend (eat rule, model
+                # improvisation) records in the eat map as
+                # before.
+                _drink = d.goal_key.startswith(
+                    "needs:drink-suspend:") or \
+                    d.goal_key.startswith("needs:drink-resume:")
                 if d.action == "suspend_job":
                     if _construction:
                         self._construction_suspended.setdefault(
+                            _unit, set()).add(_job)
+                    elif _drink:
+                        self._drink_suspended.setdefault(
                             _unit, set()).add(_job)
                     else:
                         # Chain gap: the eat map is a SET per
@@ -9141,14 +9252,15 @@ class Planner:
                         self._eat_suspended.setdefault(
                             _unit, set()).add(_job)
                 else:
-                    if _construction:
-                        _jobs = self._construction_suspended.get(
-                            _unit)
+                    if _construction or _drink:
+                        _map = (self._construction_suspended
+                                if _construction
+                                else self._drink_suspended)
+                        _jobs = _map.get(_unit)
                         if _jobs is not None:
                             _jobs.discard(_job)
                             if not _jobs:
-                                del self._construction_suspended[
-                                    _unit]
+                                del _map[_unit]
                     else:
                         # Resume discards just that job; the unit
                         # key goes only when its set empties, so
@@ -10161,6 +10273,14 @@ class Planner:
             self._eat_suspended, "eat-suspended",
             "eat_suspended_pruned", "will not eat", state)
 
+    def _prune_drink_suspended(self, state: dict[str, Any]) -> None:
+        """Drop drink-suspension records whose job or citizen is
+        gone, or whose job is present but not suspended
+        (hunger-preemption). See :meth:`_prune_suspended_map`."""
+        self._prune_suspended_map(
+            self._drink_suspended, "drink-suspended",
+            "drink_suspended_pruned", "will not drink", state)
+
     def _prune_construction_suspended(self, state: dict[str, Any]
                                       ) -> None:
         """Drop construction-suspension records whose job or
@@ -10936,6 +11056,10 @@ class Planner:
                     len(v) if isinstance(v, (set, list, tuple,
                                              frozenset)) else 1
                     for v in self._eat_suspended.values()),
+                "drink_suspended_jobs": sum(
+                    len(v) if isinstance(v, (set, list, tuple,
+                                             frozenset)) else 1
+                    for v in self._drink_suspended.values()),
                 # VG-34: jobs suspended for a workshop construction
                 # and awaiting resume (unit -> set of jobs, VG-35);
                 # a stuck count here names a dwarf whose

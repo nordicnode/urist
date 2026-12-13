@@ -2105,9 +2105,13 @@ class TestModelSurvivalFamilies(unittest.TestCase):
             {"drink"})
 
     def test_eat_suspend_counts_only_when_named(self):
+        # Hunger-preemption: the boundary step credits its own
+        # "eat" family, not food supply — cooking/gathering
+        # must not reset the eat-suspend ladder counter (live
+        # decisions 698-701).
         self.assertEqual(model_survival_families([
             {"action": "suspend_job", "kwargs": {},
-             "goal_key": "needs:eat-suspend:5"}]), {"food"})
+             "goal_key": "needs:eat-suspend:5"}]), {"eat"})
         # A bare suspend (no eat key) is ambiguous: not credited.
         self.assertEqual(model_survival_families([
             {"action": "suspend_job", "kwargs": {},
@@ -2134,7 +2138,13 @@ class TestModelSurvivalFamilies(unittest.TestCase):
         self.assertEqual(rule_survival_family("labor:BREWER:7"),
                          "drink")
         self.assertEqual(rule_survival_family("needs:eat-suspend:5"),
-                         "food")
+                         "eat")
+        self.assertEqual(
+            rule_survival_family("needs:drink-suspend:5"),
+            "thirst")
+        self.assertFalse(family_addressed("eat", {"food", "both"}))
+        self.assertFalse(
+            family_addressed("thirst", {"drink", "both"}))
         self.assertIsNone(rule_survival_family("threat:hold"))
         self.assertIsNone(rule_survival_family(None))
         self.assertTrue(family_addressed("drink", {"drink"}))

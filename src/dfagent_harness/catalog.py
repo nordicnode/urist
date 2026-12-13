@@ -425,16 +425,16 @@ NOTES: dict[str, dict[str, Any]] = {
                     "id (unit_<n>) or a name.",
         },
         "constraints": [
-            "Suspending sets job.flags.suspend: the dwarf "
-            "abandons the job and goes idle, and the job stays "
-            "listed so resume_job can clear it later. It is NOT "
-            "a removal — never remove a job (VG-21: removeJob "
-            "does not remove it). The VG-23 use is "
-            "a hungry dwarf mid-PickupEquipment: suspend at hunger "
-            "30000 so he goes idle and Eat fires, resume below "
-            "hunger 10000 after the meal. VG-29 widens the rule "
-            "to GatherPlants (proven live, ~14000 ticks) and the "
-            "hauling family + StoreItemInStockpile. Immediately "
+            "Suspending sets job.flags.suspend AND detaches "
+            "the worker (flag alone does not interrupt a dwarf "
+            "mid-job): he goes idle, job stays listed for "
+            "resume_job. NOT a removal (VG-21). The planner "
+            "does this deterministically: hungry dwarf "
+            "mid-long-job (PickupEquipment, GatherPlants, "
+            "StoreItemInStockpile) suspended at hunger 30000, "
+            "resumed below 10000; thirsty at thirst 30000, "
+            "resumed below 5000 — Eat/Drink never preempt a "
+            "long job. Immediately "
             "before writing, the action re-verifies from fresh "
             "reads that the job still exists and the dwarf is "
             "still on it (VG-26); a stale job fails cleanly with "
@@ -455,7 +455,7 @@ NOTES: dict[str, dict[str, Any]] = {
             "Resuming clears job.flags.suspend: the game "
             "re-dispatches the job at the next boundary. Only "
             "resume a job this harness suspended (the Planner's "
-            "eat-suspended map) — a game-suspended construction "
+            "eat/drink-suspended maps) — a game-suspended construction "
             "is usually 'Could not find path', and resuming it "
             "without a path changes nothing.",
         ],

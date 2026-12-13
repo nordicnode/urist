@@ -2402,7 +2402,8 @@ def model_survival_families(decisions: Any) -> set[str]:
             if job == "brew":
                 families.add("drink")
             elif job in ("milk_creature", "slaughter_animal",
-                         "prepare_raw_fish"):
+                         "prepare_raw_fish", "make_nest_box",
+                         "make_potash_from_ash"):
                 families.add("food")
             # queue_job cook is NOT credited: a direct PrepareMeal
             # job runs its timer and vanishes producing nothing
@@ -2417,7 +2418,8 @@ def model_survival_families(decisions: Any) -> set[str]:
                 families.add("food")
         elif action == "designate_gather":
             families.add("both")
-        elif action in ("mark_slaughter", "assign_pasture"):
+        elif action in ("mark_slaughter", "assign_pasture",
+                        "set_fertilize"):
             families.add("food")
         elif action == "create_zone":
             if kwargs.get("zone_type") == "pen_pasture":

@@ -2354,6 +2354,8 @@ class TestCoverage(unittest.TestCase):
         "assign_pasture": {"unit_id": 5418, "building_id": 8},
         "unassign_pasture": {"unit_id": 5418},
         "mark_slaughter": {"unit_id": 5414, "enable": True},
+        "mark_gelding": {"unit_id": 10235, "enable": True},
+        "set_fertilize": {"building_id": 5, "enable": True},
         "build_well": {"pos": [95, 95, 175]},
         "build_pump": {"pos": [98, 109, 175],
                        "direction": "east"},
@@ -2451,6 +2453,10 @@ class TestJobSpecsDrift(unittest.TestCase):
         "milk_creature", "shear_creature", "slaughter_animal",
         # Fishery (fishery-route): plain job_type 106.
         "prepare_raw_fish",
+        # R2-21 remainder: plain job_types 81 (wood variant
+        # of construct_blocks), 218, 231, 191.
+        "construct_blocks_wood", "make_nest_box",
+        "geld_animal", "make_potash_from_ash",
     })
 
     def test_job_specs_match_actions_job_specs(self):

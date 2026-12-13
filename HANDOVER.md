@@ -24,6 +24,34 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-21-remainder` (R2-21 eggs/shear/gelding/fertilizer, UNMERGED; coordinator gates merge/deploy)
+
+Restart track (first agent errored on runtime restart;
+uncommitted work + leg-A logs audited, rebased onto
+1209e7a, fertilizer leg finished live after a second VM
+restart wiped the scratch state). Eggs: nest boxes in
+probe_animals/summary/guidance, make_nest_box (MakeTool
+218 TOOL/'nest box') + build_furniture NestBox
+(subtype-aware precondition), planner make/place route.
+Live shear: planner queues shear_creature for shear-ready
+animals (thread 3474 -> 3479, sheep 10167). Gelding:
+mark_gelding + geld_animal (231); planner queues only
+already-marked; yak 10235 gelded live, female/citizen
+refusals live. Fertilizer: set_fertilize +
+make_potash_from_ash (191, ASH-token BAR) + planner 2b3b
++ construct_blocks_wood; live chain dig -> furnace/ashery
+-> ash 2 -> potash 2 -> flag set -> potash 2 -> 0,
+current_fertilization 2/3 across the season boundary
+(FertilizeField spawns seasonally, not on flag set).
+Hen staged via create-unit (no female poultry on any
+save; disclosed in proof). Catalog cap 52,800 (full
+52,694 / live 51,871). Proof proof/r2-21-remainder/
+PROOF.md; scratch :170/5070 torn down rc=0, check rc=0.
+R2-21 stays OPEN: training, cage assignment/taming,
+clutch forbidding, irrigation, seed-reserve, lye route,
+yield-stack measurement, milk-completion, remaining
+UNVERIFIED marks.
+
 ## 2026-12-13 — branch `track/r2-16-remainder` (R2-16 jail designation, UNMERGED; coordinator gates merge/deploy)
 
 Restart track (previous agent died on runtime restart; its

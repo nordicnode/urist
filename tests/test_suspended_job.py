@@ -1563,7 +1563,9 @@ class TestTablesGrounded(unittest.TestCase):
                           "METALCRAFT": "METAL_CRAFT",
                           "MILK": "MILK", "SHEARING": "SHEARER",
                           "BUTCHER": "BUTCHER",
-                          "PROCESSFISH": "CLEAN_FISH"}
+                          "PROCESSFISH": "CLEAN_FISH", "GELD": "GELD",
+                          "WOODCRAFT": "WOOD_CRAFT",
+                          "POTASH_MAKING": "POTASH_MAKING"}
         for _name, spec in JOB_SPECS.items():
             reaction = spec.get("reaction_name")
             skill = spec.get("skill")
@@ -1579,6 +1581,24 @@ class TestTablesGrounded(unittest.TestCase):
                                  f"!= PULL_LEVER")
                 continue
             expected = skill_to_labor[skill]
+            if _name in ("construct_blocks",
+                         "construct_blocks_wood"):
+                # ConstructBlocks labor is workshop-determined
+                # (R2-21 remainder): mason MASON, carpenter
+                # CARPENTER, unattributed without state.
+                subtype = ("Masons" if _name
+                           == "construct_blocks"
+                           else "Carpenters")
+                state = {"buildings": {"list": [
+                    {"type": "Workshop", "subtype": subtype,
+                     "x1": 0, "y1": 0, "x2": 2, "y2": 2,
+                     "z": 175}]}}
+                job = {"type": "ConstructBlocks",
+                       "pos": [1, 1, 175]}
+                self.assertEqual(
+                    suspended_job._labor_for(job, state), expected)
+                self.assertIsNone(suspended_job._labor_for(job))
+                continue
             if _name in ("make_coffin", "make_casket"):
                 # ConstructCoffin labor is workshop-determined
                 # (live 2026-12-12): resolved from the building
@@ -1620,7 +1640,9 @@ class TestTablesGrounded(unittest.TestCase):
                             109: "MilkCreature",
                             214: "ShearCreature",
                             185: "SlaughterAnimal",
-                            106: "PrepareRawFish"}.get(
+                            106: "PrepareRawFish", 231: "GeldAnimal",
+                            218: "MakeTool",
+                            191: "MakePotashFromAsh"}.get(
                                 spec["job_type"])
                 got = suspended_job._JOB_LABOR.get((job_type, None))
             else:
@@ -1661,7 +1683,9 @@ class TestTablesGrounded(unittest.TestCase):
                             109: "MilkCreature",
                             214: "ShearCreature",
                             185: "SlaughterAnimal",
-                            106: "PrepareRawFish"}.get(
+                            106: "PrepareRawFish", 231: "GeldAnimal",
+                            218: "MakeTool",
+                            191: "MakePotashFromAsh"}.get(
                                 spec["job_type"])
                 mine = suspended_job._JOB_MATERIALS.get((job_type, None))
             else:
@@ -1670,12 +1694,15 @@ class TestTablesGrounded(unittest.TestCase):
             self.assertIsNotNone(mine, f"{name}: no material row")
             mine_keys = [row[0] for row in mine]
             want_keys = [row["stock"] for row in JOB_MATERIALS[name]]
-            if name in ("make_coffin", "make_casket"):
+            if name in ("make_coffin", "make_casket",
+                        "construct_blocks",
+                        "construct_blocks_wood"):
                 # One job type, two materials: the alternatives
                 # table (stone OR wood) is the diagnosis row;
                 # each spec's material must be one of its sets.
                 alt = suspended_job._JOB_MATERIAL_ALTERNATIVES[
-                    "ConstructCoffin"]
+                    "ConstructCoffin" if name.startswith("make_")
+                    else "ConstructBlocks"]
                 self.assertIn(want_keys,
                               [[row[0] for row in s] for s in alt])
                 continue
@@ -1731,6 +1758,9 @@ class TestTablesGrounded(unittest.TestCase):
         # wood by workshop); materials splits it into
         # make_coffin/make_casket, so no alternatives row there.
         _known_types.add("ConstructCoffin")
+        # ConstructBlocks: same split (construct_blocks stone /
+        # construct_blocks_wood wood, R2-21 remainder).
+        _known_types.add("ConstructBlocks")
         for job_type in suspended_job._JOB_MATERIAL_ALTERNATIVES:
             self.assertIn(job_type, _known_types,
                           f"{job_type}: alternatives row with no "

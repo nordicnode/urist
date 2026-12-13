@@ -376,7 +376,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # build_wall + remove_wall; cap 51,200.
         # r2-16-remainder 2026-12-13: designate_jail; full
         # 51,332, cap 51,400.
-        self.assertLess(len(text), 51400)
+        # R2-21 remainder 2026-12-13: mark_gelding +
+        # set_fertilize + 4 job rows, rebased onto
+        # r2-16-remainder; full 52,694, cap 52,800.
+        self.assertLess(len(text), 52800)
         self.assertGreater(len(text), 20000)
 
 
@@ -834,7 +837,11 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # pin 50,200, cap 51,200.
         # r2-16-remainder 2026-12-13: designate_jail added,
         # live 50,509, omitted []; pin 50,600, cap 51,400.
-        self.assertLess(len(text), 50600)
+        # R2-21 remainder 2026-12-13: mark_gelding +
+        # set_fertilize + 4 job rows, rebased onto
+        # r2-16-remainder; live 51,871, omitted [];
+        # pin 51,900, cap 52,800.
+        self.assertLess(len(text), 51900)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

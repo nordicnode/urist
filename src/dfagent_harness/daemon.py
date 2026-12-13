@@ -12401,7 +12401,7 @@ class Daemon:
             if isinstance(pop, dict) else None
         if isinstance(count, int) \
                 and not isinstance(count, bool) and count == 0:
-            self._animals = {"animals": [], "pastures": []}
+            self._animals = {"animals": [], "pastures": [], "nest_boxes": []}
             return self._animals
         try:
             from . import animals as animals_mod

@@ -694,6 +694,33 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"unit_id": "unit_5414", "enable": True},
     },
+    "mark_gelding": {
+        "params": {
+            "unit_id": "Male tame animal unit id unit_<n> "
+                       "from GET /v1/animals.",
+            "enable": "true marks; false unmarks.",
+        },
+        "constraints": [
+            "Then queue_job geld_animal at a farmer's "
+            "workshop (GELD labor): gelded males are sterile "
+            "and calmer. Females/already-gelded refused. "
+            "Never geld the breeding male.",
+        ],
+        "example": {"unit_id": "unit_10235", "enable": True},
+    },
+    "set_fertilize": {
+        "params": {
+            "building_id": "Farm plot id bldg_<n>.",
+            "enable": "true fertilizes seasonally; false off.",
+        },
+        "constraints": [
+            "A PLANT-labor dwarf hauls potash bars each "
+            "season (floor(tiles/4)+1; make_potash_from_ash "
+            "at an ashery from ash). Fertilized tiles yield "
+            "larger harvest stacks. No potash = no effect.",
+        ],
+        "example": {"building_id": "bldg_5", "enable": True},
+    },
     "set_coffin_burial": {
         "params": {
             "building_id": "Built coffin id (bldg_<n>).",
@@ -1212,6 +1239,30 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "the game also queues this itself."),
         "needs": ("a Butchers workshop; an animal marked "
                   "with mark_slaughter"),
+    },
+    "construct_blocks_wood": {
+        "about": ("Make wooden blocks at a Carpenter's "
+                  "workshop: 1 log makes 4 blocks (ashery "
+                  "build material without stone)."),
+        "needs": "a Carpenters workshop; 1 wood",
+    },
+    "make_nest_box": {
+        "about": ("Make a wooden nest box at a craftsdwarf's "
+                  "workshop; place it with build_furniture "
+                  "kind=NestBox so egg-layers can lay."),
+        "needs": "a Craftsdwarfs workshop; 1 wood",
+    },
+    "geld_animal": {
+        "about": ("Geld a marked male animal at a farmer's "
+                  "workshop (mark_gelding first)."),
+        "needs": ("a Farmers workshop; GELD labor; an animal "
+                  "marked with mark_gelding"),
+    },
+    "make_potash_from_ash": {
+        "about": ("Make potash at an ashery: 1 ash bar makes "
+                  "1 potash bar (farm fertilizer; set_fertilize "
+                  "on a plot)."),
+        "needs": "an Ashery workshop; 1 ash bar",
     },
     "make_shoes_from_thread": {
         "about": "Weave cloth, then make shoes (verified steps).",

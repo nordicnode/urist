@@ -130,6 +130,30 @@ def _validate_pasture(raw: Any, index: int) -> dict[str, Any]:
     return out
 
 
+def _validate_nest_box(raw: Any, index: int) -> dict[str, Any]:
+    where = f"nest_boxes[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} is not an object: {raw!r:.120}")
+    out = dict(raw)
+    for field in ("id", "eggs", "egg_stacks"):
+        if not _is_int(out.get(field)) or out[field] < 0:
+            raise ValueError(
+                f"{where}.{field} must be a non-negative int, "
+                f"got {out.get(field)!r}")
+    pos = out.get("pos")
+    if not (isinstance(pos, list) and len(pos) == 3
+            and all(_is_int(v) for v in pos)):
+        raise ValueError(f"{where}.pos must be [x, y, z] ints, "
+                         f"got {pos!r}")
+    stage = out.get("stage")
+    if stage is not None and not _is_int(stage):
+        raise ValueError(
+            f"{where}.stage must be an int or null, "
+            f"got {stage!r}")
+    out.setdefault("stage", None)
+    return out
+
+
 def normalize_probe(payload: Any) -> dict[str, Any]:
     """Validate a probe_animals.lua payload; return the
     normalised {animals, pastures} with derived fields."""
@@ -142,14 +166,23 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
             f"animals probe failed: {payload.get('error')!r}")
     raw_animals = payload.get("animals")
     raw_pastures = payload.get("pastures")
+    # Absent on collects predating the eggs leg: no boxes read
+    # is "none known", summarised as zero boxes — the guidance
+    # then names the make/build route, which is the safe side.
+    raw_nest_boxes = payload.get("nest_boxes", [])
     if not isinstance(raw_animals, list):
         raise ValueError("animals probe: animals is not a list")
     if not isinstance(raw_pastures, list):
         raise ValueError("animals probe: pastures is not a list")
+    if not isinstance(raw_nest_boxes, list):
+        raise ValueError(
+            "animals probe: nest_boxes is not a list")
     animals = [_validate_animal(a, i)
                for i, a in enumerate(raw_animals)]
     pastures = [_validate_pasture(p, i)
                 for i, p in enumerate(raw_pastures)]
+    nest_boxes = [_validate_nest_box(b, i)
+                  for i, b in enumerate(raw_nest_boxes)]
     ids = [a["id"] for a in animals]
     if len(set(ids)) != len(ids):
         raise ValueError(f"animals probe: duplicate unit ids {ids}")
@@ -162,7 +195,8 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
                 needed += animal["pasture_tiles_needed"]
         pasture["tiles_needed"] = needed
         pasture["over_capacity"] = needed > pasture["tiles"]
-    return {"animals": animals, "pastures": pastures}
+    return {"animals": animals, "pastures": pastures,
+            "nest_boxes": nest_boxes}
 
 
 def _rows(normalized: Any, key: str) -> list[dict[str, Any]]:
@@ -302,6 +336,17 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
     milk_ready = ids(lambda a: a["milk_ready"])
     shear_ready = ids(lambda a: a["shear_ready"])
     marked = ids(lambda a: a["marked_slaughter"])
+    egg_layers = ids(lambda a: a["egg_layer"])
+    nest_boxes = [b for b in normalized.get("nest_boxes") or []
+                  if isinstance(b, dict)]
+    # Furniture construction_stage maxes at 1 (live
+    # 2026-12-13: built NestBox #11 stage 1, 0 jobs) — stage
+    # 0 is pending, >= 1 (or unreadable) is built.
+    built_boxes = [b for b in nest_boxes
+                   if b.get("stage") is None
+                   or b["stage"] >= 1]
+    eggs_in_boxes = sum(b.get("eggs") or 0 for b in built_boxes)
+    marked_gelding = ids(lambda a: a["marked_gelding"])
     over = [p["id"] for p in pastures if p["over_capacity"]]
     by_race: dict[str, int] = {}
     for a in animals:
@@ -336,6 +381,28 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
             f"labor; a built shop also queues it itself); "
             f"unmark with "
             f"mark_slaughter enable=false.")
+    if egg_layers and len(built_boxes) < len(egg_layers):
+        guidance.append(
+            f"{len(egg_layers)} egg-layer(s) (unit ids "
+            f"{egg_layers}) but only {len(built_boxes)} built "
+            f"nest box(es): a layer with no box to claim lays "
+            f"nothing. Make one (queue_job make_nest_box at a "
+            f"craftsdwarf's workshop, 1 wood) and place it "
+            f"(build_furniture kind=NestBox); eggs are food "
+            f"once hauled to a food stockpile and cooked.")
+    elif egg_layers and eggs_in_boxes:
+        guidance.append(
+            f"{eggs_in_boxes} egg(s) in nest box(es) "
+            f"{[b['id'] for b in built_boxes if b.get('eggs')]}: "
+            f"a food hauler collects them to a food stockpile "
+            f"(cook before eating); forbid a clutch in the box "
+            f"instead if it should hatch.")
+    if marked_gelding:
+        guidance.append(
+            f"{len(marked_gelding)} animal(s) marked for "
+            f"gelding (unit ids {marked_gelding}): queue_job "
+            f"geld_animal at a farmer's workshop (GELD labor); "
+            f"unmark with mark_gelding enable=false.")
     if over:
         guidance.append(
             f"pasture(s) {over} are over capacity "
@@ -359,6 +426,10 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
         "milk_ready": milk_ready,
         "shear_ready": shear_ready,
         "marked_slaughter": marked,
+        "egg_layers": egg_layers,
+        "nest_box_count": len(built_boxes),
+        "eggs_in_boxes": eggs_in_boxes,
+        "marked_gelding": marked_gelding,
         "slaughter_candidates": candidates,
         "pastures_over_capacity": over,
         "guidance": guidance,

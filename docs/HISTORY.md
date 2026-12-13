@@ -305,6 +305,34 @@ the same happening's prose and are dropped. What remains is
 any cause the record itself does not show — that stays
 uninvented.
 
+### Battle play-by-play (`?battle=1`, R2-30)
+
+A siege replays from records, not reconstruction. Each planner
+tick the daemon's battle tracker (`battle.BattleTracker`) observes
+the threat assessment and persists change-only events to the
+journal (`daemon_events`, full event JSON as detail, deterministic
+dedupe key `year:tick:kind:unit-or-tier`): `battle_spawn` per new
+hostile (race/pos/distance), `battle_tier` on tier change
+(none/far/near/critical, with previous tier, count, nearest
+distance), `battle_hostile_gone` when a hostile leaves the map
+list (honest label — died/left/captured is not distinguishable),
+`battle_clear` when the last hostile leaves, and
+`battle_fort_fall` when the last citizen dies with hostiles on the
+map (the `game_over` row stays the authoritative fall record).
+Citizen deaths (Store, with cause) and shelter decision steps
+(journal rows, goal keys `threat:shelter_*` / `threat:seal:*`) are
+not re-recorded; `GET /v1/history?battle=1` merges all three
+record sets into one chronological replay (`year` narrows,
+`limit` keeps the last N; combining with `q`/`summary`/`causal`/
+`season`/`kind`/`dwarf` is a 400). Battle and shelter steps also
+enter season records as `battle`/`shelter` events via
+`_season_journal_events`. Rewind consistency: the tracker seeds
+from persisted events at or before the fort clock (restart
+mid-siege re-spawns nothing; a rewind reseeds), the replay's
+`until` bound is the fort's current clock so void-future rows
+never replay, and season records carrying battle events are
+voided by the LP-24 sweep like any other.
+
 The endpoint is wired: `GET /v1/history` is in the server's route
 table (`server/handler.py`) and served by
 `routes_journal.history_read`. The route contract above is pinned by

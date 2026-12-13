@@ -24,6 +24,23 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/r2-30-battle` (R2-30 battle play-by-play, UNMERGED; coordinator gates merge/deploy)
+
+Battle play-by-play persistence built + live-proved: change-only
+`battle.BattleTracker` over threat assessments (spawn/tier/gone/
+clear/fort-fall, deterministic dedupe keys, seed-from-journal
+restart/rewind consistency), observed at planner tick + poller
+paused collects, journal dedupe/replay merging shelter decisions
++ Store deaths, `GET /v1/history?battle=1`, season records gain
+`battle`/`shelter` events. Live VM scratch :113/5013/8798: clean
+base 125-04-01, 3 staged invaders 109 tiles out — spawn x3 +
+tier none->far + shelter alert/burrow/dig at tick 101323, tier
+far->near 101810 with a merged death, gone x3 + clear 139856,
+bad combos 400, season record battle 5/shelter 4/death 1.
+Fort-fall pinned offline only. Suite 8538 passed + 8 known worktree install-supervisor failures, ruff clean.
+Proof: `proof/r2-30-battle/PROOF.md`. Scratch torn down verified
+DOWN (teardown+check rc 0); main Zokunthob untouched.
+
 ## 2026-12-12 — branch `track/next-step5` (R2-28 skill event pre-fetch, UNMERGED; coordinator gates merge/deploy)
 
 Event pre-fetch half of R2-28 offering built + live-proved;

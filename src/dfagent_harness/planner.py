@@ -5854,6 +5854,95 @@ class Journal:
         return self._decisions_from_rows(rows)
 
     @_locked
+    def log_battle_event(self, event: dict[str, Any]) -> bool:
+        """Persist one battle play-by-play event (R2-30).
+
+        Stored as a daemon_events row of the event's kind with
+        the full validated event JSON as detail, tick/year in
+        the row columns. Dedupe is deterministic: a row whose
+        detail carries the same ``key`` already exists -> no
+        write, returns False (a daemon restart re-observing
+        the same tick never double-records). Malformed events
+        raise via battle.validate_battle_event, at the write.
+        """
+        from .battle import validate_battle_event
+        ev = validate_battle_event(event)
+        rows = self._db.execute(
+            "SELECT detail FROM daemon_events WHERE kind = ? "
+            "AND tick = ? AND year = ?",
+            (ev["kind"], ev["tick"], ev["year"])).fetchall()
+        for (detail,) in rows:
+            try:
+                prior = json.loads(detail) if detail else None
+            except (TypeError, ValueError):
+                continue
+            if isinstance(prior, dict) \
+                    and prior.get("key") == ev["key"]:
+                return False
+        self._db.execute(
+            "INSERT INTO daemon_events (at, tick, year, kind, "
+            "detail) VALUES (?, ?, ?, ?, ?)",
+            (time.time(), ev["tick"], ev["year"], ev["kind"],
+             json.dumps(ev, sort_keys=True)))
+        self._db.commit()
+        return True
+
+    @_locked
+    def battle_events(self) -> list[dict[str, Any]]:
+        """Every persisted battle event, chronological.
+
+        Rows whose detail does not parse/validate are skipped
+        (a corrupt row is not a battle fact); duplicates by
+        deterministic key collapse to the first row, so a
+        journal written before dedupe still replays clean.
+        """
+        from .battle import BATTLE_KINDS, validate_battle_event
+        kinds = sorted(BATTLE_KINDS)
+        rows = self._db.execute(
+            "SELECT detail FROM daemon_events WHERE kind IN ("
+            + ",".join("?" * len(kinds)) + ") ORDER BY id ASC",
+            kinds).fetchall()
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for (detail,) in rows:
+            try:
+                ev = validate_battle_event(json.loads(detail))
+            except (TypeError, ValueError):
+                continue
+            if ev["key"] in seen:
+                continue
+            seen.add(ev["key"])
+            out.append(ev)
+        out.sort(key=lambda e: (e["year"], e["tick"], e["kind"],
+                                e.get("unit_id", -1)))
+        return out
+
+    @_locked
+    def battle_play_by_play(
+            self, deaths: Optional[list[dict[str, Any]]] = None,
+            *, since: Optional[tuple[int, int]] = None,
+            until: Optional[tuple[int, int]] = None,
+            limit: Optional[int] = None) -> dict[str, Any]:
+        """The siege replay (R2-30): battle events + shelter
+        decision rows + Store deaths (passed in; the journal
+        does not own the Store), merged chronologically by
+        battle.assemble_play_by_play. ``until`` is the fort's
+        current (year, tick): void-future rows from before a
+        rewind never replay."""
+        from .battle import SHELTER_GOAL_PREFIXES, \
+            assemble_play_by_play
+        rows = self._db.execute(
+            "SELECT " + self._DECISION_COLUMNS
+            + " FROM decisions WHERE "
+            + " OR ".join("goal_key LIKE ?"
+                          for _ in SHELTER_GOAL_PREFIXES)
+            + " ORDER BY id ASC",
+            [p + "%" for p in SHELTER_GOAL_PREFIXES]).fetchall()
+        return assemble_play_by_play(
+            self.battle_events(), self._decisions_from_rows(rows),
+            deaths or [], since=since, until=until, limit=limit)
+
+    @_locked
     def recent_events(self, limit: int = 100,
                       kind: Optional[str] = None
                       ) -> list[dict[str, Any]]:

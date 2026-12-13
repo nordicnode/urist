@@ -3076,7 +3076,10 @@ class EventPoller:
                  on_fort_change: Optional[
                      Callable[[str, str], None]] = None,
                  on_clock_rewind: Optional[
-                     Callable[[Any], None]] = None) -> None:
+                     Callable[[Any], None]] = None,
+                 on_state: Optional[
+                     Callable[[dict[str, Any]], None]] = None
+                 ) -> None:
         self.client = client
         self.bus = bus
         self.drainer = drainer
@@ -3115,6 +3118,12 @@ class EventPoller:
         # 600 s max age (live 2026-12-12). None = detector reset
         # only, exactly the pre-fix cache behaviour.
         self.on_clock_rewind = on_clock_rewind
+        # R2-30: called with each paused collect's state (the
+        # daemon's battle tracker observes it, so spawn/tier/
+        # gone changes persist at poll cadence while paused,
+        # not only at planner-tick starts). Advisory: a failing
+        # callback must not kill the poll. None = no observer.
+        self.on_state = on_state
         self.detector = DiffDetector(
             known_arrival_ids=known_arrival_ids,
             accounting=accounting,
@@ -3446,6 +3455,11 @@ class EventPoller:
                 stamped = self.bus.publish(event)
                 if stamped is not None:
                     published.append(stamped)
+            if self.on_state is not None:
+                try:
+                    self.on_state(state)
+                except Exception:  # noqa: BLE001 - advisory
+                    pass
         except Exception as exc:  # noqa: BLE001 - poll must not die
             now = time.time()
             if now - self._last_error_at >= 60.0:

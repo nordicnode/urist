@@ -2811,6 +2811,16 @@ class Daemon:
         # (the run-end partial record's evidence). All three live in
         # __init__ next to the other per-daemon state.
         self._season_tracker = SeasonTracker()
+        # Battle play-by-play (R2-30): change-only tracker over
+        # each tick's threat assessment, seeded lazily from the
+        # journal's persisted battle events on first observe
+        # (and reseeded when the fort clock moves backward, so
+        # a rewind never resurrects void-future hostiles).
+        from .battle import BattleTracker
+        self._battle_tracker = BattleTracker()
+        self._battle_seeded = False
+        self._battle_last_clock: Optional[tuple[int, int]] = None
+        self._battle_lock = threading.Lock()
         self._season_start: dict[str, Any] = {}
         self._last_full_state: Optional[dict[str, Any]] = None
         # The fort clock last seen by the rewind check (absolute
@@ -3193,7 +3203,8 @@ class Daemon:
             known_completed_jobs=known_done,
             fort_name=fort_name,
             on_fort_change=self._on_fort_change,
-            on_clock_rewind=self._check_rewind_from_status)
+            on_clock_rewind=self._check_rewind_from_status,
+            on_state=self._observe_battle_safe)
         if self.server is not None:
             self.server.ctx.poller = self.poller
         self.planner = Planner(
@@ -5065,6 +5076,16 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event(
                 "rewind_error", f"rewind check failed: {exc}")
+        # Battle play-by-play (R2-30): persist spawn/tier/gone/
+        # clear/fall changes from this tick's collect, after the
+        # rewind check so no row lands on the void future.
+        # Best-effort: a failure journals battle_error, never
+        # kills the tick.
+        try:
+            self._observe_battle(state)
+        except Exception as exc:  # noqa: BLE001 - never kill the tick
+            self.journal.log_event(
+                "battle_error", f"battle observe failed: {exc}")
         # Trading (TRADING.md phases 1-3): the buy list, depot
         # state, caravan, broker, and liaison agreement plan, from
         # this tick's full paused collect. Computed before the
@@ -6059,6 +6080,53 @@ class Daemon:
             print(f"dfh planner: box popup stuck: "
                   f"{audit.get('reason')}", flush=True)
 
+    # -- battle play-by-play (R2-30) --------------------------------
+    def _observe_battle_safe(self, state: dict[str, Any]) -> None:
+        """Poller callback (R2-30): battle observe that never
+        raises into the poll; failures journal battle_error."""
+        try:
+            self._observe_battle(state)
+        except Exception as exc:  # noqa: BLE001 - advisory
+            try:
+                self.journal.log_event(
+                    "battle_error",
+                    f"battle observe failed: {exc}")
+            except Exception:  # noqa: BLE001 - journal gone
+                pass
+
+    def _observe_battle(self, state: dict[str, Any]) -> int:
+        """Persist this tick's battle changes; returns rows written.
+
+        Seeds the tracker from the journal on first observe and
+        reseeds when the fort clock moves backward (rewind):
+        only events at or before the current clock seed, so
+        void-future hostiles never resurrect. A malformed clock
+        records nothing (fail closed, like the rewind check).
+        """
+        from .clock import parse_clock
+        clock = parse_clock(state.get("status"))
+        if clock is None:
+            return 0
+        with self._battle_lock:
+            return self._observe_battle_locked(state, clock)
+
+    def _observe_battle_locked(
+            self, state: dict[str, Any],
+            clock: tuple[int, int]) -> int:
+        from .military import assess_threat
+        if not self._battle_seeded or (
+                self._battle_last_clock is not None
+                and clock < self._battle_last_clock):
+            self._battle_tracker.seed(
+                self.journal.battle_events(), until=clock)
+            self._battle_seeded = True
+        events = self._battle_tracker.observe(
+            clock[0], clock[1], assess_threat(state))
+        written = sum(1 for ev in events
+                      if self.journal.log_battle_event(ev))
+        self._battle_last_clock = clock
+        return written
+
     # -- fortress history (docs/HISTORY.md) --------------------------
     def _season_end_values(self, state: dict[str, Any]
                            ) -> tuple[dict[str, Any], Optional[int]]:
@@ -6330,17 +6398,53 @@ class Daemon:
         so a trade links to its caravan by sequence (the causal
         rule's fallback), never by an invented identity. A
         decision stamped with another year is another season's
-        trade; an unstamped one is kept, like the bus events."""
+        trade; an unstamped one is kept, like the bus events.
+
+        R2-30: battle play-by-play events and shelter decision
+        steps ride the same producer, so the season record
+        replays a siege (spawn/tier/gone/clear/fall + shelter)
+        alongside the deaths the Store already supplies. Battle
+        rows are year-stamped at write; another year's row is
+        another season's battle, never this one's."""
         try:
             decisions = self.journal.decisions_in_range(
                 tick_start, tick_end)
         except Exception:  # noqa: BLE001 - no journal, no events
-            return []
+            decisions = []
         out: list[dict[str, Any]] = []
+        try:
+            battle = self.journal.battle_events()
+        except Exception:  # noqa: BLE001 - no journal, no events
+            battle = []
+        for bev in battle:
+            if not (tick_start <= bev["tick"] <= tick_end):
+                continue
+            if year is not None and bev["year"] != year:
+                continue
+            detail = (f"{bev['kind']}: tier {bev['tier']}, "
+                      f"{bev['hostile_count']} hostile(s)")
+            if bev.get("prev_tier"):
+                detail += f" (was {bev['prev_tier']})"
+            if bev.get("race"):
+                detail += f", {bev['race']}"
+            if bev.get("nearest_distance") is not None:
+                detail += (f", nearest "
+                           f"{bev['nearest_distance']} tiles")
+            ev = {"kind": "battle", "tick": bev["tick"],
+                  "detail": detail}
+            if bev.get("unit_id") is not None:
+                ev["unit_id"] = bev["unit_id"]
+            out.append(ev)
         for d in decisions:
-            if not isinstance(d, dict) \
-                    or d.get("action") != "trade_confirm" \
-                    or d.get("ok") != 1:
+            if not isinstance(d, dict):
+                continue
+            goal = d.get("goal_key")
+            from .battle import SHELTER_GOAL_PREFIXES
+            is_shelter = isinstance(goal, str) and goal.startswith(
+                SHELTER_GOAL_PREFIXES)
+            if not is_shelter and not (
+                    d.get("action") == "trade_confirm"
+                    and d.get("ok") == 1):
                 continue
             tick = d.get("tick")
             if not isinstance(tick, int) \
@@ -6353,8 +6457,16 @@ class Daemon:
                         and not isinstance(dyear, bool) \
                         and dyear != year:
                     continue
-            ev: dict[str, Any] = {"kind": "trade", "tick": tick,
-                                  "detail": "trade confirmed"}
+            if is_shelter:
+                text = d.get("decision")
+                ev = {"kind": "shelter", "tick": tick,
+                      "detail": (f"{goal}: {text}"
+                                 if isinstance(text, str) and text
+                                 else str(goal))}
+                out.append(ev)
+                continue
+            ev = {"kind": "trade", "tick": tick,
+                  "detail": "trade confirmed"}
             result = d.get("result")
             if isinstance(result, str) and result:
                 ev["detail"] = result

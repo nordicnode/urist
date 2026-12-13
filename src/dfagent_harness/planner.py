@@ -2147,7 +2147,8 @@ def decide(state: dict[str, Any],
            hospital_step: Optional[dict[str, Any]] = None,
            hospital_zone_site: Optional[tuple[int, ...]] = None,
            fort_save_dir: str = "",
-           animals: Optional[dict[str, Any]] = None
+           animals: Optional[dict[str, Any]] = None,
+           fishing: Optional[dict[str, Any]] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -3543,6 +3544,35 @@ def decide(state: dict[str, Any],
                 _ad["priority"], _ad["domain"], _ad["decision"],
                 _ad["reason"], _ad["action"], _ad["kwargs"],
                 goal_key=_ad["goal_key"]))
+
+    # -- 2b4. Survival: fishing route (fishery-route) ------------------
+    # Fishery build / FISH + CLEAN_FISH labors / prepare raw fish
+    # (fishing.fish_decisions): the next missing link of the chain,
+    # only when the probe says the water actually holds fish for
+    # its kind — the embark pools hold none ("nothing to catch in
+    # the central swamps", live 2026-12-12), so there the rule
+    # names the missing population at critical instead of sending
+    # a fisher to stand at a fishless pool. Gated like 2b3; a
+    # missing/malformed payload is silence, except raw fish in
+    # stock still gets cleaned (that step needs no water).
+    if has_b and not _last_dwarf_insane:
+        from .fishing import fish_decisions as _fish_dec
+        _claimed = {tuple(d.kwargs["pos"]) for d in decisions
+                    if d.action in ("build_workshop",
+                                    "create_zone")
+                    and isinstance(d.kwargs.get("pos"),
+                                   (list, tuple))
+                    and len(d.kwargs["pos"]) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in d.kwargs["pos"])}
+        for _fd in _fish_dec(
+                s, fishing, workshop_sites, _claimed,
+                _eat_crit, eat_warn_hit, _eat_txt):
+            decisions.append(Decision(
+                _fd["priority"], _fd["domain"], _fd["decision"],
+                _fd["reason"], _fd["action"], _fd["kwargs"],
+                goal_key=_fd["goal_key"]))
 
     # -- 2b1. Survival: kitchen exclusions (VG-52) ---------------------
     # The loop's kitchen lever: forbid cooking a brewable plant to
@@ -7556,7 +7586,8 @@ class Planner:
             hospital_step: Optional[dict[str, Any]] = None,
             hospital_zone_site: Optional[tuple[int, ...]] = None,
             fort_save_dir: str = "",
-            animals: Optional[dict[str, Any]] = None
+            animals: Optional[dict[str, Any]] = None,
+            fishing: Optional[dict[str, Any]] = None
             ) -> tuple[list[Decision], str, Optional[str]]:
         """Decide one tick: the model when a decider is attached
         and it returns decisions, else the rule engine. A model
@@ -7661,7 +7692,8 @@ class Planner:
             deaths=deaths, refuted_deaths=refuted_deaths,
             hospital_step=hospital_step,
             hospital_zone_site=hospital_zone_site,
-            fort_save_dir=fort_save_dir, animals=animals)
+            fort_save_dir=fort_save_dir, animals=animals,
+            fishing=fishing)
         if self._model_decider is not None:
             # A decider that returns a fallback with no reason is
             # itself a decider error — a rule row with a NULL
@@ -7795,7 +7827,8 @@ class Planner:
             deaths: Optional[list[dict[str, Any]]] = None,
             refuted_deaths: Any = None,
             fort_save_dir: str = "",
-            animals: Optional[dict[str, Any]] = None) -> None:
+            animals: Optional[dict[str, Any]] = None,
+            fishing: Optional[dict[str, Any]] = None) -> None:
         """The survival escalation ladder (2026-12-04): the
         backstop for a model that keeps ignoring a survival
         need. Only ever called on a tick the model decided
@@ -7940,7 +7973,8 @@ class Planner:
                 deferred_first_seen=self._deferred_first_seen,
                 now_tick=now_tick,
                 deaths=deaths, refuted_deaths=refuted_deaths,
-                fort_save_dir=fort_save_dir, animals=animals)
+                fort_save_dir=fort_save_dir, animals=animals,
+                fishing=fishing)
         except Exception as exc:  # noqa: BLE001 - ladder is advisory
             self.journal.log_event(
                 "planner_error",
@@ -8067,7 +8101,8 @@ class Planner:
              picked_out: Optional[Any] = None,
              hospital_step: Optional[dict[str, Any]] = None,
              hospital_zone_site: Optional[tuple[int, ...]] = None,
-             animals: Optional[dict[str, Any]] = None
+             animals: Optional[dict[str, Any]] = None,
+             fishing: Optional[dict[str, Any]] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -8338,7 +8373,8 @@ class Planner:
                 deaths=deaths, refuted_deaths=refuted_deaths,
                 hospital_step=hospital_step,
                 hospital_zone_site=hospital_zone_site,
-                fort_save_dir=fort_save_dir, animals=animals)
+                fort_save_dir=fort_save_dir, animals=animals,
+                fishing=fishing)
             # The decider for THIS tick, for every journal row
             # the execute loop writes below.
             self._tick_decider = _decider
@@ -8408,7 +8444,8 @@ class Planner:
                 suspended_reachable=suspended_reachable,
                 now_tick=now_tick,
                 deaths=deaths, refuted_deaths=refuted_deaths,
-                fort_save_dir=fort_save_dir, animals=animals)
+                fort_save_dir=fort_save_dir, animals=animals,
+                fishing=fishing)
         else:
             self._survival_ignored.clear()
             self._survival_escalated = set()
@@ -8427,7 +8464,7 @@ class Planner:
                 decisions = self._outcome_escalate(
                     decisions, s, sites=sites,
                     gather_box=gather_box, manager=manager,
-                    now_tick=self._outcome_tick)
+                    now_tick=self._outcome_tick, fishing=fishing)
             except Exception as exc:  # noqa: BLE001
                 try:
                     self.journal.log_event(
@@ -10219,7 +10256,9 @@ class Planner:
             gather_box: Optional[tuple[int, ...]],
             manager: Optional[bool],
             decisions: list[Decision],
-            why: str) -> tuple[Optional[Decision], str]:
+            why: str,
+            fishing: Optional[dict[str, Any]] = None
+            ) -> tuple[Optional[Decision], str]:
         """Build the escalation decision for one route, or
         (None, reason it is unavailable). Availability is read
         from the same summary/sites the survival rules use —
@@ -10312,9 +10351,49 @@ class Planner:
                 goal_key=goal, decider="rule",
                 fallback_reason=SAFETY_NET_REASON), ""
         if route == "fish":
-            return None, ("fish: no fishery workshop kind or "
-                          "fishing action in the harness — "
-                          "missing route")
+            # The fishing chain's next missing link, from the
+            # same pure rule decide() runs (fishing.py): clean
+            # raw fish, build the fishery, enable FISH /
+            # CLEAN_FISH. Viability is the probe's verdict, never
+            # assumed — fishless water returns its named reason.
+            from .fishing import fish_decisions, viability
+            workshop_sites = (sites.get("workshop_sites")
+                              if isinstance(sites, dict) else None)
+            claimed = {tuple(d.kwargs["pos"])
+                       for d in decisions
+                       if d.action in ("build_workshop",
+                                       "create_zone")
+                       and isinstance(d.kwargs.get("pos"),
+                                      (list, tuple))
+                       and len(d.kwargs["pos"]) == 3
+                       and all(isinstance(v, int)
+                               and not isinstance(v, bool)
+                               for v in d.kwargs["pos"])}
+            eat_now = s.get("eat_now")
+            eat_txt = (f"{eat_now}u"
+                       if isinstance(eat_now, int) else "unknown")
+            rows = fish_decisions(
+                s, fishing, workshop_sites, claimed,
+                True, True, eat_txt)
+            for row in rows:
+                if row["action"] == "log":
+                    return None, row["reason"]
+                d = Decision(
+                    1, "needs",
+                    f"escalate {need} route to fish: "
+                    f"{row['decision']}",
+                    f"{why} — {row['reason']}",
+                    row["action"], row["kwargs"], goal_key=goal,
+                    decider="rule",
+                    fallback_reason=SAFETY_NET_REASON)
+                return d, ""
+            viable, why_not = viability(fishing)
+            if viable:
+                return None, ("fish: chain complete (fishery "
+                              "built, FISH and CLEAN_FISH held) "
+                              "— awaiting yield, no step to "
+                              "inject")
+            return None, why_not
         if route == "farm":
             seeds = s.get("seeds")
             if seeds == 0:
@@ -10352,7 +10431,9 @@ class Planner:
             sites: Optional[dict[str, Any]] = None,
             gather_box: Optional[tuple[int, ...]] = None,
             manager: Optional[bool] = None,
-            now_tick: int = 0) -> list[Decision]:
+            now_tick: int = 0,
+            fishing: Optional[dict[str, Any]] = None
+            ) -> list[Decision]:
         """Drop repeats of outcome-failed routes; inject the
         next available route per need, or one blocked diagnosis
         naming every missing route. Deterministic: runs on rule
@@ -10405,7 +10486,7 @@ class Planner:
                     break
                 decision, reason = self._outcome_route_decision(
                     need, route, s, sites, gather_box, manager,
-                    decisions, why)
+                    decisions, why, fishing=fishing)
                 if decision is None:
                     unavailable.append(reason)
                     continue

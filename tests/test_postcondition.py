@@ -2444,6 +2444,8 @@ class TestJobSpecsDrift(unittest.TestCase):
         "smelt_ore", "weave_cloth",
         # R2-21 animal jobs: plain job_types 109/214/185.
         "milk_creature", "shear_creature", "slaughter_animal",
+        # Fishery (fishery-route): plain job_type 106.
+        "prepare_raw_fish",
     })
 
     def test_job_specs_match_actions_job_specs(self):

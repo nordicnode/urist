@@ -206,3 +206,99 @@ def animals(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
         "pastures": normalized["pastures"],
         "summary": animals_mod.summarize(normalized),
     })
+
+
+def fishing(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # GET /v1/fishing (fishery-route track): fishing viability
+    # near the fort — revealed surface water by kind, dry shore
+    # tiles, and the local VERMIN_FISH populations matching the
+    # water kind (probe_fishing.lua). Water alone is not
+    # viability: the embark pools hold no pool fish ("nothing to
+    # catch in the central swamps", live 2026-12-12), and the
+    # viability verdict names the missing piece. Optional
+    # ?cx=&cy=&cz=&radius= scan centre; the default centre is
+    # the first citizen's position from the cached state.
+    unknown = sorted(set(query) - {"cx", "cy", "cz", "radius"})
+    if unknown:
+        _error(handler, 400, "BAD_REQUEST",
+               f"unknown fishing filters {unknown}")
+        return
+    params: dict[str, int] = {}
+    for key in ("cx", "cy", "cz", "radius"):
+        raw = (query.get(key) or [None])[0]
+        if raw is None:
+            continue
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            _error(handler, 400, "BAD_REQUEST",
+                   f"{key} must be an integer, got {raw!r}")
+            return
+        if key == "radius" and not 1 <= value <= 95:
+            _error(handler, 400, "BAD_REQUEST",
+                   f"radius must be 1..95, got {value}")
+            return
+        params[key] = value
+    if ctx.client is None:
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "no DFHack client")
+        return
+    if not all(k in params for k in ("cx", "cy", "cz")):
+        try:
+            state = ctx.get_state()
+        except Exception as exc:  # noqa: BLE001
+            _error(handler, 503, "GAME_NOT_RUNNING",
+                   "DFHack RPC is not reachable",
+                   {"error": str(exc)})
+            return
+        citizens = (state.get("units") or {}).get(
+            "citizens") or []
+        pos = None
+        for citizen in citizens:
+            if isinstance(citizen, dict) \
+                    and isinstance(citizen.get("pos"), list) \
+                    and len(citizen["pos"]) == 3:
+                pos = citizen["pos"]
+                break
+        if pos is None:
+            _error(handler, 503, "GAME_NOT_RUNNING",
+                   "no citizen position to centre the fishing "
+                   "scan on; pass cx, cy, cz")
+            return
+        params.setdefault("cx", pos[0])
+        params.setdefault("cy", pos[1])
+        params.setdefault("cz", pos[2])
+    params.setdefault("radius", 60)
+    try:
+        from ..actions import _run_helper
+        from ..read_safety import paused_read
+        with ctx.rpc_lock:
+            out = paused_read(
+                ctx.client,
+                lambda: _run_helper(
+                    ctx.client, "probe_fishing.lua", params,
+                    timeout=90.0))
+    except ReadRefused as exc:
+        _error(handler, 503, "READ_REFUSED", str(exc),
+               {"error": str(exc)})
+        return
+    except Exception as exc:  # noqa: BLE001
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "DFHack RPC is not reachable",
+               {"error": str(exc)})
+        return
+    from .. import fishing as fishing_mod
+    try:
+        normalized = fishing_mod.normalize_probe(out)
+    except ValueError as exc:
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               f"fishing probe malformed: {exc}")
+        return
+    viable, why = fishing_mod.viability(normalized)
+    _json(handler, 200, {
+        **normalized,
+        "viable": viable,
+        "viability": why,
+        "centre": [params["cx"], params["cy"], params["cz"]],
+        "radius": params["radius"],
+    })

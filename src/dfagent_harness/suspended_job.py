@@ -332,6 +332,9 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     ("MilkCreature", None): "MILK",
     ("ShearCreature", None): "SHEARER",
     ("SlaughterAnimal", None): "BUTCHER",
+    # Fishery (fishery-route): PROCESSFISH skill -> CLEAN_FISH
+    # labor (fixture job_skills / unit_labors).
+    ("PrepareRawFish", None): "CLEAN_FISH",
     # LP-5: recovering a wounded dwarf is staffed by the
     # RECOVER_WOUNDED labor (hospital.HEALTHCARE_ROLES). GiveWater
     # is deliberately absent: 0.47.05 has no feed-patients labor
@@ -484,6 +487,9 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("MilkCreature", None): [],
     ("ShearCreature", None): [],
     ("SlaughterAnimal", None): [],
+    # Fishery: consumes a raw fish (no stocks key; see
+    # materials.JOB_MATERIALS prepare_raw_fish).
+    ("PrepareRawFish", None): [],
     # R2-19 clothing: one thread per weave, one cloth per
     # garment (materials.JOB_MATERIALS).
     ("WeaveCloth", None): [("thread_units", 1, "1 thread")],

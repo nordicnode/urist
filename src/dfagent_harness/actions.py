@@ -280,6 +280,14 @@ WORKSHOP_CATALOG: dict[str, dict[str, Any]] = {
     "butcher": {"type": "Workshop", "subtype": "Butchers",
                 "width": 3, "height": 3, "material": "BOULDER",
                 "materials": ["BOULDER", "WOOD"]},
+    # Fishery (fishery-route track, 2026-12-12): subtype is the
+    # live df.workshop_type name (fixture workshop_types[14] ==
+    # "Fishery"). Stone first, wood second, same shape as the
+    # butcher/tanner entries; the build is proven live in
+    # proof/fishery-route/PROOF.md.
+    "fishery": {"type": "Workshop", "subtype": "Fishery",
+                "width": 3, "height": 3, "material": "BOULDER",
+                "materials": ["BOULDER", "WOOD"]},
     "tanner": {"type": "Workshop", "subtype": "Tanners",
                "width": 3, "height": 3, "material": "BOULDER",
                "materials": ["BOULDER", "WOOD"]},
@@ -913,6 +921,18 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # none does (same run).
     "slaughter_animal": {"job_type": 185, "reaction_name": None,
                          "skill": "BUTCHER"},
+    # PrepareRawFish 106 (fixture job_types[106], live enum
+    # 2026-12-04): the fishery's "Prepare a raw fish" job, worked
+    # by a CLEAN_FISH holder (skill PROCESSFISH, fixture
+    # job_skills). The game auto-queues it when raw fish and a
+    # fishery both exist; queueing it directly is the planner's
+    # lever when the auto-queue has not fired (fishery built
+    # after the catch, or the job cancelled). No job_items: the
+    # dwarf fetches a raw fish, the slaughter_animal shape; with
+    # no raw fish in stock the game cancels naming it. Proven
+    # live in proof/fishery-route/PROOF.md.
+    "prepare_raw_fish": {"job_type": 106, "reaction_name": None,
+                         "skill": "PROCESSFISH"},
 }
 
 #: df.job_type name -> df.item_type name for every caller-chosen

@@ -1,7 +1,12 @@
 # Fishing
 
-Design document for how the Urist harness handles fishing. This is a plan, not
-an implementation. Nothing here is built yet. Every game mechanic in this
+Design document for how the Urist harness handles fishing. The survival
+route is built (fishery-route track, 2026-12-12): probe_fishing.lua
+viability (water kind + dry shore + local VERMIN_FISH population),
+planner rule 2b4 (fishery build, FISH/CLEAN_FISH labors, prepare raw
+fish), the outcome-escalation fish route, and GET /v1/fishing.
+Zones, shell reserves, cavern fishing, and the snapshot section below
+remain design, not implementation. Every game mechanic in this
 document comes from the local Dwarf Fortress wiki index (see Sources at the
 end) or from live verification against the real game. Anything not verified
 against one of those two is marked UNVERIFIED.
@@ -715,13 +720,18 @@ stock, or with the amount of water on the map. If a future
 change makes it grow with any of those, the change is refused
 until the section is capped again.
 
-### 13.2 Query route: GET /v1/fishing (UNVERIFIED)
+### 13.2 Query route: GET /v1/fishing
 
-GET /v1/fishing returns the full detail, read from the fresh
-collect, not from a cache. This route does not exist yet; it is
-part of the implementation phases in §10, and the snapshot
-section above is written against it as a design target, not
-against a live route.
+GET /v1/fishing is wired (fishery-route track, 2026-12-12). It
+returns the probe_fishing viability read, fresh through the
+read-safety gate: water_tiles, shore_tiles, nearest_shore, kinds
+(pool/river/ocean), species (local surface VERMIN_FISH
+populations matching the water kind, with quantities), viable,
+and the viability reason naming the missing piece when not
+viable. Optional ?cx=&cy=&cz=&radius= (radius 1..95, default
+60) centres the scan; the default centre is the first citizen's
+position. The fuller detail below (per-body survey, fishers,
+cleaning queue, catch by kind) remains design.
 
 - Water: the water survey from §4, each water body with its
   kind (river, brook, murky pool, cavern lake), whether it is

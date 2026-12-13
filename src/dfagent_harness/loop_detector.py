@@ -260,6 +260,109 @@ class LoopDetector:
         self._open.clear()
         self._detections.clear()
 
+    def export_state(self) -> dict[str, Any]:
+        """The detector's whole failure memory as plain JSON-able
+        data, for persistence across daemon restarts.
+
+        The journal cannot rebuild this state: ``loop_detected``
+        rows carry neither the kwargs nor the normalised reason
+        that key a loop, and decision rows carry the rationale,
+        not the failure cause the detector keyed on. So the
+        planner snapshots this state to the state dir after
+        every observation and restores it at construction —
+        history (a streak split by a restart still completes),
+        episode counts (severity on recurrence), open loops and
+        within-episode detection counts.
+        """
+        return {
+            "history": [
+                {"tick": a.tick, "action": a.action,
+                 "goal_key": a.goal_key, "kwargs": a.kwargs,
+                 "reason": a.reason, "ok": a.ok}
+                for a in self._history],
+            "episodes": [[list(k), v]
+                         for k, v in self._episodes.items()],
+            "open": [list(k) for k in self._open],
+            "detections": [[list(k), v]
+                           for k, v in self._detections.items()],
+        }
+
+    def import_state(self, state: Any) -> bool:
+        """Restore a state from :meth:`export_state`.
+
+        The snapshot file is untrusted input (a torn write, a
+        hand edit, an older format): anything malformed restores
+        nothing and returns False — the detector starts fresh,
+        exactly as it did before persistence, never half-loaded
+        with a guessed key. Counts must be positive ints (bools
+        are not ints); history is capped at HISTORY, newest
+        kept.
+        """
+        def _key(raw: Any) -> tuple[str, str, str] | None:
+            if (isinstance(raw, list) and len(raw) == 3
+                    and all(isinstance(x, str) for x in raw)
+                    and raw[0]):
+                return (raw[0], raw[1], raw[2])
+            return None
+
+        def _counts(raw: Any) -> dict | None:
+            if not isinstance(raw, list):
+                return None
+            out: dict[tuple[str, str, str], int] = {}
+            for entry in raw:
+                if not (isinstance(entry, list)
+                        and len(entry) == 2):
+                    return None
+                key = _key(entry[0])
+                if key is None or type(entry[1]) is not int \
+                        or entry[1] < 1:
+                    return None
+                out[key] = entry[1]
+            return out
+
+        if not isinstance(state, dict):
+            return False
+        history_raw = state.get("history")
+        if not isinstance(history_raw, list):
+            return False
+        history: list[_Attempt] = []
+        for entry in history_raw:
+            if not isinstance(entry, dict):
+                return False
+            tick, ok = entry.get("tick"), entry.get("ok")
+            if tick is not None and type(tick) is not int:
+                return False
+            if ok is not None and not isinstance(ok, bool):
+                return False
+            if not (isinstance(entry.get("action"), str)
+                    and entry["action"]
+                    and isinstance(entry.get("goal_key"), str)
+                    and isinstance(entry.get("kwargs"), str)
+                    and isinstance(entry.get("reason"), str)):
+                return False
+            history.append(_Attempt(
+                tick=tick, action=entry["action"],
+                goal_key=entry["goal_key"],
+                kwargs=entry["kwargs"], reason=entry["reason"],
+                ok=ok))
+        episodes = _counts(state.get("episodes"))
+        detections = _counts(state.get("detections"))
+        open_raw = state.get("open")
+        if episodes is None or detections is None \
+                or not isinstance(open_raw, list):
+            return False
+        open_keys: set[tuple[str, str, str]] = set()
+        for raw in open_raw:
+            key = _key(raw)
+            if key is None:
+                return False
+            open_keys.add(key)
+        self._history = deque(history[-HISTORY:], maxlen=HISTORY)
+        self._episodes = episodes
+        self._open = open_keys
+        self._detections = detections
+        return True
+
     def note_intervention(self, goal_key: str) -> None:
         """Record that the daemon acted on a loop (blocked the goal,
         forced a different action). The next detection of any key

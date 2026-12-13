@@ -1,0 +1,16 @@
+phase rewind rebuilt pending ['food:gather'] rebuilt failed food {'gather': 'eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield'}
+collect tick 360278 year 1051 citizens 26 eat_now 0 drink 57
+dfh actions: set_paused Space fallback suppressed (send_space=False; wanted False, got True)
+dfh actions: unpause did not stick; Space recovery allowed (focus dwarfmode/Default, reports stale)
+dfh actions: set_paused Space fallback fired (wanted False; count 1)
+records [["designate_gather", "food:gather", "executed"]]
+planner status outcome {'outcome_pending': ['food:gather'], 'outcome_failed_routes': []}
+EVENT outcome_expected food:gather via designate_gather (food:gather): expect eat_now > 0 by tick 424127078
+EVENT outcome_failed food:gather via designate_gather: eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield
+EVENT outcome_blocked outcome failed for food: gather (eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield); food still at 0u (warn 26); dropped repeat(s): designate_gather (food:gather) — no escalation route available: cook: a meal is already in flight; butcher: no shop and no verified workshop site to build one; fish: fishing probe unknown (no payload this tick); farm: 1 plot(s) exist but no verified site for another; crop choice is the farm rule's, yield is weeks out. The fort cannot fix this need with the routes the harness has; naming the missing routes instead of repeating the failed one.
+EVENT outcome_blocked outcome failed for food: gather (eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield); food still at 0u (warn 26); dropped repeat(s): designate_gather (food:gather) — no escalation route available: cook: a meal is already in flight; butcher: no shop and no verified workshop site to build one; fish: fishing probe unknown (no payload this tick); farm: 1 plot(s) exist but no verified site for another; crop choice is the farm rule's, yield is weeks out. The fort cannot fix this need with the routes the harness has; naming the missing routes instead of repeating the failed one.
+EVENT outcome_expected food:gather via designate_gather (food:gather): expect eat_now > 0 by tick 424139583
+EVENT outcome_cleared food:gather cleared: the fort rewound past the failure verdict (tick 424123478 < 424127861) — the route has not failed in this timeline
+EVENT outcome_dropped food:gather via designate_gather: clock rewound to 424123478 before the expectation's start 424135983 (reload) — dropped, not judged
+EVENT outcome_expected food:gather via designate_gather (food:gather): expect eat_now > 0 by tick 424127078
+PHASE rewind OK [('designate_gather', 'food:gather', 'executed')] cleared rows 1

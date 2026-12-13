@@ -24,6 +24,35 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/animal-planner` (animal routes + underground staple in planner/snapshot, UNMERGED; coordinator gates merge/deploy)
+
+Planner rule 2b3 (`animal_planner.py`) wires the r2-21 animal
+routes into decide()/snapshot: pasture starving grazers
+(capacity assign, else create pen_pasture on the daemon's
+verified grass site via new `probe_grass_site.lua` with size
+fallbacks to 3x3, else partial assign into an undersized
+pasture, else held log), milk-ready at food warn/critical
+(queue milk_creature, build farmer's shop P2 when critical),
+slaughter surplus non-pets at food critical only (breeding
+core kept: 2 females + 1 adult male per race, pregnant/pets
+never; mark, build butcher's P2, queue beside built shop).
+Underground farm staple: biome-dead surface plot or
+food/drink critical → underground plot P2 (was P5), seeds≥1,
+no still gate; daemon site search over dug levels,
+subterranean, soil-first; no site = held log. Snapshot
+Animals section, MILK/BUTCHER labor wants, escalation keys.
+Live scratch :118/5018/8803 on a copy of Zokunthob
+1051-11-19 (edible 0, yak 7/sheep/goose/chicken, 8 grazers
+unpastured, 3 milk-ready, slaughter candidates [] — no
+surplus, route rightly silent): farmer's #10 and underground
+plot #11 built by planner decisions, pasture zone #12 (4x4,
+no 5x5 grass rect exists within r45) created and yak 10133
+assigned into it, milk_creature x2 queued (jobs 3170/3171).
+Proof: `proof/animal-planner/PROOF.md`. Remainder: milk job
+completion + crop planting on the new plot not live-proved
+here (contention; r2-21 proved the jobs), shear/eggs/gelding/
+training still open from R2-21.
+
 ## 2026-12-12 — branch `track/food-chain` (Zokunthob food chain, MERGED+DEPLOYING)
 
 Root cause of edible-0 starvation (decisions 538-577) was

@@ -165,6 +165,130 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
     return {"animals": animals, "pastures": pastures}
 
 
+def _rows(normalized: Any, key: str) -> list[dict[str, Any]]:
+    """Dict rows of a normalised probe section, else [].
+
+    The planner/snapshot consume a cached normalised probe; a
+    malformed cache must read as "no animal route known", never
+    raise out of decide()/assemble() and never invent animals.
+    """
+    if not isinstance(normalized, dict):
+        return []
+    rows = normalized.get(key)
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def slaughter_candidates(
+        normalized: dict[str, Any]) -> list[dict[str, Any]]:
+    """Surplus animals a starving fort may slaughter, ranked.
+
+    Deterministic and conservative — slaughter is irreversible,
+    so the breeding core is never a candidate: per race keep up
+    to two females (pregnant / milk-ready / egg-laying first,
+    then youngest) and one male. A candidate must be a non-pet
+    (owner is None — the action refuses pets anyway), not
+    pregnant, not already marked, and adult (age >= 1 year when
+    age is known; a juvenile is future stock, not meat now).
+    A race with a single animal yields no candidate: the sole
+    sheep is milk and breeding stock, not one meal. Ranking:
+    wounded first (it may die unbutchered), then males, then
+    non-milkable, then oldest, then lowest id — the renewable
+    producers go last.
+    """
+    animals = [a for a in _rows(normalized, "animals")
+               if _is_int(a.get("id"))
+               and isinstance(a.get("race"), str) and a["race"]
+               and a.get("sex") in (0, 1)]
+    by_race: dict[str, list[dict[str, Any]]] = {}
+    for animal in animals:
+        by_race.setdefault(animal["race"], []).append(animal)
+    candidates: list[dict[str, Any]] = []
+    for race in sorted(by_race):
+        herd = by_race[race]
+        if len(herd) < 2:
+            continue
+        females = sorted(
+            (a for a in herd if a["sex"] == 0
+             and not a.get("pregnant")),
+            key=lambda a: (
+                not bool(a.get("pregnant")),
+                not bool(a.get("milk_ready")),
+                not bool(a.get("egg_layer")),
+                a["age"] if isinstance(a.get("age"), (int, float))
+                and not isinstance(a.get("age"), bool) else 999.0,
+                a["id"]))
+        males = sorted(
+            (a for a in herd if a["sex"] == 1),
+            key=lambda a: (
+                # Adult first: a juvenile is not the breeding
+                # male yet, and picking him would make the
+                # adult male a slaughter candidate.
+                isinstance(a.get("age"), (int, float))
+                and not isinstance(a.get("age"), bool)
+                and a["age"] < 1,
+                a["age"] if isinstance(a.get("age"), (int, float))
+                and not isinstance(a.get("age"), bool) else 999.0,
+                a["id"]))
+        # Pregnant females are keepers on top of the two-female
+        # core: she is next season's herd, not surplus.
+        keepers = {a["id"] for a in females[:2] + males[:1]}
+        keepers |= {a["id"] for a in herd if a.get("pregnant")}
+        for animal in herd:
+            if animal["id"] in keepers:
+                continue
+            if animal.get("owner") is not None:
+                continue
+            if animal.get("pregnant") or animal.get(
+                    "marked_slaughter"):
+                continue
+            age = animal.get("age")
+            if (isinstance(age, (int, float))
+                    and not isinstance(age, bool) and age < 1):
+                continue
+            candidates.append(animal)
+    candidates.sort(key=lambda a: (
+        not (_is_int(a.get("wound_count"))
+             and a["wound_count"] > 0),
+        a["sex"] != 1,
+        bool(a.get("milkable")),
+        -(a["age"] if isinstance(a.get("age"), (int, float))
+          and not isinstance(a.get("age"), bool) else 0.0),
+        a["id"]))
+    return candidates
+
+
+def pasture_choice(normalized: dict[str, Any],
+                   animal: dict[str, Any]) -> int | None:
+    """Pasture zone id with room for ``animal``, or None.
+
+    Room is the wiki capacity rule the summary already uses:
+    assigned grazers' tiles_needed plus this animal's must fit
+    the zone's tiles. The smallest sufficient pasture wins
+    (ties: lowest id), so a big zone stays free for the next
+    grazer. A malformed row is skipped, never guessed at.
+    """
+    needed = animal.get("pasture_tiles_needed")
+    if not _is_int(needed):
+        needed = pasture_tiles_needed(animal.get("grazer"))
+    best: tuple[int, int] | None = None
+    for pasture in _rows(normalized, "pastures"):
+        pid = pasture.get("id")
+        tiles = pasture.get("tiles")
+        used = pasture.get("tiles_needed")
+        if not (_is_int(pid) and _is_int(tiles)
+                and _is_int(used)):
+            continue
+        if pasture.get("active") is not True:
+            continue
+        free = tiles - used
+        if free >= needed and (best is None
+                               or (free, pid) < best):
+            best = (free, pid)
+    return best[1] if best is not None else None
+
+
 def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
     """Counts + guidance lines from a normalised probe."""
     animals = normalized["animals"]
@@ -218,6 +342,15 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
             f"(assigned grazers need more tiles than the zone "
             f"has): enlarge the zone or move animals out, or "
             f"the grass runs out and they starve.")
+    candidates = [a["id"] for a in slaughter_candidates(normalized)]
+    if candidates:
+        guidance.append(
+            f"surplus non-pet animal(s) {candidates} could be "
+            f"slaughtered if food is critical (breeding core "
+            f"kept: up to 2 females + 1 male per race): "
+            f"mark_slaughter one, then queue_job "
+            f"slaughter_animal at a butcher's shop — build the "
+            f"shop (build_workshop kind=butcher) if none exists.")
     return {
         "count": len(animals),
         "by_race": by_race,
@@ -226,6 +359,7 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
         "milk_ready": milk_ready,
         "shear_ready": shear_ready,
         "marked_slaughter": marked,
+        "slaughter_candidates": candidates,
         "pastures_over_capacity": over,
         "guidance": guidance,
     }

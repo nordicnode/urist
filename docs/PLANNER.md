@@ -68,6 +68,41 @@ that could unblock it.
   meal queued: cook, capped as above; with nothing to cook with,
   gather plants instead.
 
+### Needs: animal routes (rule 2b3, animal-planner)
+- The daemon probes the herd once per tick
+  (`probe_animals.lua`, normalised by `animals.py`) and threads
+  it into `decide(animals=...)`; the snapshot's Animals section
+  renders the same summary/guidance. No probe = silence.
+- Pasture: a grazer with no pasture starves at any food level —
+  assign to a pasture with wiki capacity room, else create a
+  pen_pasture zone on the daemon's verified grass site
+  (`probe_grass_site.lua`, sites["pasture_site"]), else a held
+  log (`food:pasture:held`). One assign per tick, priority 2.
+- Milk: milk-ready animals at food warn/critical queue
+  `milk_creature` at a built farmer's workshop (P3/P1); no shop
+  + critical builds the farmer's workshop (P2, `food:farmers`).
+- Slaughter: food critical only, surplus non-pets only
+  (`animals.slaughter_candidates` keeps up to 2 females + 1
+  adult male per race, pregnant females always kept, sole
+  animals and juveniles never candidates). Marked + built
+  butcher's shop queues `slaughter_animal`; else mark the top
+  candidate; no shop builds the butcher's shop (P2,
+  `food:butcher`); no site is a held log. MILK/BUTCHER join
+  the rule-1b labor wants beside COOK.
+- Goal keys are `food:*` and escalation candidates, so the
+  survival ladder takes the step over on a model tick that
+  keeps ignoring it; held logs never escalate.
+- Underground staple urgency (§5): a biome-dead surface plot
+  (season-plan fallow carrying `biome_biomes`) or critical
+  food/drink raises the underground plot build from P5
+  expansion to P2 needs, relaxes the seeds>=5 + still gate to
+  any seeds, suppresses another surface build in the dead
+  biome, and logs `expansion:farm-underground:held` when no
+  dug-room site is derived. The daemon's underground search
+  covers the dug building levels below the surface (not just
+  surface-1), with the subterranean light gate and soil
+  preference (stone = muddied-or-nothing fallback).
+
 ### Needs: death diagnoses (R3-P2-2, rule 2d)
 - A recent diagnosed thirst death escalates the drink response to
   priority 1 even when the stock level alone would not fire a

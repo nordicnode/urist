@@ -2645,6 +2645,13 @@ class Daemon:
         # has ever been derived.
         self._farm_plan: Optional[dict[Any, Any]] = None
         self._farm_plan_at: float = 0.0
+        # The normalised probe_animals payload _derive_animals
+        # read this tick (animals.normalize_probe output), for
+        # planner rule 2b3 and the snapshot's Animals section
+        # (previous-tick convention there). None until the first
+        # derivation; a failed probe clears it — a stale herd
+        # must never mark a dead animal for slaughter.
+        self._animals: Optional[dict[str, Any]] = None
         # The per-item value goods _compute_trading derived
         # (valuation.to_sell_list_goods output) + when they were
         # probed (monotonic). Cached goods are reused until
@@ -5385,6 +5392,11 @@ class Daemon:
         # unpaused only at the end of the tick, below.
         manager = self._manager_present()
         broker = self._broker_present()
+        # Animal routes (rule 2b3): probe the herd once per tick,
+        # before sites (the pasture-site derivation reads the
+        # fresh herd) and before planner.tick. A failure is
+        # journaled inside and reads as no animal route.
+        _animals = self._derive_animals(state)
         sites = self._derive_sites(state)
         # Cache the derived sites for the snapshot route: the
         # snapshot (server._snapshot) cannot trigger a scan, but the
@@ -5646,7 +5658,8 @@ class Daemon:
                 deaths=_deaths, refuted_deaths=_refuted_deaths,
                 hospital_step=_hospital_step,
                 hospital_zone_site=_hospital_zone_site,
-                fort_save_dir=self._vg36c_save_dir or "")
+                fort_save_dir=self._vg36c_save_dir or "",
+                animals=_animals)
         # R2-14: a dig warning named water this tick ("aquifer rock
         # at z{z} — digging here floods the fort" / "water at z{z}
         # — digging here floods the fort") — force the water scan
@@ -8025,7 +8038,9 @@ class Daemon:
                             # omit), never a dead tick.
                             farm_plan=getattr(
                                 self, "_farm_plan", None),
-                            manager_present=_manager_present)
+                            manager_present=_manager_present,
+                            animals=getattr(
+                                self, "_animals", None))
 
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
@@ -8104,7 +8119,9 @@ class Daemon:
                                      self._vg36c_save_dir or ""),
                                  refuted_deaths=_refuted,
                                  accounting_consume=False,
-                                 record_baselines=False)
+                                 record_baselines=False,
+                                 animals=getattr(
+                                     self, "_animals", None))
             # loop_tick: the planner loop tick this snapshot
             # was assembled for — the HAL decider's staleness
             # clock (a decision's base_loop_tick is measured
@@ -9336,13 +9353,52 @@ class Daemon:
             and not isinstance(b.get("z"), bool)
             and b["z"] < surface_z for b in plots)
         if not has_underground_plot:
+            # Dug-room levels (animal-planner): the old search
+            # looked one level below the surface only, but a
+            # dug-in fort's rooms sit wherever its buildings
+            # are — Zokunthob's core is several levels down, so
+            # surface-1 is solid rock and the staple site never
+            # derived. Search the building levels below the
+            # surface (nearest first, capped) plus surface-1,
+            # with the subterranean light gate on (a lit rect
+            # grows no plump helmets), and prefer soil: a
+            # stone-floor rect may be muddied (mud is not
+            # readable) so it is the fallback, never the pick
+            # over soil.
+            _dug_levels = sorted(
+                {b["z"] for b in plots
+                 if isinstance(b, dict)
+                 and isinstance(b.get("z"), int)
+                 and not isinstance(b.get("z"), bool)
+                 and b["z"] < surface_z},
+                reverse=True)[:4]
+            _z_levels = tuple(dict.fromkeys(
+                _dug_levels + [surface_z - 1]))
             try:
                 farm_under = placement_mod.find_sites(
                     self.client, "farm_plot", 3, 3, centre, surface_z,
-                    from_pos, limit=3, search_radius=10,
-                    z_levels=(surface_z - 1,), ctx=score_ctx,
+                    from_pos, limit=8, search_radius=12,
+                    z_levels=_z_levels, ctx=score_ctx,
+                    subtype="subterranean",
                     slice_cache=_slice_cache, deadline=_deadline)
-                found = farm_under.get("sites") or []
+                found = [f for f in farm_under.get("sites") or []
+                         if isinstance(f, dict)
+                         and isinstance(f.get("pos"), (list, tuple))
+                         and len(f["pos"]) == 3]
+                def _soil_rank(f: dict) -> int:
+                    farm = f.get("farm")
+                    if not isinstance(farm, dict):
+                        return 2
+                    soil = farm.get("soil_tiles")
+                    total = farm.get("total_tiles")
+                    if isinstance(soil, int) \
+                            and isinstance(total, int) \
+                            and total > 0 and soil == total:
+                        return 0
+                    if isinstance(soil, int) and soil > 0:
+                        return 1
+                    return 2
+                found.sort(key=_soil_rank)
                 if found:
                     underground_farm_site = tuple(found[0]["pos"])
                 if farm_under.get("deadline_hit"):
@@ -9350,6 +9406,76 @@ class Daemon:
             except Exception:  # noqa: BLE001 - no site is "no build"
                 underground_farm_site = None
                 _search_failed = True
+        # Pasture grass site (animal-planner): only while a
+        # grazer has no pasture with room (the fresh herd from
+        # _derive_animals, which runs before this derivation).
+        # The rect is verified grass by probe_grass_site.lua —
+        # a zone site search verifies free+reachable, never
+        # grass, and a pasture on stone feeds nobody. 8x8 =
+        # 64 tiles: a yak needs ~44, so one zone holds the
+        # big grazers; the next tick derives another if the
+        # herd still overflows. Failure is no site (the
+        # planner's held log names it), never a blind zone.
+        pasture_site = None
+        _herd = getattr(self, "_animals", None)
+        if isinstance(_herd, dict):
+            try:
+                from . import animals as _animals_mod
+                _unpastured = [
+                    a for a in _animals_mod._rows(_herd, "animals")
+                    if isinstance(a.get("grazer"), int)
+                    and not isinstance(a.get("grazer"), bool)
+                    and a["grazer"] > 0
+                    and a.get("pasture") is None]
+                _needs_zone = any(
+                    _animals_mod.pasture_choice(_herd, a) is None
+                    for a in _unpastured)
+            except Exception:  # noqa: BLE001 - no site is held
+                _needs_zone = False
+            if _needs_zone:
+                try:
+                    from .actions import _run_helper as _grass_helper
+                    # Size fallbacks: a shrub-free all-grass 8x8
+                    # may not exist on a glacier/swamp map
+                    # (Zokunthob, live 2026-12-12: no 5x5 within
+                    # r45, 3x3 at r45); an undersized zone still
+                    # pastures a grazer partially (planner
+                    # assigns into it rather than zoning forever).
+                    for _size, _radius in ((8, 25), (6, 35),
+                                           (5, 45), (4, 45),
+                                           (3, 45)):
+                        _gprobe = _grass_helper(
+                            self.client, "probe_grass_site.lua",
+                            {"cx": cx, "cy": cy, "cz": surface_z,
+                             "radius": _radius, "width": _size,
+                             "height": _size,
+                             "from_x": from_pos[0]
+                             if from_pos else None,
+                             "from_y": from_pos[1]
+                             if from_pos else None,
+                             "from_z": from_pos[2]
+                             if from_pos else None},
+                            timeout=30.0)
+                        _gsites = _gprobe.get("sites") or [] \
+                            if _gprobe.get("ok") else []
+                        for _cand in _gsites:
+                            if not isinstance(_cand, dict):
+                                continue
+                            _pos = _cand.get("pos")
+                            if (isinstance(_pos, (list, tuple))
+                                    and len(_pos) == 3 and all(
+                                        isinstance(v, int)
+                                        and not isinstance(v, bool)
+                                        for v in _pos)):
+                                pasture_site = {
+                                    "pos": list(_pos),
+                                    "width": _size,
+                                    "height": _size}
+                                break
+                        if pasture_site is not None:
+                            break
+                except Exception:  # noqa: BLE001 - held, not fatal
+                    pasture_site = None
         # Surface farm site (LP-3): derive_sites' fixed offset
         # lands on WALL on this hilly map — the surface build
         # failed there under the old code too (decisions 239/242)
@@ -9450,6 +9576,8 @@ class Daemon:
             sx, sy, sz = stockpile_sites[0]
             out["food_stockpile_box"] = (sx, sy, sz, sx + 4, sy + 4, sz)
         out["underground_farm_site"] = underground_farm_site
+        out["pasture_site"] = pasture_site
+        out["surface_z"] = surface_z
         out["farm_site"] = surface_farm_site
         out["bed_sites"] = bed_sites
         out["well_sites"] = well_sites
@@ -11228,6 +11356,41 @@ class Daemon:
         return farm_plan.compute_season_plan(
             plan_plots, crops, by_plant, season, days_left, workshops,
             plot_biomes=plot_biomes)
+
+    def _derive_animals(
+            self, state: dict[str, Any]
+            ) -> Optional[dict[str, Any]]:
+        """The herd for planner rule 2b3 + the Animals section.
+
+        One probe_animals read per planner tick, normalised by
+        animals.normalize_probe (malformed = failure, never a
+        guessed herd). A fort with no animals in the status
+        population skips the probe and reads as an empty herd.
+        Failure journals animals_error, clears the cache, and
+        returns None — the animal rules stay silent that tick
+        rather than acting on a stale herd.
+        """
+        status = state.get("status") \
+            if isinstance(state, dict) else None
+        pop = status.get("population") \
+            if isinstance(status, dict) else None
+        count = pop.get("animals") \
+            if isinstance(pop, dict) else None
+        if isinstance(count, int) \
+                and not isinstance(count, bool) and count == 0:
+            self._animals = {"animals": [], "pastures": []}
+            return self._animals
+        try:
+            from . import animals as animals_mod
+            from .actions import _run_helper
+            out = _run_helper(self.client, "probe_animals.lua",
+                              {}, timeout=30.0)
+            self._animals = animals_mod.normalize_probe(out)
+        except Exception as exc:  # noqa: BLE001 - advisory
+            self.journal.log_event(
+                "animals_error", f"animals probe failed: {exc}")
+            self._animals = None
+        return self._animals
 
     def _derive_farm_plan(
             self, state: dict[str, Any]

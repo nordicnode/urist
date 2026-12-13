@@ -316,6 +316,12 @@ ESCALATION_CANDIDATE_GOAL_KEYS = frozenset({
     "drink:still:death",
     "food:cook:death", "food:gather:death",
     "drink:still", "drink:still2", "drink:barrels",
+    # Animal food routes (rule 2b3): milk / slaughter / the
+    # shops they need / pasture. The per-unit keys
+    # (food:pasture:<id>, food:slaughter-mark:<id>) ride the
+    # prefixes below; the held logs are not candidates.
+    "food:milk", "food:slaughter", "food:butcher",
+    "food:farmers", "food:pasture-zone",
 })
 
 #: Goal-key prefixes that are candidates with a per-unit suffix
@@ -324,6 +330,8 @@ ESCALATION_CANDIDATE_GOAL_KEYS = frozenset({
 ESCALATION_CANDIDATE_PREFIXES = (
     "labor:HERBALIST:", "labor:PLANT:", "labor:BREWER:",
     "labor:COOK:", "needs:eat-suspend:", "needs:eat-resume:",
+    "labor:MILK:", "labor:BUTCHER:",
+    "food:pasture:", "food:slaughter-mark:",
 )
 
 #: Distress names shown per attention item before collapsing.
@@ -2240,7 +2248,8 @@ def rule_survival_family(goal_key: Any) -> Optional[str]:
         return "food"
     if goal_key.startswith(("labor:BREWER:",)):
         return "drink"
-    if goal_key.startswith(("labor:COOK:",)):
+    if goal_key.startswith(("labor:COOK:", "labor:MILK:",
+                            "labor:BUTCHER:")):
         return "food"
     if goal_key.startswith(("labor:HERBALIST:", "labor:PLANT:")):
         return "both"
@@ -2319,6 +2328,8 @@ def model_survival_families(decisions: Any) -> set[str]:
             job = kwargs.get("job")
             if job == "brew":
                 families.add("drink")
+            elif job in ("milk_creature", "slaughter_animal"):
+                families.add("food")
             # queue_job cook is NOT credited: a direct PrepareMeal
             # job runs its timer and vanishes producing nothing
             # (live 2026-12-04), so a model cook that goes
@@ -2332,18 +2343,23 @@ def model_survival_families(decisions: Any) -> set[str]:
                 families.add("food")
         elif action == "designate_gather":
             families.add("both")
+        elif action in ("mark_slaughter", "assign_pasture"):
+            families.add("food")
+        elif action == "create_zone":
+            if kwargs.get("zone_type") == "pen_pasture":
+                families.add("food")
         elif action == "build_workshop":
             kind = kwargs.get("kind")
             kind = kind.lower() if isinstance(kind, str) else ""
             if kind == "still":
                 families.add("drink")
-            elif kind == "kitchen":
+            elif kind in ("kitchen", "butcher", "farmers"):
                 families.add("food")
         elif action == "labor_toggle":
             labor = kwargs.get("labor")
             if labor == "BREWER":
                 families.add("drink")
-            elif labor == "COOK":
+            elif labor in ("COOK", "MILK", "BUTCHER"):
                 families.add("food")
             elif labor in ("HERBALIST", "PLANT"):
                 families.add("both")
@@ -2368,6 +2384,10 @@ def is_escalation_candidate(decision: Any) -> bool:
     over a step it cannot name."""
     _, _, goal_key = _decision_fields(decision)
     if not isinstance(goal_key, str) or not goal_key:
+        return False
+    if goal_key.endswith(":held"):
+        # A held log names a missing prerequisite; injecting it
+        # would journal a note, not take a step.
         return False
     if goal_key in ESCALATION_CANDIDATE_GOAL_KEYS:
         return True

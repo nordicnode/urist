@@ -24,6 +24,38 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/food-buffer-rot` (food buffer / rotten stock, UNMERGED; coordinator gates merge/deploy)
+
+Root cause measured: live fort had NO stockpile at all
+(scratch probe of live save tick 267926: zero stockpiles,
+eat-now 5, 12 rotten PLANT stacks/25u on the ground at gather
+sites); the food-stockpile rule was expansion P5, proposed
+6 times in 701 journal decisions, deferred every time by the
+non-survival budget, and absent from model ticks. Three more
+defects found live on scratch: site derivation fell through to
+an unverified fixed-offset box when no free 5x5 exists (action
+rejected it twice), `act_stockpile` left `max_barrels=0` (3x3
+pile held 5 loose stacks, rotten brewable climbed 2→6), and
+warn cook/gather was P3 cook-or-gather-exclusive (cook
+deferred 4 of 5 ticks at eat-now 13–15/17 citizens). Fix:
+buildings collect carries stockpile categories + max_barrels;
+tri-state food-stockpile detection (unknown abstains); shared
+needs-P2 storage step in decide() + safety net + model
+priority derivation; verified 5x5→3x3 site fallback, box is
+verified-or-None; food piles get barrels; warn cook/gather P2
+in parallel, gather with meal in flight, cook cap x4;
+snapshot suggestion names the missing pile. Live scratch
+(rule decider, live-save copy): pile created by planner at
+276205, recreated with barrels at 294864 (#15, categories
+['food'], max_barrels 9); eat-now 5 → 20, food 55 → 71,
+brewable 9 fresh/11 rotten → 21 fresh/4 rotten (old far-site
+stacks, flat), drink 190, buffer held above threshold to tick
+306828. Suite 8781 passed + 2 skipped (exact AGENTS
+invocation), ruff clean; scratch stack DOWN verified (check
+rc=0, ports free), DF tree removed. Proof:
+`proof/food-buffer-rot/PROOF.md`. Gaps: warn brew still P3,
+far rotten stacks never cleared, one pile only.
+
 ## 2026-12-12 — branch `track/gather-box-cost` (gather_box probe 21-90 s/tick, UNMERGED; coordinator gates merge/deploy)
 
 Root cause measured on scratch Zokunthob copy (tick 361371,

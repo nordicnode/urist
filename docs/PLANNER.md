@@ -681,10 +681,21 @@ that could unblock it.
   A failure-memory block on a "no accessible material" build
   clears the tick the material arrives (`_cause_still_holds`),
   so the chain's dig unblocks the build it exists to serve.
-- **Stockpile:** no stockpile → create a food stockpile
-  (`p` menu, category `f`) at FOOD_STOCKPILE_BOX (96,90–100,94,42).
-  Cursor rule: open `p` FIRST, then set the cursor while the menu
-  is open — a Lua cursor write before `p` is discarded.
+- **Food stockpile (survival, needs P2):** no stockpile that
+  accepts food (buildings.lua `stockpile_categories` from
+  `settings.flags`; a wood pile does not count, an unreadable
+  category abstains) → `create_stockpile` category `food` at
+  the daemon's verified `food_stockpile_box` (5×5, else a
+  verified 3×3 — no free 5×5 existed near the live fort's
+  centre; food piles are created with barrels, one per tile). Food never
+  spoils in a stockpile and rots everywhere else, so storage
+  is part of the food chain, not expansion: the old expansion
+  P5 rule deferred 6/6 proposals on the live fort, which
+  reached tick 267926 with no stockpile and gathered food
+  rotting on the ground (food-buffer-rot, 2026-12-12). The
+  step rides `decide()` and the safety net (model ticks), the
+  model derivation treats a food stockpile as survival, and
+  no verified site is a held log naming the blocker.
 - **Farm plot:** no farm plot + seeds ≥5 + a still exists → build a
   3×3 plot at FARM_SITE (80,80,42). Placement only (see below).
 

@@ -491,11 +491,14 @@ class PlannerTests(unittest.TestCase):
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0422)
         by_goal = {d.goal_key: d for d in decisions}
+        # + expansion:food-stockpile since food-buffer-rot
+        # (no food pile in this state, verified box in SITES).
         self.assertEqual(set(by_goal),
                          {"food:gather", "needs:distress",
                           "expansion:dig:held",
                           "burial:order", "well:site:held",
-                          "pump:site:held"})  # G1+R2-12
+                          "pump:site:held",
+                          "expansion:food-stockpile"})  # G1+R2-12
         self.assertEqual(by_goal["food:gather"].action,
                          "designate_gather")
         self.assertNotIn("survival:last-dwarf-insane", by_goal)

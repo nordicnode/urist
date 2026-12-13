@@ -4546,6 +4546,32 @@ def suggest(state: dict[str, Any],
                     "(POST /v1/tasks/brew) — the still is built "
                     "and drink is finite; brewing turns plants "
                     "into drink before the stock runs out.")
+    # Proactive food storage (food-buffer-rot): no food
+    # stockpile means every gathered plant / meal rots where it
+    # falls — the live fort reached tick 267926 with none, food
+    # hovering 12-14u with 10-13 rotten stacks while gather/cook
+    # cycled. The safety net executes this on model ticks
+    # regardless; the suggestion names it so the model does not
+    # spend its own slots re-gathering what storage would keep.
+    # Unknown category (old collect) abstains, like the planner.
+    from .planner import food_stockpile_state as _sp_state
+    _buildings = state.get("buildings")
+    if isinstance(_buildings, dict) and _sp_state(
+            _buildings.get("list")) is False:
+        _box = sites.get("food_stockpile_box") if sites else None
+        _at = ""
+        if isinstance(_box, (list, tuple)) and len(_box) == 6 \
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool) for v in _box):
+            _at = (f" at {_box[0]}, {_box[1]}, {_box[2]}"
+                   f" ({_box[3] - _box[0] + 1}x"
+                   f"{_box[4] - _box[1] + 1})")
+        return ("Suggested action: NO FOOD STOCKPILE EXISTS, so "
+                "gathered food rots where it falls. Create one "
+                f"FIRST: create_stockpile category=food{_at} "
+                "(food never spoils in a stockpile; haulers "
+                "bring plants and meals in from the gather "
+                "sites). Then gather/cook/brew as usual.")
     # Proactive farm: no farm plot exists, but the fort holds seeds.
     # category_stacks.SEEDS is the raw game-category count — it
     # includes seeds still in the wagon, unlike seeds_stacks, so

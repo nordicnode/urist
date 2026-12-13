@@ -79,6 +79,15 @@ def _add_building(state: dict, type_: str, subtype=None, bid=99):
     state["buildings"]["count"] = len(state["buildings"]["list"])
 
 
+def _add_food_stockpile(state: dict, bid=98):
+    """A food stockpile in the live buildings.lua shape
+    (stockpile_categories from settings.flags) — isolates tests
+    whose subject is not food storage (food-buffer-rot: without
+    one, decide() now emits the survival storage step)."""
+    _add_building(state, "Stockpile", bid=bid)
+    state["buildings"]["list"][-1]["stockpile_categories"] = ["food"]
+
+
 def _add_bed(state: dict, pos, bid=99):
     """A Bed building at pos, counted in the building summary.
     The bed rule reads the count (the beds < citizens gate) and
@@ -898,7 +907,7 @@ class DecideFoodTests(unittest.TestCase):
         self.assertEqual(len(cooks), 1)
         self.assertEqual(cooks[0].action, "manager_order_create")
         self.assertEqual(cooks[0].kwargs,
-                         {"job_type": "PrepareMeal", "amount": 2})
+                         {"job_type": "PrepareMeal", "amount": 4})
 
     def test_food_critical_cook_held_without_manager(self):
         # No manager appointed: the cook is held (never a doomed
@@ -1015,16 +1024,18 @@ class DecideFoodGatherFallbackTests(unittest.TestCase):
         got = self._decide(state)
         cooks = [d for d in got if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].kwargs["amount"], 2)
+        self.assertEqual(cooks[0].kwargs["amount"], 4)
         self.assertFalse([d for d in got
                           if d.goal_key == "food:gather"])
 
     def test_cook_count_capped_at_affordable(self):
         # Live 2026-12-04: a manager-order meal consumes ONE
         # food stack, so the count is capped at the stacks on
-        # hand (and at 2 per order), not at stacks // 2.
-        for stacks, expected in ((1, 1), (2, 2), (3, 2),
-                                 (4, 2), (9, 2)):
+        # hand (and at 4 per order since food-buffer-rot: 17
+        # citizens, eat-now 13-15, x2 could not rebuild the
+        # buffer), not at stacks // 2.
+        for stacks, expected in ((1, 1), (2, 2), (3, 3),
+                                 (4, 4), (9, 4)):
             with self.subTest(stacks=stacks):
                 state = self._state(0, stacks)
                 got = self._decide(state)
@@ -1055,7 +1066,9 @@ class DecideFoodGatherFallbackTests(unittest.TestCase):
         got = self._decide(state)
         gathers = [d for d in got if d.goal_key == "food:gather"]
         self.assertEqual(len(gathers), 1)
-        self.assertEqual(gathers[0].priority, 3)
+        # Survival P2 since food-buffer-rot (warn = ~1 meal per
+        # citizen; P3 was deferred behind aged production).
+        self.assertEqual(gathers[0].priority, 2)
         self.assertFalse([d for d in got
                           if d.goal_key == "food:cook"])
 
@@ -1064,10 +1077,14 @@ class DecideFoodGatherFallbackTests(unittest.TestCase):
         got = self._decide(state)
         cooks = [d for d in got if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].priority, 3)
-        self.assertEqual(cooks[0].kwargs["amount"], 2)
-        self.assertFalse([d for d in got
-                          if d.goal_key == "food:gather"])
+        self.assertEqual(cooks[0].priority, 2)
+        self.assertEqual(cooks[0].kwargs["amount"], 4)
+        # Parallel gather since food-buffer-rot: supply no
+        # longer waits for the cook to finish (gathered plants
+        # land in the food stockpile instead of rotting).
+        gathers = [d for d in got if d.goal_key == "food:gather"]
+        self.assertEqual(len(gathers), 1)
+        self.assertEqual(gathers[0].priority, 2)
 
     def test_drink_critical_no_box_names_the_block(self):
         # Rule 2's gather branch is structurally sound — it fires
@@ -1122,7 +1139,7 @@ class DecideFoodGatherFallbackTests(unittest.TestCase):
         got = decide(state, gather_box=self._BOX)
         cooks = [d for d in got if d.goal_key == "food:cook"]
         self.assertEqual(len(cooks), 1)
-        self.assertEqual(cooks[0].kwargs["amount"], 2)
+        self.assertEqual(cooks[0].kwargs["amount"], 4)
 
     def test_cook_affordable_malformed_input(self):
         # Malformed food_stacks never invents a meal; a missing
@@ -3672,6 +3689,7 @@ class PlannerTickTests(unittest.TestCase):
 
     def test_tick_executes_top_decisions_and_backs_off(self):
         state = load_state()
+        _add_food_stockpile(state)
         _set_stock(state, drink_units=2)
         # Labor counts met, so the LP-3 labor rule stays silent
         # here (its behavior is pinned in DecideLaborTests):
@@ -3700,18 +3718,15 @@ class PlannerTickTests(unittest.TestCase):
                 self.assertEqual(records[0]["status"], "failed")
                 # Second tick: the failed goal is filtered out of the
                 # decisions entirely (blocked), and the suppression it
-                # caused lifts — the carpenter runs instead. (The
-                # food stockpile is also a real act() call now — the
-                # programmatic create_stockpile replaced the old
-                # ui:create_stockpile keystroke route — so tick 1
-                # makes two act calls: the failed still and the
-                # stockpile, since a failed action does not consume
-                # the per-tick action budget.)
+                # caused lifts — the carpenter runs instead. (Food
+                # storage is isolated out above: a food stockpile
+                # already exists, so no storage step spends a slot;
+                # that step is pinned in test_food_buffer_rot.py.)
                 records2 = planner.tick(state, manager=True,
                                         sites=_sites())
                 self.assertFalse(any(
                     r["goal_key"] == "drink:still" for r in records2))
-                self.assertEqual(mock_act.call_count, 3)
+                self.assertEqual(mock_act.call_count, 2)
                 self.assertEqual(
                     mock_act.call_args[0][1], "build_workshop")
             journal.close()
@@ -3758,6 +3773,7 @@ class PlannerTickTests(unittest.TestCase):
 
     def test_tick_logs_log_actions_without_calling_act(self):
         state = load_state()
+        _add_food_stockpile(state)
         citizen = state["units"]["citizens"][0]
         pos = list(citizen["pos"])
         _add_hostile(state, [pos[0] + 12, pos[1], pos[2]])
@@ -10648,6 +10664,7 @@ class TestSurvivalEscalationTick(unittest.TestCase):
 
     def _critical_drink_state(self):
         state = load_state()
+        _add_food_stockpile(state)
         _set_stock(state, drink_units=2)
         _add_building(state, "Workshop", "Still", bid=10)
         return state

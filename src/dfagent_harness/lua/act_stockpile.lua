@@ -59,6 +59,14 @@ local ok, err = pcall(function()
     return
   end
   s.flags[flag] = true
+  -- Barrels (food-buffer-rot, live scratch 2026-12-12):
+  -- constructBuilding leaves max_barrels=0, so a food pile
+  -- stores one loose stack per tile — a 3x3 pile held 5 stacks
+  -- and gathered plants stayed on the ground rotting. Food
+  -- (plants, meals, drink) barrels: allow one barrel per tile.
+  if cat == 'food' then
+    b.max_barrels = PARAMS.width * PARAMS.height
+  end
   -- Largest raw count any sub-vector could be indexed by.
   local raws = df.global.world.raws
   local size = math.max(#raws.plants.all, #raws.inorganics, #raws.creatures.all, #raws.itemdefs.all)
@@ -94,6 +102,7 @@ local ok, err = pcall(function()
   result = {ok = true, building_id = b.id,
     category = cat, flag_set = s.flags[flag],
     settings_populated = dfh_arr(populated), vector_size = size,
+    max_barrels = b.max_barrels,
     pos = dfh_arr({b.x1, b.y1, b.z}),
     width = b.x2 - b.x1 + 1, height = b.y2 - b.y1 + 1}
 end)

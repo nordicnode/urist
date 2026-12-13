@@ -272,10 +272,14 @@ class TestLp21Diagnosis(unittest.TestCase):
                            sites=SITES, gather_box=GATHER_BOX,
                            trends=TRENDS_0422)
         by_goal = {d.goal_key: d for d in decisions}
+        # + expansion:food-stockpile since food-buffer-rot:
+        # this fort has no food stockpile and SITES carries a
+        # verified box, so the survival storage step fires too.
         self.assertEqual(set(by_goal),
                          {"food:gather", "needs:distress",
                           "expansion:dig:held", "well:site:held",
-                          "pump:site:held"})
+                          "pump:site:held",
+                          "expansion:food-stockpile"})
         self.assertEqual(by_goal["food:gather"].action,
                          "designate_gather")
         self.assertFalse([d for d in decisions

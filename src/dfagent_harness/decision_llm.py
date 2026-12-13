@@ -782,6 +782,13 @@ def _derive_priority_domain(name: str, kwargs: dict[str, Any]
     if (name == "build_workshop"
             and kwargs.get("kind") in _SURVIVAL_WORKSHOPS):
         return "needs", 2
+    if (name == "create_stockpile"
+            and kwargs.get("category") == "food"):
+        # Food storage is survival (food-buffer-rot): food
+        # rots outside a stockpile and never inside one; the
+        # expansion-P5 derivation deferred every proposal on
+        # the live fort. Other categories stay expansion.
+        return "needs", 2
     return domain, priority
 
 #: Dig actions: the site (box, mode, entrance) always comes from

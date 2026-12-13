@@ -320,6 +320,94 @@ def _picks_summary(raw: Any) -> dict[str, int]:
     return out
 
 
+def food_stockpile_state(buildings: Any) -> Optional[bool]:
+    """Does the fort have a FOOD stockpile? True / False / None.
+
+    Food never rots in a stockpile and rots everywhere else
+    (wiki Miasma), so this is the storage half of the food
+    chain. ``buildings`` is the collect's buildings list.
+    True: a Stockpile whose ``stockpile_categories``
+    (buildings.lua settings.flags) includes "food". False: the
+    list is known and no stockpile accepts food — including
+    "stockpiles exist but none is food" (a wood pile stores no
+    food). None: unknown — no list, or a stockpile entry from a
+    collect predating the categories field (its category cannot
+    be told, so it is never read as "not food" and never as
+    "food": the rule abstains, the pre-existing behaviour for
+    old collects). Malformed entries are skipped, never raise.
+    """
+    if not isinstance(buildings, list):
+        return None
+    unknown = False
+    for b in buildings:
+        if not isinstance(b, dict) or b.get("type") != "Stockpile":
+            continue
+        cats = b.get("stockpile_categories")
+        if not isinstance(cats, list):
+            unknown = True
+            continue
+        if any(isinstance(c, str) and c == "food" for c in cats):
+            return True
+    return None if unknown else False
+
+
+#: goal_key of the food-stockpile step (kept from the old
+#: expansion rule so deferred aging / backoff / journal history
+#: carry over the promotion to survival).
+FOOD_STOCKPILE_GOAL = "expansion:food-stockpile"
+
+
+def food_stockpile_decision(summary: dict[str, Any],
+                            food_box: Any) -> Optional[Decision]:
+    """The food-storage step, or None when storage exists /
+    is unknown / no site is verified.
+
+    Survival (needs P2), not expansion: live embark fort,
+    decisions 690-701 — edible food hovered 12-14u against the
+    15u threshold with 10-13 rotten plant stacks, because the
+    fort had NO stockpile at all (scratch probe of the live
+    save at tick 267926: zero stockpiles, 12 rotten stacks /
+    25u on the ground where they were gathered, ~55 tiles from
+    the kitchen). The old rule proposed the stockpile at
+    expansion P5; the journal shows it proposed 6 times in 701
+    decisions and deferred every time by the non-survival
+    budget cap, and on model ticks decide() never runs at all,
+    so it could only ever fire on a rule tick that also had a
+    free non-survival slot. Gathered plants therefore sat on
+    the ground, rotted/withered, and the cook fetched each
+    stack from the gather site — one PrepareMeal job still
+    running after 4,028 ticks in the baseline advance. The
+    step rides decide() AND the safety net (the burial / well /
+    manager precedent) so a model tick cannot starve it.
+    """
+    if not summary.get("has_buildings"):
+        return None
+    if summary.get("food_stockpile") is not False:
+        return None
+    # A known-dead fort (units present, zero citizens) gets no
+    # storage; units absent/blind is unknown, not dead — the
+    # buildings + site reads this step needs are still known.
+    if summary.get("has_units") and not summary.get("citizens"):
+        return None
+    if not (isinstance(food_box, (list, tuple))
+            and len(food_box) == 6
+            and all(isinstance(v, int) and not isinstance(v, bool)
+                    for v in food_box)):
+        return None
+    return Decision(
+        2, "needs", "create a food stockpile",
+        "no food stockpile — gathered food sits where it falls "
+        "and rots (food never spoils in a stockpile); a food "
+        "stockpile near the fort gets it hauled in, stored, and "
+        "fetched by the cook/brewer from one place",
+        "create_stockpile",
+        {"category": "food",
+         "pos": [food_box[0], food_box[1], food_box[2]],
+         "width": food_box[3] - food_box[0] + 1,
+         "height": food_box[4] - food_box[1] + 1},
+        goal_key=FOOD_STOCKPILE_GOAL)
+
+
 def _summary(state: dict[str, Any]) -> dict[str, Any]:
     """Headline numbers the rules read (all from the snapshot)."""
     status = state.get("status")
@@ -433,6 +521,12 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
             e.get("type"): _stock_int(e.get("count")) or 0
             for e in _as_list(buildings.get("summary"))
             if isinstance(e, dict)},
+        # Food storage (food-buffer-rot): True/False/None, see
+        # food_stockpile_state. Only meaningful with the
+        # buildings section present; absent section = unknown.
+        "food_stockpile": (
+            food_stockpile_state(_as_list(buildings.get("list")))
+            if "buildings" in state else None),
         "jobs": _as_list(jobs.get("list")),
         "manager_orders": _as_list(jobs.get("manager_orders")),
         "items_by_type": {
@@ -2896,7 +2990,7 @@ def decide(state: dict[str, Any],
                 1, "cook a meal (no able worker)",
                 f"{_why} — order the meal now, it stands for any "
                 f"recovery or the next migrant",
-                min(2, _cookable), "food:cook"))
+                min(4, _cookable), "food:cook"))
         elif (has_j and still is not None
                 and _drink_crit
                 and _brewable_plants(s) > 0
@@ -3455,7 +3549,7 @@ def decide(state: dict[str, Any],
                 1, "cook a meal (food critical)",
                 f"edible food {eat_now}u (critical <= {FOOD_CRITICAL}); kitchen "
                 f"#{kitchen['id']} idle",
-                min(2, _cookable), "food:cook"))
+                min(4, _cookable), "food:cook"))
         elif gather is not None and not _meal_queued \
                 and (kitchen is None or _cookable == 0
                      or manager is False):
@@ -3497,26 +3591,32 @@ def decide(state: dict[str, Any],
             and not _last_dwarf_insane:
         _cookable = _cook_affordable(s)
         _meal_queued = _meal_in_flight(s)
+        # Food-buffer-rot (live scratch 2026-12-12): warn is
+        # ~one meal per citizen (max(FOOD_WARN, citizens)), not
+        # a top-up — at P3 the cook was deferred behind aged
+        # production on 4 of 5 ticks while eat-now sat at
+        # 13-15 for 17 citizens. Warn cook/gather are survival
+        # (P2), and they run in PARALLEL: cook-or-gather
+        # exclusivity meant a meal in flight silenced supply,
+        # and gathered plants now have a food stockpile to land
+        # in instead of rotting where they fell. The LP-26
+        # backlog gate still caps gather designations.
         if has_j and kitchen is not None \
                 and not _meal_queued and _cookable > 0 \
                 and manager is not False:
             decisions.append(_cook_decision(
-                3, "cook a meal (food low)",
+                2, "cook a meal (food low)",
                 f"edible food {eat_now}u (warn <= {food_warn}) — top up",
-                min(2, _cookable), "food:cook"))
-        elif gather is not None and not _meal_queued \
-                and (kitchen is None or _cookable == 0
-                     or manager is False):
-            # VG-53: the warn level gathers too — food is low and
-            # falling, and waiting for critical to start gathering
-            # is the same deadlock one level down. No held-log
-            # here: at warn the fort is not starving yet, and the
-            # critical branch names it if it gets there.
+                min(4, _cookable), "food:cook"))
+        # Gather even with a meal in flight (live scratch
+        # 2026-12-12: eat-now 8, cook x4 queued, gather silent
+        # for two ticks while the order worked through).
+        if gather is not None:
             decisions.append(Decision(
-                3, "needs", "gather plants for food (food low)",
+                2, "needs", "gather plants for food (food low)",
                 f"edible food {eat_now}u (warn <= {food_warn}) "
-                f"with {s['food_stacks']} food stacks — nothing "
-                f"to cook, gather surface shrubs for raw food now",
+                f"with {s['food_stacks']} food stacks — gather "
+                f"surface shrubs to rebuild the buffer",
                 "designate_gather", {"box": list(gather)},
                 goal_key="food:gather"))
 
@@ -5404,22 +5504,31 @@ def decide(state: dict[str, Any],
                  "buildings": s["buildings"],
                  "entrance": _deep["entrance"]},
                 goal_key="expansion:dig"))
-    if has_b and s["building_summary"].get("Stockpile", 0) == 0 \
-            and food_box is not None:
-        # Programmatic stockpile (create_stockpile, constructBuilding
-        # abstract=true) — the ui:create_stockpile keystroke route is
-        # forbidden for game actions. The box is the verified 5x5
-        # stockpile site from the daemon's placement cache.
-        decisions.append(Decision(
-            5, "expansion", "create a food stockpile",
-            "no stockpile yet — food sits where it falls and rots; "
-            "a food stockpile near the fort keeps it hauled in",
-            "create_stockpile",
-            {"category": "food",
-             "pos": [food_box[0], food_box[1], food_box[2]],
-             "width": food_box[3] - food_box[0] + 1,
-             "height": food_box[4] - food_box[1] + 1},
-            goal_key="expansion:food-stockpile"))
+    # Food storage (food-buffer-rot): survival needs P2 via the
+    # shared step (see food_stockpile_decision for the live
+    # evidence — the expansion-P5 shape deferred 6/6 proposals
+    # and never executed, so gathered food rotted on the
+    # ground). Programmatic stockpile (create_stockpile,
+    # constructBuilding abstract=true) — the ui:create_stockpile
+    # keystroke route is forbidden for game actions. The box is
+    # the verified 5x5 stockpile site from the daemon's
+    # placement cache. No verified site = a held log naming the
+    # blocker, never silence (the gather-held shape); the
+    # safety net carries the action half on model ticks.
+    if not _last_dwarf_insane:
+        _stockpile_step = food_stockpile_decision(s, food_box)
+        if _stockpile_step is not None:
+            decisions.append(_stockpile_step)
+        elif (has_b and s.get("food_stockpile") is False
+                and (not has_u or s["citizens"] > 0)):
+            _held = ("no food stockpile — gathered food rots "
+                     "where it falls — and no verified "
+                     "stockpile site is on hand; storage is "
+                     "held until site derivation names one")
+            decisions.append(Decision(
+                2, "needs", "food stockpile held (no site)",
+                _held, "log", {"message": _held},
+                goal_key="expansion:food-stockpile:held"))
     # Farm plots scale with the fort (LP-3): one 3x3 plot yields
     # ~8 plants per ~25-day cycle (~0.3/day) against ~3/day
     # consumption at 13 citizens, so farming alone never feeds the
@@ -7136,6 +7245,25 @@ def _safety_net_decisions(state: dict[str, Any],
                 claimed.append(_pd)
     except Exception:  # noqa: BLE001 - pump stays out
         pass
+    # Food stockpile (food-buffer-rot): same reasoning as burial
+    # / well / manager — under decider llm decide() only runs on
+    # model failure, and the old expansion-P5 rule deferred 6/6
+    # proposals on the non-survival budget, so the live fort
+    # reached tick 267926 with no stockpile and gathered food
+    # rotting on the ground. The step is needs P2 (survival
+    # budget). Held logs stay rule-tick only (well precedent):
+    # no verified site = no net decision, never journal spam.
+    if not last_dwarf_insane \
+            and FOOD_STOCKPILE_GOAL not in _blocked:
+        try:
+            _food_box = (sites.get("food_stockpile_box")
+                         if isinstance(sites, dict) else None)
+            _sp_step = food_stockpile_decision(s, _food_box)
+            if _sp_step is not None:
+                net.append(_credit(_sp_step))
+                claimed.append(_sp_step)
+        except Exception:  # noqa: BLE001 - storage stays out
+            pass
     # Manager appoint (rule 3): the net runs on model ticks, where
     # decide() never runs — without this a missing manager waits
     # for a rule tick, and HAL decides ~70% of ticks, so the
@@ -7195,16 +7323,20 @@ def _merge_safety_net(model_decisions: list[Decision],
     model_keys = {d.goal_key for d in model_decisions}
     model_kinds = {
         (d.action, d.kwargs.get("kind")
-         or d.kwargs.get("zone_type"))
+         or d.kwargs.get("zone_type")
+         or d.kwargs.get("category"))
         for d in model_decisions
-        if d.action in ("build_workshop", "create_zone")}
+        if d.action in ("build_workshop", "create_zone",
+                        "create_stockpile")}
     kept: list[Decision] = []
     for d in net_decisions:
         if d.goal_key in model_keys:
             continue
-        if d.action in ("build_workshop", "create_zone"):
+        if d.action in ("build_workshop", "create_zone",
+                        "create_stockpile"):
             kind = d.kwargs.get("kind") \
-                or d.kwargs.get("zone_type")
+                or d.kwargs.get("zone_type") \
+                or d.kwargs.get("category")
             if (d.action, kind) in model_kinds:
                 continue
         kept.append(d)

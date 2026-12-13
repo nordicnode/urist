@@ -44,10 +44,14 @@ __all__ = [
     "Expectation",
     "OutcomeTracker",
     "ROUTE_LADDERS",
+    "ROUTE_METRICS",
     "ROUTE_WINDOWS",
     "classify",
+    "goal_need",
+    "metric_for",
     "metric_values",
     "rebuild_outcome",
+    "records_expectation",
 ]
 
 #: Route ladders per need, in escalation order. Food: gather raw
@@ -104,6 +108,63 @@ _ROUTE_METRIC: dict[tuple[str, str], str] = {
     ("drink", "farm"): "farm_plots",
 }
 
+#: Every metric a route's expectation may honestly carry. A
+#: route is a chain, not one action: its infrastructure step
+#: (build the still / kitchen / carpenter / fishery / butcher
+#: shop / farm plot) must move the building count, its yield
+#: step (brew / cook / make barrel / prepare fish / slaughter)
+#: must move the stock. Judging an infrastructure step on the
+#: stock metric false-fails it and then bans the yield step
+#: that would have remedied it (the carpenter build judged on
+#: total_barrels, the fishery build on eat_now — audit
+#: 2026-12-13); judging a yield step on the building count
+#: passes it vacuously (slaughter judged on butcher_shops).
+#: :func:`metric_for` picks per action; the journal rebuild
+#: accepts any metric in the route's set and no other.
+ROUTE_METRICS: dict[tuple[str, str], frozenset[str]] = {
+    ("food", "gather"): frozenset({"eat_now"}),
+    ("food", "cook"): frozenset({"meals", "kitchens"}),
+    ("food", "butcher"): frozenset({"butcher_shops", "eat_now"}),
+    ("food", "fish"): frozenset({"eat_now", "fishery_shops"}),
+    ("food", "farm"): frozenset({"farm_plots"}),
+    ("drink", "brew"): frozenset({"drink", "stills"}),
+    ("drink", "barrels"): frozenset(
+        {"total_barrels", "carpenter_shops"}),
+    ("drink", "gather"): frozenset({"brewable_units"}),
+    ("drink", "farm"): frozenset({"farm_plots"}),
+}
+
+#: Infrastructure builds and the building-count metric each
+#: must move, by workshop kind (lowercase registry key).
+_BUILD_METRIC = {
+    "still": "stills",
+    "kitchen": "kitchens",
+    "carpenter": "carpenter_shops",
+    "fishery": "fishery_shops",
+    "butcher": "butcher_shops",
+}
+
+#: Enabling steps: they classify to their route (identity for
+#: the escalation ladder's already-carried check) but record
+#: no expectation and are never dropped by a route ban. A
+#: labor enable / crop planting moves no stock or building
+#: metric itself, so recording one false-fails the route; and
+#: dropping one under a ban blocks the very remedy that
+#: changes the route's preconditions (planting dropped while
+#: the farm-plot build was banned, FISH labor dropped while
+#: the fishery build was banned — audit 2026-12-13). Their
+#: repeat loops are the backoff / loop detector's job: they
+#: are state-guarded proposals, not yield claims.
+_ENABLING_ACTIONS = frozenset({
+    "labor_toggle", "set_farm_crop", "task:farm",
+    # Marking triggers the game's own slaughter job only
+    # beside a built shop with a BUTCHER holder; judged on
+    # eat_now it could ban the shop build that remedies it.
+    # The explicit queue_job slaughter_animal at a built shop
+    # is the recordable yield step.
+    "mark_slaughter",
+})
+
 #: How long a failed route stays banned, as a multiple of its
 #: window. Bounded: workers may have been busy, the box picked
 #: out, the season turned — after the ban the route is eligible
@@ -145,13 +206,27 @@ def metric_values(summary: Any) -> dict[str, Optional[int]]:
             if units is not None and units > 0:
                 brewable += units
     buildings = s.get("buildings")
-    butcher_shops: Optional[int] = None
+    # Workshop subtype -> infrastructure metric. Subtypes are
+    # the live buildings-collect shapes the planner's _workshop
+    # reads ("Still" / "Kitchen" / "Carpenters" / "Butchers",
+    # fishing.py's "Fishery").
+    shop_counts: dict[str, Optional[int]] = {
+        "butcher_shops": None, "stills": None, "kitchens": None,
+        "carpenter_shops": None, "fishery_shops": None}
     farm_plots: Optional[int] = None
     if isinstance(buildings, list) and s.get("has_buildings"):
-        butcher_shops = sum(
-            1 for b in buildings
-            if isinstance(b, dict) and b.get("type") == "Workshop"
-            and b.get("subtype") == "Butchers")
+        subtypes = {
+            "Butchers": "butcher_shops", "Still": "stills",
+            "Kitchen": "kitchens", "Carpenters": "carpenter_shops",
+            "Fishery": "fishery_shops"}
+        shop_counts = {k: 0 for k in shop_counts}
+        for b in buildings:
+            if not isinstance(b, dict) \
+                    or b.get("type") != "Workshop":
+                continue
+            metric = subtypes.get(b.get("subtype"))
+            if metric is not None:
+                shop_counts[metric] += 1
         farm_plots = sum(
             1 for b in buildings
             if isinstance(b, dict) and b.get("type") == "FarmPlot")
@@ -162,60 +237,167 @@ def metric_values(summary: Any) -> dict[str, Optional[int]]:
         "brewable_units": brewable,
         "total_barrels": _int_or_none(
             by_type.get("BARREL")) if by_type else None,
-        "butcher_shops": butcher_shops,
         "farm_plots": farm_plots,
+        **shop_counts,
     }
+
+
+def goal_need(goal_key: Any) -> Optional[str]:
+    """The need a goal key names: "food" / "drink" / None.
+
+    Goal keys are colon slugs from three emitters, and the need
+    is not always the first segment: rule keys lead with it
+    ("drink:gather", "food:cook:trend"), the outcome ladder's
+    own escalation keys bury it second ("outcome:drink:gather"
+    — reading only a "drink" prefix classified that gather as
+    FOOD, live on the brew-warn proof, so its expectation
+    judged eat_now, false-failed, and banned the food gather
+    route while the drink gather route was never verified or
+    banned), and the kitchen buffer gather names neither
+    ("kitchen:buffer:gather" tops up the BREWABLE buffer).
+    Model slugs are scanned segment by segment for the first
+    need token ("gather-for-brew" is drink); a derived digest
+    key ("designate_gather:<digest>") names no need and reads
+    None, never a guessed family.
+    """
+    if not isinstance(goal_key, str) or not goal_key:
+        return None
+    if goal_key == "kitchen:buffer:gather":
+        return "drink"
+    segments = [seg for seg in re.split(r"[:/_-]", goal_key.lower())
+                if seg]
+    for seg in segments:
+        if seg in ("drink", "brew", "brewable", "brewing"):
+            return "drink"
+        if seg in ("food", "eat", "meal", "meals"):
+            return "food"
+    return None
+
+
+def _kind(kw: dict[str, Any]) -> str:
+    """Workshop kind, normalised the way the action layer does
+    (actions.build_workshop lowercases: the catalog example is
+    kind="Still", planner rows carry "still" — classify must
+    accept both or a model butcher/fishery/carpenter build
+    silently falls out of its route)."""
+    kind = kw.get("kind")
+    return kind.strip().lower() if isinstance(kind, str) else ""
 
 
 def classify(action: Any, kwargs: Any,
              goal_key: Any) -> Optional[tuple[str, str]]:
     """(need, route) for an executed action, or None.
 
-    Classification is by what the action DOES, with the goal key
-    naming the need when the action serves both (gather). A
-    model gather with no goal key defaults to food — edible
-    yield is the stricter test, and a brewable-only yield then
-    fails over to cook/butcher instead of passing silently.
-    Malformed action/kwargs/goal_key classify as None.
+    Classification is by what the action DOES, with the goal
+    key naming the need when the action serves both (gather,
+    farm, the carpenter build). A gather/farm with no need in
+    its goal key defaults to food — edible yield is the
+    stricter test, and a brewable-only yield then fails over
+    to cook/butcher instead of passing silently. Deliberately
+    unclassified (audit 2026-12-13, pinned by the completeness
+    test's allowlist): queue_job cook (a direct PrepareMeal
+    job produces nothing, live 2026-12-04 — crediting it as
+    the cook route would ban the manager-order cook that
+    works; survival.model_survival_families likewise credits
+    it nothing), the animal routes with no ladder route
+    (milk, pasture, the farmer's workshop — state-guarded by
+    the animal planner), kitchen exclusions and stockpiles
+    (policy/storage, no yield metric), and every non-survival
+    action. Malformed action/kwargs/goal_key classify as
+    None, never a raise.
     """
     if not isinstance(action, str) or not action:
         return None
     kw = kwargs if isinstance(kwargs, dict) else {}
-    goal = goal_key if isinstance(goal_key, str) else ""
+    need = goal_need(goal_key)
     if action in ("designate_gather", "task:gather"):
-        return ("drink", "gather") if goal.startswith("drink") \
-            else ("food", "gather")
+        return (need or "food", "gather")
     if action == "task:cook" or (
             action == "manager_order_create"
             and kw.get("job_type") == "PrepareMeal"):
         return ("food", "cook")
-    if action == "task:brew" or (
+    if action in ("task:brew", "task:stock_drink") or (
             action == "queue_job"
             and kw.get("job") in ("brew", "brew_fruit")):
         return ("drink", "brew")
-    if action == "queue_job" and kw.get("job") == "make_barrel":
+    if action == "task:make_barrel" or (
+            action == "queue_job"
+            and kw.get("job") == "make_barrel") or (
+            action == "manager_order_create"
+            and kw.get("job_type") == "MakeBarrel"):
         return ("drink", "barrels")
-    if action == "build_workshop" \
-            and kw.get("kind") == "carpenter" \
-            and goal.startswith("drink"):
-        return ("drink", "barrels")
-    if action == "build_workshop" and kw.get("kind") == "butcher":
-        return ("food", "butcher")
-    if action == "build_workshop" and kw.get("kind") == "fishery":
-        return ("food", "fish")
+    if action == "build_workshop":
+        kind = _kind(kw)
+        if kind == "carpenter" and need == "drink":
+            # Only a drink-goal carpenter is the barrels route;
+            # a production carpenter (beds, bins) is not judged
+            # on barrel supply.
+            return ("drink", "barrels")
+        if kind == "still":
+            return ("drink", "brew")
+        if kind == "kitchen":
+            return ("food", "cook")
+        if kind == "butcher":
+            return ("food", "butcher")
+        if kind == "fishery":
+            return ("food", "fish")
+        return None
     if action == "queue_job" \
             and kw.get("job") == "prepare_raw_fish":
         return ("food", "fish")
-    if action == "labor_toggle" and kw.get("on") is True \
-            and kw.get("labor") in ("FISH", "CLEAN_FISH"):
-        return ("food", "fish")
+    if action == "queue_job" \
+            and kw.get("job") == "slaughter_animal":
+        return ("food", "butcher")
+    if action == "mark_slaughter":
+        return ("food", "butcher")
+    if action == "labor_toggle" and kw.get("on") is True:
+        labor = kw.get("labor")
+        labor = labor.strip().upper() \
+            if isinstance(labor, str) else ""
+        if labor in ("FISH", "CLEAN_FISH"):
+            return ("food", "fish")
+        if labor == "BREWER":
+            return ("drink", "brew")
+        if labor == "COOK":
+            return ("food", "cook")
+        if labor == "BUTCHER":
+            return ("food", "butcher")
+        if labor == "HERBALIST":
+            return (need or "food", "gather")
+        if labor == "PLANT":
+            return (need or "food", "farm")
+        return None
     if action in ("build_farm_plot", "set_farm_crop", "task:farm"):
-        # A crop set is the farm route's second half; its metric
-        # (plot count) will not rise, so only the plot build
-        # records an expectation — see record().
-        return ("drink", "farm") if goal.startswith("drink") \
-            else ("food", "farm")
+        return (need or "food", "farm")
     return None
+
+
+def records_expectation(action: Any, kwargs: Any,
+                        goal_key: Any) -> bool:
+    """True when an executed ok action records an expectation
+    (and may therefore be dropped as a repeat of a banned
+    route). Enabling steps classify but never record and are
+    never ban-dropped — see _ENABLING_ACTIONS."""
+    return action not in _ENABLING_ACTIONS \
+        and classify(action, kwargs, goal_key) is not None
+
+
+def metric_for(action: Any, kwargs: Any,
+               route_id: tuple[str, str]) -> str:
+    """The metric an action's expectation must move: the
+    building count for an infrastructure build, eat_now for
+    the slaughter yield, the route's stock metric otherwise.
+    Always a member of ROUTE_METRICS[route_id]."""
+    kw = kwargs if isinstance(kwargs, dict) else {}
+    if action == "build_workshop":
+        metric = _BUILD_METRIC.get(_kind(kw))
+        if metric is not None:
+            return metric
+    if action in ("mark_slaughter",) or (
+            action == "queue_job"
+            and kw.get("job") == "slaughter_animal"):
+        return "eat_now"
+    return _ROUTE_METRIC[route_id]
 
 
 @dataclass
@@ -307,16 +489,16 @@ class OutcomeTracker:
         route_id = classify(action, kwargs, goal_key)
         if route_id is None:
             return None
-        if action in ("set_farm_crop", "task:farm"):
-            # Planting does not raise the plot-count metric; only
-            # the plot build records an expectation. Classify
-            # still maps task:farm to the farm route so a banned
-            # farm route drops repeat task:farm proposals instead
-            # of looping (34 failed proposals, Zokunthob).
+        if action in _ENABLING_ACTIONS:
+            # Planting / labor enables move no metric themselves
+            # (see _ENABLING_ACTIONS): identity only, no
+            # expectation, and a route ban never drops them —
+            # they are the remedy that changes the route's
+            # preconditions, not a repeat of the failed yield.
             return None
         if route_id in self._pending:
             return None
-        metric = _ROUTE_METRIC[route_id]
+        metric = metric_for(action, kwargs, route_id)
         baseline = metrics.get(metric) \
             if isinstance(metrics, dict) else None
         if type(baseline) is not int:
@@ -509,7 +691,7 @@ def rebuild_outcome(events: Any) -> OutcomeTracker:
     year-local tick columns): a failed row without one cannot
     date its ban or pass the rewind guard, so it is skipped —
     the route gets one fresh chance, never a guessed ban. A
-    route/metric pair that disagrees with ``_ROUTE_METRIC``, an
+    route/metric pair outside ``ROUTE_METRICS``, an
     unknown need/route, and malformed rows are likewise
     skipped, never raised over: one corrupt row must not lose
     the good records, and the Planner wraps the call so a
@@ -541,7 +723,8 @@ def rebuild_outcome(events: Any) -> OutcomeTracker:
             if m is None:
                 continue
             route_id = (m.group("need"), m.group("route"))
-            if _ROUTE_METRIC.get(route_id) != m.group("metric"):
+            if m.group("metric") not in ROUTE_METRICS.get(
+                    route_id, frozenset()):
                 continue
             if route_id in tracker._pending:
                 continue

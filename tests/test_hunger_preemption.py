@@ -207,7 +207,10 @@ class TestDecideDrinkBoundary(unittest.TestCase):
 
 class TestLadderBoundaryFirstTick(unittest.TestCase):
     """Model cooks instead of freeing the stuck dwarf: the
-    ladder injects the eat-suspend on the FIRST tick."""
+    eat-suspend fires on the FIRST tick. Since
+    safety-net-drink it is the safety net's row (the shared
+    boundary block rides model ticks), and the ladder must
+    not inject a duplicate copy."""
 
     def test_cook_does_not_hold_eat_suspend(self):
         state = load_state()
@@ -245,11 +248,12 @@ class TestLadderBoundaryFirstTick(unittest.TestCase):
                 records = planner.tick(
                     state, manager=True, sites=_sites(),
                     snapshot_text="snapshot")
-            self.assertEqual(
-                records[0]["goal_key"],
-                f"needs:eat-suspend:{cit['id']}")
-            self.assertIn("SURVIVAL ESCALATION",
-                          records[0]["reason"])
+            suspends = [r for r in records
+                        if r["goal_key"]
+                        == f"needs:eat-suspend:{cit['id']}"]
+            self.assertEqual(len(suspends), 1)
+            self.assertNotIn("SURVIVAL ESCALATION",
+                             suspends[0]["reason"])
             # The landed suspend records in the eat resume map.
             self.assertEqual(
                 planner._eat_suspended.get(cit["id"]), {586})

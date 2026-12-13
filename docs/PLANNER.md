@@ -664,6 +664,31 @@ that could unblock it.
   (decision 859). A model crop set on the same plot, any model
   farm-plot build, or a model PLANT enable suppresses the
   net's copy.
+- Safety-net drink/food (2026-12-13, RR3-5 head): the drink
+  chain (rule 2: brew/gather/barrels/Still at critical P1 and
+  warn P2, second Still), the food chain (rule 2b: cook/gather
+  at critical/warn), the survival labors (rule 1b
+  HERBALIST/BREWER/COOK/MILK/BUTCHER — PLANT stays with the
+  farm rule — and rule 1c MINE), and the eat/drink boundary
+  suspend/resume (rules 1e/1e4) ride the net too, as shared
+  blocks (`_drink_decisions`, `_food_decisions`,
+  `_survival_labor_decisions`, `_miner_labor_decisions`,
+  `_boundary_decisions`) at their decide() priorities (needs
+  P1/P2, survival budget; 2 slots/tick, deferred rows age).
+  Before this, model ticks got these only via the survival
+  escalation ladder: one candidate per tick after 2
+  confirmed-ignored ticks, so parallel warn brew+cook and the
+  toggles that staff them queued behind each other. In the net
+  every unmet labor want is proposed at once on distinct
+  dwarves (decide() keeps one toggle per tick); rule 1b fires
+  at the warn lines as well as critical/trend, because with
+  zero BREWER holders no warn brew row can exist
+  (`_brew_affordable` caps at 0). Held logs stay rule-tick
+  only; gathers respect the VG-35/backlog gates; a model
+  brew/cook/gather/labor-enable/suspend suppresses the net
+  copy, and the escalation ladder skips candidates the net
+  already carries (its remaining job is the trend/death/
+  animal/fishing/kitchen-exclusion remainder).
 - Honest limit: this is breakdown prevention, not a cure. The DF
   wiki Stress page says recovery takes in-game YEARS even under
   ideal conditions, and lists "being unable to craft an item" /

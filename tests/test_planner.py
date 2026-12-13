@@ -10915,7 +10915,12 @@ class TestSurvivalEscalationTick(unittest.TestCase):
         return [r for r in journal.recent_decisions(limit=100)
                 if r["goal_key"] == goal_key]
 
+
     def test_ignores_twice_then_harness_brews(self):
+        # safety-net-drink: the net brews on the FIRST model
+        # tick (no 2-tick ladder patience for a level-rule
+        # chain), journaled rule/safety_net, and the ladder
+        # injects no duplicate.
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(
                 tmp, self._ignoring_decider())
@@ -10925,40 +10930,25 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 records = planner.tick(state, manager=True,
                                        sites=_sites(),
                                        snapshot_text="snapshot")
-            # Tick 1: patience — the model ignored the need once,
-            # the ladder counts but does not take over.
-            self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"drink:brew": 1})
-            self.assertEqual(self._events(journal,
-                                          "survival_escalation"),
-                             [])
-            self.assertEqual(len(records), 1)
-            self.assertEqual(records[0]["goal_key"], "model:dig")
-            with mock.patch("dfagent_harness.planner.act",
-                            return_value=self._ok_brew()):
-                records = planner.tick(state, manager=True,
-                                       sites=_sites(),
-                                       snapshot_text="snapshot")
-            # Tick 2: the ladder injects the brew at the front,
-            # and the journal row carries the harness's label.
-            self.assertEqual(records[0]["goal_key"], "drink:brew")
-            self.assertEqual(records[0]["status"], "executed")
-            self.assertIn("SURVIVAL ESCALATION",
-                          records[0]["reason"])
+            brews = [r for r in records
+                     if r["goal_key"] == "drink:brew"]
+            self.assertEqual(len(brews), 1)
+            self.assertEqual(brews[0]["status"], "executed")
+            self.assertNotIn("SURVIVAL ESCALATION",
+                             brews[0]["reason"])
             rows = self._rows_for(journal, "drink:brew")
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["decider"], "rule")
             self.assertEqual(rows[0]["fallback_reason"],
-                             "survival_escalation")
-            events = self._events(journal, "survival_escalation")
-            self.assertEqual(len(events), 1)
-            self.assertIn("drink:brew", events[0]["detail"])
-            self.assertIn("2 ignored tick(s)",
-                          events[0]["detail"])
+                             "safety_net")
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"], {})
             self.assertEqual(
                 planner.status()["survival_escalated_this_tick"],
-                ["drink:brew"])
+                [])
             journal.close()
 
     def test_forged_goal_key_keeps_the_models_label(self):
@@ -11117,15 +11107,12 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 ["drink:brew"])
             journal.close()
 
+
     def test_model_brew_resets_the_count(self):
-        # Landed counting (2026-12-05): the reset comes from
-        # the LANDING, judged at the next ladder run - not
-        # from the proposal. A model brew that lands (its
-        # postcondition passes: the jobs appear in the
-        # after-state) holds the count at 1 for its own tick,
-        # then clears it at the next tick - so a later ignore
-        # counts as the FIRST unaddressed tick, not the
-        # second, and the ladder stays silent.
+        # safety-net-drink: an ignoring model gets the net
+        # brew tick 1; a model brew tick 2 suppresses the net
+        # copy (one brew, the model's), and no ladder count
+        # ever accrues for a net-covered need.
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(
                 tmp, self._ignoring_decider())
@@ -11135,53 +11122,23 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 planner.tick(state, manager=True, sites=_sites(),
                              snapshot_text="snapshot")
             self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"drink:brew": 1})
-            brew = self._model_brew()
-            planner._model_decider = self._brewing_decider(brew)
-            after = json.loads(json.dumps(state))
-            after["jobs"]["list"] = [
-                {"job_type": 211,
-                 "reaction": "BREW_DRINK_FROM_PLANT"},
-                {"job_type": 211,
-                 "reaction": "BREW_DRINK_FROM_PLANT"}]
-            with mock.patch("dfagent_harness.planner.act",
-                            return_value=self._ok_brew()), \
-                    mock.patch.object(
-                        Planner, "_collect_batch_state",
-                        return_value=after):
-                planner.tick(state, manager=True, sites=_sites(),
-                             snapshot_text="snapshot")
-            # The model addressed the need (by ACTION - its
-            # goal_key is a digest-like "model:brew", not
-            # "drink:brew") and the brew LANDED: the count is
-            # held at 1 for this tick, not reset yet - the
-            # landing is credited at the next ladder run.
-            self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"drink:brew": 1})
-            self.assertEqual(
-                planner.status()["survival_landed_last_tick"],
-                ["drink"])
-            self.assertEqual(self._events(journal,
-                                          "survival_escalation"),
-                             [])
-            # Tick 3: the model ignores again. The landing
-            # from tick 2 clears the count first, so this
-            # ignore is the first unaddressed tick (1, not 2)
-            # and the ladder stays silent.
-            planner._model_decider = self._ignoring_decider()
+                planner.status()["survival_ignored_needs"], {})
+            planner._model_decider = self._brewing_decider(
+                self._model_brew())
             with mock.patch("dfagent_harness.planner.act",
                             return_value=self._ok_brew()):
-                planner.tick(state, manager=True, sites=_sites(),
-                             snapshot_text="snapshot")
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
             self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"drink:brew": 1})
+                [r["goal_key"] for r in records
+                 if r["goal_key"] in ("drink:brew",
+                                      "model:brew")],
+                ["model:brew"])
+            self.assertEqual(
+                planner.status()["survival_ignored_needs"], {})
             self.assertEqual(self._events(journal,
                                           "survival_escalation"),
-                             [])
-            self.assertEqual(self._rows_for(journal, "drink:brew"),
                              [])
             journal.close()
 
@@ -11325,18 +11282,14 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 journal, "survival_escalation")), 1)
             journal.close()
 
+
     def test_exact_target_suspend_addresses_the_need(self):
-        # A model suspend_job carries a digest goal_key, so
-        # model_survival_families cannot see it as an
-        # eat-suspend address - live (2026-12-05) the ladder
-        # fired on needs:eat-suspend:5074 while the model was
-        # suspending the exact job the rule named (journal
-        # decisions 44/45, same job #13605). When the top need
-        # is an eat-suspend/resume and a model suspend/resume
-        # targets the SAME job for the SAME unit, it addresses
-        # the need: the proposal holds the count, and a landing
-        # suspend clears it. A suspend of a different job does
-        # not.
+        # safety-net-drink: the boundary block rides the net,
+        # so tick 1's wrong-job model suspend no longer
+        # leaves the need to the ladder — the net suspends
+        # the right job itself, no escalation event. Tick 2's
+        # exact-target model suspend suppresses the net copy
+        # (same job), so exactly one suspend goes out.
         def _suspend(job_id):
             return Decision(2, "needs", "suspend the job",
                             "the model suspends", "suspend_job",
@@ -11363,74 +11316,41 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 jobs=[{"id": 5816, "type": "GatherPlants",
                        "pos": [1, 2, 3], "suspend": False}],
                 sole=True)
-            # Tick 1: the model suspends a DIFFERENT job - the
-            # need is unaddressed, the count rises to 1 and the
-            # boundary ladder fires on the first unaddressed
-            # tick (hunger-preemption; the injected suspend
-            # fails here on the mock precondition).
-            with mock.patch("dfagent_harness.planner.act",
-                            return_value=ActionResult(
-                                ok=False, action="suspend_job",
-                                reason="no such job",
-                                error_kind="precondition")):
-                planner.tick(state, manager=True, sites=_sites(),
-                             snapshot_text="snapshot")
-            self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"needs:eat-suspend:15196": 1})
-            # Tick 2: the model suspends the EXACT job the rule
-            # named. The proposal holds the count (pending eat)
-            # - it does not rise, and the ladder stays silent.
-            planner._model_decider = _SuspendingDecider(5816)
-            after = json.loads(json.dumps(state))
-            after["jobs"]["list"] = [
-                {"id": 5816, "type": "GatherPlants",
-                 "pos": [1, 2, 3], "suspend": True}]
             with mock.patch("dfagent_harness.planner.act",
                             return_value=ActionResult(
                                 ok=True, action="suspend_job",
-                                reason="suspended")), \
-                    mock.patch.object(
-                        Planner, "_collect_batch_state",
-                        return_value=after):
-                planner.tick(state, manager=True, sites=_sites(),
-                             snapshot_text="snapshot")
-            self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"needs:eat-suspend:15196": 1})
-            self.assertEqual(
-                planner.status()["survival_pending_families"],
-                ["eat"])
-            self.assertEqual(
-                planner.status()["survival_landed_last_tick"],
-                ["eat"])
-            # One escalation event: tick 1's first-tick boundary
-            # injection. Tick 2's exact suspend held the ladder.
-            self.assertEqual(len(self._events(
-                journal, "survival_escalation")), 1)
-            # Tick 3: the model ignores again. The landing from
-            # tick 2 cleared the count - and the job is now
-            # suspended, so the rule no longer offers the
-            # candidate at all: the counter is empty (not 2)
-            # and the ladder stays silent. The tick-3 state is
-            # the post-suspend fresh collect (``after`` — flag
-            # set, as the action verified on re-read in tick 2),
-            # so the prune keeps the map entry. Replaying the
-            # pre-suspend ``state`` here would model a rewind,
-            # where dropping the entry is exactly the
-            # rebuild+restore fix (live decision 221).
-            planner._model_decider = self._ignoring_decider()
+                                reason="suspended")):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
+            net_suspends = [r for r in records
+                            if r["goal_key"]
+                            == "needs:eat-suspend:15196"]
+            self.assertEqual(len(net_suspends), 1)
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
+            planner._model_decider = _SuspendingDecider(5816)
             with mock.patch("dfagent_harness.planner.act",
-                            return_value=self._ok_brew()):
-                planner.tick(after, manager=True, sites=_sites(),
-                             snapshot_text="snapshot")
+                            return_value=ActionResult(
+                                ok=True, action="suspend_job",
+                                reason="suspended")):
+                records = planner.tick(state, manager=True,
+                                       sites=_sites(),
+                                       snapshot_text="snapshot")
             self.assertEqual(
-                planner.status()["survival_ignored_needs"], {})
-            self.assertEqual(len(self._events(
-                journal, "survival_escalation")), 1)
+                [r for r in records
+                 if r["goal_key"]
+                 == "needs:eat-suspend:15196"], [])
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
             journal.close()
 
+
     def test_dying_dwarf_escalates_on_the_first_tick(self):
+        # safety-net-drink: first-tick brew is the net's row
+        # now, dying dwarf or not; no ladder injection.
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(
                 tmp, self._ignoring_decider())
@@ -11442,13 +11362,13 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 records = planner.tick(state, manager=True,
                                        sites=_sites(),
                                        snapshot_text="snapshot")
-            # Immediate: a dwarf at the dying line skips the
-            # patience budget entirely.
-            self.assertEqual(records[0]["goal_key"], "drink:brew")
-            self.assertEqual(records[0]["status"], "executed")
-            events = self._events(journal, "survival_escalation")
-            self.assertEqual(len(events), 1)
-            self.assertIn("immediate=True", events[0]["detail"])
+            brews = [r for r in records
+                     if r["goal_key"] == "drink:brew"]
+            self.assertEqual(len(brews), 1)
+            self.assertEqual(brews[0]["status"], "executed")
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
             journal.close()
 
     def test_no_escalation_when_healthy(self):
@@ -11467,6 +11387,7 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                              [])
             journal.close()
 
+
     def test_rule_tick_clears_the_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(
@@ -11476,11 +11397,10 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                             return_value=self._ok_brew()):
                 planner.tick(state, manager=True, sites=_sites(),
                              snapshot_text="snapshot")
+            # safety-net-drink: net-covered needs accrue no
+            # ladder count on the model tick either.
             self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"drink:brew": 1})
-            # The model failed next tick: the rule engine decides,
-            # and the harness acting is not the model ignoring.
+                planner.status()["survival_ignored_needs"], {})
             planner._model_decider = None
             with mock.patch("dfagent_harness.planner.act",
                             return_value=self._ok_brew()):
@@ -11534,8 +11454,12 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             for _ in range(queued)]
         return state
 
+
     def test_ignores_twice_then_harness_gathers_when_brew_short(
             self):
+        # safety-net-drink: the brew-short gather is a net
+        # row on the first model tick, not a ladder injection
+        # after two ignores.
         box = (70, 87, 175, 92, 98, 175)
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(
@@ -11543,52 +11467,37 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             state = self._short_drink_state()
             with mock.patch("dfagent_harness.planner.act",
                             return_value=self._ok_brew()):
-                planner.tick(state, manager=True, sites=_sites(),
-                             gather_box=box,
-                             snapshot_text="snapshot")
-            # Tick 1: patience — the count accrues on the gather
-            # need, not the brew: no brew can land, so the need
-            # the model ignored is the gather.
-            self.assertEqual(
-                planner.status()["survival_ignored_needs"],
-                {"drink:gather": 1})
-            self.assertEqual(self._events(journal,
-                                          "survival_escalation"),
-                             [])
-            with mock.patch("dfagent_harness.planner.act",
-                            return_value=self._ok_brew()):
                 records = planner.tick(state, manager=True,
                                        sites=_sites(),
                                        gather_box=box,
                                        snapshot_text="snapshot")
-            # Tick 2: the ladder injects the gather at the front —
-            # the step for the actual blocker — journaled as
-            # rule/survival_escalation, never as a model decision.
-            self.assertEqual(records[0]["goal_key"], "drink:gather")
-            self.assertEqual(records[0]["action"], "designate_gather")
-            self.assertEqual(records[0]["kwargs"]["box"], list(box))
-            self.assertEqual(records[0]["status"], "executed")
-            self.assertIn("SURVIVAL ESCALATION",
-                          records[0]["reason"])
+            gathers = [r for r in records
+                       if r["goal_key"] == "drink:gather"]
+            self.assertEqual(len(gathers), 1)
+            self.assertEqual(gathers[0]["action"],
+                             "designate_gather")
+            self.assertEqual(gathers[0]["kwargs"]["box"],
+                             list(box))
+            self.assertEqual(gathers[0]["status"], "executed")
             rows = self._rows_for(journal, "drink:gather")
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["decider"], "rule")
             self.assertEqual(rows[0]["fallback_reason"],
-                             "survival_escalation")
-            events = self._events(journal, "survival_escalation")
-            self.assertEqual(len(events), 1)
-            self.assertIn("drink:gather", events[0]["detail"])
-            self.assertIn("2 ignored tick(s)",
-                          events[0]["detail"])
+                             "safety_net")
+            self.assertEqual(self._events(journal,
+                                          "survival_escalation"),
+                             [])
             self.assertEqual(
                 planner.status()["survival_escalated_this_tick"],
-                ["drink:gather"])
+                [])
             journal.close()
+
 
     def test_brew_unchanged_when_stock_suffices(self):
         # Same ignoring model, same gather box — but 0 brews
         # queued against 6 stacks, so a brew CAN land: the
-        # gather must not displace it.
+        # gather must not displace it. safety-net-drink: the
+        # brew is the net's first-tick row.
         box = (70, 87, 175, 92, 98, 175)
         with tempfile.TemporaryDirectory() as tmp:
             journal, planner = self._planner(
@@ -11596,27 +11505,21 @@ class TestSurvivalEscalationTick(unittest.TestCase):
             state = self._short_drink_state(queued=0)
             with mock.patch("dfagent_harness.planner.act",
                             return_value=self._ok_brew()):
-                planner.tick(state, manager=True, sites=_sites(),
-                             gather_box=box,
-                             snapshot_text="snapshot")
                 records = planner.tick(state, manager=True,
                                        sites=_sites(),
                                        gather_box=box,
                                        snapshot_text="snapshot")
-            self.assertEqual(records[0]["goal_key"], "drink:brew")
-            self.assertEqual(records[0]["action"], "queue_job")
-            self.assertEqual(records[0]["kwargs"]["job"], "brew")
+            brews = [r for r in records
+                     if r["goal_key"] == "drink:brew"]
+            self.assertEqual(len(brews), 1)
+            self.assertEqual(brews[0]["action"], "queue_job")
+            self.assertEqual(brews[0]["kwargs"]["job"], "brew")
             self.assertEqual(
                 planner.status()["survival_escalated_this_tick"],
-                ["drink:brew"])
+                [])
             self.assertFalse([r for r in records
                               if r["goal_key"] == "drink:gather"])
             journal.close()
-
-
-class DecideMoodTests(unittest.TestCase):
-    """R2-17: the planner builds the missing mood workshop and
-    surfaces the next demanded item."""
 
     def _moody_state(self, stage="announced"):
         state = load_state()

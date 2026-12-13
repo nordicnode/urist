@@ -36,8 +36,9 @@ __all__ = [
     "score_chop_field",
 ]
 
-#: The wood reserve floor. One warn brew batch needs
-#: EMPTY_BARREL_FLOOR (3) logs for barrels, a bed batch is 3,
+#: The wood reserve floor. One barrel-supply batch needs
+#: BARREL_SUPPLY_PER_STILL (5) logs for barrels (capped at
+#: BARREL_SUPPLY_CAP 10 across Stills), a bed batch is 3,
 #: a shelter door 1, the shelter wall-seal 1, and a bucket/bin
 #: pair 2 — 10 logs is one round of every survival consumer
 #: without any of them starving the others. Below the floor the

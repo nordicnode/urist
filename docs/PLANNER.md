@@ -46,7 +46,7 @@ that could unblock it.
   at priority 2 in parallel (brew-warn-priority) — brew 3 on
   each idle still (capped at `_brew_affordable`), gather when
   plants bind (none in stock or brew-short), top empty barrels
-  up to the 3-barrel floor counting queued MakeBarrel jobs
+  up to the supply floor (below) counting queued MakeBarrel jobs
   (build a carpenter when none exists), build a still when
   none exists. The old P3 brew-only shape had no warn step for
   0 barrels / 0 plants / no still and deferred behind aged
@@ -55,6 +55,19 @@ that could unblock it.
   blocks brewing at another. Queued jobs are matched to a still
   by their `pos` inside its rect; a malformed or missing job
   `pos` is ignored, never counted.
+- Standing barrel supply (barrel-throughput): empty barrels are
+  a consumable — a brew holds one until the drink is drunk — so
+  the supply floor stands like the wood floor, not gated on the
+  drink level. Whenever a Still stands, brewable plants are in
+  stock, citizens live and wood is not known 0, top empties +
+  queued MakeBarrel jobs up to one brew batch per Still
+  (`BARREL_SUPPLY_PER_STILL` 5, cap `BARREL_SUPPLY_CAP` 10) at
+  needs P2, in `decide()` and riding the safety net on model
+  ticks. At drink 331u the warn/critical/trend branches never
+  ran, model brew batches (x3/x5/x6) drained the empties to 0,
+  and brewing blocked with plants, wood and an idle carpenter
+  on hand (live decisions 973/980/989). Known wood 0 stands
+  down while wood supply refills the reserve.
 - Brewable plants = `PLANT:…:DRINK` entries in stocks `by_material`
   (trader-held goods are filtered out of stocks — caravan merchants
   hold most of the fort's apparent drink/food; see OBSERVE.md).
@@ -77,8 +90,8 @@ that could unblock it.
   shrub field; tight bbox of the nearest tree cluster covering
   the deficit).
 - Reserve consumers: craft relief and charcoal burn only wood
-  above the floor; beds draw only wood above the 3-log barrel
-  reserve (waived once empty barrels meet their floor).
+  above the floor; beds draw only wood above the barrel-supply
+  deficit reserve (supply floor minus empty barrels).
   Model `designate_chop` and wood stockpiles derive needs P2.
 
 ### Needs: stone (stone-supply)

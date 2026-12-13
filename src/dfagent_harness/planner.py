@@ -119,6 +119,28 @@ KITCHEN_BUFFER = 5
 #: executed, no brew and no barrel step proposed).
 EMPTY_BARREL_FLOOR = 3
 
+#: Standing empty-barrel supply floor (barrel-throughput, live
+#: journal 2026-12-13): the floor above only fired inside the
+#: drink warn/critical/trend/death branches, and under the LLM
+#: decider the rule engine runs only as the safety net — so at
+#: drink 331u (warn ~25) no barrel step ever fired while the
+#: model brewed opportunistically in batches sized to the
+#: empties on hand (x3/x5/x6, decisions 959/967/970/976),
+#: draining them to 0; the next brew was BLOCKED (973/980/989:
+#: 0 empty barrels, 109-150 brewable plants, 12 wood, idle
+#: carpenter) until the model improvised make_barrel itself.
+#: An empty barrel is a consumable: a brew holds it until the
+#: drink is drunk, so empties return far slower than a batch
+#: spends them. The supply step therefore stands like the wood
+#: floor: whenever a Still and brewable plants exist, top
+#: empties + queued barrel jobs up to one full brew batch per
+#: Still (critical queues x5/Still; model batches reached x6),
+#: capped so a many-Still fort does not burn its whole wood
+#: reserve on barrels in one order. It rides the safety net so
+#: model ticks cannot starve it.
+BARREL_SUPPLY_PER_STILL = 5
+BARREL_SUPPLY_CAP = 10
+
 #: LP-26 Run B: the GatherPlants backlog caps. One designate_gather
 #: box marks ~15 shrubs; the gate (below) drops every new
 #: designate_gather while GATHER_BACKLOG_CAP or more GatherPlants
@@ -715,6 +737,18 @@ def _count_jobs(summary: dict[str, Any], job_type: str) -> int:
                if isinstance(j, dict) and j.get("type") == job_type)
 
 
+def _barrel_floor(summary: dict[str, Any]) -> int:
+    """The empty-barrel supply floor for this fort: one full
+    brew batch per Still (BARREL_SUPPLY_PER_STILL), at least
+    the warn batch (EMPTY_BARREL_FLOOR), capped at
+    BARREL_SUPPLY_CAP so barrel orders cannot burn the whole
+    wood reserve at once."""
+    stills = len(_workshops(summary, "Still"))
+    return min(BARREL_SUPPLY_CAP,
+               max(EMPTY_BARREL_FLOOR,
+                   BARREL_SUPPLY_PER_STILL * stills))
+
+
 def _barrel_step(summary: dict[str, Any],
                  decisions: list["Decision"],
                  workshop_sites: Any, priority: int, why: str,
@@ -723,8 +757,9 @@ def _barrel_step(summary: dict[str, Any],
     """The barrel-supply step shared by the drink rules.
 
     Tops empty barrels + already-queued MakeBarrel jobs up to
-    EMPTY_BARREL_FLOOR at the carpenter (one warn brew batch),
-    or builds the carpenter when none exists. Returns None when
+    the supply floor (_barrel_floor: one brew batch per Still)
+    at the carpenter, or builds the carpenter when none
+    exists. Returns None when
     the floor is already met counting queued jobs — the old
     critical branch queued x3 every tick with no queued guard,
     so a slow carpenter accumulated duplicate barrel orders —
@@ -744,7 +779,8 @@ def _barrel_step(summary: dict[str, Any],
         if isinstance(j, dict)
         and (j.get("type") == "MakeBarrel"
              or j.get("reaction") == "MAKE WOODEN BARREL"))
-    want = EMPTY_BARREL_FLOOR - empty - queued
+    floor = _barrel_floor(summary)
+    want = floor - empty - queued
     if want <= 0:
         return None
     carpenter = _workshop(summary, "Carpenters")
@@ -754,7 +790,7 @@ def _barrel_step(summary: dict[str, Any],
             f"{why} — {empty} empty barrel"
             f"{'s' if empty != 1 else ''} and {queued} barrel "
             f"job{'s' if queued != 1 else ''} queued, below the "
-            f"{EMPTY_BARREL_FLOOR}-barrel floor one brew batch "
+            f"{floor}-barrel floor one brew batch per Still "
             f"needs; make {want} at carpenter "
             f"#{carpenter['id']}",
             "queue_job",
@@ -771,6 +807,42 @@ def _barrel_step(summary: dict[str, Any],
         "build_workshop",
         {"kind": "carpenter", "pos": list(site)},
         goal_key=goal_key)
+
+
+def _barrel_supply_step(summary: dict[str, Any],
+                        decisions: list["Decision"],
+                        workshop_sites: Any
+                        ) -> Optional["Decision"]:
+    """The standing empty-barrel supply step (barrel-throughput).
+
+    Fires at needs P2 whenever the drink chain could brew —
+    a Still stands, brewable plants are in stock, citizens
+    live — and empties + queued barrel jobs sit below the
+    supply floor, WHATEVER the drink level: at drink 331u the
+    warn/critical/trend branches never ran, model brew batches
+    drained the empties to 0, and brewing blocked with plants,
+    wood and an idle carpenter all on hand (live decisions
+    973/980/989). Known wood 0 stands down: the queue would
+    fail its precondition every tick while the wood-supply
+    steps refill the reserve the barrels draw on. Unknown
+    wood does not block (the action's own precondition is the
+    honest check)."""
+    if not _workshops(summary, "Still"):
+        return None
+    citizens = summary.get("citizens")
+    if not isinstance(citizens, int) or citizens <= 0:
+        return None
+    if _brewable_plants(summary) <= 0:
+        return None
+    if summary.get("wood") == 0:
+        return None
+    drink = summary.get("drink")
+    why = (f"drink {drink}u" if isinstance(drink, int)
+           else "drink level unknown")
+    return _barrel_step(
+        summary, decisions, workshop_sites, 2,
+        f"{why}, brewable plants in stock — standing barrel "
+        f"supply, not gated on the drink level")
 
 
 def _first_free_site(workshop_sites: Any,
@@ -4507,6 +4579,26 @@ def decide(state: dict[str, Any],
                 _wstep["action"], dict(_wstep["kwargs"]),
                 goal_key=_wstep["goal_key"]))
 
+    # -- 2a2b. Survival: barrel supply (barrel-throughput) ------------
+    # Standing empty-barrel floor, not gated on the drink
+    # level: the warn/critical/trend branches above only top
+    # barrels up when drink is already low, so at drink 331u
+    # model brew batches drained the empties to 0 and brewing
+    # blocked with plants/wood/carpenter idle (live decisions
+    # 973/980/989). Like wood/stone supply this stands in
+    # parallel and rides the safety net. Skipped when a drink
+    # branch already emitted the barrel step this tick (the
+    # critical P1 copy outranks this P2 one) or the goal is in
+    # failure backoff.
+    if (has_s and has_b and not _last_dwarf_insane
+            and "drink:barrels" not in blocked
+            and not any(d.goal_key == "drink:barrels"
+                        for d in decisions)):
+        _supply = _barrel_supply_step(s, decisions,
+                                      workshop_sites)
+        if _supply is not None:
+            decisions.append(_supply)
+
     # -- 2a3. Survival: stone supply (stone-supply) -------------------
     # Stone is the mason/smelter/forge/wood-furnace/slab input,
     # and the old §5 dig fired only at stone exactly 0, at
@@ -6038,9 +6130,8 @@ def decide(state: dict[str, Any],
             # barrels. Beds draw only wood above the barrel
             # reserve (waived once empty barrels meet the
             # floor); the felling rule refills the rest.
-            _barrel_reserve = (0 if (s["barrels"] or 0)
-                               >= EMPTY_BARREL_FLOOR
-                               else EMPTY_BARREL_FLOOR)
+            _barrel_reserve = max(
+                0, _barrel_floor(s) - (s["barrels"] or 0))
             _bed_wood = s["wood"] - _barrel_reserve
             if _bed_wood >= 1:
                 decisions.append(Decision(
@@ -8141,6 +8232,31 @@ def _safety_net_decisions(state: dict[str, Any],
                 net.append(_credit(_wd))
                 claimed.append(_wd)
         except Exception:  # noqa: BLE001 - wood stays out
+            pass
+    # Barrel supply (barrel-throughput): the standing
+    # empty-barrel floor rides the net for the same reason
+    # wood does — under the LLM decider the drink branches
+    # never run on a model tick, and at drink 331u they would
+    # not fire anyway; model brew batches drained the empties
+    # to 0 and brewing blocked (live 973/980/989). No
+    # double-fire: a model make_barrel / drink:barrels decision
+    # this tick suppresses the net copy, and the queued-job
+    # guard inside the step stops duplicate orders while the
+    # carpenter works.
+    if not last_dwarf_insane and "drink:barrels" not in _blocked:
+        try:
+            if not any(
+                    d.goal_key == "drink:barrels"
+                    or (d.action == "queue_job"
+                        and isinstance(d.kwargs, dict)
+                        and d.kwargs.get("job") == "make_barrel")
+                    for d in claimed):
+                _bd = _barrel_supply_step(s, claimed,
+                                          workshop_sites)
+                if _bd is not None:
+                    net.append(_credit(_bd))
+                    claimed.append(_bd)
+        except Exception:  # noqa: BLE001 - barrels stay out
             pass
     # Stone supply (stone-supply): same reasoning as wood —
     # digging is the mason/smelter/forge/wood-furnace/slab

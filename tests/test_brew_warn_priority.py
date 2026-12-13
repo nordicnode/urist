@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness.decision_llm import (  # noqa: E402
     _derive_priority_domain)
 from dfagent_harness.planner import (  # noqa: E402
-    EMPTY_BARREL_FLOOR,
+    BARREL_SUPPLY_PER_STILL,
     _is_survival_decision,
     decide,
 )
@@ -114,8 +114,9 @@ class WarnChainTests(unittest.TestCase):
         self.assertEqual(barrels[0].action, "queue_job")
         self.assertEqual(barrels[0].kwargs["job"], "make_barrel")
         self.assertEqual(barrels[0].kwargs["building_id"], 11)
+        # barrel-throughput: floor = one batch per Still.
         self.assertEqual(barrels[0].kwargs["count"],
-                         EMPTY_BARREL_FLOOR)
+                         BARREL_SUPPLY_PER_STILL)
         self.assertIn("0 empty barrels", barrels[0].reason)
         # No brew can land without a barrel.
         self.assertFalse(_by_key(decisions, "drink:brew"))
@@ -133,11 +134,11 @@ class WarnChainTests(unittest.TestCase):
         self.assertEqual(len(barrels), 1)
         self.assertEqual(barrels[0].priority, 2)
         self.assertEqual(barrels[0].kwargs["count"],
-                         EMPTY_BARREL_FLOOR - 1)
+                         BARREL_SUPPLY_PER_STILL - 1)
 
     def test_warn_barrels_at_floor_no_step(self):
         decisions = decide(
-            _warn_state(barrels=EMPTY_BARREL_FLOOR),
+            _warn_state(barrels=BARREL_SUPPLY_PER_STILL),
             sites=SITES, gather_box=BOX)
         self.assertFalse(_by_key(decisions, "drink:barrels"))
         brews = _by_key(decisions, "drink:brew")
@@ -145,16 +146,16 @@ class WarnChainTests(unittest.TestCase):
         self.assertEqual(brews[0].priority, 2)
 
     def test_queued_barrels_count_toward_floor(self):
-        # 0 empty + 3 MakeBarrel already queued: no duplicate
-        # order behind a slow carpenter (the old critical x3
-        # requeued every tick).
+        # 0 empty + 5 MakeBarrel already queued (the full
+        # per-Still floor): no duplicate order behind a slow
+        # carpenter (the old critical x3 requeued every tick).
         state = _warn_state()
         # Live shape: CustomReaction / MAKE WOODEN BARREL
         # (scratch jobs 893-895), not a MakeBarrel job type.
         state["jobs"]["list"].extend(
             {"id": 893 + i, "type": "CustomReaction",
              "job_type": 211, "reaction": "MAKE WOODEN BARREL",
-             "pos": [106, 101, 55]} for i in range(3))
+             "pos": [106, 101, 55]} for i in range(5))
         decisions = decide(state, sites=SITES, gather_box=BOX)
         self.assertFalse(_by_key(decisions, "drink:barrels"))
 
@@ -167,7 +168,8 @@ class WarnChainTests(unittest.TestCase):
         decisions = decide(state, sites=SITES, gather_box=BOX)
         barrels = _by_key(decisions, "drink:barrels")
         self.assertEqual(len(barrels), 1)
-        self.assertEqual(barrels[0].kwargs["count"], 1)
+        # 1 empty + 1 queued against the 5 floor.
+        self.assertEqual(barrels[0].kwargs["count"], 3)
 
     def test_warn_no_carpenter_builds_one_p2(self):
         decisions = decide(_warn_state(carpenter=False),
@@ -209,9 +211,16 @@ class WarnChainTests(unittest.TestCase):
         self.assertEqual(builds[0].kwargs["kind"], "still")
 
     def test_above_warn_no_barrel_step_without_trend(self):
+        # Superseded by barrel-throughput: above warn with 0
+        # empties the STANDING supply step fires (live drink
+        # 331u, decisions 973/980/989 blocked at 0 empties);
+        # only the brew stays gated on the drink level. Full
+        # standing-step coverage: test_barrel_throughput.py.
         decisions = decide(_warn_state(drink=224, barrels=0),
                            sites=SITES, gather_box=BOX)
-        self.assertFalse(_by_key(decisions, "drink:barrels"))
+        barrels = _by_key(decisions, "drink:barrels")
+        self.assertEqual(len(barrels), 1)
+        self.assertEqual(barrels[0].priority, 2)
         self.assertFalse(_by_key(decisions, "drink:brew"))
 
 
@@ -238,14 +247,17 @@ class TrendAndDeathTests(unittest.TestCase):
         barrels = _by_key(decisions, "drink:barrels")
         self.assertEqual(len(barrels), 1)
         self.assertEqual(barrels[0].priority, 2)
-        self.assertIn("days left", barrels[0].reason)
+        # barrel-throughput: the standing step (2a2b) now
+        # covers this shape before the trend branch; one copy.
+        self.assertIn("standing barrel supply",
+                      barrels[0].reason)
 
     def test_critical_barrels_queued_guard(self):
         state = _warn_state(drink=2)
         state["jobs"]["list"].extend(
             {"id": 893 + i, "type": "CustomReaction",
              "job_type": 211, "reaction": "MAKE WOODEN BARREL",
-             "pos": [106, 101, 55]} for i in range(3))
+             "pos": [106, 101, 55]} for i in range(5))
         decisions = decide(state, sites=SITES, gather_box=BOX)
         self.assertFalse(_by_key(decisions, "drink:barrels"))
 

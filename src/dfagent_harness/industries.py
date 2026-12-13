@@ -784,6 +784,13 @@ def alloy_have_need(stocks: Any, alloy: Any) -> dict[str, Any]:
             # (live matinfo probe 2026-12-04). No adamantine
             # thread row has been observed on any fort yet.
             have = _by_material_units(stocks, "THREAD|INORGANIC:" + name)
+            if have is not None:
+                # Cap at reachable thread (RR3-1): adamantine
+                # thread out of reach cannot feed the reaction.
+                from .thread_reach import reachable_stock
+                _cap = reachable_stock(stocks, "thread_units")
+                if _cap is not None:
+                    have = min(have, _cap)
             need = amount
             label = f"thread {name}"
         else:  # pragma: no cover - the table is fixed above

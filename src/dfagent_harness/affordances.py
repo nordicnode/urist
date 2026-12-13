@@ -499,11 +499,10 @@ def _carpenter(state: Any, sites: Any) -> Optional[dict[str, Any]]:
 
 
 def _weave(state: Any, sites: Any) -> Optional[dict[str, Any]]:
-    """Weave cloth: a built loom, 1 thread. Reachability is
-    NOT decidable here (thread in the caverns passes the
-    stock check and still cancels — materials.py); the layer
-    states the stock fact and the ok=0 backstop covers the
-    rest."""
+    """Weave cloth: a built loom, 1 thread. The stock check
+    reads REACHABLE thread when the probe has run (RR3-1,
+    materials.stock_count), so cavern webs block the family
+    with the shortage named instead of cancelling live."""
     stocks = _stocks(state)
     buildings = _buildings(state)
     if stocks is None or buildings is None:
@@ -524,8 +523,9 @@ def _weave(state: Any, sites: Any) -> Optional[dict[str, Any]]:
 
 def _garments(state: Any, sites: Any) -> Optional[dict[str, Any]]:
     """Garments (shoes / shirt / trousers / gloves / helm): a
-    built clothier's shop, 1 cloth. make_shoes is the
-    representative job — the material is the same for all."""
+    built clothier's shop, 1 cloth (reachable cloth when
+    known, RR3-1). make_shoes is the representative job —
+    the material is the same for all."""
     stocks = _stocks(state)
     buildings = _buildings(state)
     if stocks is None or buildings is None:

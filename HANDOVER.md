@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/prune-scratch-bulk` (scratch prune reclaims the bulk, UNMERGED; coordinator gates merge/arming)
+
+First prune_scratch dry-run reclaimed 0.28 GiB of 122 GB:
+the 14-day whole-tree guard kept everything (every scratch
+df/ tree's newest save <14d). Root cause sampled: bulk is
+save folders inside copied df/ trees — 55 trees, 4,061 save
+folders (~150 inherited dated backups each, 30-46 MB);
+binaries hardlinked, state dirs ~100 KB. Fix: three grains
+— save thinning inside unprotected/unoccupied df/ trees
+(newest 3 saves + 3-day guard; current/protected/no-
+world.sav never thinned), whole df/ trees at 7 days
+(re-extractable), state/config dirs keep 14 days; all prior
+guards preserved + checkpoints/ hard keep, delete-time
+recheck recomputes the save plan, reclaim counts only
+single-hardlink files, live DF tree resolved from git
+common dir (worktree invocations had no live guard).
+Real dry-run (no --delete): 22 trees + 1,850 save folders
+= 96.13 GiB reclaimable (was 0.28). Synthetic --delete
+proof: 16/16 guard checks, exactly 40.0 MiB reclaimed.
+Suite 8705 passed + 6 environmental rerun green, ruff
+clean. No scratch stack started. Arming --delete on the
+real tree is coordinator-owned; note thinning covers the
+shared m2-embark/lp8-diary-feed trees when unoccupied.
+Proof: `proof/prune-scratch-bulk/PROOF.md`.
+
 ## 2026-12-13 — branch `track/event-replay-contamination` (phantom deaths from watch-log replay, UNMERGED; coordinator gates merge/deploy)
 
 Root cause: offset-lost/truncated drains replay the whole

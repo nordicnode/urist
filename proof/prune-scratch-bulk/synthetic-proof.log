@@ -1,0 +1,127 @@
+{
+  "delete": [
+    {
+      "bytes": 3145728,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/old-track/df"
+    },
+    {
+      "bytes": 6291456,
+      "kind": "save",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/gen2-region7-00332-0-00334-07-15"
+    },
+    {
+      "bytes": 6291456,
+      "kind": "save",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region4-00440-01-15"
+    },
+    {
+      "bytes": 6291456,
+      "kind": "save",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region4"
+    },
+    {
+      "bytes": 6291456,
+      "kind": "save",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region1"
+    },
+    {
+      "bytes": 6291456,
+      "kind": "save",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region5"
+    },
+    {
+      "bytes": 6291456,
+      "kind": "save",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/lpvg-clean-00125-04-01"
+    },
+    {
+      "bytes": 1048576,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/config/df-agent-harness-scratch-oldtrack"
+    }
+  ],
+  "deleted": [
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/old-track/df",
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/config/df-agent-harness-scratch-oldtrack",
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/gen2-region7-00332-0-00334-07-15",
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region4-00440-01-15",
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region4",
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region1",
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/region5",
+    "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df/data/save/lpvg-clean-00125-04-01"
+  ],
+  "dry_run": false,
+  "free_bytes": 46675030016,
+  "keep": [
+    {
+      "bytes": null,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/ckpt-track/state",
+      "reason": "contains checkpoints/ (recovery state)"
+    },
+    {
+      "bytes": null,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/df",
+      "reason": "too young (4.0d < 7.0d)"
+    },
+    {
+      "bytes": null,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/recent-track/state",
+      "reason": "too young (4.0d < 14.0d)"
+    },
+    {
+      "bytes": null,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/running-track/df",
+      "reason": "occupied by running pid 12819 (cwd inside)"
+    },
+    {
+      "bytes": null,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/scratch/scenario-gen-df/df",
+      "reason": "protected name (retired/archive/proof/scenario/crash evidence)"
+    },
+    {
+      "bytes": null,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/config/df-agent-harness-scratch-s2",
+      "reason": "overlaps the live state dir"
+    },
+    {
+      "bytes": null,
+      "kind": "tree",
+      "path": "/home/hatch/workspace/urist-worktrees/prune-scratch-bulk/scratch/prune-scratch-bulk-proof/config/df-agent-harness-scratch-s2.retired-morulethad-20261211",
+      "reason": "protected name (retired/archive/proof/scenario/crash evidence)"
+    }
+  ],
+  "reclaimable_bytes": 41943040,
+  "refused": [],
+  "save_keep_reasons": {
+    "current": 1,
+    "protected name": 1,
+    "retained newest saves": 3
+  }
+}
+
+PASS young tree kept
+PASS newest 3 saves kept
+PASS 6 old backups thinned
+PASS current kept
+PASS dead-marker save kept
+PASS evidence kept
+PASS young state kept
+PASS hardlinked binary intact
+PASS occupied tree untouched
+PASS protected entry untouched
+PASS old df tree pruned
+PASS checkpoints state kept
+PASS old config state pruned
+PASS retired archive kept
+PASS live state kept
+PASS live df kept
+reclaimable_bytes reported: 41943040 (40.0 MiB)
+allocated bytes before=136331264 after=94388224 reclaimed=41943040 (40.0 MiB)
+SYNTHETIC PROOF OK

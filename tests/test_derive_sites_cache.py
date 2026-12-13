@@ -5,10 +5,14 @@ and both TTLs (planner ticks + wall) hold.
 
 Pinned here: hit (no re-probe, identical output, derivation stamps
 not refreshed, mutation isolation), miss on every key part
-(building count/move, areas, blocked sites; jobbed set, picked-out,
-centre), TTL expiry both ways, partial/failed derivations never
-cached, malformed state/entry failing open to recompute, and
-snapshot equivalence between a miss and a hit.
+(building count/move, areas, blocked sites; gather field levels /
+building count / season), TTL expiry both ways, partial/failed
+derivations never cached, malformed state/entry failing open to
+recompute, and snapshot equivalence between a miss and a hit.
+Gather-box-cost: the cache stores the shrub FIELD and rescores it
+fresh against the jobbed set / centre / picked-out memory, so
+those changes hit (no re-probe) with an updated box — the old
+jobbed-set key missed every tick while gathering.
 """
 
 import copy
@@ -35,6 +39,9 @@ from dfagent_harness.daemon import (  # noqa: E402
     _buildings_fingerprint,
     _derivation_cache_fresh,
     _gather_jobbed,
+    _parse_shrub_field,
+    _score_gather_field,
+    _season_key,
 )
 
 
@@ -331,15 +338,20 @@ class DeriveSitesCacheTests(unittest.TestCase):
             _close(daemon)
 
 
-def _shrub(x, y, z=175, marked=False):
-    return {"pos": [x, y, z], "marked": marked, "brewable": True,
-            "dead": False, "species": "BILBERRY"}
+def _shrub(x, y, z=175, marked=False, brewable=True, edible=False,
+           dead=False):
+    flags = ((1 if marked else 0) + (2 if brewable else 0)
+             + (4 if edible else 0) + (8 if dead else 0))
+    return f"{x},{y},{z},{flags};"
 
 
-def _gather_state(jobs=(), citizen=(97, 97, 175)):
+def _gather_state(jobs=(), citizen=(97, 97, 175), year_tick=361371):
+    # status clock: live Zokunthob scratch values (year 1051,
+    # year_tick 361371, winter) — the season is in the field key.
     return {"units": {"citizens": [{"id": 1, "pos": list(citizen)}]},
             "buildings": {"list": []},
-            "jobs": {"list": list(jobs)}}
+            "jobs": {"list": list(jobs)},
+            "status": {"year": 1051, "year_tick": year_tick}}
 
 
 class _GatherProbe:
@@ -354,7 +366,8 @@ class _GatherProbe:
         self.calls += 1
         if self.raises:
             raise RuntimeError("probe exploded")
-        return {"ok": self.ok, "plants": self.shrubs}
+        assert name == "probe_shrubs.lua", name
+        return {"ok": self.ok, "field": "".join(self.shrubs)}
 
 
 def _derive_gather(daemon, state, probe):
@@ -377,7 +390,7 @@ class GatherBoxCacheTests(unittest.TestCase):
             self.assertEqual(probe.calls, 1, "hit must not re-probe")
             self.assertEqual(box2, box1)
             self.assertEqual(daemon._gather_brewable_unmarked, 3,
-                             "hit restores the derivation's count")
+                             "hit rescores the field's count")
             diag = [d for k, d in daemon.journal.events
                     if k == "gather_box_diag"]
             self.assertEqual(len(diag), 2,
@@ -400,7 +413,7 @@ class GatherBoxCacheTests(unittest.TestCase):
                              "the tick warm-up re-ask is free")
             _close(daemon)
 
-    def test_jobbed_set_change_misses(self):
+    def test_jobbed_set_change_rescores_without_reprobe(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = _daemon(tmp)
             probe = _GatherProbe()
@@ -414,8 +427,9 @@ class GatherBoxCacheTests(unittest.TestCase):
                      "pos": [100, 101, 175]}]
             box = _derive_gather(daemon, _gather_state(jobs=jobs),
                                  probe)
-            self.assertEqual(probe.calls, 2,
-                             "designating (jobs spawn) misses")
+            self.assertEqual(probe.calls, 1,
+                             "designating (jobs spawn) rescores "
+                             "the cached field, no re-probe")
             self.assertIsNone(box, "all jobbed: no re-designation")
             self.assertEqual(daemon._gather_brewable_unmarked, 0)
             _close(daemon)
@@ -432,27 +446,50 @@ class GatherBoxCacheTests(unittest.TestCase):
             self.assertEqual(probe.calls, 1)
             _close(daemon)
 
-    def test_picked_out_record_misses(self):
+    def test_picked_out_record_rescores_without_reprobe(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = _daemon(tmp)
             probe = _GatherProbe()
             box = _derive_gather(daemon, _gather_state(), probe)
             daemon._picked_out_areas.record(box)
             daemon.planner.ticks += 1
-            _derive_gather(daemon, _gather_state(), probe)
-            self.assertEqual(probe.calls, 2,
-                             "a picked-out box is not re-served")
+            box2 = _derive_gather(daemon, _gather_state(), probe)
+            self.assertEqual(probe.calls, 1,
+                             "picked-out is not in the field key")
+            self.assertEqual(box2, box,
+                             "the field proves the box; the stale "
+                             "picked-out record is cleared")
             _close(daemon)
 
-    def test_centre_change_misses(self):
+    def test_centre_change_rescores_without_reprobe(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = _daemon(tmp)
             probe = _GatherProbe()
             _derive_gather(daemon, _gather_state(), probe)
             daemon.planner.ticks += 1
-            _derive_gather(
+            box = _derive_gather(
                 daemon, _gather_state(citizen=(50, 50, 175)), probe)
-            self.assertEqual(probe.calls, 2)
+            self.assertEqual(probe.calls, 1,
+                             "centre is scoring input, not field")
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            _close(daemon)
+
+    def test_season_change_misses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = _daemon(tmp)
+            probe = _GatherProbe()
+            _derive_gather(daemon, _gather_state(), probe)
+            daemon.planner.ticks += 1
+            # Same season (winter): hit.
+            _derive_gather(
+                daemon, _gather_state(year_tick=361371 + 1200), probe)
+            self.assertEqual(probe.calls, 1)
+            # Season boundary (spring, year_tick 0 of next year
+            # is a new season key): shrubs die/regrow, re-probe.
+            state = _gather_state(year_tick=0)
+            state["status"]["year"] = 1052
+            _derive_gather(daemon, state, probe)
+            self.assertEqual(probe.calls, 2, "season boundary")
             _close(daemon)
 
     def test_building_count_change_misses(self):
@@ -496,7 +533,11 @@ class GatherBoxCacheTests(unittest.TestCase):
                 self.assertEqual(probe.calls, 2)
             _close(daemon)
 
-    def test_missing_or_malformed_jobs_derive_uncached(self):
+    def test_missing_or_malformed_jobs_still_cache_field(self):
+        # The field does not depend on the jobs section (the
+        # jobbed set is applied fresh per call), so a missing /
+        # malformed jobs section derives fail-open AND the field
+        # caches; the next call hits.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = _daemon(tmp)
             probe = _GatherProbe()
@@ -509,9 +550,24 @@ class GatherBoxCacheTests(unittest.TestCase):
                 box = _derive_gather(daemon, state, probe)
                 self.assertEqual(box, (95, 95, 175, 105, 105, 175),
                                  "derivation still fails open")
-                self.assertIsNone(daemon._gather_box_cache_entry)
-            self.assertEqual(probe.calls, 3,
-                             "unknown jobbed set never caches")
+            self.assertEqual(probe.calls, 1,
+                             "field cached across malformed jobs")
+            _close(daemon)
+
+    def test_missing_status_derives_uncached(self):
+        # Unknown season is not "same season": derive, never
+        # cache, re-probe next call.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = _daemon(tmp)
+            probe = _GatherProbe()
+            state = _gather_state()
+            del state["status"]
+            box = _derive_gather(daemon, state, probe)
+            self.assertEqual(box, (95, 95, 175, 105, 105, 175))
+            self.assertIsNone(daemon._gather_box_cache_entry)
+            daemon.planner.ticks += 1
+            _derive_gather(daemon, state, probe)
+            self.assertEqual(probe.calls, 2)
             _close(daemon)
 
     def test_malformed_cache_entry_fails_open(self):
@@ -524,10 +580,12 @@ class GatherBoxCacheTests(unittest.TestCase):
                 "junk", 42, [], {},
                 {**good, "at": "soon"},
                 {**good, "at": math.inf},
-                {**good, "box": [1, 2, 3]},
-                {**good, "box": "95,95,175,105,105,175"},
-                {**good, "count": True},
-                {**good, "count": -1},
+                {**good, "field": "100,100,175,2;"},
+                {**good, "field": [(100, 100, 175)]},
+                {**good, "field": [(100, 100, 175, 99)]},
+                {**good, "field": [(100, 100, 999, 2)]},
+                {**good, "field": [(True, 100, 175, 2)]},
+                {**good, "field": None},
                 {**good, "key": ("other",)},
             ]
             for bad in bad_entries:
@@ -539,6 +597,116 @@ class GatherBoxCacheTests(unittest.TestCase):
                                  repr(bad))
                 self.assertEqual(probe.calls, n + 1, repr(bad))
             _close(daemon)
+
+
+class ShrubFieldTests(unittest.TestCase):
+    """probe_shrubs compact field: parse, season key, scoring.
+
+    Flag values are live-grounded (scratch Zokunthob copy,
+    2026-12-12, tick 361371, z55: 3,449 shrubs; CABBAGE/LEEK
+    edible-only, RYE/GRAPE/RASPBERRY brewable-only, WEED_RAT
+    both, 579 dead, 31 marked)."""
+
+    def test_parse_live_flag_combinations(self):
+        field = _parse_shrub_field(
+            "65,43,55,4;68,47,55,2;69,42,55,6;71,47,55,10;"
+            "73,43,55,5;", [55])
+        self.assertEqual(field, ((65, 43, 55, 4), (68, 47, 55, 2),
+                                 (69, 42, 55, 6), (71, 47, 55, 10),
+                                 (73, 43, 55, 5)))
+
+    def test_parse_malformed_table(self):
+        # Not a string: distrusted whole.
+        for bad in (None, 42, [], {}, b"1,2,55,2;"):
+            self.assertIsNone(_parse_shrub_field(bad, [55]),
+                              repr(bad))
+        # Malformed tokens skipped, valid ones kept.
+        field = _parse_shrub_field(
+            "junk;1,2,55;1,2,55,2,9;-1,2,55,2;192,2,55,2;"
+            "1,2,54,2;1,2,55,16;1,2,55,-1;1.5,2,55,2;"
+            " 1,2,55,2;10,10,55,2;", [55])
+        self.assertEqual(field, ((10, 10, 55, 2),))
+        self.assertEqual(_parse_shrub_field("", [55]), ())
+
+    def test_season_key_table(self):
+        self.assertEqual(
+            _season_key({"status": {"year": 1051,
+                                    "year_tick": 361371}}),
+            (1051, 3))
+        self.assertEqual(
+            _season_key({"status": {"year": 1051, "year_tick": 0}}),
+            (1051, 0))
+        for bad in ({}, {"status": None}, {"status": "junk"},
+                    {"status": {"year": "1051", "year_tick": 0}},
+                    {"status": {"year": 1051, "year_tick": True}},
+                    {"status": {"year": 1051, "year_tick": -1}},
+                    {"status": {"year": 1051,
+                                "year_tick": 403200}},
+                    "junk", None):
+            self.assertIsNone(_season_key(bad), repr(bad))
+
+    def test_score_edible_cluster_beats_brewable(self):
+        # Food-chain semantics preserved in the field scorer:
+        # 6 edible-only (CABBAGE flags=4) beat 2 brewable-only
+        # (RYE flags=2); dead (10) and marked (5) count nowhere.
+        field = tuple(
+            [(60, 38, 55, 2), (61, 38, 55, 2)]
+            + [(100 + i, 100, 55, 4) for i in range(6)]
+            + [(100, 101, 55, 10), (101, 101, 55, 5)])
+        box, count, outcomes = _score_gather_field(
+            field, [55], (97, 97), set())
+        self.assertEqual(box, (95, 95, 55, 105, 105, 55))
+        self.assertEqual(count, 2)
+        self.assertIn("edible_unmarked=6", outcomes[0])
+        self.assertIn("dead=1", outcomes[0])
+
+    def test_score_prefix_counts_match_brute_force(self):
+        # Deterministic pseudo-field (live shape: mixed flags,
+        # two levels, jobbed tiles) — prefix-sum scoring must
+        # pick the identical box/count as the anchors-x-pools
+        # scan it replaced.
+        field = []
+        for i in range(600):
+            x = (i * 37) % 192
+            y = (i * 91) % 192
+            z = 55 if i % 3 else 54
+            flags = (2, 4, 6, 0, 10, 5)[i % 6]
+            field.append((x, y, z, flags))
+        field = tuple(field)
+        jobbed = {(field[0][0], field[0][1], field[0][2]),
+                  (10, 10, 55)}
+        box, count, _ = _score_gather_field(
+            field, [55, 54], (96, 96), jobbed)
+        # Brute-force reference (the pre-fix algorithm).
+        best = None
+        brute_count = 0
+        for z in (55, 54):
+            brew = [(x, y) for x, y, fz, f in field
+                    if fz == z and not f & 8 and not f & 1
+                    and (x, y, z) not in jobbed and f & 2]
+            edible = [(x, y) for x, y, fz, f in field
+                      if fz == z and not f & 8 and not f & 1
+                      and (x, y, z) not in jobbed and f & 4]
+            unmarked = [(x, y) for x, y, fz, f in field
+                        if fz == z and not f & 8 and not f & 1
+                        and (x, y, z) not in jobbed]
+            brute_count += len(brew)
+            for ax, ay in set(brew) | set(edible):
+                x0, y0 = max(0, ax - 5), max(0, ay - 5)
+                x1, y1 = min(191, ax + 5), min(191, ay + 5)
+                bn = sum(1 for x, y in brew
+                         if x0 <= x <= x1 and y0 <= y <= y1)
+                en = sum(1 for x, y in edible
+                         if x0 <= x <= x1 and y0 <= y <= y1)
+                tn = sum(1 for x, y in unmarked
+                         if x0 <= x <= x1 and y0 <= y <= y1)
+                d2 = (ax - 96) ** 2 + (ay - 96) ** 2
+                key = (en + bn - (d2 ** 0.5) / 10.0, en, bn, tn,
+                       -d2)
+                if best is None or key > best[0]:
+                    best = (key, (x0, y0, z, x1, y1, z))
+        self.assertEqual(box, best[1])
+        self.assertEqual(count, brute_count)
 
 
 class SnapshotEquivalenceTests(unittest.TestCase):

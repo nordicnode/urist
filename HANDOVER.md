@@ -24,6 +24,29 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/gather-box-cost` (gather_box probe 21-90 s/tick, UNMERGED; coordinator gates merge/deploy)
+
+Root cause measured on scratch Zokunthob copy (tick 361371,
+3,449 shrubs z55): one `probe_plants.lua` call per candidate
+level returning a JSON object per shrub — Lua-side JSON
+encoding 19.0 CPU-s of a 40-78 s wall probe (z54 another 29 s),
+classification uncached 0.78 CPU-s, tile reads 1.02, scan 0.04,
+Python scoring 1.4-1.6 s; and the cross-tick cache keyed on the
+jobbed set, missing every tick while gathering. Fix:
+`probe_shrubs.lua` one scan for all levels returning a compact
+field string (64,919 bytes for 5,465 shrubs vs 404 KB for z55
+alone; species/block caches in Lua), field cache keyed on
+levels/building-count/season with jobbed/centre/picked-out
+applied fresh in Python, prefix-sum scoring (food-chain
+edible+brewable semantics unchanged, live field symdiff 0 vs
+old probe). Live scratch: derivation miss 4.3-7.4 s, hit
+82-212 ms, jobbed-change hit 27 ms (was 21-90 s/tick); derived
+box held 7 live edible + 12 brewable, designate spawned 21
+jobs, +2,544 ticks edible_raw 7->27, food 13->64. Suite 8735
+passed + 2 contention flakes passing isolated; ruff clean;
+scratch stack DOWN verified (check rc=0, ports free), DF tree
+removed. Proof: `proof/gather-box-cost/PROOF.md`.
+
 ## 2026-12-12 — branch `track/fishery-route` (fishing food route, UNMERGED; coordinator gates merge/deploy)
 
 The outcome ladder's fish route was a stub ("no fishery workshop

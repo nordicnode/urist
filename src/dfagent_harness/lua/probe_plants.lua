@@ -34,17 +34,23 @@ end
 local ok, err = pcall(function()
   local plants = dfh_arr()
   local marked = 0
+  -- Species classification cache (gather-box-cost, 2026-12-12):
+  -- the raw lookup + material scan per plant cost 0.78 CPU-s on
+  -- a 3,449-shrub field; per material it is 0.05. Same values,
+  -- computed once per species per probe.
+  local class_cache = {}
   for _, p in ipairs(df.global.world.plants.all) do
     local is_match = false
-    if PARAMS.kind == 'tree' then
-      is_match = p.tree_info ~= nil
-    elseif PARAMS.kind == 'shrub' then
-      is_match = p.flags.is_shrub
-    end
-    if is_match
-      and p.pos.z == PARAMS.z0
+    if p.pos.z == PARAMS.z0
       and p.pos.x >= PARAMS.x0 and p.pos.x <= PARAMS.x1
       and p.pos.y >= PARAMS.y0 and p.pos.y <= PARAMS.y1 then
+      if PARAMS.kind == 'tree' then
+        is_match = p.tree_info ~= nil
+      elseif PARAMS.kind == 'shrub' then
+        is_match = p.flags.is_shrub
+      end
+    end
+    if is_match then
       local dx, dy, dz = des_tile(p)
       local b = dfhack.maps.getTileBlock(dx, dy, dz)
       -- Unallocated designation tile: no designation to read.
@@ -58,34 +64,42 @@ local ok, err = pcall(function()
       -- probe order. The raw lookup is pcall-guarded: a plant whose
       -- raw cannot be read reports no species and brewable=false
       -- (fail closed — unknown is never counted as brewable).
-      local raw = nil
-      local ok_raw, raw_or_err = pcall(function()
-        return df.global.world.raws.plants.all[p.material]
-      end)
-      if ok_raw then raw = raw_or_err end
-      local species = raw and raw.id or nil
-      local brewable = raw ~= nil and raw.flags ~= nil
-        and raw.flags.DRINK == true
-      -- Edible (food-chain, 2026-12-12): the STRUCTURAL
-      -- material's EDIBLE_RAW flag — a gathered stack of this
-      -- species can be eaten raw / cooked. Brewable is NOT
-      -- edible: RYE, QUINOA, the millets, GRAPE and RASPBERRY
-      -- are brewable with inedible structural material, while
-      -- CABBAGE and LEEK are edible but not brewable
-      -- (live-probed on Zokunthob scratch: 315 cabbage + 328
-      -- leek shrubs the brewable-only gather derivation never
-      -- targeted while the fort starved at edible 0). Unknown
-      -- raw reads not edible (fail closed, same as brewable).
-      local edible = false
-      if raw ~= nil and raw.material ~= nil then
-        for _, m in ipairs(raw.material) do
-          if m.id == 'STRUCTURAL' and m.flags ~= nil
-              and m.flags.EDIBLE_RAW == true then
-            edible = true
-            break
+      local cls = class_cache[p.material]
+      if cls == nil then
+        local raw = nil
+        local ok_raw, raw_or_err = pcall(function()
+          return df.global.world.raws.plants.all[p.material]
+        end)
+        if ok_raw then raw = raw_or_err end
+        -- Edible (food-chain, 2026-12-12): the STRUCTURAL
+        -- material's EDIBLE_RAW flag — a gathered stack of this
+        -- species can be eaten raw / cooked. Brewable is NOT
+        -- edible: RYE, QUINOA, the millets, GRAPE and RASPBERRY
+        -- are brewable with inedible structural material, while
+        -- CABBAGE and LEEK are edible but not brewable
+        -- (live-probed on Zokunthob scratch: 315 cabbage + 328
+        -- leek shrubs the brewable-only gather derivation never
+        -- targeted while the fort starved at edible 0). Unknown
+        -- raw reads not edible (fail closed, same as brewable).
+        local edible = false
+        if raw ~= nil and raw.material ~= nil then
+          for _, m in ipairs(raw.material) do
+            if m.id == 'STRUCTURAL' and m.flags ~= nil
+                and m.flags.EDIBLE_RAW == true then
+              edible = true
+              break
+            end
           end
         end
+        cls = {species = raw and raw.id or nil,
+          brewable = raw ~= nil and raw.flags ~= nil
+            and raw.flags.DRINK == true,
+          edible = edible}
+        class_cache[p.material] = cls
       end
+      local species = cls.species
+      local brewable = cls.brewable
+      local edible = cls.edible
       -- Sterile-shrub gather, 2026-12-05: a DEAD shrub (tiletype
       -- ShrubDead, special=DEAD) can be designated but the game
       -- never creates a GatherPlants job for it — there is nothing

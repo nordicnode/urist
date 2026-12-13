@@ -24,7 +24,7 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
-## 2026-12-12 — branch `track/food-chain` (Zokunthob food chain, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/food-chain` (Zokunthob food chain, MERGED+DEPLOYING)
 
 Root cause of edible-0 starvation (decisions 538-577) was
 observation semantics, not season/labor: gather derivation
@@ -105,7 +105,7 @@ DOWN (teardown+check rc 0); main Zokunthob untouched
 LP-8 rows closable on merge; entry-content bar waits for
 diary cutover.
 
-## 2026-12-12 — branch `track/next-step5` (R2-28 skill event pre-fetch, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/next-step5` (R2-28 skill event pre-fetch, MERGED+DEPLOYING)
 
 Event pre-fetch half of R2-28 offering built + live-proved;
 row stays OPEN (remainder: automatic deviation detection,
@@ -124,7 +124,7 @@ invasion 0, bad event combos 400). Suite 8524 passed + 8 known worktree install-
 DOWN (teardown+check rc 0); main Zokunthob untouched
 (5000/8766 still listening).
 
-## 2026-12-12 — branch `track/next-step4` (R2-28 skill library first slice, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/next-step4` (R2-28 skill library first slice, MERGED+DEPLOYING)
 
 Skill-library capture/promotion/offering built + live-proved;
 R2-28 stays OPEN (remainder: automatic deviation detection,
@@ -150,7 +150,7 @@ failures (10 passed in main), ruff clean. Proof:
 DOWN (teardown+check rc 0); main Zokunthob untouched
 (loop_paused, 5000/8766 still listening).
 
-## 2026-12-12 — branch `track/sealable-shelter` (sealable shelter route, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/sealable-shelter` (sealable shelter route, MERGED+DEPLOYING)
 
 Planner builds the seal before any siege (P2, regardless of
 stone): stair, doorway, 3x3 room behind it (direction probed
@@ -167,7 +167,7 @@ drink/food stockpile in room is follow-up; verify no
 pre-existing surface Shelter burrow at resume. Resume ready
 pending merge+deploy. Proof: `proof/sealable-shelter/PROOF.md`.
 
-## 2026-12-12 — branch `track/siege-defense` (Zokunthob fell to undead siege; shelter rule, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/siege-defense` (Zokunthob fell to undead siege; shelter rule, MERGED+DEPLOYING)
 
 Diagnosis: 28 undead spawned tick 303966 ~99 tiles out read
 tier "far" -> no threat decision; next decide 14,258 ticks
@@ -183,7 +183,7 @@ clear map lowers it. Live-proved on VM scratch
 seal: resume only after merge/deploy + a sealable
 underground/door exists.
 
-## 2026-12-12 — branch `track/r2-27-producers` (R2-27 history event producers, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/r2-27-producers` (R2-27 history event producers, MERGED+DEPLOYING)
 
 Producers for birth/mood/siege/trade/liaison history events
 landed + mood leg live-proved with stronger causal rules;
@@ -208,7 +208,7 @@ DOWN; main Zokunthob untouched by the track (5000 not
 listening at teardown check, 8766 under a new pid — main
 restart outside this track).
 
-## 2026-12-12 — branch `track/r2-27-causal` (R2-27 causal linking first slice, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/r2-27-causal` (R2-27 causal linking first slice, MERGED+DEPLOYING)
 
 Causal slice of R2-27 built + live-proved; row stays OPEN
 (remainder: producers for birth/mood/siege/trade/liaison
@@ -238,7 +238,7 @@ worktree install-supervisor failures (10 passed in main),
 ruff clean. Proof: `proof/r2-27-causal/PROOF.md`. Scratch
 torn down verified DOWN; main Zokunthob untouched.
 
-## 2026-12-12 — branch `track/next-step3` (R2-27 general question retrieval, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/next-step3` (R2-27 general question retrieval, MERGED+DEPLOYING)
 
 Retrieval half of R2-27 built + live-proved; row stays OPEN
 (full causal linking remains). `history.search_history` +
@@ -259,7 +259,7 @@ failures (10 passed in main), ruff clean. Proof:
 `proof/next-step3-r2-27/PROOF.md`. Scratch torn down verified
 DOWN; main Zokunthob untouched.
 
-## 2026-12-12 — branch `track/next-step2` (R2-27 yearly rolling summaries, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/next-step2` (R2-27 yearly rolling summaries, MERGED+DEPLOYING)
 
 Yearly half of R2-27 built + live-proved; row stays OPEN
 (general question retrieval + full causal linking remain).
@@ -305,7 +305,7 @@ ruff clean. R2-29 closable pending gate.
 Proof: `proof/next-step-r2-29/PROOF.md`. Scratch torn down
 verified DOWN; main Zokunthob untouched.
 
-## 2026-12-12 — branch `track/lp25-void` (LP-25 Store/bus voiding, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/lp25-void` (LP-25 Store/bus voiding, MERGED+DEPLOYING)
 
 Store/bus-journal residue past the rewound clock is now voided
 on the rewind path (poller/tick/start halves), scoped so the
@@ -329,7 +329,7 @@ ruff clean. LP-25 closable pending gate. Proof:
 main Zokunthob untouched by the track (down after the VM
 replacement — coordinator recovery).
 
-## 2026-12-12 — branch `track/r2-23-rewind` (R2-23 live rewind proof + poller half, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/r2-23-rewind` (R2-23 live rewind proof + poller half, MERGED+DEPLOYING)
 
 Live rewind on VM scratch :134/5034/8834 (clean base, run A tick
 113546, reload pristine 101323 via reload_fort, daemon up, loop
@@ -379,7 +379,7 @@ threat ordering still blocked (0 threat rows ever). Suite
 install_supervisor failures, ruff clean. Full numbers:
 proof/thr-eb/PROOF.md.
 
-## 2026-12-12 — branch `track/vg35-attempt5` (VG-35 bar met live, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/vg35-attempt5` (VG-35 bar met live, MERGED+DEPLOYING)
 
 Journaled suspend → re-suspend → resume-all on VM scratch
 :98/5001/8770: decisions 20 (suspend haul #88, tick 101664),
@@ -397,7 +397,7 @@ pending gate. Full numbers: proof/vg35-attempt5/PROOF.md.
 Scratch torn down verified DOWN; main fort down since VM
 replacement ~13:50 UTC, untouched by this track.
 
-## 2026-12-12 — branch `track/vg21-zombie` (VG-21 mechanism proven + repair, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/vg21-zombie` (VG-21 mechanism proven + repair, MERGED+DEPLOYING)
 
 VG-21 is not a zombie: workshop dispatch is head-of-line, and
 `dfhack.job.removeJob` does not remove an unclaimed job (cancel
@@ -420,7 +420,7 @@ pending gate. Full numbers: proof/vg21-zombie/PROOF.md.
 Scratch stack :98/5001/8770 torn down verified DOWN; main fort
 untouched.
 
-## 2026-12-12 — branch `track/next-open` (VG-32 residual, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/next-open` (VG-32 residual, MERGED+DEPLOYING)
 
 VG-32 job-gone shape was already fixed (already_gone); the
 moved-on shape (job listed, dwarf idle/on new job) still
@@ -436,7 +436,7 @@ Suite/ruff in proof/vg32-stale-race/PROOF.md. Scratch torn
 down verified DOWN; main Zokunthob untouched. VG-32 closable
 pending gate.
 
-## 2026-12-12 — branch `track/thr-measure` (THR-B/D/E measurement pass, UNMERGED; coordinator gates merge/deploy)
+## 2026-12-12 — branch `track/thr-measure` (THR-B/D/E measurement pass, MERGED+DEPLOYING)
 
 Measured the throughput steps from actual journals (Zokunthob
 live read-only, 176 decisions/qwen4; archived Mörulethad,

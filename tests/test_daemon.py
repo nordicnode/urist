@@ -892,6 +892,60 @@ class SuspendedJobTests(unittest.TestCase):
                 self._events(daemon, "construction_suspended"), [])
             daemon.journal.close()
 
+    def test_ancient_orphan_gather_resumed_by_janitor(self):
+        # suspended-job-churn live shape: GatherPlants #847 at
+        # [179,158,55] suspend=true, age 217138 ticks, idle
+        # HERBALIST Rakust #10164 — the daemon resumes it
+        # deterministically and journals job_ancient_resumed;
+        # no model decision is spent. An eat-map-owned job
+        # (#872) is never touched (VG-35).
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            daemon.client = object()
+            daemon.planner = mock.Mock()
+            daemon.planner.suspended_owned_job_ids.return_value = \
+                {872}
+            state = {
+                "status": {"year": 1051, "year_tick": 141218,
+                           "paused": True},
+                "jobs": {"list": [
+                    {"id": 847, "type": "GatherPlants",
+                     "reaction": "", "pos": [179, 158, 55],
+                     "suspend": True},
+                    {"id": 872, "type": "GatherPlants",
+                     "reaction": "", "pos": [174, 126, 55],
+                     "suspend": True}]},
+                "units": {"citizens": [
+                    {"id": 10164, "name": "Rakust Alnistun",
+                     "idle": True, "job": None,
+                     "labors": ["HERBALIST"],
+                     "pos": [98, 101, 55],
+                     "stress": {"category": 3},
+                     "mood": -1, "mood_name": "none"}]},
+                "buildings": {"list": []},
+                "stocks": {},
+            }
+            abs_tick = absolute_tick(1051, 141218)
+            daemon.store.job_ages(abs_tick - 217138, [847, 872])
+            ok = actions.ActionResult(
+                ok=True, action="resume_job",
+                reason="job #847 (GatherPlants) resumed")
+            with mock.patch.object(daemon_mod, "act",
+                                   return_value=ok) as act_mock, \
+                    mock.patch.object(
+                        Daemon, "_plant_target_viable",
+                        return_value=True):
+                daemon._janitor_ancient_suspended(state)
+            act_mock.assert_called_once()
+            self.assertEqual(act_mock.call_args.args[1],
+                             "resume_job")
+            self.assertEqual(act_mock.call_args.kwargs["job_id"],
+                             847)
+            found = self._events(daemon, "job_ancient_resumed")
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("847", found[0]["detail"])
+            daemon.journal.close()
+
     def test_diagnose_does_not_rejournal_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)

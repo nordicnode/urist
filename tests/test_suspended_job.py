@@ -2218,3 +2218,132 @@ class TestDiagnosePatientBreakingLP5(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAncientSuspendedJanitor(unittest.TestCase):
+    """suspended-job-churn (2026-12-13): live shapes from the
+    S2 journal / scratch copy of the live save — GatherPlants
+    #847 at [179,158,55] and #872 at [174,126,55], both
+    suspend=true, live brewable shrubs at their tiles, idle
+    HERBALIST Rakust Alnistun #10164 (stress category 3);
+    model decisions 885-890 burned on clearing their flags at
+    ages 214090-276492 ticks."""
+
+    def _gather(self, **over):
+        job = {"id": 847, "type": "GatherPlants", "reaction": "",
+               "pos": [179, 158, 55], "suspend": True,
+               "job_item_count": 0}
+        job.update(over)
+        return job
+
+    def _rakust(self, **over):
+        citizen = _citizen(
+            id=10164, name="Rakust Alnistun", idle=True, job=None,
+            labors=["HERBALIST"], pos=[98, 101, 55],
+            stress={"level": 0, "category": 3},
+            mood=-1, mood_name="none")
+        citizen.update(over)
+        return citizen
+
+    def test_ancient_orphan_gather_resumes(self):
+        state = _state(jobs=[self._gather()],
+                       citizens=[self._rakust()])
+        out = suspended_job.ancient_suspended_verdict(
+            self._gather(), state, 217138, target_viable=True)
+        self.assertEqual(out["verdict"], "resume")
+        self.assertEqual(out["job_id"], 847)
+
+    def test_dead_target_cancels(self):
+        state = _state(citizens=[self._rakust()])
+        out = suspended_job.ancient_suspended_verdict(
+            self._gather(), state, 217138, target_viable=False)
+        self.assertEqual(out["verdict"], "cancel")
+
+    def test_no_holder_cancels_designation(self):
+        state = _state(citizens=[self._rakust(labors=[])])
+        out = suspended_job.ancient_suspended_verdict(
+            self._gather(), state, 217138)
+        self.assertEqual(out["verdict"], "cancel")
+        self.assertIn("HERBALIST", out["reason"])
+
+    def test_stale_workshop_job_quarantines_never_cancels(self):
+        # No safe cancel route for a workshop job (VG-21):
+        # quarantine, never removeJob.
+        job = _job(id=719, type="CustomReaction",
+                   reaction="BREW_DRINK_FROM_PLANT",
+                   pos=[97, 101, 55], suspend=True)
+        state = _state(citizens=[_citizen(
+            id=10127, labors=[], stress={"category": 3},
+            mood=-1, mood_name="none")], buildings=[])
+        out = suspended_job.ancient_suspended_verdict(
+            job, state, 50000)
+        self.assertEqual(out["verdict"], "quarantine")
+
+    def test_owned_construction_and_quarantined_left_alone(self):
+        state = _state(citizens=[self._rakust()])
+        # VG-35: an eat-map-owned job is the eat rule's to resume.
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(), state, 217138, owned_ids={847}))
+        # Already suppression-quarantined: one job, one line.
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(), state, 217138,
+                suppressed_ids={847}))
+        # ConstructBuilding is rule 1e3's (VG-35b).
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(type="ConstructBuilding"), state,
+                217138))
+
+    def test_young_unknown_age_and_worker_left_alone(self):
+        state = _state(citizens=[self._rakust()])
+        young = suspended_job.ANCIENT_SUSPENDED_AFTER_TICKS - 1
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(), state, young))
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(), state, None))
+        busy = _state(citizens=[self._rakust(
+            idle=False,
+            job={"id": 847, "type": "GatherPlants",
+                 "pos": [179, 158, 55]})])
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(), busy, 217138))
+
+    def test_all_holders_blocked_left_alone_vg49(self):
+        # Every HERBALIST breaking: resuming cannot help and
+        # cancelling viable work for a dwarf-state reason is
+        # wrong — the stuck line names the block instead.
+        state = _state(citizens=[self._rakust(
+            stress={"level": 100000, "category": 0})])
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(), state, 217138,
+                target_viable=True))
+
+    def test_select_oldest_first_capped_malformed_safe(self):
+        jobs = [self._gather(),
+                self._gather(id=872, pos=[174, 126, 55]),
+                self._gather(id=625, pos=[170, 120, 55]),
+                self._gather(id=900, pos=[171, 121, 55]),
+                {"id": "bad"}, None, 42]
+        state = _state(jobs=jobs, citizens=[self._rakust()])
+        ages = {847: 217138, 872: 200000, 625: 276492,
+                900: 150000}
+        out = suspended_job.select_ancient_suspended(state, ages)
+        self.assertEqual([r["job_id"] for r in out],
+                         [625, 847, 872])
+        self.assertEqual(
+            suspended_job.select_ancient_suspended(None, ages), [])
+        self.assertEqual(
+            suspended_job.select_ancient_suspended(state, None), [])
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                None, state, 217138))
+        self.assertIsNone(
+            suspended_job.ancient_suspended_verdict(
+                self._gather(), state, 217138,
+                owned_ids="not-a-collection"))

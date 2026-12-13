@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/suspended-job-churn` (ancient suspended-job janitor, UNMERGED; coordinator gates merge/deploy)
+
+Root cause: GatherPlants #625/#847/#872 eat-suspended,
+eat-resumed, never re-taken, auto-suppressed — but the
+suppression registry is per-run, so each daemon restart
+re-presented them as plain suspended and the model burned
+decisions 880/885/886/888/890 clearing flags at ages
+214k–276k ticks (deferred by the non-survival cap). Fix:
+daemon janitor in `_diagnose_suspended_jobs` (paused, before
+planner): orphan suspended job older than 9600 ticks (Store
+age) resumed if viable holder + target, cancelled by
+designation-clear if stale, quarantine-adopted into the
+suppression registry if stale with no safe cancel (never
+removeJob, VG-21). Planner-owned (VG-35), ConstructBuilding
+(1e3), quarantined, worker-held, all-holders-blocked (VG-49)
+never touched. Proof (scratch copy of live save, tick
+142935, disclosed staging: seeded ages, #872 eat-owned,
+HERBALIST strip): janitor resumed #847 age 217138 unaided,
+#872 untouched; freed tile re-marked, fresh job #1824 worked
+by 10123; then #872 cancelled age 217255, designation clear,
+remainder quarantined inert. Suite 8899 passed, ruff clean;
+scratch torn down verified (DF 44612/Xvfb 43735 gone, ports
+5045/8835 + :143 free, check rc=0). Proof at
+`proof/suspended-job-churn/PROOF.md`.
+
 ## 2026-12-13 — branch `track/stocks-forbidden-audit` (usable-stock definition, UNMERGED; coordinator gates merge/deploy)
 
 Audit of every planner-trusted stock count on scratch copy

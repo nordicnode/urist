@@ -11926,6 +11926,28 @@ class Planner:
             took_ms=took if isinstance(took, int)
             and not isinstance(took, bool) else 0)
 
+    def suspended_owned_job_ids(self) -> set[int]:
+        """Job ids a planner suspend map owns (eat/drink/
+        construction, VG-35): the boundary rules resume these
+        when their dwarf is fed/watered/the construction
+        clears, so the daemon's ancient-suspended janitor must
+        never resume or cancel one out from under its owner.
+        Legacy int map values count as one job. Never raises."""
+        owned: set[int] = set()
+        for suspended in (self._eat_suspended,
+                          self._drink_suspended,
+                          self._construction_suspended):
+            for value in suspended.values():
+                if isinstance(value, (set, list, tuple, frozenset)):
+                    owned.update(
+                        j for j in value
+                        if isinstance(j, int)
+                        and not isinstance(j, bool))
+                elif isinstance(value, int) \
+                        and not isinstance(value, bool):
+                    owned.add(value)
+        return owned
+
     # -- status ----------------------------------------------------------
     def status(self) -> dict[str, Any]:
         return {"ticks": self.ticks,

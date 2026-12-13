@@ -852,6 +852,45 @@ class _StuckFarmJobs(Exception):
         self.jobs = jobs
 
 
+def _siege_unsealed(state: dict[str, Any],
+                    hostiles: Any) -> bool:
+    """True while siege-scale hostiles (>=3, the planner's
+    SHELTER_HOSTILE_COUNT) are on the map and the shelter is
+    not sealed: the civilian alert is not up on a Shelter
+    burrow, or any door still reads unlocked. Malformed
+    sections read as unsealed (short windows are the safe
+    side during a siege); no hostiles reads sealed/clear."""
+    if not isinstance(hostiles, list) or len(hostiles) < 3:
+        return False
+    try:
+        from .military import doors_in_state, unlocked_doors
+        if not doors_in_state(state) or unlocked_doors(state):
+            return True
+    except Exception:  # noqa: BLE001 - unknown is unsealed
+        return True
+    section = state.get("burrows") \
+        if isinstance(state, dict) else None
+    if not isinstance(section, dict):
+        return True
+    burrows = section.get("burrows")
+    alerts = section.get("alerts")
+    idx = section.get("civ_alert_idx")
+    if not isinstance(burrows, list) \
+            or not isinstance(alerts, list) \
+            or not isinstance(idx, int) \
+            or isinstance(idx, bool):
+        return True
+    shelter_ids = {b.get("id") for b in burrows
+                   if isinstance(b, dict)
+                   and b.get("name") == "Shelter"}
+    active = alerts[idx] if 0 <= idx < len(alerts) else None
+    alert_up = bool(
+        isinstance(active, dict)
+        and isinstance(active.get("burrows"), list)
+        and shelter_ids.intersection(active["burrows"]))
+    return not alert_up
+
+
 @dataclass
 class DaemonConfig:
     """Daemon configuration (JSON file + CLI overrides)."""
@@ -2968,6 +3007,15 @@ class Daemon:
         # a clear tick; carried in the threat_hold detail so a
         # run of rows reads as one episode, not N mysteries.
         self._threat_hold_streak: int = 0
+        # Siege window (shelter-sealing audit): True while a
+        # siege-scale hostile count is on the map and the
+        # shelter is not yet sealed (alert not up on Shelter,
+        # or an unlocked door remains). _advance_window then
+        # waits 150 ticks / 5 s instead of 1200 / 30 s: at
+        # ~1 tile per 10 ticks a hostile crosses the whole
+        # 99-tile Zokunthob spawn distance inside one normal
+        # window, so the lock decision landed after entry.
+        self._siege_unsealed: bool = False
         # VG-36c: per-tick autosave_request flag trace + save-dir
         # mtime watch (logging only). _vg36c_last_flag is None
         # until the first successful flag read (unknown, not
@@ -3956,6 +4004,12 @@ class Daemon:
         cfg = self.config
         interval = max(0.0, float(cfg.planner_interval))
         target = int(cfg.advance_target_ticks)
+        if getattr(self, "_siege_unsealed", False):
+            # Siege responsiveness: decide again after ~150
+            # ticks so alert -> citizens inside -> lock lands
+            # before hostiles cross the map (see __init__).
+            interval = min(interval, 5.0)
+            target = min(target, 150) if target > 0 else target
         cap = max(interval, float(cfg.advance_max_seconds))
         poll = max(0.1, float(cfg.advance_poll_seconds))
         started = time.monotonic()
@@ -5842,6 +5896,7 @@ class Daemon:
         # unpaused like any other tick, below.
         summary = state_summary(state)
         hostiles = summary["hostiles"]
+        self._siege_unsealed = _siege_unsealed(state, hostiles)
         held = False
         if hostiles:
             from .planner import _nearest_hostile_distance
@@ -9375,7 +9430,15 @@ class Daemon:
                 if self._deep_advance(site, state):
                     self._dig_site = None
                     return None
-                site["shelter_stage"] = "dug"
+                # Shelter stage is DERIVED, never assumed from
+                # deep: the shallow room being dug out says
+                # nothing about the shelter doorway/room beside
+                # the stair landing. Assuming "dug" here sent
+                # the live fort's door build at a WALL tile
+                # (96,95,54, decision 548 ok=0) and the route
+                # never dug the doorway — a doorless camp with
+                # a banned build_door goal.
+                self._derive_shelter_geometry(site)
                 self._dig_site = site
                 return site
             site["room"] = room
@@ -9403,7 +9466,15 @@ class Daemon:
         itself (check_dig_site, mode "dig" — already-open
         tiles count as pass, they are dug), first clean
         direction wins, cached on the site like the room box.
-        Stage from the doorway and room-centre tile classes:
+        A direction with solid doorway FLANK tiles is
+        preferred: the §5 room dug around the doorway leaves
+        a walk-around and a door there seals nothing. When
+        every dig-clean direction has an open flank, the
+        first is taken and the open flank tiles are recorded
+        as shelter_flank_open — the planner walls them
+        (build_wall) before the door step. Stage from the
+        doorway and
+        room-centre tile classes:
         doorway solid -> "doorway", doorway open + centre
         solid -> "room", both open -> "dug". No clean
         direction / unreadable -> shelter_stage None and the
@@ -9435,30 +9506,63 @@ class Daemon:
                 for y in range(room[1], room[4] + 1)]
             return doorway, room, tiles
 
+        def _open_flanks(name: str) -> Optional[list]:
+            """Open flank tiles, [] when both solid, None
+            when a flank will not read."""
+            doorway, _room, _t = _tiles(name)
+            dx, dy = SHELTER_DIRS[name]
+            px, py = abs(dy), abs(dx)
+            open_tiles = []
+            for sign in (-1, 1):
+                pos = (doorway[0] + px * sign,
+                       doorway[1] + py * sign, doorway[2])
+                cls = _class(*pos)
+                if cls is None:
+                    return None
+                if cls in open_classes:
+                    open_tiles.append(list(pos))
+            return open_tiles
+
+        def _dig_clean(name: str) -> bool:
+            _doorway, _room, tiles = _tiles(name)
+            for (x, y, z) in tiles:
+                if _class(x, y, z) in open_classes:
+                    continue
+                try:
+                    verdict = digging.check_dig_site(
+                        self.client, x, y, z, mode="dig",
+                        surface_z=site.get("surface_z"),
+                        entrance=(stairs[0], stairs[1]))
+                except Exception:  # noqa: BLE001
+                    return False
+                if not verdict.get("ok"):
+                    return False
+            return True
+
+        flank_open: Optional[list] = None
+        if direction is not None:
+            flank_open = _open_flanks(direction)
+            if flank_open is None:
+                direction = None
         if direction is None:
+            fallback = None
             for name in SHELTER_DIRS:
-                _doorway, _room, tiles = _tiles(name)
-                clean = True
-                for (x, y, z) in tiles:
-                    if _class(x, y, z) in open_classes:
-                        continue
-                    try:
-                        verdict = digging.check_dig_site(
-                            self.client, x, y, z, mode="dig",
-                            surface_z=site.get("surface_z"),
-                            entrance=(stairs[0], stairs[1]))
-                    except Exception:  # noqa: BLE001
-                        clean = False
-                        break
-                    if not verdict.get("ok"):
-                        clean = False
-                        break
-                if clean:
-                    direction = name
+                flanks = _open_flanks(name)
+                if flanks is None or not _dig_clean(name):
+                    continue
+                if not flanks:
+                    direction, flank_open = name, []
+                    fallback = None
                     break
+                if fallback is None:
+                    fallback = (name, flanks)
+            if direction is None and fallback is not None:
+                direction, flank_open = fallback
         if direction is None:
             site["shelter_stage"] = None
+            site["shelter_flank_open"] = None
             return
+        site["shelter_flank_open"] = flank_open or []
         site["shelter_dir"] = direction
         doorway, room, _tiles_list = _tiles(direction)
         centre = ((room[0] + room[3]) // 2,

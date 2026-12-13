@@ -1263,10 +1263,11 @@ def _shelter_decisions(state: dict[str, Any],
     muster response runs.
 
     Sealable-shelter half: on the same trigger, lock each
-    unlocked door once every citizen is inside the room east
-    of it (the sealable-shelter route's geometry), or at once
-    when the tier is near/critical — waiting for stragglers
-    with hostiles 15 tiles out trades the fort for one dwarf.
+    unlocked door once every citizen is inside the room
+    behind it, or when hostiles close on the doorway itself
+    (see _shelter_lock_decisions — hostile-to-citizen tier
+    alone sealed empty rooms when the near citizen was a
+    far-out gatherer).
     The lock fires even when the alert is already up: citizens
     need ticks to path inside after the alert, and the tick
     they are all in is the tick the door must shut. Goal keys
@@ -1294,20 +1295,54 @@ def _shelter_decisions(state: dict[str, Any],
     count = len(hostiles)
     if count == 0:
         if alert_up:
-            return [Decision(
+            out = [Decision(
                 3, "threat",
                 "lower the civilian alert: map clear",
                 "No hostiles remain; lift the Shelter alert so "
                 "civilians can work outside the burrow again.",
                 "set_civilian_alert", {"burrow_name": None},
                 goal_key="threat:shelter_stand_down")]
+            # Remove the siege wall-seal (room tile beside
+            # the door) after lowering the alert — the
+            # removal job is outside-burrow work. Idempotent
+            # no-op when no wall was built.
+            bbox = shelter.get("bbox") if shelter else None
+            if isinstance(bbox, (list, tuple)) \
+                    and len(bbox) == 6 \
+                    and all(_is_int(v) for v in bbox):
+                for door in doors_in_state(state) or []:
+                    pos = _pos3_or_none(door.get("pos"))
+                    if pos is None or pos[2] != bbox[2]:
+                        continue
+                    dx = (1 if bbox[0] > pos[0]
+                          else -1 if bbox[3] < pos[0] else 0)
+                    dy = (1 if bbox[1] > pos[1]
+                          else -1 if bbox[4] < pos[1] else 0)
+                    if dx == 0 and dy == 0:
+                        continue
+                    wall_pos = [pos[0] + dx, pos[1] + dy,
+                                pos[2]]
+                    if bbox[0] <= wall_pos[0] <= bbox[3] \
+                            and bbox[1] <= wall_pos[1] <= bbox[4]:
+                        out.append(Decision(
+                            3, "threat",
+                            "remove the shelter wall-seal",
+                            "map clear; remove the wall at "
+                            f"{wall_pos} beside the shelter "
+                            "door so citizens can leave",
+                            "remove_wall", {"pos": wall_pos},
+                            goal_key="threat:unseal_wall:"
+                            f"bldg_{door['id']}"))
+                        break
+            return out
         return []
     tier = assessment.get("tier")
     if count < SHELTER_HOSTILE_COUNT \
             and not (count >= 2 and tier in ("near", "critical")):
         return []
     dist = assessment.get("nearest_distance")
-    locks = _shelter_lock_decisions(state, tier, count, dist)
+    locks = _shelter_lock_decisions(
+        state, tier, count, dist, hostiles)
     if alert_up:
         return locks
     reason = (
@@ -1373,71 +1408,263 @@ def _shelter_geometry(stairs: tuple[int, int, int],
     return doorway, room
 
 
-def _citizens_inside_shelter(state: dict[str, Any],
-                             doorway: tuple[int, int, int]
-                             ) -> bool:
-    """True when at least one citizen exists and every citizen
-    stands in the shelter room behind this doorway (any of
-    the four directions — the door alone does not say which).
+def _shelter_inside_count(state: dict[str, Any],
+                          doorway: tuple[int, int, int]
+                          ) -> tuple[int, int, Optional[list]]:
+    """(inside, total, room) for the room behind a doorway.
+
+    Any of the four directions (the door alone does not say
+    which); the direction with the most citizens inside wins.
     A citizen whose position will not read counts as outside:
-    locking on an unreadable position could trap him out."""
+    locking on an unreadable position could trap him out.
+    (0, 0, None) when the citizen list will not read."""
     units = state.get("units")
     if not isinstance(units, dict):
-        return False
+        return (0, 0, None)
     citizens = units.get("citizens")
     if not isinstance(citizens, list) or not citizens:
-        return False
+        return (0, 0, None)
     positions = []
     for c in citizens:
-        if not isinstance(c, dict):
-            return False
-        p = _pos3_or_none(c.get("pos"))
-        if p is None:
-            return False
+        p = _pos3_or_none(c.get("pos")) \
+            if isinstance(c, dict) else None
         positions.append(p)
+    # The Shelter burrow bbox names the real room; direction
+    # rooms overlap at corners, so a tie (everyone in a
+    # corner) must not pick a walk-around direction for the
+    # wall-seal tile.
+    preferred = None
+    section = state.get("burrows")
+    if isinstance(section, dict) \
+            and isinstance(section.get("burrows"), list):
+        for b in section["burrows"]:
+            if isinstance(b, dict) \
+                    and b.get("name") == "Shelter":
+                bbox = b.get("bbox")
+                if isinstance(bbox, (list, tuple)) \
+                        and len(bbox) == 6 \
+                        and all(_is_int(v) for v in bbox):
+                    preferred = list(bbox)
+    best = -1
+    best_room = None
     for name in SHELTER_DIRS:
-        # Re-derive the room from a notional stair behind the
-        # doorway in this direction.
         dx, dy = SHELTER_DIRS[name]
         _door, room = _shelter_geometry(
             (doorway[0] - dx, doorway[1] - dy, doorway[2] + 1),
             name)
-        if all(p[2] == room[2]
-               and room[0] <= p[0] <= room[3]
-               and room[1] <= p[1] <= room[4]
-               for p in positions):
-            return True
-    return False
+        inside = sum(
+            1 for p in positions
+            if p is not None and p[2] == room[2]
+            and room[0] <= p[0] <= room[3]
+            and room[1] <= p[1] <= room[4])
+        if inside > best or (inside == best
+                             and room == preferred):
+            best, best_room = inside, room
+    return (best, len(positions), best_room)
+
+
+def _citizens_inside_shelter(state: dict[str, Any],
+                             doorway: tuple[int, int, int]
+                             ) -> bool:
+    inside, total, _room = _shelter_inside_count(state, doorway)
+    return total > 0 and inside == total
+
+
+#: Hostile-to-doorway distance at which the shelter door locks
+#: even with stragglers out, provided at least half the
+#: citizens are already inside. The advance window between
+#: decides is 1200 ticks (150 under the daemon's siege
+#: shortening) and a hostile covers ~1 tile per 10 ticks, so
+#: waiting for the last gatherer past this line lets the
+#: siege follow the citizens through the open doorway.
+SHELTER_LOCK_DOORWAY_TILES = 25
+#: Hostile this close to the doorway: seal whoever is inside,
+#: no fraction asked — the next decide may be after entry.
+SHELTER_SEAL_DOORWAY_TILES = 8
 
 
 def _shelter_lock_decisions(state: dict[str, Any], tier: Any,
-                            count: int, dist: Any
+                            count: int, dist: Any,
+                            hostiles: Any = None
                             ) -> list[Decision]:
     """Lock unlocked doors on a siege trigger (see
-    _shelter_decisions). Near/critical locks at once; far
-    locks only once every citizen is inside that door's
-    shelter room. Malformed buildings read as no plannable
-    doors (unlocked_doors is tolerant), never a raise."""
+    _shelter_decisions). The metric is hostile distance to
+    the DOORWAY plus how many citizens are already inside —
+    not hostile distance to the nearest citizen: a gatherer
+    far out with hostiles 10 tiles from HIM used to lock the
+    door at once (near tier) while the camp was still
+    pathing in, sealing an empty room with everyone outside.
+    Lock when: every citizen is inside; or hostiles are
+    within SHELTER_LOCK_DOORWAY_TILES of the doorway and at
+    least half the citizens are inside; or hostiles are
+    within SHELTER_SEAL_DOORWAY_TILES of the doorway at all.
+    Unreadable hostile positions fall back to the tier rule
+    only when citizens are inside. Malformed buildings read
+    as no plannable doors (unlocked_doors is tolerant)."""
+    hostile_pos = []
+    if isinstance(hostiles, list):
+        for h in hostiles:
+            if isinstance(h, dict):
+                hp = _pos3_or_none(h.get("pos"))
+                if hp is not None:
+                    hostile_pos.append(hp)
     out: list[Decision] = []
-    for door in unlocked_doors(state):
+    # Every door, not just unlocked: the wall-seal must keep
+    # being emitted after the lock lands (or the door is
+    # captured) until the wall stands; only the lock step
+    # itself is gated on unlocked + not captured.
+    for door in doors_in_state(state) or []:
         pos = _pos3_or_none(door.get("pos"))
-        if tier not in ("near", "critical") and (
-                pos is None
-                or not _citizens_inside_shelter(state, pos)):
+        if pos is None:
+            continue
+        inside, total, room = _shelter_inside_count(state, pos)
+        if total == 0:
+            continue
+        door_dist = min(
+            (max(abs(hp[0] - pos[0]), abs(hp[1] - pos[1]),
+                 abs(hp[2] - pos[2])) for hp in hostile_pos),
+            default=None)
+        if inside == total:
+            why = ("every citizen is inside the shelter room "
+                   "— seal the doorway before the siege arrives")
+        elif door_dist is not None and \
+                door_dist <= SHELTER_SEAL_DOORWAY_TILES:
+            why = (f"hostiles {door_dist} tiles from the "
+                   f"shelter doorway with {inside}/{total} "
+                   "citizens inside — seal now or the siege "
+                   "walks in behind them")
+        elif door_dist is not None and \
+                door_dist <= SHELTER_LOCK_DOORWAY_TILES and \
+                inside * 2 >= total:
+            why = (f"hostiles {door_dist} tiles from the "
+                   f"shelter doorway and {inside}/{total} "
+                   "citizens inside — seal before the siege "
+                   "reaches the doorway; stragglers are cut off")
+        else:
             continue
         bid = door["id"]
+        if inside == total and room is not None:
+            # Wall-seal: a forbidden door alone leaks —
+            # citizens touching it clear the bit and a
+            # hostile at the doorway follows them in (live
+            # scratch 2026-12-12: goblin inside the room
+            # within 7 re-lock cycles). With everyone in,
+            # wall the room tile beside the doorway; the
+            # stand-down removes it. Idempotent action, so
+            # re-emitting each tick is a verified no-op once
+            # built. Material from the room's wood reserve.
+            stocks = state.get("stocks")
+            wood = stocks.get("wood_units") \
+                if isinstance(stocks, dict) else None
+            stone = stocks.get("stone_units") \
+                if isinstance(stocks, dict) else None
+            if (_is_int(wood) and wood >= 1) or \
+                    (_is_int(stone) and stone >= 1):
+                dx = (1 if room[0] > pos[0]
+                      else -1 if room[3] < pos[0] else 0)
+                dy = (1 if room[1] > pos[1]
+                      else -1 if room[4] < pos[1] else 0)
+                wall_pos = [pos[0] + dx, pos[1] + dy, pos[2]]
+                out.append(Decision(
+                    1, "threat", "wall the shelter doorway",
+                    f"{count} hostile(s) on the map; every "
+                    "citizen is inside — wall the room tile "
+                    f"beside the door at {wall_pos}: a "
+                    "forbidden door alone leaks (citizens "
+                    "clear its bit, hostiles follow)",
+                    "build_wall", {"pos": wall_pos},
+                    goal_key=f"threat:seal_wall:bldg_{bid}"))
+        if door.get("forbidden") is not False \
+                or door.get("captured") is True:
+            continue
         out.append(Decision(
             1, "threat", "lock the shelter door",
             f"{count} hostile(s) on the map"
             + (f", nearest {dist} tiles from a citizen"
                if _is_int(dist) else "")
-            + ("; hostiles are near — seal now."
-               if tier in ("near", "critical") else
-               "; every citizen is inside the shelter room — "
-               "seal the doorway before the siege arrives."),
+            + "; " + why + ".",
             "lock_door", {"building_id": bid},
             goal_key=f"threat:seal:bldg_{bid}"))
     return out
+
+
+def _shelter_stockpile_decision(
+        state: dict[str, Any],
+        doorway: tuple[int, int, int],
+        room: list[int]) -> Optional[Decision]:
+    """Siege reserve: a food stockpile inside the shelter
+    room, so a sealed fort drinks/eats without opening the
+    door, plus a 1x1 wood pile as wall-seal material.
+    Complete (None) when both piles overlap the room (or a
+    pile's categories will not read — unknown never
+    duplicates). The food pile is 2x2
+    anchored at the room corner farthest from the doorway,
+    leaving the doorway side clear to stand in."""
+    buildings = state.get("buildings")
+    if not isinstance(buildings, dict) \
+            or not isinstance(buildings.get("list"), list):
+        return None
+    have = {"food": False, "wood": False}
+    for b in buildings["list"]:
+        if not isinstance(b, dict) \
+                or b.get("type") != "Stockpile":
+            continue
+        if not all(_is_int(b.get(k))
+                   for k in ("x1", "y1", "x2", "y2", "z")):
+            continue
+        if b["z"] != room[2] or b["x2"] < room[0] \
+                or b["x1"] > room[3] or b["y2"] < room[1] \
+                or b["y1"] > room[4]:
+            continue
+        cats = b.get("stockpile_categories")
+        if cats is None:
+            return None
+        if isinstance(cats, list):
+            for cat in have:
+                if cat in cats:
+                    have[cat] = True
+    if have["food"] and have["wood"]:
+        return None
+    if have["food"]:
+        # Wall material reserve: one log inside the room so
+        # the siege wall-seal builds without opening the
+        # door to haul material in.
+        wx = room[0] if doorway[0] <= room[0] else room[3]
+        wy = room[1] if doorway[1] <= room[1] else room[4]
+        if doorway[0] > room[3]:
+            wx = room[3]
+        if doorway[1] > room[4]:
+            wy = room[4]
+        return Decision(
+            2, "threat", "stock wall material in the shelter",
+            "shelter holds food/drink but no wall material: "
+            "the siege seal walls the doorway from inside "
+            "(a forbidden door alone leaks — citizens clear "
+            "its bit and hostiles follow), and hauling a log "
+            "in mid-siege opens the door — place a wood "
+            "stockpile in the room now",
+            "create_stockpile",
+            {"category": "wood", "pos": [wx, wy, room[2]],
+             "width": 1, "height": 1},
+            goal_key="threat:shelter_route:woodpile")
+    # 2x2 at the far corner from the doorway.
+    x0 = room[3] - 1 if doorway[0] <= room[0] else room[0]
+    y0 = room[4] - 1 if doorway[1] <= room[1] else room[1]
+    if doorway[0] > room[3]:
+        x0 = room[0]
+    if doorway[1] > room[4]:
+        y0 = room[1]
+    return Decision(
+        2, "threat", "stock the shelter room",
+        "shelter sealed and burrowed but holds no food or "
+        "drink: a sealed siege would thirst citizens to the "
+        "locked door (clearing its forbidden bit) — place a "
+        "food stockpile in the room so haulers stock the "
+        "reserve before any siege",
+        "create_stockpile",
+        {"category": "food", "pos": [x0, y0, room[2]],
+         "width": 2, "height": 2},
+        goal_key="threat:shelter_route:stockpile")
 
 
 def _sealable_shelter_decision(
@@ -1459,13 +1686,21 @@ def _sealable_shelter_decision(
     Stage comes from dig_site: "stairs"/"upstairs"/"room"
     (daemon staging) plus "shelter_stage"
     ("doorway"/"room"/"dug", daemon column reads of the
-    doorway and room-centre tiles); deep=True (room dug out)
-    also reads as dug. Unknown inputs abstain, never guess:
+    doorway and room-centre tiles). deep=True (the §5 room
+    dug out) says NOTHING about the shelter doorway: reading
+    it as dug sent the live fort's door build at a wall tile
+    (decision 548) and the doorway was never dug. Unknown
+    inputs abstain, never guess:
     no dig site, unreadable buildings, no able miner, no pick,
     no carpenter, or no wood each return None and the other
     rules (workshop build, gather, labor) close the gap.
-    Complete when a Door stands in the doorway and the
-    Shelter burrow exists.
+    Complete when a Door stands in the doorway, the Shelter
+    burrow's bbox is the room (a pre-existing surface Shelter
+    burrow is retargeted underground, never read as done),
+    and a food stockpile stands in the room (the siege
+    reserve: without drink/food inside, thirst walks
+    citizens to the locked door and clears its forbidden
+    bit — observed live 2026-12-12).
     """
     if not summary.get("has_buildings") \
             or not summary.get("has_units"):
@@ -1482,6 +1717,41 @@ def _sealable_shelter_decision(
     sane = [c for c in citizens if not _is_mood_insane(c)]
     if len(sane) < 2:
         return None
+    # Completion is read from the fort itself, not the dig
+    # site: once the deep dig advances, the derived stairs
+    # move a level down and the built door no longer sits in
+    # a derived doorway — the route then dug an up-stair
+    # below the finished shelter (live scratch 2026-12-12).
+    # Shelter burrow bbox + a Door on a tile adjacent to it
+    # (same z) is the seal; only the stockpile step may
+    # remain.
+    section = state.get("burrows")
+    if isinstance(section, dict) \
+            and isinstance(section.get("burrows"), list):
+        shelter = next(
+            (b for b in section["burrows"]
+             if isinstance(b, dict)
+             and b.get("name") == SHELTER_BURROW_NAME), None)
+        bbox = shelter.get("bbox") if shelter else None
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 6 \
+                and all(_is_int(v) for v in bbox) \
+                and bbox[2] == bbox[5] \
+                and bbox[3] - bbox[0] <= 4 \
+                and bbox[4] - bbox[1] <= 4:
+            doors = doors_in_state(state)
+            if doors:
+                for d in doors:
+                    pos = _pos3_or_none(d.get("pos"))
+                    if pos is None or pos[2] != bbox[2]:
+                        continue
+                    adjacent = (
+                        (pos[0] in (bbox[0] - 1, bbox[3] + 1)
+                         and bbox[1] <= pos[1] <= bbox[4])
+                        or (pos[1] in (bbox[1] - 1, bbox[4] + 1)
+                            and bbox[0] <= pos[0] <= bbox[3]))
+                    if adjacent:
+                        return _shelter_stockpile_decision(
+                            state, pos, list(bbox))
     if not isinstance(dig_site, dict):
         return None
     stairs = _pos3_or_none(dig_site.get("stairs"))
@@ -1499,6 +1769,26 @@ def _sealable_shelter_decision(
         (d for d in doors
          if _pos3_or_none(d.get("pos")) in doorways), None)
     door_built = built_door is not None
+    # Open doorway flank: the §5 room was dug around the
+    # doorway first, so a door there seals nothing — wall
+    # the flank before any later step (daemon records the
+    # open flank tiles; malformed reads abstain from the
+    # wall step, never guess a tile).
+    flank_open = dig_site.get("shelter_flank_open")
+    if isinstance(flank_open, list) and flank_open:
+        flank = _pos3_or_none(flank_open[0])
+        if flank is not None and (
+                (summary.get("wood") or 0) >= 1
+                or (summary.get("stone") or 0) >= 1):
+            return Decision(
+                2, "threat", "wall the shelter doorway flank",
+                "the shelter doorway at "
+                f"{doorway} has an open flank at {flank} "
+                "(the §5 room was dug around it) — hostiles "
+                "would walk around the door; build a wall "
+                "there so the doorway is the only entrance",
+                "build_wall", {"pos": list(flank)},
+                goal_key="threat:shelter_route:wall")
     if door_built:
         # Burrow rect follows the built door's direction.
         for name in SHELTER_DIRS:
@@ -1511,24 +1801,46 @@ def _sealable_shelter_decision(
         if not isinstance(section, dict) \
                 or not isinstance(section.get("burrows"), list):
             return None
-        if any(isinstance(b, dict)
-               and b.get("name") == SHELTER_BURROW_NAME
-               for b in section["burrows"]):
+        shelter = next(
+            (b for b in section["burrows"]
+             if isinstance(b, dict)
+             and b.get("name") == SHELTER_BURROW_NAME), None)
+        if shelter is None:
+            return Decision(
+                2, "threat",
+                "create the Shelter burrow underground",
+                "shelter door built in the doorway at "
+                f"{doorway}; confine civilians to the "
+                "underground room behind it on a siege alert, "
+                "not the surface camp",
+                "create_burrow",
+                {"burrow_name": SHELTER_BURROW_NAME,
+                 "rect": room, "assign_all_citizens": False},
+                goal_key="threat:shelter_route:burrow")
+        bbox = shelter.get("bbox")
+        if not (isinstance(bbox, (list, tuple))
+                and len(bbox) == 6
+                and all(_is_int(v) for v in bbox)):
+            # No bbox read: cannot tell the underground room
+            # burrow from a surface one — abstain, never read
+            # existence as completion.
             return None
-        return Decision(
-            2, "threat", "create the Shelter burrow underground",
-            "shelter door built in the doorway at "
-            f"{doorway}; confine civilians to the underground "
-            "room behind it on a siege alert, not the surface "
-            "camp",
-            "create_burrow",
-            {"burrow_name": SHELTER_BURROW_NAME, "rect": room,
-             "assign_all_citizens": False},
-            goal_key="threat:shelter_route:burrow")
+        if list(bbox) != list(room):
+            return Decision(
+                2, "threat",
+                "retarget the Shelter burrow underground",
+                "a Shelter burrow exists but covers "
+                f"{list(bbox)}, not the shelter room {room} — "
+                "a surface burrow confines civilians to the "
+                "camp the siege walks into; move it behind "
+                f"the door at {doorway}",
+                "retarget_burrow",
+                {"burrow_name": SHELTER_BURROW_NAME,
+                 "rect": room},
+                goal_key="threat:shelter_route:retarget")
+        return _shelter_stockpile_decision(state, doorway, room)
     stage = dig_site.get("stage")
     shelter_stage = dig_site.get("shelter_stage")
-    if dig_site.get("deep") is True:
-        shelter_stage = "dug"
     dig_kwargs = {
         "surface_z": dig_site.get("surface_z")
         if _is_int(dig_site.get("surface_z")) else sz,

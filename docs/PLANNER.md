@@ -12,7 +12,7 @@ every 30 s, max 2 actions, every decision journalled with its reason
 | 1 | threat | hostile ≤5 tiles of a citizen: unwinnable and a door can be locked — lock the doors (seal) and wait; unwinnable with no door to lock — hold the fort paused, do not send anyone out; winnable — muster is proposed, never auto-executed |
 | 1 | needs | drink/food critical; a dwarf in distress; a dwarf in a strange mood (attention) |
 | 2 | needs | a strange mood's workshop build / next demanded item |
-| 1 | threat | siege-scale hostiles (≥3 at any distance, or 2+ near/critical): create Shelter burrow + civilian alert; lock shelter door once citizens are inside (at once when near/critical); clear map lowers alert and re-opens sealed doors |
+| 1 | threat | siege-scale hostiles (≥3 at any distance, or 2+ near/critical): create Shelter burrow + civilian alert; lock shelter door once citizens are inside (or hostiles close on the doorway with ≥half inside) and wall the room tile beside the door; clear map lowers alert, removes the wall-seal, re-opens sealed doors |
 | 2 | threat | hostile 6–15 tiles: watch (log only); sealable-shelter route: dig stair/doorway/room, make+build door, underground Shelter burrow (before any siege) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |
 | 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking or highly stressed dwarf with a deeply unmet Socialize need. Rules 1f/1g/1h/1i also run on model ticks through the safety net (§ below) |
@@ -618,11 +618,32 @@ that could unblock it.
   whose tiles stay capped, not breaching open sky on a slope),
   a 3x3 room behind it (tiles flanking
   the doorway stay solid, so the doorway is the only entrance),
-  a wooden door in the doorway, and the Shelter burrow over the
-  room. One step per tick, regardless of stone stock; §5's stone
-  dig stands down while the route digs. On a siege trigger the
-  door locks once every citizen is inside the room, or at once
-  when hostiles are near/critical.
+  a wooden door in the doorway, the Shelter burrow over the
+  room (a pre-existing surface Shelter burrow is retargeted
+  underground via `retarget_burrow`, never read as complete —
+  burrow bbox is probed), a food stockpile in the room as
+  the siege reserve, and a 1x1 wood stockpile as wall-seal
+  material. Open doorway flanks are walled (`build_wall`)
+  before the doorway digs. One step per tick, regardless of stone
+  stock; §5's stone dig stands down while the route digs. The
+  shelter stage is always derived from the doorway/room tiles:
+  a dug §5 room (`deep`) does not mean the shelter doorway is
+  dug (live decision 548 built a door at a wall tile that way),
+  and a direction with open doorway flanks is rejected (a door
+  there seals nothing). On a siege trigger the door locks once
+  every citizen is inside, or when hostiles are within 25 tiles
+  of the doorway with at least half inside, or within 8 tiles
+  regardless — hostile distance to a far gatherer no longer
+  seals an empty room. A forbidden door alone is NOT a seal
+  (live scratch 2026-12-13: citizens touching it clear the
+  forbidden bit and a goblin at the landing followed one
+  into the room), so with every citizen inside the planner
+  also walls the room tile beside the door (`build_wall`,
+  material from the wood reserve); stand-down lowers the
+  alert first, then removes the wall (`remove_wall`) and
+  re-opens the door. While a siege is unsealed the daemon's
+  advance window shortens to ~150 ticks so alert → inside →
+  lock/wall lands before hostiles cross the map.
 - Responses are shelter-only. There is no military (see below), so
   the planner never sends anyone at a threat, armed or not.
 

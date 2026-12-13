@@ -763,6 +763,38 @@ NOTES: dict[str, dict[str, Any]] = {
                     "rect": [90, 88, 175, 100, 98, 175],
                     "citizen_ids": ["unit_15196"]},
     },
+    "retarget_burrow": {
+        "params": {
+            "burrow_name": "Existing burrow name to move.",
+            "rect": "6 ints, one z-level; replaces ALL "
+                    "tiles, id/alert/units stay.",
+        },
+        "constraints": [
+            "Move a surface Shelter burrow underground.",
+        ],
+        "example": {"burrow_name": "Shelter",
+                    "rect": [98, 95, 41, 100, 97, 41]},
+    },
+    "build_wall": {
+        "params": {
+            "pos": "3 ints [x, y, z] of the tile to wall.",
+        },
+        "constraints": [
+            "Consumes one wood/boulder/block; waits for "
+            "construction. Seals shelter doorway flanks.",
+        ],
+        "example": {"pos": [96, 96, 174]},
+    },
+    "remove_wall": {
+        "params": {
+            "pos": "3 ints [x, y, z] of the wall tile.",
+        },
+        "constraints": [
+            "Designates removal and waits; lower any alert "
+            "burrow excluding the tile first.",
+        ],
+        "example": {"pos": [97, 95, 174]},
+    },
     "set_civilian_alert": {
         "params": {
             "burrow_name": "Burrow to confine all civilians to; "

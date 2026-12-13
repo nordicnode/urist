@@ -273,3 +273,44 @@ class TestAssemble:
         assert replay["skipped"] == 2
         with pytest.raises((TypeError, ValueError)):
             assemble_play_by_play([], [], [], limit=0)
+
+
+class TestSiegeUnsealed:
+    """Daemon siege window: short advance while siege-scale
+    hostiles are up and the shelter is not sealed."""
+
+    def _state(self, door_forbidden=True, alert_up=True):
+        return {
+            "buildings": {"list": [
+                {"id": 41, "type": "Door",
+                 "center": [97, 96, 41],
+                 "forbidden": door_forbidden}]},
+            "burrows": {
+                "burrows": [{"id": 0, "name": "Shelter",
+                             "tiles": 9, "units": [],
+                             "bbox": [98, 95, 41, 100, 97, 41]}],
+                "alerts": [
+                    {"id": 0, "name": "Inactive", "burrows": []},
+                    {"id": 2, "name": "Shelter Alert",
+                     "burrows": [0]}],
+                "civ_alert_idx": 1 if alert_up else 0}}
+
+    def test_sealed_siege_reads_clear(self):
+        from dfagent_harness.daemon import _siege_unsealed
+        assert not _siege_unsealed(self._state(), [1, 2, 3])
+
+    def test_unlocked_door_or_alert_down_is_unsealed(self):
+        from dfagent_harness.daemon import _siege_unsealed
+        assert _siege_unsealed(
+            self._state(door_forbidden=False), [1, 2, 3])
+        assert _siege_unsealed(
+            self._state(alert_up=False), [1, 2, 3])
+
+    def test_no_door_and_small_counts(self):
+        from dfagent_harness.daemon import _siege_unsealed
+        state = self._state()
+        state["buildings"]["list"] = []
+        assert _siege_unsealed(state, [1, 2, 3])
+        assert not _siege_unsealed(self._state(), [1, 2])
+        assert not _siege_unsealed({}, "bogus")
+        assert _siege_unsealed({}, [1, 2, 3])

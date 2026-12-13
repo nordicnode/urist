@@ -504,8 +504,12 @@ def doors_in_state(state: dict[str, Any]
         forbidden = b.get("forbidden")
         if forbidden is not None and not isinstance(forbidden, bool):
             forbidden = None
+        captured = b.get("captured")
+        if captured is not None and not isinstance(captured, bool):
+            captured = None
         doors.append({"id": bid, "pos": pos,
-                      "forbidden": forbidden})
+                      "forbidden": forbidden,
+                      "captured": captured})
     return doors
 
 
@@ -522,7 +526,8 @@ def unlocked_doors(state: dict[str, Any]
     doors = doors_in_state(state)
     if doors is None:
         return []
-    return [d for d in doors if d["forbidden"] is False]
+    return [d for d in doors if d["forbidden"] is False
+            and d.get("captured") is not True]
 
 
 def locked_doors(state: dict[str, Any]

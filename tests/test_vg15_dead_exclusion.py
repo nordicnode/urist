@@ -189,8 +189,10 @@ class LuaCollectTests(unittest.TestCase):
     #: file -> expected isDead(u) CODE calls (comments excluded):
     #: the dead branch plus the belt-and-braces ``not isDead``
     #: on the citizen branch.
-    DEAD_FILES = {"units.lua": 2, "units_lite.lua": 2,
-                  "status.lua": 2, "probe_fort_loaded.lua": 2}
+    # shelter-sealing 2026-12-13: +1 each in units/units_lite/
+    # status — dead invaders excluded from hostiles/threats.
+    DEAD_FILES = {"units.lua": 3, "units_lite.lua": 3,
+                  "status.lua": 3, "probe_fort_loaded.lua": 2}
     #: file -> expected isGhost(u) CODE calls (VG-14 pin,
     #: unchanged by VG-15).
     GHOST_FILES = {"units.lua": 2, "units_lite.lua": 2,

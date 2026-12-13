@@ -31,11 +31,24 @@ local ok, err = pcall(function()
   for i = 0, #ub.list - 1 do
     local b = ub.list[i]
     local tiles = 0
+    -- Bounding box of assigned tiles (shelter-sealing audit):
+    -- tile count alone cannot tell a surface Shelter burrow
+    -- from the underground room burrow, and the planner read
+    -- any Shelter burrow as "shelter complete".
+    local bx0, by0, bz0, bx1, by1, bz1
     local ok2 = pcall(function()
       for _, blk in ipairs(dfhack.burrows.listBlocks(b)) do
         for x = 0, 15 do for y = 0, 15 do
           if dfhack.burrows.isAssignedBlockTile(b, blk, x, y) then
             tiles = tiles + 1
+            local wx, wy, wz = blk.map_pos.x + x,
+              blk.map_pos.y + y, blk.map_pos.z
+            if bx0 == nil or wx < bx0 then bx0 = wx end
+            if by0 == nil or wy < by0 then by0 = wy end
+            if bz0 == nil or wz < bz0 then bz0 = wz end
+            if bx1 == nil or wx > bx1 then bx1 = wx end
+            if by1 == nil or wy > by1 then by1 = wy end
+            if bz1 == nil or wz > bz1 then bz1 = wz end
           end
         end end
       end
@@ -49,6 +62,8 @@ local ok, err = pcall(function()
       fg_color = b.fg_color, bg_color = b.bg_color,
       tile = b.tile, limit_workshops = b.limit_workshops,
       tiles = (ok2 and tiles or nil), units = units,
+      bbox = (ok2 and bx0 ~= nil)
+        and dfh_arr({bx0, by0, bz0, bx1, by1, bz1}) or nil,
     }
   end
   for i = 0, #al.list - 1 do

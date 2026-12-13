@@ -41,6 +41,27 @@ LP-14 CLOSED: live 1050→1051 boundary check, trends/
 unit_history/deaths rows both sides, sampler continuous,
 no clear. No scratch stack started (read-only live DB +
 journal fixture). Proof at `proof/cheap-closures/PROOF.md`.
+## 2026-12-13 — branch `track/food-buffer-verify` (sustained food-buffer verification, register queue #2, proof-only, UNMERGED; coordinator gates merge)
+
+Verdict: buffer SUSTAINS. Scratch copy of live pointer save
+`gen2-region6-01050-0-01051-12-12` (tick 383295, 19 cit,
+eat_now 19 = warn), rule decider, 101,635 ticks to 484930
+(20 cit, eat_now 34 = 1.7x warn, cookable 18). Series:
+19→26→22→18→16→25→48→34; min 16 (critical 5), below warn
+2/8 censuses, recovered unaided via warn cook+gather
+(executed 3+3); rotten 0 at every census, dead 0,
+hunger_max ≤40098 (<50k line). Advance raised to
+12000/planner tick after 2 ticks (planner collect
+202–306 s; 10-day cadence, conservative vs live 1-day,
+disclosed). VM restart killed first stack; rebuilt from
+same save, baseline identical. `expansion:farm` deferred
+7/7 (not needed; gather+existing plot carried it) — first
+place to look if buffer ever binds. Drink 433→350, no brew
+needed. No code change. Suite/ruff in
+proof/food-buffer-verify/SELF-REVIEW.md; scratch torn down
+verified (daemon 17536/DF 2173/Xvfb 2142 gone, ports
+5060/8850 + :160 free, check rc=0). Proof at
+`proof/food-buffer-verify/PROOF.md`.
 
 ## 2026-12-13 — branch `track/safety-net-drink` (drink/food chains + survival labors in safety net, RR3-5 head, UNMERGED; coordinator gates merge/deploy)
 

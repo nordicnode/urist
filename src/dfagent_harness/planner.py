@@ -3343,6 +3343,697 @@ def _threat_decisions(state: dict[str, Any],
     return deduped
 
 
+def _survival_labor_decisions(s: dict[str, Any],
+                              trends: dict[str, Any],
+                              exclude: frozenset = frozenset(),
+                              all_wants: bool = False
+                              ) -> list[Decision]:
+    """Rule 1b (survival hands), shared decide()/safety-net.
+
+    decide() takes the first unmet want only (one toggle per
+    tick, the LP-3 discipline); the safety net passes
+    all_wants=True and exclude={"PLANT"} (the farm rule owns
+    the PLANT toggle in the net) so every unmet survival labor
+    is proposed on the model tick and the survival budget +
+    deferred aging sequence their execution — one-per-tick
+    derivation meant COOK waited behind HERBALIST/PLANT/
+    BREWER for three extra planner ticks while the queued
+    meal sat unworked. Distinct dwarves per labor in
+    all_wants mode (_picked): stacking every labor on the
+    best-ranked dwarf recreates the Mestthos single point of
+    failure rule 1b exists to break.
+    """
+    out: list[Decision] = []
+    _picked: set[int] = set()
+    _drink = s["drink"]
+    _eat_now = s["eat_now"]
+    _drink_crit = _drink is not None and _drink <= DRINK_CRITICAL
+    _eat_crit = _eat_now is not None and _eat_now <= FOOD_CRITICAL
+    _drink_txt = f"{_drink}u" if _drink is not None else "unknown"
+    _eat_txt = (f"{_eat_now}u" if _eat_now is not None
+                else "unknown")
+    _food_days = (trends.get("food") or {}).get("days_left")
+    _drink_days = (trends.get("drink") or {}).get("days_left")
+    # Warn lines too (safety-net-drink): the warn brew/cook
+    # run at P2, but with zero BREWER holders _brew_affordable
+    # caps at 0 and no brew row exists at all, and a queued
+    # meal with zero COOK holders sits unworked — hands
+    # enabled only at critical arrive after the warn chain
+    # has already stalled for the whole warn band. Warn is
+    # ~one unit per citizen; staffing then is the point of
+    # the warn band.
+    _citizens = max(s["citizens"], 1)
+    _drink_warn = (_drink is not None
+                   and _drink <= max(DRINK_WARN, _citizens))
+    _eat_warn = (_eat_now is not None
+                 and _eat_now <= max(FOOD_WARN, _citizens))
+    if s["has_units"] and (_drink_crit
+                  or _eat_crit
+                  or _drink_warn
+                  or _eat_warn
+                  or (_food_days is not None and _food_days <= 7)
+                  or (_drink_days is not None and _drink_days <= 7)):
+        # LP-11: one brewer per Still (capped at 2) — a second
+        # Still brews nothing without a second brewer to work it.
+        # With 1 Still the want is 1, as before.
+        # LP-26 Run B: the HERBALIST want scales with the queued
+        # GatherPlants backlog. Two herbalists who also farm, cook
+        # and brew work one gather at a time — live 2026-12-02,
+        # 220 queued jobs with 8 idle dwarves standing by while
+        # the want sat at 2 (met) and the rule stayed silent. A
+        # box-deep backlog means more hands, not more designations
+        # (the backlog gate below stops the designations). The
+        # want falls back to 2 when the queue drains; labors are
+        # never stripped, so the extra hands keep the labor.
+        _still_count = len(_workshops(s, "Still"))
+        _herbalist_want = (HERBALIST_WANT_BACKLOG
+                           if _count_jobs(s, "GatherPlants")
+                           >= GATHER_HERBALIST_BACKLOG else 2)
+        _labor_wants = (("HERBALIST", _herbalist_want, None),
+                        ("PLANT", 2, None),
+                        ("BREWER", min(2, _still_count), "Still"),
+                        ("COOK", 1, "Kitchen"),
+                        # Animal routes (2b3): a milk/slaughter
+                        # job nobody holds the labor for sits
+                        # unclaimed while the fort starves.
+                        ("MILK", 1, "Farmers"),
+                        ("BUTCHER", 1, "Butchers"))
+        for _labor, _want, _shop in _labor_wants:
+            if _labor in exclude:
+                continue
+            if _shop is not None and _workshop(s, _shop) is None:
+                continue
+            # LP-21: an insane holder counts as no holder — he
+            # takes no orders, so the want is not met by him.
+            _holders = [c for c in s["citizen_list"]
+                        if isinstance(c, dict)
+                        and isinstance(c.get("labors"), list)
+                        and _labor in c["labors"]
+                        and not _is_mood_insane(c)]
+            if len(_holders) >= _want:
+                continue
+            _candidates = [c for c in s["citizen_list"]
+                           if isinstance(c, dict)
+                           and isinstance(c.get("id"), int)
+                           and not isinstance(c.get("id"), bool)
+                           and isinstance(c.get("labors"), list)
+                           and _labor not in c["labors"]
+                           and c.get("profession") not in _NONWORKING_PROFESSIONS
+                           and c["id"] not in _picked]
+            if not _candidates:
+                continue
+            # LP-stress: stress band first — a breaking dwarf
+            # reads as idle, so idle-first alone picks him
+            # first; category 0 is excluded entirely, and
+            # insane citizens are excluded the same way
+            # (stress.rank_candidates) — a Raving dwarf at
+            # category 2 is no candidate either (VG-49's
+            # case), so the ranking can empty the list.
+            from .stress import rank_candidates
+            _candidates = rank_candidates(_candidates)
+            if not _candidates:
+                continue
+            _chosen = _candidates[0]
+            _picked.add(_chosen["id"])
+            _name = _chosen.get("name") or f"#{_chosen['id']}"
+            out.append(Decision(
+                2, "needs",
+                f"enable {_labor} on {_name}",
+                f"drink {_drink_txt} / edible food {_eat_txt} "
+                f"and only {len(_holders)} citizen(s) hold {_labor} "
+                f"(want {_want}) — {_name} lacks it",
+                "labor_toggle",
+                {"unit": _chosen["id"], "labor": _labor, "on": True},
+                goal_key=f"labor:{_labor}:{_chosen['id']}"))
+            if not all_wants:
+                break  # one toggle per tick
+
+    return out
+
+
+def _miner_labor_decisions(s: dict[str, Any],
+                           dig_site: Optional[dict[str, Any]]
+                           ) -> list[Decision]:
+    """Rule 1c (miner labor), shared decide()/safety-net."""
+    out: list[Decision] = []
+    _stone_txt = (f"{s['stone']}u"
+                  if s["stone"] is not None else "unknown")
+    if s["has_units"] and dig_site is not None and not (
+            isinstance(s["stone"], int)
+            and s["stone"] < STONE_FLOOR):
+        # Below STONE_FLOOR the stone-supply rule (2a3) owns the
+        # MINE toggle (same want, same goal key) and rides the
+        # safety net; 1c covers the at/above-floor dig (shelter
+        # route, stairwell) so the two never toggle twice.
+        # LP-21: an insane MINE holder counts as no holder —
+        # he takes no orders, so the want of two is not met
+        # by him.
+        _mine_holders = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)
+                         and isinstance(c.get("labors"), list)
+                         and "MINE" in c["labors"]
+                         and not _is_mood_insane(c)]
+        if len(_mine_holders) < 2:
+            _candidates = [c for c in s["citizen_list"]
+                           if isinstance(c, dict)
+                           and isinstance(c.get("id"), int)
+                           and not isinstance(c.get("id"), bool)
+                           and isinstance(c.get("labors"), list)
+                           and "MINE" not in c["labors"]
+                           and c.get("profession") not in _NONWORKING_PROFESSIONS]
+            if _candidates:
+                # LP-stress: same stress-aware ranking as 1b —
+                # the ranking can empty the list (category 0
+                # and insane excluded), so re-check before
+                # choosing.
+                from .stress import rank_candidates
+                _candidates = rank_candidates(_candidates)
+            if _candidates:
+                _chosen = _candidates[0]
+                _name = _chosen.get("name") or f"#{_chosen['id']}"
+                out.append(Decision(
+                    2, "needs",
+                    f"enable MINE on {_name}",
+                    f"a dig is planned (stone {_stone_txt}) and "
+                    f"only {len(_mine_holders)} citizen(s) hold "
+                    f"MINE (want 2) — {_name} lacks it",
+                    "labor_toggle",
+                    {"unit": _chosen["id"], "labor": "MINE",
+                     "on": True},
+                    goal_key=f"labor:MINE:{_chosen['id']}"))
+
+    return out
+
+
+def _boundary_decisions(s: dict[str, Any],
+                        eat_suspended: Any = None,
+                        drink_suspended: Any = None,
+                        construction_suspended: Any = None
+                        ) -> list[Decision]:
+    """Rules 1e/1e4 (eat/drink boundary), shared.
+
+    The resume maps are the Planner's (threaded through both
+    decide() and the safety net); landed suspend/resume rows
+    update them in _finish_action by goal-key prefix, whichever
+    path proposed them, so a net suspend resumes exactly like
+    a rule-tick one.
+    """
+    out: list[Decision] = []
+    _citizens_present = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_citizens_present) == 1
+        and _is_mood_insane(_citizens_present[0]))
+    if not _last_dwarf_insane:
+        from .survival import eat_boundary_actions
+        for _eb in eat_boundary_actions(
+                _citizens_present, s["jobs"], s["eat_now"],
+                eat_suspended=eat_suspended,
+                other_suspended=_merge_suspended_maps(
+                    construction_suspended, drink_suspended)):
+            out.append(Decision(
+                _eb["priority"], _eb["domain"], _eb["decision"],
+                _eb["reason"], _eb["action"], _eb["kwargs"],
+                goal_key=_eb["goal_key"]))
+
+    # -- 1e4. Survival: drink boundary (hunger-preemption) -------
+    # The thirst mirror of 1e: Drink does not preempt mid-job
+    # (live scratch 2026-12-12: thirst 26001 -> 26935 across
+    # GatherPlants #101, Drink2 only at the boundary), so a
+    # thirsty dwarf on one very long suspendable job is freed
+    # at thirst >= 30000 with drink in stock, chain links are
+    # re-suspended, and all suspended jobs resume once he has
+    # drunk (thirst below 5000). The Planner holds the resume
+    # map (``drink_suspended``) exactly like the eat map; each
+    # boundary rule skips units another rule suspended, so the
+    # maps never double-claim one suspension. Gated on
+    # not-_last_dwarf_insane like 1e.
+    if not _last_dwarf_insane:
+        from .survival import drink_boundary_actions
+        for _db in drink_boundary_actions(
+                _citizens_present, s["jobs"], s["drink"],
+                drink_suspended=drink_suspended,
+                other_suspended=_merge_suspended_maps(
+                    construction_suspended, eat_suspended)):
+            out.append(Decision(
+                _db["priority"], _db["domain"], _db["decision"],
+                _db["reason"], _db["action"], _db["kwargs"],
+                goal_key=_db["goal_key"]))
+
+    return out
+
+
+def _drink_decisions(s: dict[str, Any],
+                     gather: Optional[tuple[int, ...]],
+                     workshop_sites: Any,
+                     claimed: list[Decision]
+                     ) -> list[Decision]:
+    """Rule 2 (drink chain: critical, warn, second Still),
+    shared decide()/safety-net. ``claimed`` is the decisions
+    already taken this tick (site discipline for the Still /
+    carpenter builds); the returned rows are not yet in it.
+    Held logs are returned too — decide() journals them, the
+    net filters them (well precedent: no log spam per model
+    tick)."""
+    out: list[Decision] = []
+    has_s = s["has_stocks"]
+    has_b = s["has_buildings"]
+    has_j = s["has_jobs"]
+    drink = s["drink"]
+    _drink_crit = drink is not None and drink <= DRINK_CRITICAL
+    citizens = max(s["citizens"], 1)
+    drink_warn = max(DRINK_WARN, citizens)
+    drink_warn_hit = drink is not None and drink <= drink_warn
+    stills = _workshops(s, "Still")
+    still = stills[0] if stills else None
+    _wood_txt = f"{s['wood']}u" if s["wood"] is not None else "unknown"
+    _stone_txt = (f"{s['stone']}u"
+                  if s["stone"] is not None else "unknown")
+    _living = [c for c in s["citizen_list"] if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_living) == 1 and _is_mood_insane(_living[0]))
+    if has_s and has_b and _drink_crit \
+            and not _last_dwarf_insane:
+        if still is not None:
+            brewable = _brewable_plants(s)
+            brewed = False
+            if has_j and brewable > 0 and s["barrels"] is not None \
+                    and s["barrels"] > 0:
+                # LP-11: brew per Still — a brew queued at one
+                # Still no longer blocks the other(s). One
+                # decision per idle Still. VG-47: the count is
+                # capped at what the fail-fast will accept
+                # (_brew_affordable: plants AND barrels, less
+                # copies already held, queued or in flight) — an
+                # uncapped x5 per
+                # Still against 1 plant fails fast every tick
+                # and never lands a brew. The remaining count
+                # is shared across the stills, so two idle
+                # stills cannot over-ask between them.
+                _remaining = _brew_affordable(s)
+                for b in stills:
+                    if _queued_at(s, b, "CustomReaction") == 0 \
+                            and _remaining > 0:
+                        _take = min(5, _remaining)
+                        out.append(Decision(
+                            1, "needs", "brew drink now",
+                            f"drink {drink}u (critical <= "
+                            f"{DRINK_CRITICAL}) with {_brew_stock_txt(s)} "
+                            f"and {s['barrels']} empty "
+                            f"barrels; still #{b['id']} idle",
+                            "queue_job",
+                            {"building_id": b["id"], "job": "brew",
+                             "count": _take},
+                            goal_key="drink:brew"))
+                        _remaining -= _take
+                        brewed = True
+            if not brewed and brewable == 0 and gather is not None:
+                out.append(Decision(
+                    1, "needs", "gather plants for brewing",
+                    f"drink {drink}u (critical) and no brewable plants "
+                    f"in stock — gather surface shrubs",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="drink:gather"))
+            elif not brewed and _brew_short_on_plants(s) \
+                    and gather is not None:
+                # Brew-short (2026-12-05): brewable plants are in
+                # stock but no further brew can land — the stacks
+                # are spent or held by queued brews, so the
+                # brew the model keeps asking for fails fast
+                # every tick (live S2: "need 9 stacks, have 6").
+                # The step is the gather for the actual blocker,
+                # at the brew's own priority (1) — the ladder
+                # injects this top candidate instead of a brew
+                # that cannot land. The LP-26 Run B backlog gate
+                # below strips it while the queue is full, so
+                # this never designates into a full backlog.
+                out.append(Decision(
+                    1, "needs",
+                    "gather plants for brewing (brew short on plants)",
+                    f"drink {drink}u (critical <= "
+                    f"{DRINK_CRITICAL}) — brewable plants short: "
+                    f"0 brews affordable {_brew_short_why(s)}; "
+                    f"gather surface shrubs for more",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="drink:gather"))
+            elif not brewed and brewable == 0 and gather is None:
+                # VG-53: named, not silent — drink is critical,
+                # nothing brewable is in stock, and the shrub probe
+                # found no box (why the box is None on Udibendok in
+                # November is unpinned — no shrubs, no brewable
+                # shrubs, or a probe failure — see VG-53 §6), so no
+                # gather can run either. A log decision (journaled,
+                # never executed, never a slot — the dig-HELD shape)
+                # names the block instead of leaving the tick empty
+                # while the fort has no drink. The planner never
+                # invents a box (LP-4): the fix for a missing box is
+                # a daemon-side probe change, not a guess here.
+                _held = (f"drink {drink}u (critical <= "
+                         f"{DRINK_CRITICAL}), no brewable plants in "
+                         f"stock, no gather box — the fort cannot "
+                         f"brew until shrubs regrow or migrants "
+                         f"arrive")
+                out.append(Decision(
+                    1, "needs",
+                    "no brewable plants and no shrubs to gather",
+                    _held, "log", {"message": _held},
+                    goal_key="drink:gather:held"))
+            elif not brewed and _brew_short_on_plants(s) \
+                    and gather is None:
+                # Brew-short with no gather box: named, not
+                # silent — same VG-53 held shape as the
+                # zero-plants case above.
+                _held = (f"drink {drink}u (critical <= "
+                         f"{DRINK_CRITICAL}), brewable plants in "
+                         f"stock but no brew can land (all stacks "
+                         f"held by queued brews or spent), and no "
+                         f"gather box — the fort cannot brew until "
+                         f"shrubs regrow or migrants arrive")
+                out.append(Decision(
+                    1, "needs",
+                    "brew short on plants and no shrubs to gather",
+                    _held, "log", {"message": _held},
+                    goal_key="drink:gather:held"))
+            elif not brewed and s["barrels"] == 0 and brewable > 0:
+                # Barrels only matter when there is something to
+                # brew; with no brewable plants and no gather box
+                # the tick goes to the next-best goal instead.
+                # Shared step: tops up to the barrel floor
+                # counting queued MakeBarrel jobs (no duplicate
+                # x3 every tick behind a slow carpenter).
+                _barrels = _barrel_step(
+                    s, list(claimed) + out, workshop_sites, 1,
+                    f"drink {drink}u (critical), brewable plants "
+                    f"available")
+                if _barrels is not None:
+                    out.append(_barrels)
+        else:
+            # No verified workshop site, no build: the site is
+            # the first free one (LP-26 stress fix — see above).
+            _site = _first_free_site(workshop_sites,
+                                         list(claimed) + out)
+            if _site is not None:
+                out.append(Decision(
+                    1, "needs", "build a still (drink critical)",
+                    f"drink {drink}u (critical <= {DRINK_CRITICAL}) "
+                    f"and no still exists — wood {_wood_txt}, "
+                    f"stone {_stone_txt}",
+                    "build_workshop",
+                    {"kind": "still", "pos": list(_site)},
+                    goal_key="drink:still"))
+    elif has_s and has_b and drink_warn_hit \
+            and not _last_dwarf_insane:
+        # Brew-warn-priority (live scratch 2026-12-12): warn is
+        # ~one drink per citizen (max(DRINK_WARN, citizens)),
+        # not a top-up — the old shape brewed at P3 on the
+        # non-survival budget (deferred behind aged production,
+        # the food-buffer-rot cook shape) and had NO step at
+        # all for the chain's other links: 0 empty barrels, 0
+        # brewable plants, or no Still at warn emitted no drink
+        # decision, so the fort rode warn down to critical
+        # before barrels/plants/still were addressed (scratch
+        # tick 1: drink 18u, 0 empty barrels, 9 brewable stacks
+        # — no brew, no barrel step; the second-Still build
+        # executed instead). Warn now runs the whole chain at
+        # P2 (survival budget) in PARALLEL, mirroring warn
+        # cook/gather: brew what can land, gather when plants
+        # are the binding constraint, top barrels up to the
+        # floor while brewing, build the Still when missing.
+        _brewable_warn = _brewable_plants(s)
+        if has_j and still is not None and _brewable_warn > 0 \
+                and s["barrels"] is not None and s["barrels"] > 0:
+            # LP-11: per-Still — top up every idle Still.
+            # VG-47: capped at _brew_affordable (see rule 2
+            # above) — a hard x3 against 1 brewable plant
+            # fails fast every tick and never lands a brew.
+            # The remaining count is shared across the stills.
+            _remaining = _brew_affordable(s)
+            for b in stills:
+                if _queued_at(s, b, "CustomReaction") == 0 \
+                        and _remaining > 0:
+                    _take = min(3, _remaining)
+                    out.append(Decision(
+                        2, "needs", "brew drink (stock low)",
+                        f"drink {drink}u (warn <= {drink_warn}) — top up "
+                        f"at still #{b['id']}",
+                        "queue_job",
+                        {"building_id": b["id"], "job": "brew",
+                         "count": _take},
+                        goal_key="drink:brew"))
+                    _remaining -= _take
+        # Plants binding: brew-short (stacks spent/held) or no
+        # brewable plants at all gathers now, before critical —
+        # in parallel with any brew/barrel step, not instead of
+        # it. The K4 buffer gather (2b1) dedups against this
+        # one on the same box (decide()'s sort-then-dedup keeps
+        # the first copy), so no double designation goes out.
+        if gather is not None and (_brewable_warn == 0
+                                   or _brew_short_on_plants(s)):
+            if _brewable_warn == 0:
+                _gather_why = ("no brewable plants in stock — "
+                               "gather surface shrubs")
+                _gather_decision = "gather plants for brewing"
+            else:
+                _gather_why = ("brewable plants short: 0 brews "
+                               f"affordable {_brew_short_why(s)}; "
+                               "gather surface shrubs for more")
+                _gather_decision = ("gather plants for brewing "
+                                    "(brew short on plants)")
+            out.append(Decision(
+                2, "needs", _gather_decision,
+                f"drink {drink}u (warn <= {drink_warn}) — "
+                f"{_gather_why}",
+                "designate_gather", {"box": list(gather)},
+                goal_key="drink:gather"))
+        # Barrels binding or about to bind: top empty barrels
+        # up to the floor in parallel with the brew, so the
+        # next batch is not gated on carpenter throughput.
+        # Only when there is something to brew (plants in stock
+        # or a gather just designated for them).
+        if _brewable_warn > 0 or gather is not None:
+            _barrels = _barrel_step(
+                    s, list(claimed) + out, workshop_sites, 2,
+                f"drink {drink}u (warn <= {drink_warn})")
+            if _barrels is not None:
+                out.append(_barrels)
+        # No Still at warn builds one now (P2), not at critical.
+        if still is None:
+            _site = _first_free_site(workshop_sites,
+                                         list(claimed) + out)
+            if _site is not None:
+                out.append(Decision(
+                    2, "needs", "build a still (drink low)",
+                    f"drink {drink}u (warn <= {drink_warn}) "
+                    f"and no still exists — wood {_wood_txt}, "
+                    f"stone {_stone_txt}",
+                    "build_workshop",
+                    {"kind": "still", "pos": list(_site)},
+                    goal_key="drink:still"))
+    # LP-11: brew scale — one Still brews ~2.5 drink/day against
+    # ~3/day at 13 citizens, so a single Still cannot hold the
+    # line even when the chain works. With exactly one Still and
+    # drink at or below the warn line, build a second at the
+    # first free workshop site (LP-26 stress fix: the relief
+    # builds run first and may already hold workshop_sites[0]).
+    # At most one Still-build decision per tick: this branch
+    # (exactly one Still) and the no-Still branch above (zero
+    # Stills) are mutually exclusive.
+    if has_s and has_b and len(stills) == 1 and drink_warn_hit \
+            and workshop_sites and not _last_dwarf_insane:
+        _second_still_site = _first_free_site(workshop_sites,
+                                              list(claimed) + out)
+        if _second_still_site is not None:
+            out.append(Decision(
+                2, "needs", "build a second still (brew scale)",
+                f"drink {drink}u (warn <= {drink_warn}) with only "
+                f"one still (#{stills[0]['id']}) — build a second "
+                f"still at {list(_second_still_site)} to double "
+                f"brew throughput",
+                "build_workshop",
+                {"kind": "still",
+                 "pos": list(_second_still_site)},
+                goal_key="drink:still2"))
+
+    return out
+
+
+def _food_decisions(s: dict[str, Any],
+                    gather: Optional[tuple[int, ...]],
+                    manager: Optional[bool] = None
+                    ) -> list[Decision]:
+    """Rule 2b (food chain: critical cook-or-gather, warn
+    cook+gather in parallel), shared decide()/safety-net.
+    Held logs returned; the net filters them."""
+    out: list[Decision] = []
+    has_s = s["has_stocks"]
+    has_b = s["has_buildings"]
+    has_j = s["has_jobs"]
+    eat_now = s["eat_now"]
+    _eat_crit = eat_now is not None and eat_now <= FOOD_CRITICAL
+    citizens = max(s["citizens"], 1)
+    food_warn = max(FOOD_WARN, citizens)
+    eat_warn_hit = eat_now is not None and eat_now <= food_warn
+    kitchen = _workshop(s, "Kitchen")
+    _living = [c for c in s["citizen_list"] if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_living) == 1 and _is_mood_insane(_living[0]))
+    if has_s and has_b and _eat_crit \
+            and not _last_dwarf_insane:
+        _cookable = _cook_affordable(s)
+        _meal_queued = _meal_in_flight(s)
+        if has_j and kitchen is not None \
+                and not _meal_queued and _cookable > 0 \
+                and manager is not False:
+            # Manager-order cook (live 2026-12-04); with no
+            # manager appointed the order would sit unvalidated
+            # — the appoint decision (rule 3) is the surfaced
+            # prerequisite, and the gather branch below feeds
+            # the fort raw meanwhile.
+            out.append(_cook_decision(
+                1, "cook a meal (food critical)",
+                f"edible food {eat_now}u (critical <= {FOOD_CRITICAL}); kitchen "
+                f"#{kitchen['id']} idle",
+                min(4, _cookable), "food:cook"))
+        elif gather is not None and not _meal_queued \
+                and (kitchen is None or _cookable == 0
+                     or manager is False):
+            out.append(Decision(
+                2, "needs", "gather plants for food",
+                f"edible food {eat_now}u (critical) with "
+                f"{s['food_stacks']} food stacks — nothing to "
+                f"cook, gather surface shrubs for raw food now",
+                "designate_gather", {"box": list(gather)},
+                goal_key="food:gather"))
+        elif kitchen is not None and not _meal_queued \
+                and _cookable == 0 and gather is None:
+            _held = (f"edible food {eat_now}u (critical <= "
+                     f"{FOOD_CRITICAL}), {s['food_stacks']} food "
+                     f"stacks, kitchen #{kitchen['id']} idle, no "
+                     f"gather box — the fort cannot feed itself "
+                     f"until shrubs regrow or migrants arrive")
+            out.append(Decision(
+                1, "needs",
+                "no food to cook and no shrubs to gather",
+                _held, "log", {"message": _held},
+                goal_key="food:gather:held"))
+        elif kitchen is not None and not _meal_queued \
+                and _cookable > 0 and gather is None \
+                and manager is False:
+            # The cook would fire but there is no manager to
+            # work the order and nothing to gather: hold with
+            # the reason named, instead of a doomed cook.
+            _held = (f"edible food {eat_now}u (critical <= "
+                     f"{FOOD_CRITICAL}), {s['food_stacks']} food "
+                     f"stacks, kitchen #{kitchen['id']} idle — "
+                     f"cook held: no manager appointed")
+            out.append(Decision(
+                1, "needs",
+                "cook held (no manager appointed)",
+                _held, "log", {"message": _held},
+                goal_key="food:cook:held"))
+    elif has_s and has_b and eat_warn_hit \
+            and not _last_dwarf_insane:
+        _cookable = _cook_affordable(s)
+        _meal_queued = _meal_in_flight(s)
+        # Food-buffer-rot (live scratch 2026-12-12): warn is
+        # ~one meal per citizen (max(FOOD_WARN, citizens)), not
+        # a top-up — at P3 the cook was deferred behind aged
+        # production on 4 of 5 ticks while eat-now sat at
+        # 13-15 for 17 citizens. Warn cook/gather are survival
+        # (P2), and they run in PARALLEL: cook-or-gather
+        # exclusivity meant a meal in flight silenced supply,
+        # and gathered plants now have a food stockpile to land
+        # in instead of rotting where they fell. The LP-26
+        # backlog gate still caps gather designations.
+        if has_j and kitchen is not None \
+                and not _meal_queued and _cookable > 0 \
+                and manager is not False:
+            out.append(_cook_decision(
+                2, "cook a meal (food low)",
+                f"edible food {eat_now}u (warn <= {food_warn}) — top up",
+                min(4, _cookable), "food:cook"))
+        # Gather even with a meal in flight (live scratch
+        # 2026-12-12: eat-now 8, cook x4 queued, gather silent
+        # for two ticks while the order worked through).
+        if gather is not None:
+            out.append(Decision(
+                2, "needs", "gather plants for food (food low)",
+                f"edible food {eat_now}u (warn <= {food_warn}) "
+                f"with {s['food_stacks']} food stacks — gather "
+                f"surface shrubs to rebuild the buffer",
+                "designate_gather", {"box": list(gather)},
+                goal_key="food:gather"))
+
+    return out
+
+
+def _gather_gate_open(s: dict[str, Any]) -> bool:
+    """The decide() gather gates (VG-35 + LP-26 backlog cap)
+    as one predicate for the safety net's gathers: no new
+    designate_gather into a full GatherPlants backlog, and
+    none while a workshop construction is pending on a
+    one-sane-dwarf fort (the construction job must win the
+    next boundary). decide() strips gathers from its whole
+    list with the same two checks at its tail; the net has
+    no tail strip, so it asks here before emitting."""
+    if _count_jobs(s, "GatherPlants") >= GATHER_BACKLOG_CAP:
+        return False
+    _present = [c for c in s["citizen_list"]
+                if isinstance(c, dict)]
+    _sane = [c for c in _present if not _is_mood_insane(c)]
+    if len(_sane) == 1 and not (
+            len(_present) == 1 and _is_mood_insane(_present[0])):
+        from .survival import pending_workshop_constructions
+        if pending_workshop_constructions(
+                _present, s["jobs"], s["buildings"]):
+            return False
+    return True
+
+
+def _model_suppresses_survival(claimed: list[Decision],
+                               net_d: Decision) -> bool:
+    """True when a decision already taken this tick (the
+    model's, or an earlier net row) already does the net
+    row's job, so the net copy would double-fire: same
+    goal_key; a model brew/cook/gather for the brew/cook/
+    gather rows (counts and boxes differ, the job is the
+    same); a labor enable for the same labor; a suspend/
+    resume of the same job; a Still build for the Still
+    rows. The merge's identical-action dedup is the backstop,
+    not the mechanism — a model brew x1 and a net brew x3 at
+    one Still are different kwargs and both would queue."""
+    for d in claimed:
+        if d.goal_key == net_d.goal_key:
+            return True
+        kw = d.kwargs if isinstance(d.kwargs, dict) else {}
+        if net_d.goal_key == "drink:brew" and \
+                d.action == "queue_job" and kw.get("job") == "brew":
+            return True
+        if net_d.goal_key == "food:cook" and (
+                (d.action == "manager_order_create"
+                 and kw.get("job_type") == "PrepareMeal")
+                or (d.action == "queue_job"
+                    and kw.get("job") == "cook")):
+            return True
+        if net_d.action == "designate_gather" and \
+                d.action == "designate_gather":
+            return True
+        if net_d.action == "labor_toggle" and \
+                d.action == "labor_toggle" and \
+                kw.get("labor") == net_d.kwargs.get("labor") and \
+                kw.get("on") is True:
+            return True
+        if net_d.action in ("suspend_job", "resume_job") and \
+                d.action == net_d.action and \
+                kw.get("job_id") == net_d.kwargs.get("job_id"):
+            return True
+        if net_d.goal_key in ("drink:still", "drink:still2") and \
+                d.action == "build_workshop" and \
+                kw.get("kind") == "still":
+            return True
+    return False
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
@@ -3626,81 +4317,8 @@ def decide(state: dict[str, Any],
     # LP-13: the same critical condition, extended by the trend —
     # hands get enabled before the level hits 5, when the trend
     # says the stock has 7 days or fewer left.
-    _food_days = (_trends.get("food") or {}).get("days_left")
     _drink_days = (_trends.get("drink") or {}).get("days_left")
-    if has_u and (_drink_crit
-                  or _eat_crit
-                  or (_food_days is not None and _food_days <= 7)
-                  or (_drink_days is not None and _drink_days <= 7)):
-        # LP-11: one brewer per Still (capped at 2) — a second
-        # Still brews nothing without a second brewer to work it.
-        # With 1 Still the want is 1, as before.
-        # LP-26 Run B: the HERBALIST want scales with the queued
-        # GatherPlants backlog. Two herbalists who also farm, cook
-        # and brew work one gather at a time — live 2026-12-02,
-        # 220 queued jobs with 8 idle dwarves standing by while
-        # the want sat at 2 (met) and the rule stayed silent. A
-        # box-deep backlog means more hands, not more designations
-        # (the backlog gate below stops the designations). The
-        # want falls back to 2 when the queue drains; labors are
-        # never stripped, so the extra hands keep the labor.
-        _still_count = len(_workshops(s, "Still"))
-        _herbalist_want = (HERBALIST_WANT_BACKLOG
-                           if _count_jobs(s, "GatherPlants")
-                           >= GATHER_HERBALIST_BACKLOG else 2)
-        _labor_wants = (("HERBALIST", _herbalist_want, None),
-                        ("PLANT", 2, None),
-                        ("BREWER", min(2, _still_count), "Still"),
-                        ("COOK", 1, "Kitchen"),
-                        # Animal routes (2b3): a milk/slaughter
-                        # job nobody holds the labor for sits
-                        # unclaimed while the fort starves.
-                        ("MILK", 1, "Farmers"),
-                        ("BUTCHER", 1, "Butchers"))
-        for _labor, _want, _shop in _labor_wants:
-            if _shop is not None and _workshop(s, _shop) is None:
-                continue
-            # LP-21: an insane holder counts as no holder — he
-            # takes no orders, so the want is not met by him.
-            _holders = [c for c in s["citizen_list"]
-                        if isinstance(c, dict)
-                        and isinstance(c.get("labors"), list)
-                        and _labor in c["labors"]
-                        and not _is_mood_insane(c)]
-            if len(_holders) >= _want:
-                continue
-            _candidates = [c for c in s["citizen_list"]
-                           if isinstance(c, dict)
-                           and isinstance(c.get("id"), int)
-                           and not isinstance(c.get("id"), bool)
-                           and isinstance(c.get("labors"), list)
-                           and _labor not in c["labors"]
-                           and c.get("profession") not in _NONWORKING_PROFESSIONS]
-            if not _candidates:
-                continue
-            # LP-stress: stress band first — a breaking dwarf
-            # reads as idle, so idle-first alone picks him
-            # first; category 0 is excluded entirely, and
-            # insane citizens are excluded the same way
-            # (stress.rank_candidates) — a Raving dwarf at
-            # category 2 is no candidate either (VG-49's
-            # case), so the ranking can empty the list.
-            from .stress import rank_candidates
-            _candidates = rank_candidates(_candidates)
-            if not _candidates:
-                continue
-            _chosen = _candidates[0]
-            _name = _chosen.get("name") or f"#{_chosen['id']}"
-            decisions.append(Decision(
-                2, "needs",
-                f"enable {_labor} on {_name}",
-                f"drink {_drink_txt} / edible food {_eat_txt} (critical) "
-                f"and only {len(_holders)} citizen(s) hold {_labor} "
-                f"(want {_want}) — {_name} lacks it",
-                "labor_toggle",
-                {"unit": _chosen["id"], "labor": _labor, "on": True},
-                goal_key=f"labor:{_labor}:{_chosen['id']}"))
-            break  # one toggle per tick
+    decisions.extend(_survival_labor_decisions(s, _trends))
 
     # -- 1c. Labor (miner) --------------------------------------------
     # LP-13, 2026-11-29 (live, decision 1048): the deep down-stair
@@ -3718,49 +4336,7 @@ def decide(state: dict[str, Any],
     # single point of failure. One toggle per tick; the goal_key
     # carries the unit id so a failed toggle backs off only that
     # dwarf. The labor token is MINE (unit_labors[1]), not MINER.
-    if has_u and dig_site is not None and not (
-            isinstance(s["stone"], int)
-            and s["stone"] < STONE_FLOOR):
-        # Below STONE_FLOOR the stone-supply rule (2a3) owns the
-        # MINE toggle (same want, same goal key) and rides the
-        # safety net; 1c covers the at/above-floor dig (shelter
-        # route, stairwell) so the two never toggle twice.
-        # LP-21: an insane MINE holder counts as no holder —
-        # he takes no orders, so the want of two is not met
-        # by him.
-        _mine_holders = [c for c in s["citizen_list"]
-                         if isinstance(c, dict)
-                         and isinstance(c.get("labors"), list)
-                         and "MINE" in c["labors"]
-                         and not _is_mood_insane(c)]
-        if len(_mine_holders) < 2:
-            _candidates = [c for c in s["citizen_list"]
-                           if isinstance(c, dict)
-                           and isinstance(c.get("id"), int)
-                           and not isinstance(c.get("id"), bool)
-                           and isinstance(c.get("labors"), list)
-                           and "MINE" not in c["labors"]
-                           and c.get("profession") not in _NONWORKING_PROFESSIONS]
-            if _candidates:
-                # LP-stress: same stress-aware ranking as 1b —
-                # the ranking can empty the list (category 0
-                # and insane excluded), so re-check before
-                # choosing.
-                from .stress import rank_candidates
-                _candidates = rank_candidates(_candidates)
-            if _candidates:
-                _chosen = _candidates[0]
-                _name = _chosen.get("name") or f"#{_chosen['id']}"
-                decisions.append(Decision(
-                    2, "needs",
-                    f"enable MINE on {_name}",
-                    f"a dig is planned (stone {_stone_txt}) and "
-                    f"only {len(_mine_holders)} citizen(s) hold "
-                    f"MINE (want 2) — {_name} lacks it",
-                    "labor_toggle",
-                    {"unit": _chosen["id"], "labor": "MINE",
-                     "on": True},
-                    goal_key=f"labor:MINE:{_chosen['id']}"))
+    decisions.extend(_miner_labor_decisions(s, dig_site))
 
     # Shared reads for the survival rules (LP-21: rule 1d runs
     # before rules 2/2b, so these live here, not inside them).
@@ -4058,41 +4634,10 @@ def decide(state: dict[str, Any],
     # fire without food in stock, for an insane citizen, or when
     # the last dwarf is insane (1d2 above — food cannot save a
     # dwarf who will not eat).
-    if not _last_dwarf_insane:
-        from .survival import eat_boundary_actions
-        for _eb in eat_boundary_actions(
-                _citizens_present, s["jobs"], eat_now,
-                eat_suspended=eat_suspended,
-                other_suspended=_merge_suspended_maps(
-                    construction_suspended, drink_suspended)):
-            decisions.append(Decision(
-                _eb["priority"], _eb["domain"], _eb["decision"],
-                _eb["reason"], _eb["action"], _eb["kwargs"],
-                goal_key=_eb["goal_key"]))
-
-    # -- 1e4. Survival: drink boundary (hunger-preemption) -------
-    # The thirst mirror of 1e: Drink does not preempt mid-job
-    # (live scratch 2026-12-12: thirst 26001 -> 26935 across
-    # GatherPlants #101, Drink2 only at the boundary), so a
-    # thirsty dwarf on one very long suspendable job is freed
-    # at thirst >= 30000 with drink in stock, chain links are
-    # re-suspended, and all suspended jobs resume once he has
-    # drunk (thirst below 5000). The Planner holds the resume
-    # map (``drink_suspended``) exactly like the eat map; each
-    # boundary rule skips units another rule suspended, so the
-    # maps never double-claim one suspension. Gated on
-    # not-_last_dwarf_insane like 1e.
-    if not _last_dwarf_insane:
-        from .survival import drink_boundary_actions
-        for _db in drink_boundary_actions(
-                _citizens_present, s["jobs"], s["drink"],
-                drink_suspended=drink_suspended,
-                other_suspended=_merge_suspended_maps(
-                    construction_suspended, eat_suspended)):
-            decisions.append(Decision(
-                _db["priority"], _db["domain"], _db["decision"],
-                _db["reason"], _db["action"], _db["kwargs"],
-                goal_key=_db["goal_key"]))
+    decisions.extend(_boundary_decisions(
+        s, eat_suspended=eat_suspended,
+        drink_suspended=drink_suspended,
+        construction_suspended=construction_suspended))
 
     # -- 1e2. Construction boundary (VG-34) -------------------------
     # The same starvation shape as 1e, generalized beyond hunger:
@@ -4316,245 +4861,8 @@ def decide(state: dict[str, Any],
     # VG-14: gated on not-_last_dwarf_insane (1d2 above) — brewing
     # or gathering for a dwarf who will not drink is the same
     # ghost-aimed waste as 1d's gather.
-    if has_s and has_b and _drink_crit \
-            and not _last_dwarf_insane:
-        if still is not None:
-            brewable = _brewable_plants(s)
-            brewed = False
-            if has_j and brewable > 0 and s["barrels"] is not None \
-                    and s["barrels"] > 0:
-                # LP-11: brew per Still — a brew queued at one
-                # Still no longer blocks the other(s). One
-                # decision per idle Still. VG-47: the count is
-                # capped at what the fail-fast will accept
-                # (_brew_affordable: plants AND barrels, less
-                # copies already held, queued or in flight) — an
-                # uncapped x5 per
-                # Still against 1 plant fails fast every tick
-                # and never lands a brew. The remaining count
-                # is shared across the stills, so two idle
-                # stills cannot over-ask between them.
-                _remaining = _brew_affordable(s)
-                for b in stills:
-                    if _queued_at(s, b, "CustomReaction") == 0 \
-                            and _remaining > 0:
-                        _take = min(5, _remaining)
-                        decisions.append(Decision(
-                            1, "needs", "brew drink now",
-                            f"drink {drink}u (critical <= "
-                            f"{DRINK_CRITICAL}) with {_brew_stock_txt(s)} "
-                            f"and {s['barrels']} empty "
-                            f"barrels; still #{b['id']} idle",
-                            "queue_job",
-                            {"building_id": b["id"], "job": "brew",
-                             "count": _take},
-                            goal_key="drink:brew"))
-                        _remaining -= _take
-                        brewed = True
-            if not brewed and brewable == 0 and gather is not None:
-                decisions.append(Decision(
-                    1, "needs", "gather plants for brewing",
-                    f"drink {drink}u (critical) and no brewable plants "
-                    f"in stock — gather surface shrubs",
-                    "designate_gather", {"box": list(gather)},
-                    goal_key="drink:gather"))
-            elif not brewed and _brew_short_on_plants(s) \
-                    and gather is not None:
-                # Brew-short (2026-12-05): brewable plants are in
-                # stock but no further brew can land — the stacks
-                # are spent or held by queued brews, so the
-                # brew the model keeps asking for fails fast
-                # every tick (live S2: "need 9 stacks, have 6").
-                # The step is the gather for the actual blocker,
-                # at the brew's own priority (1) — the ladder
-                # injects this top candidate instead of a brew
-                # that cannot land. The LP-26 Run B backlog gate
-                # below strips it while the queue is full, so
-                # this never designates into a full backlog.
-                decisions.append(Decision(
-                    1, "needs",
-                    "gather plants for brewing (brew short on plants)",
-                    f"drink {drink}u (critical <= "
-                    f"{DRINK_CRITICAL}) — brewable plants short: "
-                    f"0 brews affordable {_brew_short_why(s)}; "
-                    f"gather surface shrubs for more",
-                    "designate_gather", {"box": list(gather)},
-                    goal_key="drink:gather"))
-            elif not brewed and brewable == 0 and gather is None:
-                # VG-53: named, not silent — drink is critical,
-                # nothing brewable is in stock, and the shrub probe
-                # found no box (why the box is None on Udibendok in
-                # November is unpinned — no shrubs, no brewable
-                # shrubs, or a probe failure — see VG-53 §6), so no
-                # gather can run either. A log decision (journaled,
-                # never executed, never a slot — the dig-HELD shape)
-                # names the block instead of leaving the tick empty
-                # while the fort has no drink. The planner never
-                # invents a box (LP-4): the fix for a missing box is
-                # a daemon-side probe change, not a guess here.
-                _held = (f"drink {drink}u (critical <= "
-                         f"{DRINK_CRITICAL}), no brewable plants in "
-                         f"stock, no gather box — the fort cannot "
-                         f"brew until shrubs regrow or migrants "
-                         f"arrive")
-                decisions.append(Decision(
-                    1, "needs",
-                    "no brewable plants and no shrubs to gather",
-                    _held, "log", {"message": _held},
-                    goal_key="drink:gather:held"))
-            elif not brewed and _brew_short_on_plants(s) \
-                    and gather is None:
-                # Brew-short with no gather box: named, not
-                # silent — same VG-53 held shape as the
-                # zero-plants case above.
-                _held = (f"drink {drink}u (critical <= "
-                         f"{DRINK_CRITICAL}), brewable plants in "
-                         f"stock but no brew can land (all stacks "
-                         f"held by queued brews or spent), and no "
-                         f"gather box — the fort cannot brew until "
-                         f"shrubs regrow or migrants arrive")
-                decisions.append(Decision(
-                    1, "needs",
-                    "brew short on plants and no shrubs to gather",
-                    _held, "log", {"message": _held},
-                    goal_key="drink:gather:held"))
-            elif not brewed and s["barrels"] == 0 and brewable > 0:
-                # Barrels only matter when there is something to
-                # brew; with no brewable plants and no gather box
-                # the tick goes to the next-best goal instead.
-                # Shared step: tops up to the barrel floor
-                # counting queued MakeBarrel jobs (no duplicate
-                # x3 every tick behind a slow carpenter).
-                _barrels = _barrel_step(
-                    s, decisions, workshop_sites, 1,
-                    f"drink {drink}u (critical), brewable plants "
-                    f"available")
-                if _barrels is not None:
-                    decisions.append(_barrels)
-        else:
-            # No verified workshop site, no build: the site is
-            # the first free one (LP-26 stress fix — see above).
-            _site = _first_free_site(workshop_sites, decisions)
-            if _site is not None:
-                decisions.append(Decision(
-                    1, "needs", "build a still (drink critical)",
-                    f"drink {drink}u (critical <= {DRINK_CRITICAL}) "
-                    f"and no still exists — wood {_wood_txt}, "
-                    f"stone {_stone_txt}",
-                    "build_workshop",
-                    {"kind": "still", "pos": list(_site)},
-                    goal_key="drink:still"))
-    elif has_s and has_b and drink_warn_hit \
-            and not _last_dwarf_insane:
-        # Brew-warn-priority (live scratch 2026-12-12): warn is
-        # ~one drink per citizen (max(DRINK_WARN, citizens)),
-        # not a top-up — the old shape brewed at P3 on the
-        # non-survival budget (deferred behind aged production,
-        # the food-buffer-rot cook shape) and had NO step at
-        # all for the chain's other links: 0 empty barrels, 0
-        # brewable plants, or no Still at warn emitted no drink
-        # decision, so the fort rode warn down to critical
-        # before barrels/plants/still were addressed (scratch
-        # tick 1: drink 18u, 0 empty barrels, 9 brewable stacks
-        # — no brew, no barrel step; the second-Still build
-        # executed instead). Warn now runs the whole chain at
-        # P2 (survival budget) in PARALLEL, mirroring warn
-        # cook/gather: brew what can land, gather when plants
-        # are the binding constraint, top barrels up to the
-        # floor while brewing, build the Still when missing.
-        _brewable_warn = _brewable_plants(s)
-        if has_j and still is not None and _brewable_warn > 0 \
-                and s["barrels"] is not None and s["barrels"] > 0:
-            # LP-11: per-Still — top up every idle Still.
-            # VG-47: capped at _brew_affordable (see rule 2
-            # above) — a hard x3 against 1 brewable plant
-            # fails fast every tick and never lands a brew.
-            # The remaining count is shared across the stills.
-            _remaining = _brew_affordable(s)
-            for b in stills:
-                if _queued_at(s, b, "CustomReaction") == 0 \
-                        and _remaining > 0:
-                    _take = min(3, _remaining)
-                    decisions.append(Decision(
-                        2, "needs", "brew drink (stock low)",
-                        f"drink {drink}u (warn <= {drink_warn}) — top up "
-                        f"at still #{b['id']}",
-                        "queue_job",
-                        {"building_id": b["id"], "job": "brew",
-                         "count": _take},
-                        goal_key="drink:brew"))
-                    _remaining -= _take
-        # Plants binding: brew-short (stacks spent/held) or no
-        # brewable plants at all gathers now, before critical —
-        # in parallel with any brew/barrel step, not instead of
-        # it. The K4 buffer gather (2b1) dedups against this
-        # one on the same box (decide()'s sort-then-dedup keeps
-        # the first copy), so no double designation goes out.
-        if gather is not None and (_brewable_warn == 0
-                                   or _brew_short_on_plants(s)):
-            if _brewable_warn == 0:
-                _gather_why = ("no brewable plants in stock — "
-                               "gather surface shrubs")
-                _gather_decision = "gather plants for brewing"
-            else:
-                _gather_why = ("brewable plants short: 0 brews "
-                               f"affordable {_brew_short_why(s)}; "
-                               "gather surface shrubs for more")
-                _gather_decision = ("gather plants for brewing "
-                                    "(brew short on plants)")
-            decisions.append(Decision(
-                2, "needs", _gather_decision,
-                f"drink {drink}u (warn <= {drink_warn}) — "
-                f"{_gather_why}",
-                "designate_gather", {"box": list(gather)},
-                goal_key="drink:gather"))
-        # Barrels binding or about to bind: top empty barrels
-        # up to the floor in parallel with the brew, so the
-        # next batch is not gated on carpenter throughput.
-        # Only when there is something to brew (plants in stock
-        # or a gather just designated for them).
-        if _brewable_warn > 0 or gather is not None:
-            _barrels = _barrel_step(
-                s, decisions, workshop_sites, 2,
-                f"drink {drink}u (warn <= {drink_warn})")
-            if _barrels is not None:
-                decisions.append(_barrels)
-        # No Still at warn builds one now (P2), not at critical.
-        if still is None:
-            _site = _first_free_site(workshop_sites, decisions)
-            if _site is not None:
-                decisions.append(Decision(
-                    2, "needs", "build a still (drink low)",
-                    f"drink {drink}u (warn <= {drink_warn}) "
-                    f"and no still exists — wood {_wood_txt}, "
-                    f"stone {_stone_txt}",
-                    "build_workshop",
-                    {"kind": "still", "pos": list(_site)},
-                    goal_key="drink:still"))
-    # LP-11: brew scale — one Still brews ~2.5 drink/day against
-    # ~3/day at 13 citizens, so a single Still cannot hold the
-    # line even when the chain works. With exactly one Still and
-    # drink at or below the warn line, build a second at the
-    # first free workshop site (LP-26 stress fix: the relief
-    # builds run first and may already hold workshop_sites[0]).
-    # At most one Still-build decision per tick: this branch
-    # (exactly one Still) and the no-Still branch above (zero
-    # Stills) are mutually exclusive.
-    if has_s and has_b and len(stills) == 1 and drink_warn_hit \
-            and workshop_sites and not _last_dwarf_insane:
-        _second_still_site = _first_free_site(workshop_sites,
-                                              decisions)
-        if _second_still_site is not None:
-            decisions.append(Decision(
-                2, "needs", "build a second still (brew scale)",
-                f"drink {drink}u (warn <= {drink_warn}) with only "
-                f"one still (#{stills[0]['id']}) — build a second "
-                f"still at {list(_second_still_site)} to double "
-                f"brew throughput",
-                "build_workshop",
-                {"kind": "still",
-                 "pos": list(_second_still_site)},
-                goal_key="drink:still2"))
+    decisions.extend(_drink_decisions(
+        s, gather, workshop_sites, decisions))
 
     # -- 2a2. Survival: wood supply (wood-supply) ----------------------
     # Wood is the drink chain's other input (barrels) plus beds,
@@ -4660,92 +4968,7 @@ def decide(state: dict[str, Any],
     # silent; a kitchen with nothing to cook and no gather box
     # logs the block by name (food:gather:held) instead of
     # leaving the tick empty while the fort starves.
-    if has_s and has_b and _eat_crit \
-            and not _last_dwarf_insane:
-        _cookable = _cook_affordable(s)
-        _meal_queued = _meal_in_flight(s)
-        if has_j and kitchen is not None \
-                and not _meal_queued and _cookable > 0 \
-                and manager is not False:
-            # Manager-order cook (live 2026-12-04); with no
-            # manager appointed the order would sit unvalidated
-            # — the appoint decision (rule 3) is the surfaced
-            # prerequisite, and the gather branch below feeds
-            # the fort raw meanwhile.
-            decisions.append(_cook_decision(
-                1, "cook a meal (food critical)",
-                f"edible food {eat_now}u (critical <= {FOOD_CRITICAL}); kitchen "
-                f"#{kitchen['id']} idle",
-                min(4, _cookable), "food:cook"))
-        elif gather is not None and not _meal_queued \
-                and (kitchen is None or _cookable == 0
-                     or manager is False):
-            decisions.append(Decision(
-                2, "needs", "gather plants for food",
-                f"edible food {eat_now}u (critical) with "
-                f"{s['food_stacks']} food stacks — nothing to "
-                f"cook, gather surface shrubs for raw food now",
-                "designate_gather", {"box": list(gather)},
-                goal_key="food:gather"))
-        elif kitchen is not None and not _meal_queued \
-                and _cookable == 0 and gather is None:
-            _held = (f"edible food {eat_now}u (critical <= "
-                     f"{FOOD_CRITICAL}), {s['food_stacks']} food "
-                     f"stacks, kitchen #{kitchen['id']} idle, no "
-                     f"gather box — the fort cannot feed itself "
-                     f"until shrubs regrow or migrants arrive")
-            decisions.append(Decision(
-                1, "needs",
-                "no food to cook and no shrubs to gather",
-                _held, "log", {"message": _held},
-                goal_key="food:gather:held"))
-        elif kitchen is not None and not _meal_queued \
-                and _cookable > 0 and gather is None \
-                and manager is False:
-            # The cook would fire but there is no manager to
-            # work the order and nothing to gather: hold with
-            # the reason named, instead of a doomed cook.
-            _held = (f"edible food {eat_now}u (critical <= "
-                     f"{FOOD_CRITICAL}), {s['food_stacks']} food "
-                     f"stacks, kitchen #{kitchen['id']} idle — "
-                     f"cook held: no manager appointed")
-            decisions.append(Decision(
-                1, "needs",
-                "cook held (no manager appointed)",
-                _held, "log", {"message": _held},
-                goal_key="food:cook:held"))
-    elif has_s and has_b and eat_warn_hit \
-            and not _last_dwarf_insane:
-        _cookable = _cook_affordable(s)
-        _meal_queued = _meal_in_flight(s)
-        # Food-buffer-rot (live scratch 2026-12-12): warn is
-        # ~one meal per citizen (max(FOOD_WARN, citizens)), not
-        # a top-up — at P3 the cook was deferred behind aged
-        # production on 4 of 5 ticks while eat-now sat at
-        # 13-15 for 17 citizens. Warn cook/gather are survival
-        # (P2), and they run in PARALLEL: cook-or-gather
-        # exclusivity meant a meal in flight silenced supply,
-        # and gathered plants now have a food stockpile to land
-        # in instead of rotting where they fell. The LP-26
-        # backlog gate still caps gather designations.
-        if has_j and kitchen is not None \
-                and not _meal_queued and _cookable > 0 \
-                and manager is not False:
-            decisions.append(_cook_decision(
-                2, "cook a meal (food low)",
-                f"edible food {eat_now}u (warn <= {food_warn}) — top up",
-                min(4, _cookable), "food:cook"))
-        # Gather even with a meal in flight (live scratch
-        # 2026-12-12: eat-now 8, cook x4 queued, gather silent
-        # for two ticks while the order worked through).
-        if gather is not None:
-            decisions.append(Decision(
-                2, "needs", "gather plants for food (food low)",
-                f"edible food {eat_now}u (warn <= {food_warn}) "
-                f"with {s['food_stacks']} food stacks — gather "
-                f"surface shrubs to rebuild the buffer",
-                "designate_gather", {"box": list(gather)},
-                goal_key="food:gather"))
+    decisions.extend(_food_decisions(s, gather, manager))
 
     # -- 2b3. Survival: animal routes (animal-planner) -----------------
     # Pasture / milk / slaughter (animal_planner.animal_decisions):
@@ -7857,7 +8080,12 @@ def _safety_net_decisions(state: dict[str, Any],
                           farm_plan: Optional[dict[Any, Any]] = None,
                           dig_site: Optional[dict[str, Any]] = None,
                           readiness: Optional[dict[str, Any]] = None,
-                          threat_sealed_doors: Any = None
+                          threat_sealed_doors: Any = None,
+                          gather_box: Optional[tuple[int, ...]] = None,
+                          trends: Optional[dict[str, Any]] = None,
+                          eat_suspended: Any = None,
+                          drink_suspended: Any = None,
+                          construction_suspended: Any = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -7940,6 +8168,78 @@ def _safety_net_decisions(state: dict[str, Any],
             claimed.append(_threat_d)
     except Exception:  # noqa: BLE001 - threat stays out
         pass
+    # Drink/food chains + survival labors + eat/drink
+    # boundary (safety-net-drink, RR3-5 head): rules 1b
+    # (HERBALIST/BREWER/COOK/MILK/BUTCHER; PLANT stays with
+    # the farm rule below), 1c (MINE), 1e/1e4 (boundary
+    # suspend/resume), 2 (brew/gather/barrels/Still at
+    # critical P1 and warn P2, second Still) and 2b (cook/
+    # gather at critical/warn) lived in decide() only. On
+    # model ticks the survival-escalation ladder was the only
+    # deterministic route: ONE candidate per tick, after 2
+    # confirmed-ignored ticks (1 for boundary/immediate) —
+    # so parallel warn brew+cook, the labor toggles that
+    # staff them, and the gathers queued behind each other
+    # at planner cadence while stocks fell. The shared
+    # blocks now ride the net at their decide() priorities
+    # (needs P1/P2 = survival budget; execution still spends
+    # 2 survival slots/tick, deferred rows age). Order:
+    # boundary first (a dwarf stuck mid-job cannot eat/drink
+    # whatever supply does), labors next (a brew/cook queued
+    # with no BREWER/COOK sits unclaimed; at warn both are
+    # P2 and stable order puts hands first), then drink,
+    # then food. Held logs stay rule-tick only (well
+    # precedent). Gathers respect the VG-35/backlog gates
+    # (_gather_gate_open) exactly as decide()'s tail strip.
+    # No double-fire: blocked keys skip, a model (or earlier
+    # net) copy suppresses via _model_suppresses_survival,
+    # and the escalation ladder skips candidates the net
+    # already carries this tick. Trend/death/animal/fishing/
+    # kitchen-exclusion steps stay escalation-only: they
+    # fire days ahead of the level lines (trend) or are
+    # multi-step routes, so the ladder's patience is not the
+    # binding constraint there.
+    if not last_dwarf_insane:
+        try:
+            from .survival import parse_trends as _parse_trends
+            _survival_rows: list[Decision] = []
+            for _block in (
+                    lambda: _boundary_decisions(
+                        s, eat_suspended=eat_suspended,
+                        drink_suspended=drink_suspended,
+                        construction_suspended=
+                        construction_suspended),
+                    lambda: _survival_labor_decisions(
+                        s, _parse_trends(trends),
+                        exclude=frozenset({"PLANT"}),
+                        all_wants=True),
+                    lambda: _miner_labor_decisions(s, dig_site),
+                    lambda: _drink_decisions(
+                        s, gather_box, workshop_sites, claimed),
+                    lambda: _food_decisions(
+                        s, gather_box, manager)):
+                try:
+                    _survival_rows.extend(_block())
+                except Exception:  # noqa: BLE001 - block stays out
+                    continue
+            try:
+                _gather_open = _gather_gate_open(s)
+            except Exception:  # noqa: BLE001 - fail closed
+                _gather_open = False
+            for _sd in _survival_rows:
+                if _sd.action == "log":
+                    continue
+                if _sd.goal_key in _blocked:
+                    continue
+                if _sd.action == "designate_gather" \
+                        and not _gather_open:
+                    continue
+                if _model_suppresses_survival(claimed, _sd):
+                    continue
+                net.append(_credit(_sd))
+                claimed.append(_sd)
+        except Exception:  # noqa: BLE001 - chains stay out
+            pass
     guard_reason: Optional[str] = None
     if not last_dwarf_insane:
         try:
@@ -7998,13 +8298,26 @@ def _safety_net_decisions(state: dict[str, Any],
     try:
         from .idle import idle_hands_step as _idle_step_fn
         _idle_step = _idle_step_fn(s)
-        if _idle_step is not None:
+        # Same-labor suppression (safety-net-drink): the
+        # survival-labor rows above may already enable this
+        # labor this tick; a second enable on another dwarf
+        # is the double-fire. Distinct labors still toggle
+        # in parallel — budget + aging sequence execution.
+        if _idle_step is not None and not (
+                _idle_step["action"] == "labor_toggle" and any(
+                    d.action == "labor_toggle"
+                    and isinstance(d.kwargs, dict)
+                    and d.kwargs.get("labor")
+                    == _idle_step["kwargs"].get("labor")
+                    and d.kwargs.get("on") is True
+                    for d in claimed)):
             _d = Decision(
                 _idle_step["priority"], _idle_step["domain"],
                 _idle_step["decision"], _idle_step["reason"],
                 _idle_step["action"], _idle_step["kwargs"],
                 goal_key=_idle_step["goal_key"])
             net.append(_credit(_d))
+            claimed.append(_d)
     except Exception:  # noqa: BLE001 - the toggle stays out
         pass
     # Corpse burial (rule 4a2, G1/VG-37): same reasoning as the
@@ -8294,9 +8607,18 @@ def _safety_net_decisions(state: dict[str, Any],
                                      "designate_dig")
                         for d in claimed):
                     continue
-                # One labor toggle per tick, model's included.
+                # Same-labor suppression (safety-net-drink):
+                # distinct survival labors toggle in parallel
+                # now, so only a MINE enable already claimed
+                # this tick suppresses the stone MINE toggle —
+                # the old any-toggle rule would starve it
+                # behind re-emitted 1b wants every tick.
                 if _sstep["action"] == "labor_toggle" and any(
                         d.action == "labor_toggle"
+                        and isinstance(d.kwargs, dict)
+                        and d.kwargs.get("labor")
+                        == _sstep["kwargs"].get("labor")
+                        and d.kwargs.get("on") is True
                         for d in claimed):
                     continue
                 _sd = Decision(
@@ -8912,7 +9234,12 @@ class Planner:
                     farm_plan=farm_plan, dig_site=dig_site,
                     readiness=readiness,
                     threat_sealed_doors=frozenset(
-                        self._threat_sealed_doors))
+                        self._threat_sealed_doors),
+                    gather_box=gather_box, trends=trends,
+                    eat_suspended=self._eat_suspended,
+                    drink_suspended=self._drink_suspended,
+                    construction_suspended=
+                    self._construction_suspended)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)
@@ -9252,8 +9579,19 @@ class Planner:
                 f"survival escalation decide() failed: {exc}",
                 tick=s["tick"])
             return
+        # Safety-net-drink: a candidate the net already
+        # carries this tick is deterministically addressed —
+        # injecting the ladder's copy would double-fire the
+        # same brew/cook/gather/toggle/suspend (the count
+        # only tracks the MODEL's proposals, so it reaches
+        # the line while the net is already acting). The
+        # ladder's remaining job is the decide()-only
+        # remainder (trend/death/animal/fishing/kitchen).
+        _net_keys = {d.goal_key for d in decisions
+                     if d.fallback_reason == SAFETY_NET_REASON}
         _candidates = [d for d in _rule
-                       if is_escalation_candidate(d)]
+                       if is_escalation_candidate(d)
+                       and d.goal_key not in _net_keys]
         # Boundary suspend/resume first (hunger-preemption): a
         # dwarf stuck mid-long-job past the eat/drink suspend
         # line is the immediate need — cooking or brewing more

@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/safety-net-drink` (drink/food chains + survival labors in safety net, RR3-5 head, UNMERGED; coordinator gates merge/deploy)
+
+Rules 2/2b (brew/cook/gather/barrels/Still critical P1 +
+warn P2), 1b labors (HERBALIST/BREWER/COOK/MILK/BUTCHER,
+all wants on distinct dwarves in net; PLANT stays farm),
+1c MINE, and 1e/1e4 eat/drink boundary extracted verbatim
+into shared blocks riding the safety net on model ticks;
+before this the escalation ladder was the only route (one
+candidate/tick after 2 ignored ticks). 1b also fires at
+warn lines (zero BREWER holders capped brew affordable at
+0, warn chain stalled whole band). Model family suppression
++ ladder skips net-covered candidates (no double-fire);
+gathers keep VG-35/backlog gates; held logs rule-tick only.
+Live scratch empty-model proof (brew-warn-base staged drink
+18/eat 12 warn, HERBALIST/BREWER/COOK stripped): toggles,
+cook order, gather, brew all executed as safety_net rows,
+drink 18→24 (dip 15), eat_now 12→27, zero escalation
+events; budget contention behind shelter/farm P2s measured.
+Suite/ruff in proof/safety-net-drink/SELF-REVIEW.md;
+scratch torn down verified (daemon 50402/DF 50240/Xvfb
+50226 gone, ports 5058/8848 + :158 free, check rc=0).
+RR3-5 remainder (trend/death/kitchen/animal/fishing/
+construction boundary/production/depot) stays open.
+Proof at `proof/safety-net-drink/PROOF.md`.
+
 ## 2026-12-13 — branch `track/register-refresh3` (gap register refresh 3, UNMERGED; coordinator gates merge)
 
 Register re-audited against main `dc1716a`: 168 rows

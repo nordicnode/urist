@@ -144,13 +144,19 @@ cd ..
 
 Start a virtual display, then generate a world and embark. This
 launches the game itself and leaves it running, paused, in fortress
-mode. World generation is the slow step: a full-history small region
-can take an hour or more on a slow CPU.
+mode. World generation is the slow step, so the quickstart uses the
+`SMALL REGION 250Y` preset (the same 65x65 world with 250 years of
+history instead of 1050; the driver adds the preset to the game's
+`world_gen.txt` itself). The default seed is known to give the
+embark profile plenty of matching sites at 250 years. Drop
+`--preset` for a full-history world instead — that can take an hour
+or more on a slow CPU.
 
 ```sh
 Xvfb :99 -screen 0 1024x768x24 &
 .venv/bin/python scripts/embark.py --df-dir third_party/df_47_05 \
-    --display :99 --port 5000 --region 1 --full
+    --display :99 --port 5000 --region 1 \
+    --preset "SMALL REGION 250Y" --full
 ```
 
 Now observe the fort once, and start the daemon:

@@ -439,6 +439,59 @@ def test_generate_world_no_reuse_deletes_partial_and_runs(monkeypatch,
     assert not (partial / "stray").exists()
 
 
+def test_generate_world_250y_preset_ensured_on_stock_world_gen(
+        monkeypatch, tmp_path):
+    # Clean-machine quickstart: the stock world_gen.txt defines
+    # SMALL REGION but not SMALL REGION 250Y. Asking generate_world
+    # for 250Y must append the preset block (idempotently) instead
+    # of failing loud or letting DF fall back to its default set.
+    wg = _world_gen_with_preset(tmp_path, preset="SMALL REGION")
+    before = wg.read_bytes()
+    region = tmp_path / "data" / "save" / "region1"
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        assert cmd[-1] == "SMALL REGION 250Y"
+        # The preset must already be defined when -gen starts.
+        assert "[TITLE:SMALL REGION 250Y]" in wg.read_text(
+            encoding="utf-8")
+        region.mkdir(parents=True, exist_ok=True)
+        (region / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    res = embark.generate_world(tmp_path, 1, 20261128,
+                                preset=embark.PRESET_250Y,
+                                display=":134")
+    assert res["ok"] is True and res["preset"] == "SMALL REGION 250Y"
+    after = wg.read_bytes()
+    assert after.startswith(before)
+    assert after.count(b"[TITLE:SMALL REGION 250Y]") == 1
+    # Second ensure is a no-op: never duplicates the block.
+    assert embark.ensure_preset_250y(tmp_path) is False
+    assert wg.read_bytes() == after
+
+
+def test_generate_world_250y_malformed_world_gen_fails_loud(
+        monkeypatch, tmp_path):
+    # A world_gen.txt that is not a world_gen file at all must
+    # raise before -gen runs, never append blindly.
+    path = tmp_path / "data" / "init" / "world_gen.txt"
+    path.parent.mkdir(parents=True)
+    path.write_text("not a world gen file\n", encoding="utf-8")
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    with pytest.raises(embark.EmbarkError, match="no \\[WORLD_GEN\\]"):
+        embark.generate_world(tmp_path, 1, 20261128,
+                              preset=embark.PRESET_250Y,
+                              display=":134")
+
+
 def _make_region(tmp_path, name="world.dat", extra=2):
     """A fake region dir with a world file and a few extra files."""
     region = tmp_path / "data" / "save" / "region6"
@@ -951,14 +1004,16 @@ def test_generate_world_fails_loud_on_missing_preset(monkeypatch, tmp_path):
     # DF silently falls back to the default parameter set for an
     # undefined preset name (SMALL REGION 250Y screens generated
     # MEDIUM ISLAND 1050y worlds, 2026-12-05) -- generate_world must
-    # refuse before -gen runs, not after a wasted gen.
+    # refuse before -gen runs, not after a wasted gen. (250Y itself
+    # is now ensured by generate_world; any other undefined preset
+    # still fails loud.)
     _world_gen_with_preset(tmp_path, preset="SMALL REGION")
     monkeypatch.setattr(embark.subprocess, "run",
                         lambda *a, **k: (_ for _ in ()).throw(
                             AssertionError("must not run -gen")))
     with pytest.raises(embark.EmbarkError, match="not defined"):
         embark.generate_world(tmp_path, 6, 20261127,
-                              preset="SMALL REGION 250Y")
+                              preset="SMALL REGION 999Y")
 
 
 def test_generate_world_no_display_fails_loud(monkeypatch, tmp_path):

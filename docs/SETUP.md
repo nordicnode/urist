@@ -192,13 +192,22 @@ profile, embarks, and leaves the fort paused and quicksaved:
 ```sh
 Xvfb :99 -screen 0 1024x768x24 &
 .venv/bin/python scripts/embark.py --df-dir third_party/df_47_05 \
-    --display :99 --port 5000 --region 1 --full
+    --display :99 --port 5000 --region 1 \
+    --preset "SMALL REGION 250Y" --full
 ```
 
 Defaults: seed 20261128, preset `SMALL REGION` (65x65, full
 1050-year history — that seed is known to give the profile plenty
-of matching sites). World generation is the slow step: over an hour
-on a slow CPU (`--gen-timeout` defaults to 7200 s). `--port` is the
+of matching sites). The quickstart passes `SMALL REGION 250Y`
+instead: the same world with 250 years of history, which generates
+far faster, and the same seed gives the profile plenty of matching
+sites there too (44 measured live, 2026-12-05). The stock
+`world_gen.txt` does not define that preset; `generate_world`
+appends the preset block itself when it is asked for, so no manual
+edit is needed (and DF never silently falls back to its default
+parameter set). World generation is still the slow step: the
+full-history preset takes over an hour on a slow CPU
+(`--gen-timeout` defaults to 7200 s). `--port` is the
 DFHack RPC port the game will listen on; the driver passes it to
 the game (as `DFHACK_PORT`, for both the `-gen` process and the
 launched fort), so any free port works and the gen never squats

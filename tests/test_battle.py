@@ -8,7 +8,12 @@ Store death rows with ABSOLUTE ticks.
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.battle import (
     BattleTracker, assemble_play_by_play, validate_battle_event)

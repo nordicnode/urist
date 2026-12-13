@@ -49,6 +49,26 @@ verification, seal hardening. Proof:
 Note: Dec 12-13 HANDOVER headings still read UNMERGED for
 merged/deployed tracks — coordinator to flip on merge.
 
+## 2026-12-13 — branch `track/barrel-throughput` (standing barrel supply, UNMERGED; coordinator gates merge/deploy)
+
+Root cause (live journal): at drink 331u the brew-warn barrel
+floor never fired (warn/critical/trend branches only; safety
+net had wood/stone but no barrels), model brew batches x3/x5/x6
+drained empties to 0 and brewing blocked (973/980/989) with
+plants/wood/idle carpenter on hand. Fix: standing barrel
+supply at needs P2 in decide() + safety net, gated on Still +
+brewable plants + citizens + wood not known 0, floor one brew
+batch per Still (5, cap 10) counting queued MakeBarrel jobs;
+bed wood reserve = floor deficit. Live scratch proof
+(brew-warn-base, drink 45 empty 0): top-up x10 executed
+(decision 29), three brew cycles over ~20k ticks, drink
+45 -> 103, empties never 0 after refill began, second top-up
+executed (72); carpenter ~1 barrel/1450 ticks, pile claim
+minor (1 empty in pile at census), wood refilled in parallel.
+Suite/ruff in proof/barrel-throughput/SELF-REVIEW.md; scratch
+torn down verified (daemon 43044/DF 38840/Xvfb 38826 gone,
+ports 5057/8847 + :157 free, check rc=0). Proof at
+`proof/barrel-throughput/PROOF.md`.
 ## 2026-12-13 — branch `track/outcome-classify-audit` (outcome classification audit, UNMERGED; coordinator gates merge/deploy)
 
 Root cause (brew-warn proof, live): `outcome:drink:gather`

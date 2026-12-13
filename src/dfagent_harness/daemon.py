@@ -13507,11 +13507,225 @@ class Daemon:
             print(f"dfh planner: suppressed-job prune failed: "
                   f"{exc}", flush=True)
         try:
+            self._janitor_ancient_suspended(state)
+        except Exception as exc:  # noqa: BLE001 - janitor
+            # is advisory; a bad state must not end the tick.
+            print(f"dfh planner: ancient-suspended janitor "
+                  f"failed: {exc}", flush=True)
+        try:
             self._auto_suppress_stuck_jobs(state)
         except Exception as exc:  # noqa: BLE001 - suppression
             # is advisory; a bad state must not end the tick.
             print(f"dfh planner: auto-suppress failed: {exc}",
                   flush=True)
+
+    def _janitor_ancient_suspended(self, state: dict[str, Any]
+                                   ) -> None:
+        """Resume-or-cancel ancient orphan suspended jobs
+        (suspended-job-churn, 2026-12-13).
+
+        Live shape: GatherPlants #625/#847/#872 eat-suspended,
+        eat-resumed, never re-taken, auto-suppressed; the
+        per-run suppression registry died with each daemon
+        restart and the jobs re-presented as plain suspended,
+        so the model burned decisions 880/885/886/888/890
+        clearing flags on 214k-276k-tick-old jobs, deferred by
+        the non-survival budget cap. Flag-clearing is janitorial,
+        not a decision: an orphan suspended job older than
+        ANCIENT_SUSPENDED_AFTER_TICKS (Store first-seen age) is
+        handled here, paused, before the planner decides —
+        resumed when a viable holder and a not-known-dead
+        target exist, cancelled by clearing its designation
+        when stale (no holder, dead/gone target, workshop
+        gone), quarantined into the suppression registry when
+        stale with no safe cancel route (never removeJob,
+        VG-21). Planner-owned suspensions (eat/drink/
+        construction maps, VG-35), ConstructBuilding (rule
+        1e3), already-quarantined jobs, and dwarf-side-blocked
+        jobs (VG-49) are never touched; with no planner to
+        prove ownership the janitor fails closed. At most
+        MAX_ANCIENT_PER_TICK per tick, oldest first; every
+        action journals ``job_ancient_resumed`` /
+        ``job_ancient_cancelled`` / ``job_ancient_quarantined``
+        / ``job_ancient_failed``. Never raises."""
+        from .clock import absolute_tick_from_status
+        from .suspended_job import (
+            ancient_suspended_verdict, select_ancient_suspended)
+        status = state.get("status") or {}
+        if not isinstance(status, dict) \
+                or status.get("paused") is not True:
+            return
+        if self.client is None or self.planner is None:
+            return
+        tick = status.get("year_tick")
+        if not isinstance(tick, int) or isinstance(tick, bool):
+            return
+        abs_tick = absolute_tick_from_status(status)
+        if abs_tick is None:
+            return
+        jobs = state.get("jobs") or {}
+        job_list = jobs.get("list") if isinstance(jobs, dict) \
+            else None
+        if not isinstance(job_list, list):
+            return
+        try:
+            ages = self.store.job_ages(
+                abs_tick,
+                [j.get("id") for j in job_list
+                 if isinstance(j, dict)])
+            owned = self.planner.suspended_owned_job_ids()
+        except Exception:  # noqa: BLE001 - no ages/ownership,
+            return  # no janitor: never guess either.
+        candidates = select_ancient_suspended(
+            state, ages, owned_ids=owned,
+            suppressed_ids=set(self._suppressed_jobs))
+        live = {j["id"]: j for j in job_list
+                if isinstance(j, dict)
+                and isinstance(j.get("id"), int)
+                and not isinstance(j.get("id"), bool)}
+        for cand in candidates:
+            job_id = cand["job_id"]
+            job = live.get(job_id)
+            if job is None:
+                continue
+            # Target probe for plant designation jobs: a dead
+            # or gone shrub/tree makes the job stale even with
+            # idle holders (resuming it can never be worked).
+            if cand["verdict"] == "resume" and cand["pos"] \
+                    and cand["job_type"] in ("GatherPlants",
+                                             "FellTree"):
+                viable = self._plant_target_viable(cand)
+                if viable is False:
+                    recheck = ancient_suspended_verdict(
+                        job, state, cand["age_ticks"],
+                        owned_ids=owned,
+                        suppressed_ids=set(self._suppressed_jobs),
+                        target_viable=False)
+                    if recheck is not None:
+                        cand = recheck
+            label = cand["job_type"] + (
+                f" / {cand['reaction']}" if cand["reaction"]
+                else "")
+            head = (f"Ancient suspended job {job_id} ({label}) "
+                    f"age {cand['age_ticks']} ticks at "
+                    f"{cand['pos']}: {cand['reason']}")
+            if cand["verdict"] == "resume":
+                result = act(self.client, "resume_job",
+                             job_id=job_id, state=state)
+                if result.ok:
+                    self.journal.log_event(
+                        "job_ancient_resumed",
+                        f"{head} — harness resumed it "
+                        f"deterministically; the game "
+                        f"re-dispatches it, no model decision "
+                        f"spent.", tick=tick)
+                else:
+                    self.journal.log_event(
+                        "job_ancient_failed",
+                        f"{head} — resume failed "
+                        f"({result.error_kind}): {result.reason}",
+                        tick=tick)
+                    break
+                continue
+            if cand["verdict"] == "cancel":
+                result = self._cancel_designation_job(cand, state)
+                if result is not None and result.ok:
+                    remaining = (result.detail or {}).get(
+                        "remaining_jobs") or []
+                    if remaining:
+                        # Designation cleared but the game
+                        # keeps the job listed (FellTree/Dig
+                        # shape): quarantine-adopt it so the
+                        # snapshot hides the inert remainder
+                        # until the game clears it.
+                        self._adopt_suppressed(cand, job, state,
+                                               tick)
+                    self.journal.log_event(
+                        "job_ancient_cancelled",
+                        f"{head} — harness cancelled it by "
+                        f"clearing its designation "
+                        f"({result.reason}); no model decision "
+                        f"spent.", tick=tick)
+                    continue
+                # Cancel route failed (e.g. the plant is gone,
+                # so unmark has nothing to clear): fall through
+                # to quarantine — inert and hidden beats
+                # re-presenting it to the model every restart.
+                reason = result.reason if result is not None \
+                    else "no cancel route"
+                head = f"{head}; cancel failed: {reason}"
+            self._adopt_suppressed(cand, job, state, tick)
+            self.journal.log_event(
+                "job_ancient_quarantined",
+                f"{head} — no safe cancel route (removeJob "
+                f"does not remove an unclaimed job, VG-21), so "
+                f"the harness quarantined it in the suppression "
+                f"registry with its suspend flag left set; it "
+                f"will not be re-presented as stuck.",
+                tick=tick)
+
+    def _adopt_suppressed(self, cand: dict[str, Any],
+                          job: dict[str, Any],
+                          state: dict[str, Any], tick: int) -> None:
+        """Adopt a job into the suppression registry (the
+        janitor's quarantine): same record shape auto-suppress
+        writes, cause ``ancient_suspended``."""
+        from .suspended_job import suppression_site
+        site = suppression_site(job, state)
+        self._suppressed_jobs[cand["job_id"]] = {
+            "job_id": cand["job_id"],
+            "job_type": cand["job_type"],
+            "reaction": cand["reaction"],
+            "cause": "ancient_suspended",
+            "workshop": site["workshop"],
+            "building_id": site["building_id"],
+            "first_suppressed_tick": tick,
+            "pending_ticks_at_suppression": cand["age_ticks"],
+        }
+
+    def _plant_target_viable(self, cand: dict[str, Any]
+                             ) -> Optional[bool]:
+        """True when a live plant stands at the job's tile,
+        False when none does or all are dead, None when the
+        probe could not read (unknown never cancels)."""
+        from .actions import _run_helper
+        x, y, z = cand["pos"]
+        kind = "shrub" if cand["job_type"] == "GatherPlants" \
+            else "tree"
+        try:
+            out = _run_helper(
+                self.client, "probe_plants.lua",
+                {"x0": x, "y0": y, "z0": z, "x1": x, "y1": y,
+                 "z1": z, "kind": kind, "mark": True},
+                timeout=30.0)
+        except Exception:  # noqa: BLE001 - unknown target
+            return None
+        if not isinstance(out, dict) or not out.get("ok"):
+            return None
+        plants = [p for p in out.get("plants") or []
+                  if isinstance(p, dict)]
+        if not plants:
+            return False
+        return any(p.get("dead") is not True for p in plants)
+
+    def _cancel_designation_job(self, cand: dict[str, Any],
+                                state: dict[str, Any]) -> Any:
+        """Clear a stale designation job's designation at its
+        tile via the harness action for its family, or None
+        when the type has no such route. Plant unmarks wait
+        only briefly for the game's job cleanup; a remainder
+        is reported in detail and quarantine-adopted by the
+        caller."""
+        x, y, z = cand["pos"]
+        box = (x, y, z, x, y, z)
+        if cand["job_type"] == "GatherPlants":
+            return act(self.client, "designate_gather", box=box,
+                       mark=False, job_timeout=5.0, state=state)
+        if cand["job_type"] == "FellTree":
+            return act(self.client, "designate_chop", box=box,
+                       mark=False, job_timeout=5.0, state=state)
+        return act(self.client, "designate_dig", box=box,
+                   mode="clear", state=state)
 
     def suppressed_jobs_snapshot(self) -> list[dict[str, Any]]:
         """The suppression registry as snapshot rows (part (b)

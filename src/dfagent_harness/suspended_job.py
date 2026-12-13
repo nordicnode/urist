@@ -223,6 +223,22 @@ is handed the suppressed id set each tick so
 :meth:`SuspendedJobDiagnoser.stuck_now` excludes them — one
 job, one line, never two.
 
+Ancient-suspended janitor (suspended-job-churn, 2026-12-13):
+the suppression registry is per-run, so a restart re-presented
+auto-suppressed GatherPlants jobs (#625/#847/#872, ages
+214k-276k ticks) as plain suspended and the model burned
+decisions clearing their flags. An orphan suspended job older
+than ``ANCIENT_SUSPENDED_AFTER_TICKS`` (9600, Store first-seen
+age) that no planner suspend map owns is now resumed (viable
+holder + target), cancelled by designation-clear (stale
+designation job), or quarantine-adopted into the suppression
+registry (stale, no safe cancel — never removeJob, VG-21) by
+the daemon before the planner decides. Pure verdict/selection
+here (:func:`ancient_suspended_verdict`,
+:func:`select_ancient_suspended`); the daemon owns the target
+probe, the actions, and the journal
+(``job_ancient_resumed`` / ``_cancelled`` / ``_quarantined``).
+
 Assumptions (the R2-3 register entry is one line — "a diagnosis
 path for suspended jobs" — so the shape above is the author's
 choice, to be confirmed live by the coordinator):
@@ -970,6 +986,178 @@ def prune_suppressed(suppressed: Any, jobs_list: Any
         clearance["outcome"] = "resumed"
         clearances.append(clearance)
     return kept, clearances
+
+
+#: Job age (Store first-seen, absolute ticks) after which an
+#: ORPHAN suspended job is ancient and the daemon janitor owns
+#: it (suspended-job-churn, 2026-12-13): 9600 = 8 in-game days,
+#: 2x AUTO_SUPPRESS_AFTER_TICKS. Live shape: GatherPlants
+#: #625/#847/#872 eat-suspended, resumed by the eat rule, never
+#: re-taken (cause unknown, path probed reachable), auto-
+#: suppressed, then — the suppression registry is per-run — a
+#: daemon restart re-presented them as plain suspended jobs and
+#: the model burned decisions 880/885/886/888/890 clearing the
+#: flag (ages 214k-276k ticks), each resume deferred by the
+#: non-survival budget cap. Janitorial suspend-clearing is not
+#: a model decision: past this age, a suspended job no planner
+#: map owns (eat/drink/construction maps are the VG-35 resume
+#: owners; ConstructBuilding is rule 1e3's) and the suppression
+#: registry does not already quarantine is resumed or cancelled
+#: deterministically by the daemon, before the planner decides.
+ANCIENT_SUSPENDED_AFTER_TICKS = 9600
+
+#: Max ancient-suspended janitor actions per daemon tick, the
+#: suppression cap's shape: a backlog drains over ticks, never
+#: one bulk write.
+MAX_ANCIENT_PER_TICK = 3
+
+#: Designation job types with an honest cancel route: clearing
+#: the designation at the job's tile (GatherPlants/FellTree via
+#: unmark, dig-family via designate_dig mode clear). Every
+#: other type has NO safe cancel — dfhack.job.removeJob does
+#: not remove an unclaimed job (VG-21) and deleting the struct
+#: crashed the game — so a stale non-designation job is
+#: quarantined (adopted into the suppression registry, flag
+#: left set, journaled honestly), never removeJob'd.
+DESIGNATION_JOB_TYPES = frozenset({
+    "GatherPlants", "FellTree", "Dig", "CarveUpwardStaircase",
+    "CarveDownwardStaircase", "CarveUpDownStaircase",
+    "CarveRamp", "DigChannel",
+})
+
+
+def ancient_suspended_verdict(
+        job: Any, state: Any, age_ticks: Any,
+        owned_ids: Any = None, suppressed_ids: Any = None,
+        target_viable: Any = None) -> Optional[dict[str, Any]]:
+    """The janitor verdict for one job, or None to leave it.
+
+    Returns ``{"job_id", "job_type", "reaction", "pos",
+    "age_ticks", "verdict", "reason"}`` where verdict is
+    ``resume`` (a viable holder exists and the target is not
+    known-dead: clear the flag, the game re-dispatches),
+    ``cancel`` (stale designation job: clear the designation),
+    or ``quarantine`` (stale but no safe cancel route: adopt
+    into the suppression registry). None — leave it — when:
+    the job is not suspended, is younger than
+    ANCIENT_SUSPENDED_AFTER_TICKS (age unknown counts as
+    young: the Store age is a lower bound, never a guess), has
+    a worker, is a ConstructBuilding (rule 1e3 / VG-35b own
+    it), is owned by a planner suspend map (``owned_ids`` —
+    the eat/drink/construction resume owners, VG-35), is
+    already suppression-quarantined, or every possible taker
+    is dwarf-side blocked (VG-49: breaking/insane/patient —
+    resuming cannot help and cancelling a viable job because
+    its holders are breaking is wrong; the stuck line naming
+    the dwarf-side block is the honest presentation).
+
+    ``target_viable`` is the caller's target probe for
+    designation jobs (True: a live plant/tree/designation
+    stands at the tile; False: gone or dead; None: not
+    probed). A known-dead target is stale whatever the
+    holders look like. No labor holder at all is stale too:
+    nobody can ever take it, and a designation cancel frees
+    the tile for re-marking once a holder exists (a suspended
+    GatherPlants job blocks its tile in the gather derivation's
+    jobbed set, so leaving it also blocks fresh marking).
+    Malformed input returns None, never raises: the daemon
+    selects from a live collect that may hold hand-built rows.
+    """
+    if not isinstance(job, dict) or not isinstance(state, dict):
+        return None
+    job_id = job.get("id")
+    job_type = job.get("type")
+    if not _is_int(job_id) \
+            or not isinstance(job_type, str) or not job_type:
+        return None
+    if job.get("suspend") is not True \
+            and job.get("suspended") is not True:
+        return None
+    if not _is_int(age_ticks) \
+            or age_ticks < ANCIENT_SUSPENDED_AFTER_TICKS:
+        return None
+    if job_type == "ConstructBuilding":
+        return None
+    try:
+        if job_id in _id_set(owned_ids, "owned_ids"):
+            return None
+        if job_id in _id_set(suppressed_ids, "suppressed_ids"):
+            return None
+    except TypeError:
+        return None
+    if _worker_for(job_id, state, None) is not None:
+        return None
+    pos = job.get("pos")
+    pos = list(pos) if isinstance(pos, (list, tuple)) \
+        and len(pos) == 3 and all(_is_int(v) for v in pos) \
+        else None
+    base = {"job_id": job_id, "job_type": job_type,
+            "reaction": job.get("reaction")
+            if isinstance(job.get("reaction"), str)
+            and job.get("reaction") else None,
+            "pos": pos, "age_ticks": age_ticks}
+    stale = None
+    if target_viable is False:
+        stale = "its target is gone or dead"
+    else:
+        labor = _labor_for(job, state)
+        holders = _labor_holders(labor, state) if labor else []
+        if labor is not None and not holders:
+            stale = f"no citizen holds the {labor} labor"
+        elif _all_blocked(job, state) is not None:
+            # VG-49: dwarf-side. Leave it; the diagnosis names
+            # the block. Resuming churns, cancelling destroys
+            # viable work for a dwarf-state reason.
+            return None
+        workshop = _workshop_for(job)
+        if stale is None and workshop is not None:
+            building = _building_at(pos, state) \
+                if pos is not None else None
+            if building is None \
+                    or building.get("subtype") != workshop:
+                stale = f"its {workshop} workshop is gone"
+    if stale is None:
+        return {**base, "verdict": "resume",
+                "reason": "a viable holder exists and the "
+                          "target is not known-dead"}
+    if job_type in DESIGNATION_JOB_TYPES and pos is not None:
+        return {**base, "verdict": "cancel", "reason": stale}
+    return {**base, "verdict": "quarantine", "reason": stale}
+
+
+def select_ancient_suspended(
+        state: Any, ages: Any, owned_ids: Any = None,
+        suppressed_ids: Any = None,
+        target_viable: Any = None,
+        limit: int = MAX_ANCIENT_PER_TICK
+        ) -> list[dict[str, Any]]:
+    """The ancient orphan suspended jobs to janitor this tick,
+    oldest first, capped at ``limit``. ``ages`` is the Store's
+    job-age map (job id -> age ticks); ``target_viable`` an
+    optional job id -> bool probe map. A malformed state/ages
+    selects nothing, never raises."""
+    if not isinstance(state, dict) or not isinstance(ages, dict):
+        return []
+    jobs = state.get("jobs")
+    job_list = jobs.get("list") if isinstance(jobs, dict) else None
+    if not isinstance(job_list, list):
+        return []
+    viable = target_viable if isinstance(target_viable, dict) \
+        else {}
+    rows = []
+    for job in job_list:
+        if not isinstance(job, dict):
+            continue
+        verdict = ancient_suspended_verdict(
+            job, state, ages.get(job.get("id")),
+            owned_ids=owned_ids, suppressed_ids=suppressed_ids,
+            target_viable=viable.get(job.get("id")))
+        if verdict is not None:
+            rows.append(verdict)
+    rows.sort(key=lambda d: (-d["age_ticks"], d["job_id"]))
+    if not _is_int(limit) or limit < 0:
+        limit = MAX_ANCIENT_PER_TICK
+    return rows[:limit]
 
 
 def _building_at(pos: Any, state: dict[str, Any]

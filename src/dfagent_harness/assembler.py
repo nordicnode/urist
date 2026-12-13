@@ -925,7 +925,9 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
         # new enough to carry the keys.
         unusable = []
         for key, label in (("brewable_rotten_stacks", "rotten"),
-                           ("brewable_forbidden_stacks", "forbidden")):
+                           ("brewable_forbidden_stacks", "forbidden"),
+                           ("brewable_excluded_stacks",
+                            "kitchen brew-forbidden")):
             val = stocks.get(key)
             if (isinstance(val, int) and not isinstance(val, bool)
                     and val > 0):
@@ -933,7 +935,9 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
         if unusable:
             head.append("unusable brewable stacks: "
                         + ", ".join(unusable)
-                        + " — gather fresh plants")
+                        + " — gather fresh plants or clear "
+                          "the kitchen ban "
+                          "(set_kitchen_exclusion enable=false)")
         from . import materials as _materials
         # Queued OR in progress (brews_held): a claimed brew
         # stays in the world job list until it starts, so the
@@ -958,7 +962,8 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
                 and not isinstance(gather_brewable_unmarked, bool)):
             if gather_brewable_unmarked > 0:
                 clause = ("brewable ungathered in the field: "
-                          f"{gather_brewable_unmarked} shrubs")
+                          f"{gather_brewable_unmarked} shrubs "
+                          "across the map")
                 if (isinstance(gather_box, (list, tuple))
                         and len(gather_box) == 6
                         and all(isinstance(v, int)
@@ -966,8 +971,16 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
                                 for v in gather_box)):
                     box_txt = "[" + ", ".join(
                         str(v) for v in gather_box) + "]"
-                    clause += f" (gather box {box_txt})"
+                    clause += (f" (gather box {box_txt} is one "
+                               "11x11 patch of it, scored for "
+                               "edible+brewable shrubs)")
                 head.append(clause)
+            elif isinstance(gather_box, (list, tuple)) \
+                    and len(gather_box) == 6:
+                head.append(
+                    "brewable ungathered in the field: 0 "
+                    "shrubs — the gather box holds edible "
+                    "shrubs instead (gather for food)")
             else:
                 head.append("brewable ungathered in the field: "
                             "0 shrubs — nothing left to gather")
@@ -2567,7 +2580,8 @@ def _kitchen(state: dict[str, Any]) -> tuple[str, str]:
     stocks = state.get("stocks")
     if isinstance(stocks, dict) and isinstance(
             stocks.get("by_material"), list):
-        units_by_plant = _materials.brewable_plant_units(stocks)
+        units_by_plant = _materials.brewable_plant_units(
+            stocks, include_excluded=True)
     else:
         units_by_plant = None
 
@@ -3746,6 +3760,14 @@ def _cookable_stacks(state: dict[str, Any]) -> Optional[int]:
     stocks = state.get("stocks")
     if not isinstance(stocks, dict):
         return None
+    # stocks.lua cookable_stacks (2026-12-12) is the exact
+    # count: edible-raw minus cook-excluded species plus
+    # unrotten meat/fish/cheese/egg. The derivation below is
+    # the fallback for collects predating the key (it cannot
+    # see cook exclusions or rotten meat).
+    exact = stocks.get("cookable_stacks")
+    if isinstance(exact, int) and not isinstance(exact, bool):
+        return exact
     raw = stocks.get("edible_raw_stacks")
     if not isinstance(raw, int) or isinstance(raw, bool):
         return None
@@ -4098,7 +4120,10 @@ def _cook_opportunity(state: dict[str, Any]
         stocks = state.get("stocks")
         if not isinstance(stocks, dict):
             return None
-        raw = stocks.get("raw_food_stacks")
+        raw = stocks.get("cookable_stacks")
+        if not (isinstance(raw, int)
+                and not isinstance(raw, bool)):
+            raw = stocks.get("raw_food_stacks")
         if (isinstance(raw, int) and not isinstance(raw, bool)):
             food_stacks = raw
         else:
@@ -4123,10 +4148,11 @@ def _cook_opportunity(state: dict[str, Any]
                 already_queued=cooks):
             return None
         return {
-            "text": (f"Raw food stacks: {food_stacks} in stock, "
+            "text": (f"Cookable food stacks: {food_stacks} "
+                     f"in stock, "
                      f"Kitchen {format_id('bldg', kitchen_id)} "
                      f"has no cook queued."),
-            "short": (f"raw food stacks {food_stacks}, "
+            "short": (f"cookable food stacks {food_stacks}, "
                       f"no cook queued"),
         }
     except Exception:  # noqa: BLE001 - no opportunity, never a dead tick

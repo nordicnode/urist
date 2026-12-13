@@ -414,6 +414,13 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "food_stacks": _stock_int(stocks.get("food_stacks")) or 0,
         "raw_food_stacks": _stock_int(
             stocks.get("raw_food_stacks")),
+        # Cookable stacks (stocks.lua 2026-12-12): edible-raw
+        # minus cook-excluded species + unrotten meat/fish/
+        # cheese/egg. raw_food_stacks counts process-only and
+        # rotten plants (live Zokunthob raw 1 = RYE, inedible);
+        # _cook_affordable reads cookable first.
+        "cookable_stacks": _stock_int(
+            stocks.get("cookable_stacks")),
         # Brewable stacks (stocks.lua, 2026-12-03): one brew job
         # consumes one whole plant stack, so the brews the plants
         # support are the stacks, not the units. Kept raw (None
@@ -905,7 +912,14 @@ def _cook_affordable(summary: dict[str, Any]) -> int:
     queued = _count_jobs(summary, "PrepareMeal") \
         if isinstance(summary.get("jobs"), list) else 0
     queued += _pending_manager_order_amount(summary, "PrepareMeal")
-    stacks = summary.get("raw_food_stacks")
+    # Cookable first (2026-12-12): raw_food_stacks counts
+    # process-only/rotten plants a meal cannot take, so orders
+    # created against it pend forever and hold the fort's whole
+    # raw count hostage (live Zokunthob: orders 28/29/30,
+    # amount_left 12 against raw 1, cook blocked at "-11 free").
+    stacks = summary.get("cookable_stacks")
+    if not isinstance(stacks, int) or isinstance(stacks, bool):
+        stacks = summary.get("raw_food_stacks")
     if not isinstance(stacks, int) or isinstance(stacks, bool):
         stacks = summary.get("food_stacks")
     if not isinstance(stacks, int) or isinstance(stacks, bool):
@@ -969,14 +983,20 @@ def _farm_plan_entry(farm_plan: Any,
     return entry
 
 
-def _brewable_plant_units(summary: dict[str, Any]) -> dict[str, int]:
+def _brewable_plant_units(
+        summary: dict[str, Any],
+        include_excluded: bool = False) -> dict[str, int]:
     """Brewable plant units in stock, per plant raw id — see
     materials.brewable_plant_units. The rule lives there so it
     cannot drift across the copies again (2026-11-27, external
     review C3). The summary carries the same by_material list
-    the stocks section does, so it is passed straight through."""
+    the stocks section does, so it is passed straight through.
+    Brew-excluded species are out by default (they cannot be
+    brewed); the kitchen rules pass include_excluded where
+    they decide about the ban itself."""
     from . import materials as _materials
-    return _materials.brewable_plant_units(summary)
+    return _materials.brewable_plant_units(
+        summary, include_excluded=include_excluded)
 
 
 def _kitchen_excluded(summary: dict[str, Any]) -> set[tuple[str, str]]:
@@ -2956,6 +2976,8 @@ def decide(state: dict[str, Any],
                                       manager=manager)):
             if _relief is None:
                 continue
+            if _blocked(_relief.get("goal_key") or ""):
+                continue
             _relief_kwargs = dict(_relief["kwargs"])
             if _relief["action"] == "build_workshop":
                 # First free workshop site (no site, no build).
@@ -3424,7 +3446,14 @@ def decide(state: dict[str, Any],
         if (_eat_crit and drink is not None
                 and drink > DRINK_CRITICAL
                 and still is not None):
-            for _plant in sorted(_brewable_units):
+            # Only species that ARE food: banning the brew of an
+            # inedible brewable (RYE, QUINOA, millets) protects
+            # no food and only kills the drink supply (live
+            # Zokunthob 1051-11, decisions 560-561 then 572).
+            from . import materials as _k2_materials
+            _edible_units = \
+                _k2_materials.edible_brewable_plant_units(s)
+            for _plant in sorted(_edible_units):
                 if (_plant, "brew") in _excluded:
                     continue
                 decisions.append(Decision(
@@ -3445,8 +3474,65 @@ def decide(state: dict[str, Any],
         # reports is forbidden is cleared — an unknown section
         # clears nothing.
         if s.get("has_kitchen"):
+            # Inedible brew-banned species in stock: the ban
+            # protects no food at any level, clear it outright
+            # (the K2 mistake above, already on live forts).
+            _inedible_banned = {
+                str(e.get("material") or "").split(":")[1]
+                for e in s.get("by_material") or []
+                if isinstance(e, dict)
+                and e.get("edible") is False
+                and e.get("brew_excluded") is True
+                and len(str(e.get("material") or "")
+                        .split(":")) == 3}
             for (_plant, _etype) in sorted(_excluded):
-                if (_etype == "cook" and drink is not None
+                if (_etype == "brew"
+                        and _plant in _inedible_banned):
+                    decisions.append(Decision(
+                        2, "needs",
+                        f"allow brewing {_plant} again "
+                        "(not food)",
+                        f"{_plant} is brewable but inedible — "
+                        "the brew ban protects no food and only "
+                        "blocks the drink supply",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "brew",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:brew:{_plant}"))
+                elif (_etype == "brew" and _drink_crit):
+                    # Drink emergency outranks the food ban:
+                    # without this the ban only cleared when
+                    # food recovered, so a fort that went
+                    # food-critical then drink-critical could
+                    # never brew again (the K2/K3 deadlock).
+                    # K2 re-fires only above DRINK_CRITICAL, so
+                    # clear/re-ban cannot oscillate in one band.
+                    decisions.append(Decision(
+                        2, "needs",
+                        f"allow brewing {_plant} again "
+                        "(drink critical)",
+                        f"drink {drink}u is critical "
+                        f"(<= {DRINK_CRITICAL}) — brewing is "
+                        "the drink supply and outranks the "
+                        "food-protection ban",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "brew",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:brew:{_plant}"))
+                elif (_etype == "cook" and _eat_crit):
+                    decisions.append(Decision(
+                        2, "needs",
+                        f"allow cooking {_plant} again "
+                        "(food critical)",
+                        f"edible food {eat_now}u is critical "
+                        f"(<= {FOOD_CRITICAL}) — cooking is "
+                        "the food supply and outranks the "
+                        "brew-protection ban",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "cook",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:cook:{_plant}"))
+                elif (_etype == "cook" and drink is not None
                         and drink > drink_warn):
                     decisions.append(Decision(
                         3, "needs",
@@ -6463,6 +6549,14 @@ def _safety_net_decisions(state: dict[str, Any],
                         _cook_step_fn(s, workshop_sites,
                                       manager=manager)):
             if _relief is None:
+                continue
+            # A loop-detector-blocked relief step must not be
+            # re-emitted every model tick: live Zokunthob the
+            # futile craft-relief queue_job was journaled as
+            # blocked on decisions 532-575 while food was
+            # critical, consuming the safety-net slot the
+            # burial/well steps already respect via _blocked.
+            if _relief.get("goal_key") in _blocked:
                 continue
             try:
                 _relief_kwargs = dict(_relief["kwargs"])

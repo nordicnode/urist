@@ -350,7 +350,7 @@ class _GatherProbe:
         self.raises = raises
         self.calls = 0
 
-    def __call__(self, client, name, params):
+    def __call__(self, client, name, params, **kw):
         self.calls += 1
         if self.raises:
             raise RuntimeError("probe exploded")

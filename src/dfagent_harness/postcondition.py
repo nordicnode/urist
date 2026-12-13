@@ -1914,7 +1914,7 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "brew_fruit": ((("brewable_plants", 1, "brewable plants"),
                     ("brewable_stacks", 1, "brewable stacks"),
                     ("empty_barrels", 1, "empty barrels")),),
-    "cook": ((("raw_food_stacks", 1, "raw food stacks"),),),
+    "cook": ((("cookable_stacks", 1, "cookable food stacks"),),),
     # Smelt (live 2026-12-04, job #1271): 1 ore boulder + 1
     # fuel per smelt (see materials.JOB_MATERIALS — the ore row
     # is token-specific and unresolvable by a generic check).
@@ -2042,8 +2042,9 @@ def _queue_stock(state: dict[str, Any], key: str) -> int | None:
         value = stocks.get("barrels")
         return value if isinstance(value, int) \
             and not isinstance(value, bool) else None
-    if key == "raw_food_stacks" and "raw_food_stacks" not in stocks:
-        value = stocks.get("food_stacks")
+    if key == "cookable_stacks" and "cookable_stacks" not in stocks:
+        value = stocks.get("raw_food_stacks",
+                           stocks.get("food_stacks"))
         return value if isinstance(value, int) \
             and not isinstance(value, bool) else None
     value = stocks.get(key)

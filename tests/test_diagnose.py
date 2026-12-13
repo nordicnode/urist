@@ -141,7 +141,7 @@ class TestDiagnoseOffline(unittest.TestCase):
         fix = diagnose.diagnose_failure(
             "queue_job",
             "cannot queue cook x1 on building #18: material "
-            "shortage — need 1 in total (1 raw food stack each), "
+            "shortage — need 1 in total (1 cookable food stack each), "
             "have 0",
             "precondition", STATE)
         self.assertIsNotNone(fix)
@@ -301,7 +301,7 @@ class TestDiagnoseOffline(unittest.TestCase):
         fix = diagnose.diagnose_failure(
             "queue_job",
             "cannot queue cook x1 on building #18: material "
-            "shortage — need 1 in total (1 raw food stack each), "
+            "shortage — need 1 in total (1 cookable food stack each), "
             "have 0",
             "precondition", STATE, job="cook")
         self.assertIsNotNone(fix)

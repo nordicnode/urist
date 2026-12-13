@@ -196,7 +196,7 @@ NOTES: dict[str, dict[str, Any]] = {
             "through manager_order_create with job_type "
             "PrepareMeal, never through queue_job.",
             "A cook order needs a Kitchen, a COOK dwarf, and "
-            "1 raw food stack per meal (meal stack = consumed "
+            "1 cookable food stack per meal (meal stack = consumed "
             "stack size). Verified by amount_left dropping and "
             "FOOD meals landing — food_units do NOT rise.",
             "Smelting is the second exception (live 2026-12-04, "
@@ -1004,7 +1004,7 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "about": "Cook meals via PrepareMeal manager order.",
         "needs": ("a Kitchen workshop; an appointed manager "
                   "(manager orders are never worked without "
-                  "one); 1 raw food stack per meal"),
+                  "one); 1 cookable food stack per meal"),
     },
     "smelt_ore": {
         "about": "Smelt ore via SmeltOre manager order (4 bars).",

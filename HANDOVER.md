@@ -24,6 +24,36 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/food-chain` (Zokunthob food chain, UNMERGED; coordinator gates merge/deploy)
+
+Root cause of edible-0 starvation (decisions 538-577) was
+observation semantics, not season/labor: gather derivation
+scored brewable shrubs only (edible CABBAGE/LEEK never
+targeted, inedible RYE/GRAPE/RASPBERRY gathered), task:gather
+bypassed the verified box for a sparse first-shrub box,
+kitchen K2 brew-forbade inedible RYE and K3 never cleared it
+(drink deadlock), brewable_stacks counted the brew-forbidden
+stack ("1 more brews possible"), raw_food_stacks counted the
+inedible RYE as cookable (PrepareMeal orders 28/29/30 pended,
+cook blocked "-11 free"), blocked craft-relief re-emitted
+every tick, farm plot #5 biome-dead with no butcher/fishery/
+depot route. Fix: stocks.lua cookable_stacks +
+brewable_excluded_stacks + per-species edible/brew_excluded/
+cook_excluded flags, probe_plants edible flag, gather scoring
+edible+brewable minus travel, task:gather on the derivation,
+K2 bans only edible species, K3 clears inedible/drink-critical
+brew bans and food-critical cook bans, cook semantics unified
+on cookable_stacks, blocked relief not re-emitted. Live
+scratch proof (copy of 1051-11-19 save, :114/5014/8799):
+tick 360302 edible 0/drink 57/max-hunger 52185 -> tick 384764
+edible_raw 5 stacks/12u, cookable 5 vs raw 12, drink 53 after
+brew x3 (35->64), orders_left 12->3, citizens 26, hunger>40k
+9->0, two derived gather boxes. Planner-tick leg degraded
+under CPU contention (collect sections ~30s each); decide()
+on real collected state clean. Proof:
+`proof/food-chain/PROOF.md`. Death unit 10280 not established
+(year-243 event replay contaminates the journal).
+
 ## 2026-12-12 — branch `track/r2-28-reflection` (R2-28 reflection/dreaming, MERGED)
 
 Reflection/dreaming slice built + live-proved; R2-28 stays OPEN

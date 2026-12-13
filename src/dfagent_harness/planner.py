@@ -6204,6 +6204,53 @@ class Journal:
         return [dict(zip(keys, r)) for r in reversed(rows)]
 
     @_locked
+    def outcome_history(self, limit: int = 1000
+                        ) -> list[dict[str, Any]]:
+        """Every outcome-verification event, oldest first.
+
+        The Planner rebuilds its outcome bans + pending
+        expectations from these at construction
+        (outcome.rebuild_outcome), so a daemon restart resumes
+        with a failed route still banned instead of re-running
+        it until the window re-expires. Each row gains
+        ``abs_tick`` — the absolute game tick from its year +
+        year-local tick columns, or None when either half is
+        missing/malformed (a ban verdict without one is skipped
+        by the rebuild, never guessed). The newest ``limit``
+        events are read, then reversed to oldest-first for
+        replay, like ``loop_block_history``: a still-open ban
+        older than the whole window is lost (the route gets one
+        fresh chance — the pre-persistence cost, never a wrong
+        ban). ``limit`` is validated like
+        ``loop_block_history``'s.
+        """
+        if (not isinstance(limit, int) or isinstance(limit, bool)
+                or limit < 1):
+            raise ValueError(
+                f"limit must be a positive int, got {limit!r}")
+        limit = min(limit, self.DECISIONS_MAX_LIMIT)
+        rows = self._db.execute(
+            "SELECT id, at, tick, year, kind, detail "
+            "FROM daemon_events "
+            "WHERE kind IN ('outcome_expected', 'outcome_verified',"
+            " 'outcome_failed', 'outcome_dropped',"
+            " 'outcome_cleared') "
+            "ORDER BY id DESC LIMIT ?",
+            (limit,)).fetchall()
+        keys = ("id", "at", "tick", "year", "kind", "detail")
+        out = []
+        for r in reversed(rows):
+            row = dict(zip(keys, r))
+            tick, year = row["tick"], row["year"]
+            row["abs_tick"] = (
+                year * TICKS_PER_YEAR + tick
+                if type(tick) is int and type(year) is int
+                and year >= 1 and 0 <= tick < TICKS_PER_YEAR
+                else None)
+            out.append(row)
+        return out
+
+    @_locked
     def decisions_in_range(self, tick_start: int,
                            tick_end: int) -> list[dict[str, Any]]:
         """Decisions whose tick falls in [tick_start, tick_end],
@@ -7303,12 +7350,27 @@ class Planner:
         # craft-futility rebuild re-derives from the journal at
         # construction (see _craft_futile above).
         self._last_failure: dict[str, dict[str, Any]] = {}
-        # R2-1 loop detector: one instance per daemon run, fed once
-        # per executed action. _loop_logged maps (kind, goal_key) to
-        # the highest severity already journalled, so a verdict is
-        # logged once per episode and again on each escalation.
+        # R2-1 loop detector: fed once per executed action.
+        # _loop_logged maps (kind, goal_key) to the highest
+        # severity already journalled, so a verdict is logged
+        # once per episode and again on each escalation. The
+        # detector's failure memory (history, episodes, open
+        # loops) and _loop_logged are snapshotted to the state
+        # dir after every observation and restored here
+        # (outcome-bans-restart): the LP-6 rebuild already
+        # restored the blocks, but the detector itself reset, so
+        # a loop that had not yet reached severity 2 — or one
+        # whose block had cleared — had to re-establish from
+        # zero after every restart. The snapshot carries the
+        # absolute tick of its last observation; the first live
+        # clock settles it (see _loop_state_rewind_check): a
+        # clock behind it means the fort rewound past the
+        # snapshot, and the void timeline's memory is dropped,
+        # never applied to the restored one (LP-25).
         self._loop_detector = LoopDetector()
         self._loop_logged: dict[tuple[str, str], int] = {}
+        self._loop_state_abs: Optional[int] = None
+        self._load_loop_state()
         # Audit #12 craft futility: consecutive needs:craft queues
         # that executed while the neediest dwarf's CraftObject
         # focus kept falling (the crafts were made by another
@@ -7381,9 +7443,9 @@ class Planner:
         # loop for ~20 min until severity 2 re-engages. The
         # engagement ticks are kept per key for the rewind guard
         # (_prune_rebuilt_loop_blocks). A journal failure rebuilds
-        # to no blocks, never kills startup. The loop detector's
-        # own history/severity still resets — the block is the
-        # intervention, and it is what must survive.
+        # to no blocks, never kills startup. (The detector's own
+        # history/severity is restored from its state-dir
+        # snapshot above, outcome-bans-restart.)
         self._loop_rebuilt_ticks: dict[tuple[str, str, tuple],
                                        int] = {}
         try:
@@ -7540,16 +7602,26 @@ class Planner:
         # route whose metric does not move inside its window is
         # banned for a bounded span and the planner escalates to
         # the next route (gather->cook->butcher/fish/farm,
-        # brew->gather->farm) instead of repeating it. Per daemon
-        # run; the journal's outcome_* events are the record.
+        # brew->gather->farm) instead of repeating it. Durable
+        # across restarts (outcome-bans-restart): the tracker is
+        # rebuilt from the journal's outcome_* events at
+        # construction, like the LP-6 loop blocks — a restart
+        # (VM replacements restart the daemon often) resumes
+        # with the ban in force instead of re-running the known
+        # -failing route for another window. A journal failure
+        # rebuilds to an empty tracker, never kills startup.
         # _outcome_baseline/_outcome_tick carry this tick's
         # metrics + absolute tick to _finish_action, which records
         # the expectation when an action lands ok.
         # _outcome_diagnosed dedups the blocked-route diagnosis
         # log per (need, failed-set) signature — one row per
         # episode, not one per tick (the disease being fixed).
-        from .outcome import OutcomeTracker
-        self._outcome = OutcomeTracker()
+        from .outcome import OutcomeTracker, rebuild_outcome
+        try:
+            self._outcome = rebuild_outcome(
+                self.journal.outcome_history())
+        except Exception:  # noqa: BLE001 - never kill startup
+            self._outcome = OutcomeTracker()
         self._outcome_baseline: dict[str, Any] = {}
         self._outcome_tick: Optional[int] = None
         self._outcome_diagnosed: set[tuple] = set()
@@ -8191,6 +8263,15 @@ class Planner:
         self._outcome_tick = now_tick if _outcome_clock_ok else None
         self._outcome_baseline = {}
         if _outcome_clock_ok:
+            # Loop-detector memory restored from the snapshot is
+            # settled against the live clock (rewind = drop it).
+            try:
+                self._loop_state_rewind_check(now_tick, tick)
+            except Exception as exc:  # noqa: BLE001 - advisory
+                self.journal.log_event(
+                    "planner_error",
+                    f"loop state rewind check failed: {exc}",
+                    tick=tick)
             try:
                 self._outcome_observe(s, now_tick, tick, year)
             except Exception as exc:  # noqa: BLE001
@@ -9232,6 +9313,10 @@ class Planner:
                 ok=ok, tick=tick, goal_key=d.goal_key),
             tick, now, ok=ok, kwargs=d.kwargs,
             fail_reason=fail_reason, citizens=citizens)
+        # Persist the detector's failure memory (history,
+        # episodes, open loops, _loop_logged) so a restart
+        # resumes it instead of re-establishing the loop.
+        self._save_loop_state()
         # Audit #12 craft futility (below): a needs:craft queue
         # that executed while the neediest dwarf's focus kept
         # falling counts toward the backoff. Advisory, so a
@@ -9403,6 +9488,112 @@ class Planner:
         self._record_failure("needs:craft", now, "queue_job",
                              {"job": "make_craft"},
                              fail_reason=reason)
+
+    # -- loop-detector state persistence (outcome-bans-restart) ----
+    def _loop_state_path(self) -> Optional[Path]:
+        journal_path = getattr(self.journal, "path", None)
+        if not isinstance(journal_path, Path):
+            return None
+        return journal_path.parent / "loop-detector-state.json"
+
+    def _load_loop_state(self) -> None:
+        """Restore the detector snapshot, if one is readable.
+
+        Any failure — missing file, torn JSON, malformed state,
+        a journal double with no path — starts fresh, exactly
+        the pre-persistence behaviour; startup never dies on
+        it. The rewind check runs on the first live clock.
+        """
+        try:
+            path = self._loop_state_path()
+            if path is None or not path.exists():
+                return
+            data = json.loads(path.read_text())
+            if not isinstance(data, dict):
+                return
+            logged = data.get("loop_logged")
+            if not isinstance(logged, list):
+                return
+            parsed: dict[tuple[str, str], int] = {}
+            for entry in logged:
+                if not (isinstance(entry, list)
+                        and len(entry) == 3
+                        and isinstance(entry[0], str)
+                        and isinstance(entry[1], str)
+                        and type(entry[2]) is int
+                        and entry[2] >= 1):
+                    return
+                parsed[(entry[0], entry[1])] = entry[2]
+            abs_tick = data.get("abs_tick")
+            if abs_tick is not None and type(abs_tick) is not int:
+                return
+            if not self._loop_detector.import_state(
+                    data.get("detector")):
+                return
+            self._loop_logged = parsed
+            self._loop_state_abs = abs_tick
+        except Exception:  # noqa: BLE001 - never kill startup
+            self._loop_detector = LoopDetector()
+            self._loop_logged = {}
+            self._loop_state_abs = None
+
+    def _save_loop_state(self) -> None:
+        """Snapshot the detector + _loop_logged atomically.
+
+        Called after every detector observation (and after an
+        intervention changes the state). A write failure is
+        advisory: the in-memory state is still correct for
+        this run, and the next observation retries.
+        """
+        try:
+            path = self._loop_state_path()
+            if path is None:
+                return
+            outcome_tick = getattr(self, "_outcome_tick", None)
+            if outcome_tick is not None:
+                self._loop_state_abs = outcome_tick
+            payload = {
+                "abs_tick": self._loop_state_abs,
+                "detector": self._loop_detector.export_state(),
+                "loop_logged": [[k, g, v] for (k, g), v
+                                in self._loop_logged.items()],
+            }
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload))
+            tmp.replace(path)
+        except Exception:  # noqa: BLE001 - advisory only
+            pass
+
+    def _loop_state_rewind_check(self, now_tick: int,
+                                 tick: Optional[int]) -> None:
+        """Settle restored detector state against the live clock.
+
+        A clock at or past the snapshot's last observation
+        confirms it. A clock behind it — a restart onto a
+        rewound save, or a mid-run reload — means the memory
+        describes a timeline that no longer happened: reset
+        the detector and _loop_logged, journal the drop, and
+        snapshot the fresh state so the next restart does not
+        resurrect it. Runs until confirmed; after that, a
+        later clock behind the last observation is a mid-run
+        rewind and resets the same way.
+        """
+        if self._loop_state_abs is None:
+            return
+        if now_tick >= self._loop_state_abs:
+            return
+        was = self._loop_state_abs
+        self._loop_detector = LoopDetector()
+        self._loop_logged = {}
+        self._loop_state_abs = now_tick
+        self.journal.log_event(
+            "loop_detector_reset",
+            f"loop detector memory dropped — the fort rewound "
+            f"past its last observation (tick {now_tick} < "
+            f"{was}); the void timeline's loops do not apply "
+            f"to the restored one",
+            tick=tick)
+        self._save_loop_state()
 
     def _handle_loop_verdict(self, verdict: Optional[dict[str, Any]],
                              tick: Optional[int], now: float,
@@ -10224,6 +10415,19 @@ class Planner:
         from .outcome import metric_values
         metrics = metric_values(s)
         self._outcome_baseline = metrics
+        # LP-25: a ban engaged in a timeline the fort rewound
+        # past (restart onto an older save, or a mid-run reload)
+        # is dropped and journaled cleared, so the restored
+        # timeline is not poisoned and the next restart's replay
+        # does not resurrect it.
+        for dropped in self._outcome.prune_rewound(now_tick):
+            self.journal.log_event(
+                "outcome_cleared",
+                f"{dropped['need']}:{dropped['route']} cleared: "
+                f"the fort rewound past the failure verdict "
+                f"(tick {now_tick} < {dropped['failed_tick']}) "
+                f"— the route has not failed in this timeline",
+                tick=tick, year=year)
         for verdict in self._outcome.observe(metrics, now_tick):
             exp = verdict.expectation
             self.journal.log_event(
@@ -10238,17 +10442,33 @@ class Planner:
         eat_now = s.get("eat_now")
         if isinstance(eat_now, int) and eat_now > max(
                 FOOD_WARN, citizens):
-            self._outcome.clear_need("food")
+            self._outcome_clear_need(
+                "food", f"eat_now {eat_now} recovered", tick, year)
             self._outcome_diagnosed = {
                 sig for sig in self._outcome_diagnosed
                 if sig[0] != "food"}
         drink = s.get("drink")
         if isinstance(drink, int) and drink > max(
                 DRINK_WARN, citizens):
-            self._outcome.clear_need("drink")
+            self._outcome_clear_need(
+                "drink", f"drink {drink} recovered", tick, year)
             self._outcome_diagnosed = {
                 sig for sig in self._outcome_diagnosed
                 if sig[0] != "drink"}
+
+    def _outcome_clear_need(self, need: str, why: str,
+                            tick: Optional[int],
+                            year: Optional[int]) -> None:
+        """Clear a recovered need's bans/expectations, journaling
+        one outcome_cleared row per pair actually cleared — the
+        durable record the restart replay needs to not resurrect
+        a ban the recovery already lifted."""
+        for cleared_need, route in self._outcome.clear_need(need):
+            self.journal.log_event(
+                "outcome_cleared",
+                f"{cleared_need}:{route} cleared: need "
+                f"recovered ({why})",
+                tick=tick, year=year)
 
     def _outcome_route_decision(
             self, need: str, route: str, s: dict[str, Any],

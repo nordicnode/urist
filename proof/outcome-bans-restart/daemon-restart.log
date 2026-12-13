@@ -1,0 +1,10 @@
+scratch daemon run 1: pid 33153, healthy, loop paused,
+  GET /v1/status tick 364661 year 1051 paused
+dfh: daemon (pid 33153) stopped
+scratch daemon run 2 (restart, same state dir/journal):
+  pid 35131, healthy, loop paused,
+  GET /v1/status tick 364664 year 1051 paused
+  GET /v1/control/daemon planner outcome:
+    {'outcome_pending': [], 'outcome_failed_routes': ['food:gather']}
+  (full payload: daemon-status.json)
+dfh: daemon (pid 35131) stopped

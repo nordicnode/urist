@@ -1,0 +1,41 @@
+phase establish rebuilt pending [] rebuilt failed food {}
+collect tick 360278 year 1051 citizens 26 eat_now 0 drink 57
+dfh actions: set_paused Space fallback suppressed (send_space=False; wanted False, got True)
+dfh actions: unpause did not stick; Space recovery allowed (focus dwarfmode/Default, reports stale)
+records [["designate_gather", "food:gather", "executed"]]
+planner status outcome {'outcome_pending': ['food:gather'], 'outcome_failed_routes': []}
+collect tick 360280 year 1051 citizens 26 eat_now 0 drink 57
+suspending 24 GatherPlants jobs
+suspend 3167 True
+suspend 3168 True
+suspend 3169 True
+suspend 3170 True
+suspend 3171 True
+suspend 3172 True
+suspend 3173 True
+suspend 3174 True
+suspend 3175 True
+suspend 3176 True
+suspend 3177 True
+suspend 3178 True
+suspend 3179 True
+suspend 3180 True
+suspend 3181 True
+suspend 3182 True
+suspend 3183 True
+suspend 3184 True
+suspend 3185 True
+suspend 3186 True
+suspend 3187 True
+suspend 3188 True
+suspend 3189 True
+suspend 3190 True
+dfh actions: set_paused Space fallback fired (wanted False; count 1)
+advanced 360280 -> 364661 (4381 ticks)
+collect tick 364661 year 1051 citizens 26 eat_now 0 drink 45
+records [["log", "outcome:food:blocked", "logged"]]
+planner status outcome {'outcome_pending': [], 'outcome_failed_routes': ['food:gather']}
+EVENT outcome_expected food:gather via designate_gather (food:gather): expect eat_now > 0 by tick 424127078
+EVENT outcome_failed food:gather via designate_gather: eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield
+EVENT outcome_blocked outcome failed for food: gather (eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield); food still at 0u (warn 26); dropped repeat(s): designate_gather (food:gather) — no escalation route available: cook: a meal is already in flight; butcher: no shop and no verified workshop site to build one; fish: fishing probe unknown (no payload this tick); farm: 1 plot(s) exist but no verified site for another; crop choice is the farm rule's, yield is weeks out. The fort cannot fix this need with the routes the harness has; naming the missing routes instead of repeating the failed one.
+PHASE establish OK ['outcome_blocked', 'outcome_failed', 'outcome_expected']

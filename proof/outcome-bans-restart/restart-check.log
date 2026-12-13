@@ -1,0 +1,9 @@
+phase restart-check rebuilt pending [] rebuilt failed food {'gather': 'eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield'}
+collect tick 364664 year 1051 citizens 26 eat_now 0 drink 45
+records [["log", "outcome:food:blocked", "logged"]]
+planner status outcome {'outcome_pending': [], 'outcome_failed_routes': ['food:gather']}
+EVENT outcome_expected food:gather via designate_gather (food:gather): expect eat_now > 0 by tick 424127078
+EVENT outcome_failed food:gather via designate_gather: eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield
+EVENT outcome_blocked outcome failed for food: gather (eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield); food still at 0u (warn 26); dropped repeat(s): designate_gather (food:gather) — no escalation route available: cook: a meal is already in flight; butcher: no shop and no verified workshop site to build one; fish: fishing probe unknown (no payload this tick); farm: 1 plot(s) exist but no verified site for another; crop choice is the farm rule's, yield is weeks out. The fort cannot fix this need with the routes the harness has; naming the missing routes instead of repeating the failed one.
+EVENT outcome_blocked outcome failed for food: gather (eat_now never rose above 0 in 3600 ticks (peak 0, now 0) — ok meant jobs spawned, not yield); food still at 0u (warn 26); dropped repeat(s): designate_gather (food:gather) — no escalation route available: cook: a meal is already in flight; butcher: no shop and no verified workshop site to build one; fish: fishing probe unknown (no payload this tick); farm: 1 plot(s) exist but no verified site for another; crop choice is the farm rule's, yield is weeks out. The fort cannot fix this need with the routes the harness has; naming the missing routes instead of repeating the failed one.
+PHASE restart-check OK [('log', 'outcome:food:blocked')]

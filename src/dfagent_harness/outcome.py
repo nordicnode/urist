@@ -36,6 +36,7 @@ this module owns classification, metrics, windows and verdicts.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -46,6 +47,7 @@ __all__ = [
     "ROUTE_WINDOWS",
     "classify",
     "metric_values",
+    "rebuild_outcome",
 ]
 
 #: Route ladders per need, in escalation order. Food: gather raw
@@ -214,6 +216,11 @@ class Expectation:
     goal_key: str = ""
     action: str = ""
     peak: int = field(default=0)
+    #: True when restored from the journal after a restart and
+    #: not yet observed since: if its window already elapsed
+    #: unobserved, the peak may have risen and fallen during
+    #: downtime, so it drops unverifiable instead of failing.
+    rebuilt: bool = False
 
     def __post_init__(self) -> None:
         if not self.peak:
@@ -238,20 +245,31 @@ class Verdict:
 
 
 class OutcomeTracker:
-    """Pending expectations + failed-route bans, per Planner run.
+    """Pending expectations + failed-route bans.
 
-    Not persisted: a restart forgets pending expectations (the
-    next survival action re-records one) and bans (a route gets
-    one fresh chance after a restart, then fails again on
-    evidence). Persisting bans across restarts is deliberately
-    not done here — the journal carries the outcome_failed rows
-    for a future rebuild, like the loop blocks.
+    Durable across daemon restarts via the journal: every
+    expectation, verdict and clear is journaled as an
+    ``outcome_*`` event, and :func:`rebuild_outcome` replays
+    those rows at Planner construction (the LP-6 loop-block
+    pattern). A restart therefore resumes with the bans and
+    pending expectations still in force instead of re-running
+    a route that already proved it does not yield. Bans expire
+    on their absolute tick whether or not the daemon was up,
+    and a ban engaged in a timeline the fort has since rewound
+    past is pruned on the first live clock
+    (:meth:`prune_rewound`, LP-25) — it must not poison the
+    restored timeline.
     """
 
     def __init__(self) -> None:
         self._pending: dict[tuple[str, str], Expectation] = {}
-        # (need, route) -> (ban_until_tick, reason)
-        self._failed: dict[tuple[str, str], tuple[int, str]] = {}
+        # (need, route) -> (ban_until_tick, reason, failed_tick,
+        # action). failed_tick is the absolute tick the verdict
+        # landed: the rewind guard compares the live clock
+        # against it, exactly like a loop block's engagement
+        # tick.
+        self._failed: dict[tuple[str, str],
+                           tuple[int, str, int, str]] = {}
 
     # -- recording ------------------------------------------------
 
@@ -316,6 +334,22 @@ class OutcomeTracker:
             value = metrics.get(exp.metric)
             if type(value) is int:
                 exp.peak = max(exp.peak, value)
+                if exp.rebuilt and now_tick >= exp.deadline \
+                        and exp.peak <= exp.baseline:
+                    # Restored after a restart whose downtime
+                    # covered the whole window: the metric may
+                    # have risen and been eaten unobserved, so
+                    # this is unverifiable, never a failure.
+                    # The next execution re-records live.
+                    del self._pending[route_id]
+                    verdicts.append(Verdict(
+                        "dropped", exp, now_tick, value,
+                        f"{exp.metric} window elapsed unobserved "
+                        f"across a restart (deadline "
+                        f"{exp.deadline}) — unverifiable, dropped "
+                        f"without a verdict"))
+                    continue
+                exp.rebuilt = False
                 if exp.peak > exp.baseline:
                     del self._pending[route_id]
                     self._failed.pop(route_id, None)
@@ -334,7 +368,8 @@ class OutcomeTracker:
                         f"{exp.baseline} in {ROUTE_WINDOWS[exp.route]}"
                         f" ticks (peak {exp.peak}, now {value}) — "
                         f"ok meant jobs spawned, not yield")
-                    self._failed[route_id] = (ban_until, reason)
+                    self._failed[route_id] = (
+                        ban_until, reason, now_tick, exp.action)
                     verdicts.append(Verdict(
                         "failed", exp, now_tick, value, reason))
                     continue
@@ -345,11 +380,39 @@ class OutcomeTracker:
                     f"{exp.metric} unknown for twice the window "
                     f"— unverifiable, dropped without a verdict"))
         # Expire bans whose time has passed.
-        for route_id, (ban_until, _reason) in list(
-                self._failed.items()):
-            if now_tick >= ban_until:
+        for route_id, rec in list(self._failed.items()):
+            if now_tick >= rec[0]:
                 del self._failed[route_id]
         return verdicts
+
+    def prune_rewound(self, now_tick: Any) -> list[dict[str, Any]]:
+        """Drop bans engaged in a rewound-away timeline (LP-25).
+
+        A ban whose failure verdict landed after the live clock
+        belongs to a future that no longer happened: the route
+        has not failed in the restored timeline, and banning it
+        there would escalate past a route that may work. Returns
+        the dropped bans so the planner can journal an
+        ``outcome_cleared`` row per ban — without it, the next
+        restart's replay would resurrect the ban from the
+        original ``outcome_failed`` row. Pending expectations
+        from the void future are dropped by :meth:`observe`
+        itself. A malformed clock prunes nothing (fail closed:
+        the ban stands until a real clock settles it).
+        """
+        if type(now_tick) is not int:
+            return []
+        dropped = []
+        for (need, route), rec in list(self._failed.items()):
+            ban_until, reason, failed_tick, action = rec
+            if now_tick < failed_tick:
+                del self._failed[(need, route)]
+                dropped.append({
+                    "need": need, "route": route,
+                    "action": action, "reason": reason,
+                    "failed_tick": failed_tick,
+                    "ban_until": ban_until})
+        return dropped
 
     # -- queries ----------------------------------------------------
 
@@ -358,10 +421,9 @@ class OutcomeTracker:
         """{route: reason} currently banned for ``need``."""
         if type(now_tick) is not int:
             return {}
-        return {route: reason
-                for (n, route), (ban_until, reason)
-                in self._failed.items()
-                if n == need and now_tick < ban_until}
+        return {route: rec[1]
+                for (n, route), rec in self._failed.items()
+                if n == need and now_tick < rec[0]}
 
     def is_failed(self, need: str, route: str,
                   now_tick: Any) -> bool:
@@ -370,10 +432,136 @@ class OutcomeTracker:
     def pending(self) -> list[Expectation]:
         return list(self._pending.values())
 
-    def clear_need(self, need: str) -> None:
+    def clear_need(self, need: str) -> list[tuple[str, str]]:
         """The need recovered: bans and pending expectations for
-        it are moot. A later shortage starts the ladder fresh."""
+        it are moot. A later shortage starts the ladder fresh.
+        Returns the (need, route) pairs actually cleared, so the
+        planner journals an ``outcome_cleared`` row per pair —
+        an unjournaled clear would let the next restart's replay
+        resurrect a ban the recovery already lifted."""
+        cleared = sorted(
+            {k for k in self._pending if k[0] == need}
+            | {k for k in self._failed if k[0] == need})
         self._pending = {k: v for k, v in self._pending.items()
                          if k[0] != need}
         self._failed = {k: v for k, v in self._failed.items()
                         if k[0] != need}
+        return cleared
+
+
+# The journal detail shapes the planner writes (live S2 rows,
+# 2026-12-12): outcome_expected carries Expectation.describe(),
+# the verdict rows carry "<need>:<route> via <action>: <reason>",
+# and outcome_cleared (this track) carries "<need>:<route>
+# cleared: <reason>". A detail that does not match its shape is
+# not a record the rebuild can trust.
+_EXPECTED_DETAIL = re.compile(
+    r"^(?P<need>food|drink):(?P<route>[a-z_]+) via "
+    r"(?P<action>\S+) \((?P<goal>.*)\): expect "
+    r"(?P<metric>[a-z_]+) > (?P<baseline>-?\d+) by tick "
+    r"(?P<deadline>\d+)$", re.DOTALL)
+_VERDICT_DETAIL = re.compile(
+    r"^(?P<need>food|drink):(?P<route>[a-z_]+) via "
+    r"(?P<action>\S+): (?P<reason>.*)$", re.DOTALL)
+_CLEARED_DETAIL = re.compile(
+    r"^(?P<need>food|drink):(?P<route>[a-z_]+) cleared: "
+    r"(?P<reason>.*)$", re.DOTALL)
+
+
+def rebuild_outcome(events: Any) -> OutcomeTracker:
+    """Rebuild bans + pending expectations from journal rows.
+
+    Replays the ``outcome_*`` events oldest -> newest (by id),
+    mirroring the live tracker transitions: ``outcome_expected``
+    opens a pending expectation (a second expected for a route
+    already pending is ignored — a repeat ok never extends the
+    deadline, live or replayed), ``outcome_verified`` closes
+    the expectation and lifts any ban, ``outcome_failed``
+    closes it and bans the route until the verdict's absolute
+    tick plus ``FAIL_BAN_WINDOWS`` windows, ``outcome_dropped``
+    closes it with no verdict, and ``outcome_cleared`` (need
+    recovered, or a rewind prune) removes both. Escalation /
+    blocked rows carry no state and are ignored.
+
+    Each row must carry ``abs_tick`` (the verdict's absolute
+    game tick, computed by the journal read from its year +
+    year-local tick columns): a failed row without one cannot
+    date its ban or pass the rewind guard, so it is skipped —
+    the route gets one fresh chance, never a guessed ban. A
+    route/metric pair that disagrees with ``_ROUTE_METRIC``, an
+    unknown need/route, and malformed rows are likewise
+    skipped, never raised over: one corrupt row must not lose
+    the good records, and the Planner wraps the call so a
+    journal failure rebuilds to an empty tracker.
+
+    What replay cannot restore: a pending expectation's peak
+    (it restarts at baseline; collects after the restart
+    re-derive it, and a window that elapsed wholly unobserved
+    drops unverifiable in :meth:`OutcomeTracker.observe`
+    rather than failing on a peak nobody saw). Ban expiry
+    needs no row: it is a function of the absolute tick, so a
+    ban that expired during downtime reads expired on the
+    first live clock.
+    """
+    tracker = OutcomeTracker()
+    if not isinstance(events, list):
+        return tracker
+    rows = [r for r in events if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("id")
+              if type(r.get("id")) is int else 0)
+    for row in rows:
+        kind = row.get("kind")
+        detail = row.get("detail")
+        if not isinstance(detail, str):
+            continue
+        detail = detail.strip()
+        if kind == "outcome_expected":
+            m = _EXPECTED_DETAIL.match(detail)
+            if m is None:
+                continue
+            route_id = (m.group("need"), m.group("route"))
+            if _ROUTE_METRIC.get(route_id) != m.group("metric"):
+                continue
+            if route_id in tracker._pending:
+                continue
+            deadline = int(m.group("deadline"))
+            goal = m.group("goal")
+            tracker._pending[route_id] = Expectation(
+                need=route_id[0], route=route_id[1],
+                metric=m.group("metric"),
+                baseline=int(m.group("baseline")),
+                start_tick=deadline - ROUTE_WINDOWS[route_id[1]],
+                deadline=deadline,
+                goal_key="" if goal == "no goal key" else goal,
+                action=m.group("action"), rebuilt=True)
+            continue
+        if kind == "outcome_cleared":
+            m = _CLEARED_DETAIL.match(detail)
+            if m is None:
+                continue
+            route_id = (m.group("need"), m.group("route"))
+            tracker._pending.pop(route_id, None)
+            tracker._failed.pop(route_id, None)
+            continue
+        if kind not in ("outcome_verified", "outcome_failed",
+                        "outcome_dropped"):
+            continue
+        m = _VERDICT_DETAIL.match(detail)
+        if m is None:
+            continue
+        route_id = (m.group("need"), m.group("route"))
+        if route_id not in _ROUTE_METRIC:
+            continue
+        tracker._pending.pop(route_id, None)
+        if kind == "outcome_verified":
+            tracker._failed.pop(route_id, None)
+        elif kind == "outcome_failed":
+            abs_tick = row.get("abs_tick")
+            if type(abs_tick) is not int:
+                continue
+            tracker._failed[route_id] = (
+                abs_tick + FAIL_BAN_WINDOWS
+                * ROUTE_WINDOWS[route_id[1]],
+                m.group("reason").strip() or "unknown cause",
+                abs_tick, m.group("action"))
+    return tracker

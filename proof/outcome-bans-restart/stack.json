@@ -1,0 +1,13 @@
+{
+  "track": "outcome-bans-restart",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/m2-embark/df",
+  "state_dir": "/home/hatch/.config/df-agent-harness-scratch-outcome-bans",
+  "display": ":118",
+  "http_port": 8803,
+  "df_port": 5018,
+  "pids": {
+    "daemon": null,
+    "df": 37881,
+    "xvfb": 25054
+  }
+}

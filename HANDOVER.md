@@ -46,6 +46,33 @@ jobs, +2,544 ticks edible_raw 7->27, food 13->64. Suite 8735
 passed + 2 contention flakes passing isolated; ruff clean;
 scratch stack DOWN verified (check rc=0, ports free), DF tree
 removed. Proof: `proof/gather-box-cost/PROOF.md`.
+## 2026-12-12 — branch `track/outcome-bans-restart` (outcome bans / failure memory across restarts, UNMERGED; coordinator gates merge/deploy)
+
+Root cause: loop blocks already rebuilt from the journal
+(LP-6), but outcome bans + pending expectations and the
+LoopDetector's history/episodes were per-daemon-run — every
+restart forgot every ban and re-ran the known-failing route
+for another full window; recovery clears were not journaled
+at all. Fix: `outcome.rebuild_outcome` replays `outcome_*`
+journal rows at Planner construction (ban until verdict abs
+tick + 2 windows; expiry is tick-derived, so downtime expiry
+reads expired; a pending window elapsed wholly unobserved
+drops unverifiable, never failed); `outcome_cleared`
+journaled on recovery and on rewind prune (LP-25: a ban from
+a rewound-away timeline is dropped + journaled, never
+poisons the restored one); LoopDetector state snapshotted
+atomically to `loop-detector-state.json` beside `journal.db`
+after every observation, restored at construction, dropped
+on a rewound clock (`loop_detector_reset`). Live scratch
+proof (`proof/outcome-bans-restart/PROOF.md`): ban
+established on the starving Zokunthob copy, scratch daemon
+restarted twice with `outcome_failed_routes ['food:gather']`
+rebuilt at startup, planner restart dropped the repeat,
+expiry leg re-executed gather after ban_until, rewind leg
+pruned the void ban + executed gather. Suite 8726 passed +
+18 environmental failures (quota ENOSPC / sparse checkout)
+rerun green; ruff clean; scratch stack torn down verified
+(DF 37881, Xvfb 25054, ports free).
 
 ## 2026-12-12 — branch `track/fishery-route` (fishing food route, UNMERGED; coordinator gates merge/deploy)
 

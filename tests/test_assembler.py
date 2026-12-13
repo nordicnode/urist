@@ -3396,19 +3396,23 @@ class TestHistoryAndEventsWiring(unittest.TestCase):
         ]
 
     def _bus_events(self):
+        # Dated just before _state()'s clock (125, year_tick
+        # 72000): the bus window is recent by construction, and
+        # the Events section drops dated rows outside its
+        # 14-day recency window (event-replay contamination).
         return [
             {"seq": 1, "id": "evt-1", "type": "report",
              "severity": "notice", "urgency": "routine",
-             "tick": 100, "year": 125, "at": 1, "source": "poll",
+             "tick": 71700, "year": 125, "at": 1, "source": "poll",
              "data": {"text": "It has started raining."}},
             {"seq": 2, "id": "evt-2", "type": "stock_low",
              "severity": "critical", "urgency": "immediate",
-             "tick": 200, "year": 125, "at": 2, "source": "poll",
+             "tick": 71800, "year": 125, "at": 2, "source": "poll",
              "data": {"kind": "drink", "units": 3,
                       "threshold": 10}},
             {"seq": 3, "id": "evt-3", "type": "job_completed",
              "severity": "info", "urgency": "low",
-             "tick": 300, "year": 125, "at": 3, "source": "poll",
+             "tick": 71900, "year": 125, "at": 3, "source": "poll",
              "data": {"job_id": 42, "job_type": "BrewDrink"}},
         ]
 

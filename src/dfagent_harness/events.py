@@ -94,6 +94,7 @@ __all__ = [
     "known_arrival_ids_from_journal",
     "known_completed_jobs_from_journal",
     "event_absolute_tick",
+    "watcher_event_identity",
     "void_bus_journal",
     "same_fort_save",
     "install_watcher",
@@ -245,6 +246,65 @@ def event_absolute_tick(event: Any) -> Optional[int]:
     if year < 1 or tick < 0 or tick >= 403200:
         return None
     return year * 403200 + tick
+
+
+def watcher_event_identity(event: Any) -> Optional[tuple]:
+    """Durable identity of one watcher (eventful) occurrence, or None.
+
+    The watch log lives in the DF dir, is shared across forts and
+    timelines, and its rows carry no fort identity. When the drain
+    offset is lost or stops matching the file (DF tree replaced,
+    log truncated/rotated, offset file gone) the drain replays the
+    whole log from byte 0 — deliberately, for M7 accounting
+    corroboration — and every historical record converts to an
+    event again. Ring dedup cannot stop that: the ring holds 1000
+    events and a replay burst is tens of thousands, so each key is
+    evicted long before its duplicate arrives (live 2026-12-12:
+    the same log replayed 4x in a day; unit 10280's year-243 death
+    from another fort republished at seq 10217/50305/105491/
+    160053 and read as a current Zokunthob death). LP-25 voiding
+    cannot stop it either: it voids only rows dated AFTER the
+    fort clock, and replayed history is past-dated.
+
+    Identity is (type, dedup_key, year, tick) for a dated
+    eventful event — the same record replayed has the same
+    identity and is dropped at publish, however old; a genuinely
+    new occurrence (same unit dying again in a rewound timeline
+    at a different tick) has a different identity and publishes.
+    Events without a dedup_key (invasion) fall back to a canonical
+    rendering of ``data``. Undated, non-eventful, or malformed
+    events return None: no durable identity, ring dedup only —
+    poll-diff events re-fire legitimately across restarts and
+    must not be pinned forever. Never raises.
+    """
+    if not isinstance(event, dict):
+        return None
+    if event.get("source") != "eventful":
+        return None
+    if event_absolute_tick(event) is None:
+        return None
+    key = event.get("dedup_key")
+    if event.get("type") == "unit_death":
+        # Canonicalize across the dedup-key format change: rows
+        # journaled before the occurrence-carrying key read
+        # ``unit_death:{uid}``; the same death replayed now
+        # carries ``unit_death:{uid}:{year}:{tick}``. Identity
+        # must match or the first post-change replay republishes
+        # every historical death once.
+        data = event.get("data")
+        uid = data.get("unit_id") if isinstance(data, dict) \
+            else None
+        if type(uid) is int:
+            key = (f"unit_death:{uid}:{event.get('year')}:"
+                   f"{event.get('tick')}")
+    if not isinstance(key, str) or not key:
+        try:
+            key = json.dumps(event.get("data") or {},
+                             sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            return None
+    return (event.get("type"), key,
+            event.get("year"), event.get("tick"))
 
 
 def _require_void_tick(absolute_tick: Any) -> int:
@@ -2327,8 +2387,13 @@ class EventBus:
     dropped (the safety net for the same underlying change arriving
     from both eventful and poll-diff); keys leave the seen set when
     their event leaves the ring, so a genuinely new occurrence with
-    the same key can fire again after the ring turns over. Detectors
-    that re-fire a condition (distress, stock levels) also mint a
+    the same key can fire again after the ring turns over. Watcher
+    (eventful) events additionally carry a durable identity
+    (:func:`watcher_event_identity`) remembered for the whole
+    journal, not just the ring: an offset-lost drain replays the
+    entire watch log, and identical historical records must never
+    republish as current events (event-replay contamination).
+    Detectors that re-fire a condition (distress, stock levels) also mint a
     fresh key per activation, so they are never blocked by an earlier
     firing still in the ring.
     """
@@ -2340,6 +2405,10 @@ class EventBus:
         self._lock = threading.Lock()
         self._ring: deque[dict[str, Any]] = deque()
         self._key_counts: dict[str, int] = {}
+        # Durable watcher identities (see watcher_event_identity):
+        # every eventful occurrence this journal has ever accepted,
+        # rebuilt from the journal at load and after a rewind void.
+        self._watcher_identities: set[tuple] = set()
         self._subscribers: list[Callable[[dict[str, Any]], None]] = []
         self._seq = 0
         if self.journal_path is not None:
@@ -2353,15 +2422,21 @@ class EventBus:
             lines = self.journal_path.read_text().splitlines()
         except OSError:
             return
-        for line in lines[-self.maxlen:]:
+        for line in lines:
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
             if not isinstance(event, dict) or "seq" not in event:
                 continue
+            identity = watcher_event_identity(event)
+            if identity is not None:
+                self._watcher_identities.add(identity)
             self._ring.append(event)
+            while len(self._ring) > self.maxlen:
+                self._ring.popleft()
             self._seq = max(self._seq, int(event["seq"]))
+        for event in self._ring:
             if event.get("dedup_key"):
                 key = event["dedup_key"]
                 self._key_counts[key] = self._key_counts.get(key, 0) + 1
@@ -2371,9 +2446,15 @@ class EventBus:
         or ``None`` when it was a duplicate (``dedup_key`` already
         seen). Never raises for a subscriber failure."""
         key = event.get("dedup_key")
+        identity = watcher_event_identity(event)
         with self._lock:
+            if identity is not None \
+                    and identity in self._watcher_identities:
+                return None
             if key is not None and key in self._key_counts:
                 return None
+            if identity is not None:
+                self._watcher_identities.add(identity)
             self._seq += 1
             stamped = dict(event)
             stamped["seq"] = self._seq
@@ -2491,6 +2572,37 @@ class EventBus:
                 if key:
                     self._key_counts[key] = \
                         self._key_counts.get(key, 0) + 1
+            # Durable identities follow the void: an occurrence
+            # from the abandoned timeline must be able to publish
+            # again when the rewound fort re-reaches it, so the
+            # set is rebuilt from what survived — the journal
+            # file when there is one (it holds more than the
+            # ring), else the ring. A journal that cannot be
+            # re-read keeps the pre-void set (fail closed: a
+            # suppressed re-occurrence beats a phantom replay).
+            if self.journal_path is not None:
+                try:
+                    surviving = self.journal_path.read_text(
+                        encoding="utf-8",
+                        errors="replace").splitlines()
+                except OSError:
+                    surviving = None
+                if surviving is not None:
+                    identities: set[tuple] = set()
+                    for line in surviving:
+                        try:
+                            row = json.loads(line)
+                        except (json.JSONDecodeError, ValueError):
+                            continue
+                        ident = watcher_event_identity(row)
+                        if ident is not None:
+                            identities.add(ident)
+                    self._watcher_identities = identities
+            else:
+                self._watcher_identities = {
+                    ident for event in self._ring
+                    if (ident := watcher_event_identity(event))
+                    is not None}
             subscribers = list(self._subscribers)
         if marker is not None:
             for fn in subscribers:
@@ -2591,10 +2703,17 @@ def watcher_record_to_event(
                              "citizen": resolved.get("citizen", True),
                              "race": resolved.get("race"),
                              "pos": resolved.get("pos")})
+        # The dedup key carries the occurrence (year/tick), like
+        # job_completed: id alone blocked a genuine second death
+        # of the same unit id (rewound timeline, id reuse across
+        # forts) while the first was still in the ring, and gave
+        # the durable identity nothing to distinguish. The same
+        # record replayed still dedups: same id, year and tick.
         return make_event(
             "unit_death", "warning", data,
             source="eventful", tick=tick, year=year,
-            dedup_key=(f"unit_death:{uid}" if uid is not None else None))
+            dedup_key=(f"unit_death:{uid}:{year}:{tick}"
+                       if uid is not None else None))
     if kind == "REPORT":
         text = record.get("text")
         data: dict[str, Any] = {

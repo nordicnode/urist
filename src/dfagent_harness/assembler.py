@@ -111,6 +111,20 @@ MAX_REPORTS = 3
 # showed the 5 most urgent. 8 costs ~3 lines and keeps more of
 # the bus window (job cancellations, mandates) in view.
 MAX_EVENTS = 8
+# Events-section recency window (event-replay contamination):
+# a dated bus event older than this — or dated in the fort's
+# future — is not current news and never renders, however
+# recently it was (re)published. Replayed watch-log history
+# and a previous fort's/timeline's rows left in the daemon's
+# recent window are past- or future-dated against the loaded
+# fort; without this filter they render as P1 deaths the
+# decider cites as current (live: decision 649 "three deaths"
+# on the embark fort; unit 10280's year-243 death). 14 days
+# matches the planner/attention death-recency window
+# (planner.DEATH_RECENT_TICKS), so the sections agree on what
+# "recent" means. Undated rows (daemon lifecycle, display
+# shapes) carry no fort clock and still render.
+EVENTS_RECENT_TICKS = 14 * 1200
 MAX_AREAS = 15
 # MAX_HISTORY raised 2 -> 3 on 2026-12-02 (decider
 # information): the daemon already fetches the last 3
@@ -2952,17 +2966,25 @@ def _event_text(event: dict[str, Any],
 
 
 def _events(events: Optional[list[dict[str, Any]]],
-            deaths_by_unit: Optional[dict[int, str]] = None
+            deaths_by_unit: Optional[dict[int, str]] = None,
+            now_abs_tick: Optional[int] = None
             ) -> tuple[str, str]:
     if not events:
         return "Events: nothing new.", "0 events"
     rows = [e for e in events if isinstance(e, dict)]
+    if type(now_abs_tick) is int:
+        from .events import event_absolute_tick
+        rows = [e for e in rows
+                if (dated := event_absolute_tick(e)) is None
+                or 0 <= now_abs_tick - dated
+                <= EVENTS_RECENT_TICKS]
     if not rows:
         return "Events: nothing new.", "0 events"
     # P0 first (priority ascending), most recent first.
+    from .events import event_absolute_tick as _abs_tick
     ordered = sorted(
         rows, key=lambda e: (_event_priority(e),
-                             -(e.get("tick") or 0)))[:MAX_EVENTS]
+                             -(_abs_tick(e) or 0)))[:MAX_EVENTS]
     lines = ["Events (most urgent first):"]
     for e in ordered:
         lines.append(f"  [P{_event_priority(e)}] "
@@ -5004,7 +5026,8 @@ def assemble(state: dict[str, Any],
         "areas", lambda: _areas(areas, survey, tick))
     events_text, events_short = _guard("events",
                                        lambda: _events(
-                                           events, _deaths_by_unit))
+                                           events, _deaths_by_unit,
+                                           abs_tick))
     # M1 futility half: the count-only patterns are gated on
     # the live jobs + ages from this same collect before they
     # reach History — a draining queue renders no line.

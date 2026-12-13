@@ -48,6 +48,33 @@ remainder quarantined inert. Suite 8899 passed, ruff clean;
 scratch torn down verified (DF 44612/Xvfb 43735 gone, ports
 5045/8835 + :143 free, check rc=0). Proof at
 `proof/suspended-job-churn/PROOF.md`.
+## 2026-12-13 — branch `track/safety-net-threat` (threat/seal steps in safety net, UNMERGED; coordinator gates merge/deploy)
+
+Threat block lived in decide() only: on model ticks
+(qwen4 primary) burrow/alert/lock/wall/stand-down and the
+sealable-shelter route fired only if the model chose them
+(daemon siege window = more frequent model ticks, not
+deterministic steps; escalation candidates are food/drink
+only; route P2 threat sat in the non-survival budget
+behind aged craft relief). Measured on scratch collect:
+main net threat [] vs decide burrow+alert. Fix: threat
+block extracted verbatim into shared `_threat_decisions`;
+net carries actionable half first in net order (seal
+locks, burrow, alert, lock+wall, stand-down, route step;
+logs/pause stay rule-tick), model copies suppress net
+copies (lowering alert does not suppress raise), threat
+P2 joins survival budget, escalation injects behind
+threat steps, route work holds while alert up (live:
+dig under alert never claimed). Proof (external decider,
+empty model actions, staged 5 goblins ~95 tiles out on
+scratch copy of live save): burrow+alert ok tick 142935,
+18/18 inside by 145875; stand-down ok 147706; route
+make/build door, retarget underground, reserve stockpile
+unaided; second siege alert ok 152167, 18/18 inside room
+153083, lock ok (wall placed, not constructed in 120s;
+service restart killed stack before retry). Proof:
+`proof/safety-net-threat/PROOF.md`; scratch stack DOWN
+verified (check rc=0, ports 5046/8836 + display :144 free).
 
 ## 2026-12-13 — branch `track/stocks-forbidden-audit` (usable-stock definition, UNMERGED; coordinator gates merge/deploy)
 

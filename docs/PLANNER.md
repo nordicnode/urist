@@ -691,6 +691,28 @@ that could unblock it.
   lock/wall lands before hostiles cross the map.
 - Responses are shelter-only. There is no military (see below), so
   the planner never sends anyone at a threat, armed or not.
+- Safety-net threat (2026-12-13): the actionable threat steps
+  ride the safety net on model ticks, first in net order — seal
+  locks, Shelter burrow create + civilian alert, shelter door
+  lock + wall-seal, stand-down (lower alert, remove wall,
+  re-open sealed doors), and the sealable-shelter route step.
+  Before this the threat block lived in decide() only: on a
+  model tick (qwen4 primary) burrow/alert/lock/wall fired only
+  if the model chose them — the daemon siege window only
+  decided more often (~150-tick advance) and the survival-
+  escalation ladder's candidates are food/drink only. One
+  shared `_threat_decisions` rule serves decide() (whole rule,
+  incl. hold/watch/propose logs and the pause hold) and the net
+  (actionable steps only; logs and the pause hold stay
+  rule-tick work — the daemon journals threat_hold itself and
+  unpauses at tick end, and a pause row would spend a survival
+  slot ahead of the alert). Threat P2 (the shelter route) is
+  survival budget now, so an aged craft-relief step cannot
+  take its slot; the escalation ladder injects behind threat
+  P1/P2 steps for the same reason. A model copy (same burrow,
+  same alert direction, same door, same wall tile) suppresses
+  the net's copy; a model lowering the alert mid-siege does
+  not suppress the net's raise.
 
 ### Nobles
 - Manager (position 10) is appointed first, via the `n` nobles

@@ -1,7 +1,7 @@
 """Unit tests for throughput step B: per-domain budgets + aging +
 a correct tiebreak (action-throughput-design.md §3 Option B).
 
-- Survival (threat P1 + needs P1/P2) gets 2 slots/tick; production
+- Survival (threat P1/P2 + needs P1/P2) gets 2 slots/tick; production
   + nobles + expansion share 1 slot — effective cap 3/tick, but
   the third slot can only be spent outside survival.
 - Aging: a decision deferred N game ticks runs N // 5 priority
@@ -227,9 +227,14 @@ class SurvivalBucketTests(unittest.TestCase):
                         decision="d", reason="r", action="queue_job",
                         kwargs={}, goal_key="k")
 
-    def test_survival_set_is_threat_p1_and_needs_p1_p2(self):
+    def test_survival_set_is_threat_p1_p2_and_needs_p1_p2(self):
+        # Threat P2 joined in safety-net-threat: the sealable-
+        # shelter route is P2 threat and deferred behind aged
+        # craft relief in the non-survival budget.
         self.assertTrue(_is_survival_decision(
             self._dec(1, "threat")))
+        self.assertTrue(_is_survival_decision(
+            self._dec(2, "threat")))
         self.assertTrue(_is_survival_decision(
             self._dec(1, "needs")))
         self.assertTrue(_is_survival_decision(
@@ -237,7 +242,7 @@ class SurvivalBucketTests(unittest.TestCase):
 
     def test_everything_else_is_non_survival(self):
         cases = [
-            (2, "threat"), (3, "threat"),
+            (3, "threat"),
             (3, "needs"), (5, "needs"),
             (1, "production"), (1, "nobles"), (1, "expansion"),
             (5, "bogus"),

@@ -2377,10 +2377,15 @@ def _decision_sort_key(d: "Decision",
 
 def _is_survival_decision(d: "Decision") -> bool:
     """True when a decision spends a survival-budget slot:
-    threat P1 or needs P1/P2 (the design's survival set). Static
-    priority, not effective: aging promotes a decision inside its
-    own budget, it never moves it into the survival budget."""
-    return ((d.domain == "threat" and d.priority == 1)
+    threat P1/P2 or needs P1/P2 (the design's survival set).
+    Threat P2 joined in safety-net-threat: the sealable-
+    shelter route (dig/door/burrow/reserve, all P2 threat)
+    sat in the non-survival budget, where an aged craft-
+    relief step (P4 needs, effective P1) took the single
+    other slot ahead of building the seal. Static priority,
+    not effective: aging promotes a decision inside its own
+    budget, it never moves it into the survival budget."""
+    return ((d.domain == "threat" and d.priority in (1, 2))
             or (d.domain == "needs"
                 and d.priority in (1, 2)))
 
@@ -2466,7 +2471,7 @@ def _blind_gate(decisions: list[Decision],
     """(kept, held) under collect blindness.
 
     When no survival section is blind, everything is kept.
-    When blind, only survival decisions (threat P1, needs
+    When blind, only survival decisions (threat P1/P2, needs
     P1/P2 — the set whose own rule guards had enough data to
     fire) and log decisions (no game effect, honest
     journaling) survive; every expansion/production/nobles/
@@ -2979,6 +2984,286 @@ def _farm_decisions(s: dict[str, Any],
     return out
 
 
+def _shelter_alert_up(state: dict[str, Any]) -> bool:
+    """True when the civilian alert is up on the Shelter
+    burrow. Malformed burrows section reads False (unknown
+    never holds work)."""
+    section = state.get("burrows") if isinstance(state, dict) \
+        else None
+    if not isinstance(section, dict):
+        return False
+    burrows = section.get("burrows")
+    alerts = section.get("alerts")
+    idx = section.get("civ_alert_idx")
+    if not isinstance(burrows, list) \
+            or not isinstance(alerts, list) or not _is_int(idx):
+        return False
+    shelter_ids = {b["id"] for b in burrows
+                   if isinstance(b, dict)
+                   and b.get("name") == SHELTER_BURROW_NAME
+                   and _is_int(b.get("id"))}
+    active = alerts[idx] if 0 <= idx < len(alerts) else None
+    return bool(shelter_ids and isinstance(active, dict)
+                and isinstance(active.get("burrows"), list)
+                and shelter_ids.intersection(active["burrows"]))
+
+
+def _route_held_by_alert(state: dict[str, Any],
+                         route: Optional[Decision]) -> bool:
+    """True when a sealable-shelter route work step must wait
+    for stand-down: the civilian alert restricts citizens to
+    the Shelter burrow, and the route's dig/build/queue/
+    stockpile work sits outside it, so the job is never
+    claimed (live scratch 2026-12-13: route dig_room under a
+    raised alert failed "not claimed by any miner" while all
+    18 citizens stood inside the burrow). Burrow create/
+    retarget are instant writes, not jobs — retargeting the
+    alerted burrow underground is itself a sealing step, so
+    those still fire."""
+    return (route is not None
+            and route.action in ("dig_to_completion",
+                                 "build_furniture",
+                                 "build_wall",
+                                 "queue_job",
+                                 "create_stockpile")
+            and _shelter_alert_up(state))
+
+
+def _threat_decisions(state: dict[str, Any],
+                      summary: dict[str, Any],
+                      readiness: Optional[dict[str, Any]] = None,
+                      threat_sealed_doors: Any = None,
+                      dig_site: Optional[dict[str, Any]] = None,
+                      net: bool = False) -> list[Decision]:
+    """The threat/seal/shelter steps, shared by decide() and
+    the safety net (safety-net-threat).
+
+    One source of truth: decide() runs it whole (hold/watch/
+    propose logs included, the sealable-shelter route at its
+    own 1e position); the safety net runs it with net=True on
+    model ticks, where decide() never runs — before this, no
+    threat step could fire deterministically on a model tick
+    (the daemon siege window only decided more often, and the
+    survival-escalation ladder's candidates are food/drink
+    only), so burrow/alert/lock/wall waited on the model
+    choosing them while hostiles crossed the map. Net mode
+    keeps only actionable steps: log rows (watch/propose/
+    stand-down note) stay rule-tick work — a log every model
+    tick is journal spam — and the pause hold stays out too
+    (the daemon journals threat_hold itself and unpauses at
+    tick end regardless; a pause row would spend a survival
+    slot ahead of the alert/lock). Net mode also carries the
+    sealable-shelter route step (decide()'s 1e), so the seal
+    keeps building on model ticks. Duplicate creates/locks
+    collapse to the first (highest-priority) copy: the siege
+    burrow create and the route burrow create name the same
+    burrow, and seal_and_wait + the shelter lock can name
+    the same door.
+    """
+    out: list[Decision] = []
+    # -- 1. Threats (safety) -------------------------------------------
+    # Military assessment (military.py): the tier and the response
+    # come from the module, so the planner's threat decisions and
+    # the snapshot's Military section agree on the numbers. The
+    # seal half of readiness comes from the buildings collect
+    # (military.readiness_from_state, threaded by the daemon):
+    # a critical unwinnable threat with an unlocked door seals
+    # (one lock_door per door, goal_key threat:seal:bldg_<id>),
+    # and a clear map re-opens the doors the seal locked
+    # (unlock_door, threat:unseal:bldg_<id>). Squads, forge, and
+    # stocks still need the phase-2 observation, so muster never
+    # fires until it lands. The old inline
+    # distance block is gone; _nearest_hostile_distance is still
+    # used by the daemon's threat-hold in _planner_tick (it
+    # journals "threat_hold" at dist <= 5 and the tick still
+    # decides and unpauses at the end — the hold never skips
+    # the tail since the 2026-12-02 S1 freeze). Note: the module's _chebyshev counts |dz| in the max,
+    # the planner's did not — so a hostile many z-levels away can
+    # read "far" (no decision) where the old code said "near"
+    # (watch). The critical tier cannot diverge: a critical hold
+    # needs dz == 0, where both distances are identical.
+    #
+    # Malformed units fail LOUDLY in military.py (_require_list /
+    # _require_dict / _pos3) and that contract is deliberate for
+    # direct callers — but a raise here used to escape decide()
+    # and kill the whole tick (Planner.tick() catches it as
+    # planner_error with ZERO decisions, survival rules included).
+    # So the threat block degrades: a malformed units section
+    # skips the threat decisions only, and the rest of the tick
+    # still decides. The catch is narrow on purpose — only the
+    # (TypeError, ValueError) the validation helpers raise; a
+    # KeyError / AttributeError from a real bug still escapes to
+    # the planner_error path. The skip is safe, not blind: the
+    # daemon's threat-hold reads the same state through
+    # _nearest_hostile_distance, which skips malformed entries
+    # per element instead of raising, so a truly-near hostile
+    # still holds the game paused through decide even on a tick
+    # whose threat block skipped; and the snapshot's Military
+    # section degrades to "unavailable" on the same raise
+    # (assembler._military), so the malformation stays visible
+    # to the model instead of reading as "no threat". Only the
+    # game-data reads can raise here in practice: readiness
+    # is daemon-derived (readiness_from_state) and
+    # siege_reported is never passed, so a malformed
+    # readiness / flag would be a caller bug — and it, too,
+    # degrades to a skipped threat block rather than a dead
+    # tick, which is the right trade for a pure function whose
+    # caller cannot distinguish the two. select_response cannot
+    # raise on its own given an assessment assess_threat just
+    # built (its only raises are a non-dict assessment, which
+    # assess_threat never returns, and a bad current_alert,
+    # which is never passed) — it rides inside the same guard
+    # so the pair degrades as one unit. See
+    # tests/test_lp21_fix.py::test_malformed_units_never_raise_decide.
+    if summary.get("has_units"):
+        try:
+            assessment = assess_threat(state, readiness=readiness)
+            proposal = select_response(assessment)
+            # The doors the seal can lock, read from the same
+            # state (unlocked_doors is tolerant: a state without
+            # a readable buildings list reads as no plannable
+            # doors, never a raise — the seal branch below
+            # degrades to the logged proposal).
+            seal_doors = (
+                unlocked_doors(state)
+                if proposal["response"] == "seal_and_wait" else [])
+        except (TypeError, ValueError):
+            proposal = None
+            seal_doors = []
+        # proposal None -> malformed units: no threat decision
+        # this tick; the rules below still decide.
+        if proposal is not None:
+            response = proposal["response"]
+            if response == "hold_paused":
+                out.append(Decision(
+                    1, "threat",
+                    "hold the fort: hostile within 5 tiles of a "
+                    "citizen",
+                    proposal["reason"],
+                    "pause", {"paused": True},
+                    goal_key="threat:hold"))
+            elif response == "watch":
+                out.append(Decision(
+                    2, "threat",
+                    "watch hostile, keep work away from it",
+                    proposal["reason"],
+                    "log", {"message": "hostile near, watching"},
+                    goal_key="threat:watch"))
+            elif response == "seal_and_wait":
+                # The seal is real now (lock_door, verified by
+                # read-back): one P1 lock per unlocked door, each
+                # with its own goal key so a failed lock backs
+                # off only that door. With no plannable door
+                # (none unlocked, or the buildings section
+                # unreadable) the proposal is logged for the
+                # model, never auto-executed — the old behaviour.
+                if seal_doors:
+                    for _door in seal_doors:
+                        _bid = _door["id"]
+                        out.append(Decision(
+                            1, "threat",
+                            "lock the doors against the invasion",
+                            proposal["reason"],
+                            "lock_door", {"building_id": _bid},
+                            goal_key=f"threat:seal:bldg_{_bid}"))
+                else:
+                    text = _proposal_text(proposal)
+                    out.append(Decision(
+                        1, "threat",
+                        "seal the entrance and wait (proposal, "
+                        "needs approval)",
+                        text,
+                        "log", {"message": text},
+                        goal_key="threat:propose"))
+            elif response == "muster_at_choke":
+                # No harness action musters yet (MILITARY.md
+                # phases 5/8/9): the proposal is logged for the model
+                # to decide on, never auto-executed. commits_to_fight
+                # is True only for muster — the model must approve it.
+                text = _proposal_text(proposal)
+                out.append(Decision(
+                    1, "threat",
+                    "muster at the choke point (proposal, needs "
+                    "approval)",
+                    text,
+                    "log", {"message": text},
+                    goal_key="threat:propose"))
+            elif response == "stand_down":
+                out.append(Decision(
+                    3, "threat",
+                    "stand down: no hostiles remain",
+                    proposal["reason"],
+                    "log", {"message": proposal["reason"]},
+                    goal_key="threat:stand_down"))
+            # "none" -> no decision.
+            #
+            # Stand-down, seal half: when the map is clear of
+            # hostiles, re-open the doors the seal locked. Only
+            # doors the threat response itself locked (the
+            # Planner's sealed set, maintained from lock/unlock
+            # outcomes) and that still read locked — a door the
+            # model locked for its own reasons is never silently
+            # re-opened, and a door already unlocked needs no
+            # action. The hostile-count gate matters: "none" also
+            # covers a far-tier threat, and the seal stays shut
+            # while any hostile is on the map.
+            if (not assessment["hostiles"]
+                    and threat_sealed_doors):
+                _still_locked = {
+                    _d["id"]
+                    for _d in locked_doors(state)}
+                for _bid in sorted(threat_sealed_doors
+                                   & _still_locked):
+                    out.append(Decision(
+                        3, "threat",
+                        "re-open the doors: threat clear",
+                        "No hostiles remain; lift the seal the "
+                        "invasion response locked.",
+                        "unlock_door", {"building_id": _bid},
+                        goal_key=f"threat:unseal:bldg_{_bid}"))
+            # Shelter half (siege defense, 2026-12-12): the
+            # distance tiers read a map-edge siege as "far" and
+            # proposed nothing while citizens kept gathering
+            # outside; the model improvised a burrow 14k ticks
+            # and 8 deaths later. The deterministic rule raises
+            # the civilian alert on siege-scale hostiles at any
+            # distance and lowers it when the map clears.
+            out.extend(_shelter_decisions(state, assessment))
+    if net:
+        # Sealable-shelter route (decide() 1e): one P2 threat
+        # step per tick building the seal before any siege.
+        # The no-pick gate is stone_dig.dig_gate's, the same
+        # read decide() threads in; a malformed gate read
+        # abstains from the route, never the siege steps.
+        try:
+            from .stone_dig import dig_gate as _dig_gate_fn
+            _no_pick = _dig_gate_fn(summary, dig_site)["no_pick"]
+            _route = _sealable_shelter_decision(
+                state, summary, dig_site, _no_pick)
+        except Exception:  # noqa: BLE001 - route stays out
+            _route = None
+        if _route is not None \
+                and not _route_held_by_alert(state, _route):
+            out.append(_route)
+        out = [d for d in out if d.action not in ("log", "pause")]
+    seen: set[tuple[str, str]] = set()
+    deduped: list[Decision] = []
+    for d in out:
+        if d.action == "create_burrow" and isinstance(
+                d.kwargs, dict):
+            key = ("create_burrow",
+                   str(d.kwargs.get("burrow_name")))
+        else:
+            key = (d.action,
+                   json.dumps(d.kwargs, sort_keys=True,
+                              default=str))
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(d)
+    return deduped
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
@@ -3233,173 +3518,13 @@ def decide(state: dict[str, Any],
                   if s["stone"] is not None else "unknown")
 
     # -- 1. Threats (safety) -------------------------------------------
-    # Military assessment (military.py): the tier and the response
-    # come from the module, so the planner's threat decisions and
-    # the snapshot's Military section agree on the numbers. The
-    # seal half of readiness comes from the buildings collect
-    # (military.readiness_from_state, threaded by the daemon):
-    # a critical unwinnable threat with an unlocked door seals
-    # (one lock_door per door, goal_key threat:seal:bldg_<id>),
-    # and a clear map re-opens the doors the seal locked
-    # (unlock_door, threat:unseal:bldg_<id>). Squads, forge, and
-    # stocks still need the phase-2 observation, so muster never
-    # fires until it lands. The old inline
-    # distance block is gone; _nearest_hostile_distance is still
-    # used by the daemon's threat-hold in _planner_tick (it
-    # journals "threat_hold" at dist <= 5 and the tick still
-    # decides and unpauses at the end — the hold never skips
-    # the tail since the 2026-12-02 S1 freeze). Note: the module's _chebyshev counts |dz| in the max,
-    # the planner's did not — so a hostile many z-levels away can
-    # read "far" (no decision) where the old code said "near"
-    # (watch). The critical tier cannot diverge: a critical hold
-    # needs dz == 0, where both distances are identical.
-    #
-    # Malformed units fail LOUDLY in military.py (_require_list /
-    # _require_dict / _pos3) and that contract is deliberate for
-    # direct callers — but a raise here used to escape decide()
-    # and kill the whole tick (Planner.tick() catches it as
-    # planner_error with ZERO decisions, survival rules included).
-    # So the threat block degrades: a malformed units section
-    # skips the threat decisions only, and the rest of the tick
-    # still decides. The catch is narrow on purpose — only the
-    # (TypeError, ValueError) the validation helpers raise; a
-    # KeyError / AttributeError from a real bug still escapes to
-    # the planner_error path. The skip is safe, not blind: the
-    # daemon's threat-hold reads the same state through
-    # _nearest_hostile_distance, which skips malformed entries
-    # per element instead of raising, so a truly-near hostile
-    # still holds the game paused through decide even on a tick
-    # whose threat block skipped; and the snapshot's Military
-    # section degrades to "unavailable" on the same raise
-    # (assembler._military), so the malformation stays visible
-    # to the model instead of reading as "no threat". Only the
-    # game-data reads can raise here in practice: readiness is
-    # always None on the live path (_decide_tick never passes
-    # it) and siege_reported is never passed, so a malformed
-    # readiness / flag would be a caller bug — and it, too,
-    # degrades to a skipped threat block rather than a dead
-    # tick, which is the right trade for a pure function whose
-    # caller cannot distinguish the two. select_response cannot
-    # raise on its own given an assessment assess_threat just
-    # built (its only raises are a non-dict assessment, which
-    # assess_threat never returns, and a bad current_alert,
-    # which is never passed) — it rides inside the same guard
-    # so the pair degrades as one unit. See
-    # tests/test_lp21_fix.py::test_malformed_units_never_raise_decide.
-    if has_u:
-        try:
-            assessment = assess_threat(state, readiness=readiness)
-            proposal = select_response(assessment)
-            # The doors the seal can lock, read from the same
-            # state (unlocked_doors is tolerant: a state without
-            # a readable buildings list reads as no plannable
-            # doors, never a raise — the seal branch below
-            # degrades to the logged proposal).
-            seal_doors = (
-                unlocked_doors(state)
-                if proposal["response"] == "seal_and_wait" else [])
-        except (TypeError, ValueError):
-            proposal = None
-            seal_doors = []
-        # proposal None -> malformed units: no threat decision
-        # this tick; the rules below still decide.
-        if proposal is not None:
-            response = proposal["response"]
-            if response == "hold_paused":
-                decisions.append(Decision(
-                    1, "threat",
-                    "hold the fort: hostile within 5 tiles of a "
-                    "citizen",
-                    proposal["reason"],
-                    "pause", {"paused": True},
-                    goal_key="threat:hold"))
-            elif response == "watch":
-                decisions.append(Decision(
-                    2, "threat",
-                    "watch hostile, keep work away from it",
-                    proposal["reason"],
-                    "log", {"message": "hostile near, watching"},
-                    goal_key="threat:watch"))
-            elif response == "seal_and_wait":
-                # The seal is real now (lock_door, verified by
-                # read-back): one P1 lock per unlocked door, each
-                # with its own goal key so a failed lock backs
-                # off only that door. With no plannable door
-                # (none unlocked, or the buildings section
-                # unreadable) the proposal is logged for the
-                # model, never auto-executed — the old behaviour.
-                if seal_doors:
-                    for _door in seal_doors:
-                        _bid = _door["id"]
-                        decisions.append(Decision(
-                            1, "threat",
-                            "lock the doors against the invasion",
-                            proposal["reason"],
-                            "lock_door", {"building_id": _bid},
-                            goal_key=f"threat:seal:bldg_{_bid}"))
-                else:
-                    text = _proposal_text(proposal)
-                    decisions.append(Decision(
-                        1, "threat",
-                        "seal the entrance and wait (proposal, "
-                        "needs approval)",
-                        text,
-                        "log", {"message": text},
-                        goal_key="threat:propose"))
-            elif response == "muster_at_choke":
-                # No harness action musters yet (MILITARY.md
-                # phases 5/8/9): the proposal is logged for the model
-                # to decide on, never auto-executed. commits_to_fight
-                # is True only for muster — the model must approve it.
-                text = _proposal_text(proposal)
-                decisions.append(Decision(
-                    1, "threat",
-                    "muster at the choke point (proposal, needs "
-                    "approval)",
-                    text,
-                    "log", {"message": text},
-                    goal_key="threat:propose"))
-            elif response == "stand_down":
-                decisions.append(Decision(
-                    3, "threat",
-                    "stand down: no hostiles remain",
-                    proposal["reason"],
-                    "log", {"message": proposal["reason"]},
-                    goal_key="threat:stand_down"))
-            # "none" -> no decision.
-            #
-            # Stand-down, seal half: when the map is clear of
-            # hostiles, re-open the doors the seal locked. Only
-            # doors the threat response itself locked (the
-            # Planner's sealed set, maintained from lock/unlock
-            # outcomes) and that still read locked — a door the
-            # model locked for its own reasons is never silently
-            # re-opened, and a door already unlocked needs no
-            # action. The hostile-count gate matters: "none" also
-            # covers a far-tier threat, and the seal stays shut
-            # while any hostile is on the map.
-            if (not assessment["hostiles"]
-                    and threat_sealed_doors):
-                _still_locked = {
-                    _d["id"]
-                    for _d in locked_doors(state)}
-                for _bid in sorted(threat_sealed_doors
-                                   & _still_locked):
-                    decisions.append(Decision(
-                        3, "threat",
-                        "re-open the doors: threat clear",
-                        "No hostiles remain; lift the seal the "
-                        "invasion response locked.",
-                        "unlock_door", {"building_id": _bid},
-                        goal_key=f"threat:unseal:bldg_{_bid}"))
-            # Shelter half (siege defense, 2026-12-12): the
-            # distance tiers read a map-edge siege as "far" and
-            # proposed nothing while citizens kept gathering
-            # outside; the model improvised a burrow 14k ticks
-            # and 8 deaths later. The deterministic rule raises
-            # the civilian alert on siege-scale hostiles at any
-            # distance and lowers it when the map clears.
-            decisions.extend(_shelter_decisions(state, assessment))
+    # Shared _threat_decisions (safety-net-threat): decide()
+    # runs it whole; the safety net carries its actionable
+    # half on model ticks. The sealable-shelter route keeps
+    # its 1e position below.
+    decisions.extend(_threat_decisions(
+        state, s, readiness=readiness,
+        threat_sealed_doors=threat_sealed_doors))
 
     # -- 1b. Labor (survival hands) --------------------------------------
     # LP-3, 2026-11-29: when drink or food is critical, the fort
@@ -3588,6 +3713,11 @@ def decide(state: dict[str, Any],
     # stone room never opens a walk-around beside the doorway.
     _shelter_route = _sealable_shelter_decision(
         state, s, dig_site, _no_pick_at_all)
+    if _route_held_by_alert(state, _shelter_route):
+        # Alert up: route work outside the burrow is never
+        # claimed (see _route_held_by_alert); it resumes at
+        # stand-down. Burrow create/retarget still fire.
+        _shelter_route = None
     if _shelter_route is not None:
         decisions.append(_shelter_route)
     _shelter_route_digging = (
@@ -7708,6 +7838,44 @@ def _interfering_indices(decisions: list[Decision]) -> frozenset:
 SAFETY_NET_REASON = "safety_net"
 
 
+def _model_suppresses_threat(model: Decision,
+                             net_d: Decision) -> bool:
+    """True when the model's own decision this tick already
+    orders what the net's threat step would (safety-net-
+    threat): same burrow create/retarget by name, same alert
+    direction (raise Shelter vs lower — a model lowering the
+    alert mid-siege must NOT suppress the net's raise), same
+    door lock/unlock by building, same wall build/remove by
+    tile, same stockpile category, same shelter dig box/mode,
+    any door placement, any make_door queue. The merge's
+    goal_key/action+kwargs dedup is the backstop; this covers
+    the model's digest goal keys and partial kwargs."""
+    mk = model.kwargs if isinstance(model.kwargs, dict) else {}
+    nk = net_d.kwargs if isinstance(net_d.kwargs, dict) else {}
+    if model.action != net_d.action:
+        return False
+    if net_d.action in ("create_burrow", "retarget_burrow"):
+        return mk.get("burrow_name") == nk.get("burrow_name")
+    if net_d.action == "set_civilian_alert":
+        return mk.get("burrow_name") == nk.get("burrow_name")
+    if net_d.action in ("lock_door", "unlock_door"):
+        return mk.get("building_id") == nk.get("building_id")
+    if net_d.action in ("build_wall", "remove_wall"):
+        return list(mk.get("pos") or []) == list(
+            nk.get("pos") or [])
+    if net_d.action == "create_stockpile":
+        return mk.get("category") == nk.get("category")
+    if net_d.action == "dig_to_completion":
+        return (mk.get("mode") == nk.get("mode")
+                and list(mk.get("box") or [])
+                == list(nk.get("box") or []))
+    if net_d.action == "build_furniture":
+        return mk.get("kind") == nk.get("kind")
+    if net_d.action == "queue_job":
+        return mk.get("job") == nk.get("job")
+    return mk == nk
+
+
 def _safety_net_decisions(state: dict[str, Any],
                           events: Optional[list[dict[str, Any]]],
                           sites: Optional[dict[str, Any]],
@@ -7716,7 +7884,10 @@ def _safety_net_decisions(state: dict[str, Any],
                           broker: Optional[bool] = None,
                           blocked: Optional[frozenset] = None,
                           chop_box: Optional[tuple[int, ...]] = None,
-                          farm_plan: Optional[dict[Any, Any]] = None
+                          farm_plan: Optional[dict[Any, Any]] = None,
+                          dig_site: Optional[dict[str, Any]] = None,
+                          readiness: Optional[dict[str, Any]] = None,
+                          threat_sealed_doors: Any = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -7768,6 +7939,37 @@ def _safety_net_decisions(state: dict[str, Any],
         d.fallback_reason = SAFETY_NET_REASON
         return d
 
+    # Threat/seal/shelter (safety-net-threat): FIRST in net
+    # order, ahead of craft relief — the siege steps are P1
+    # threat (survival budget, domain rank 0 in the merge
+    # sort), and the sealable-shelter route is P2 threat
+    # (survival budget since this track; as non-survival it
+    # deferred behind aged craft relief in the other budget).
+    # Before this the threat block lived in decide() only:
+    # on model ticks burrow/alert/lock/wall/stand-down and
+    # the shelter route fired only if the model chose them
+    # (daemon siege window = more frequent model ticks, not
+    # deterministic steps; escalation candidates are
+    # food/drink only). No double-fire: blocked goal keys
+    # skip, a model copy suppresses the net copy
+    # (_model_suppresses_threat), merge dedup backstops.
+    # Not gated on last_dwarf_insane: decide() emits the
+    # shelter steps for a sole insane citizen too (the route
+    # self-gates on >=2 sane), and parity is the point.
+    try:
+        for _threat_d in _threat_decisions(
+                state, s, readiness=readiness,
+                threat_sealed_doors=threat_sealed_doors,
+                dig_site=dig_site, net=True):
+            if _threat_d.goal_key in _blocked:
+                continue
+            if any(_model_suppresses_threat(d, _threat_d)
+                   for d in claimed):
+                continue
+            net.append(_credit(_threat_d))
+            claimed.append(_threat_d)
+    except Exception:  # noqa: BLE001 - threat stays out
+        pass
     guard_reason: Optional[str] = None
     if not last_dwarf_insane:
         try:
@@ -8157,7 +8359,7 @@ class Planner:
 
     Throughput step B: ``execute`` spends slots from two budgets
     per tick — ``max_actions_per_tick`` (default 2) for survival
-    decisions (threat P1 + needs P1/P2) and
+    decisions (threat P1/P2 + needs P1/P2) and
     ``max_other_actions_per_tick`` (default 1) for everything
     else (production, nobles, expansion, and lower-priority
     needs/threat) — so the non-survival slot fires every tick
@@ -8625,6 +8827,19 @@ class Planner:
         "safety_net") — the tick's decider above is the
         model's, the rows' own credit is honest.
         """
+        # Threat seal bookkeeping, before either path
+        # (safety-net-threat: the net's stand-down unlock reads
+        # the sealed set on model ticks too): drop sealed doors
+        # the tick-start state no longer shows locked
+        # (deconstructed, or unlocked by another actor) so
+        # stand-down never chases a ghost door. Only when the
+        # buildings section reads: an unreadable section leaves
+        # the set untouched (unknown is never read as "no doors
+        # sealed").
+        if self._threat_sealed_doors \
+                and doors_in_state(state) is not None:
+            self._threat_sealed_doors &= {
+                _d["id"] for _d in locked_doors(state)}
         attempt = None
         fallback: Optional[str] = None
         if self._model_decider is not None:
@@ -8649,7 +8864,10 @@ class Planner:
                     state, events, sites, attempt.decisions,
                     manager=manager, broker=broker,
                     blocked=blocked, chop_box=chop_box,
-                    farm_plan=farm_plan)
+                    farm_plan=farm_plan, dig_site=dig_site,
+                    readiness=readiness,
+                    threat_sealed_doors=frozenset(
+                        self._threat_sealed_doors))
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)
@@ -8671,16 +8889,6 @@ class Planner:
                 return (_merged, attempt.decider, None)
             if fallback is None and attempt is not None:
                 fallback = attempt.fallback_reason
-        # Threat seal bookkeeping: drop sealed doors the
-        # tick-start state no longer shows locked (deconstructed,
-        # or unlocked by another actor) so stand-down never
-        # chases a ghost door. Only when the buildings section
-        # reads: an unreadable section leaves the set untouched
-        # (unknown is never read as "no doors sealed").
-        if self._threat_sealed_doors \
-                and doors_in_state(state) is not None:
-            self._threat_sealed_doors &= {
-                _d["id"] for _d in locked_doors(state)}
         decisions = decide(
             state, events, manager=manager, broker=broker,
             blocked=blocked,
@@ -9108,7 +9316,19 @@ class Planner:
             f"a survival step or the need clears)",
             _need.action, dict(_need.kwargs),
             goal_key=_need.goal_key)
-        decisions.insert(0, _injected)
+        # Behind the threat steps (safety-net-threat): the
+        # injected food/drink step is P1 needs and the execute
+        # loop spends in list order, so inserting at 0 spent a
+        # survival slot ahead of the safety net's burrow/alert
+        # and deferred the alert a siege tick. Threat P1/P2
+        # (domain rank 0) goes first; the escalation takes the
+        # next slot or defers to the next tick.
+        _at = 0
+        while _at < len(decisions) and (
+                decisions[_at].domain == "threat"
+                and decisions[_at].priority in (1, 2)):
+            _at += 1
+        decisions.insert(_at, _injected)
         self._survival_escalated = {_need.goal_key}
         self._survival_escalated_decision = _injected
         self.journal.log_event(
@@ -9595,7 +9815,7 @@ class Planner:
             self._distress_sig = distress_signature(_distressed(s))
             self._distress_tick = s["tick"]
         # Throughput step B: slots are spent per budget, not from
-        # one global counter — survival (threat P1 + needs P1/P2)
+        # one global counter — survival (threat P1/P2 + needs P1/P2)
         # and everything else draw from separate budgets, so the
         # non-survival slot fires every tick even when survival
         # items run constantly. A failed action frees its own

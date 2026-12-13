@@ -67,7 +67,6 @@ proof: 16/16 guard checks, exactly 40.0 MiB reclaimed.
 Suite 8705 passed + 6 environmental rerun green, ruff
 clean. No scratch stack started. Arming --delete on the
 real tree is coordinator-owned; note thinning covers the
->>>>>>> origin/track/prune-scratch-bulk
 
 ## 2026-12-13 — branch `track/event-replay-contamination` (phantom deaths from watch-log replay, UNMERGED; coordinator gates merge/deploy)
 

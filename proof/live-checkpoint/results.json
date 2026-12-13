@@ -1,0 +1,11 @@
+{
+  "scratch_stack": {"display": ":120", "df_port": 5020, "http_port": 8805},
+  "before": {"year": 125, "tick": 101323, "citizens": 7, "drink": 38, "food": 32, "wood": 123},
+  "startup_checkpoint": {"name": "live-20261213-022615", "files": 505, "bytes": 18283258, "verified": true},
+  "quicksave_hook_checkpoint": {"name": "live-20261213-022712", "files": 504, "bytes": 18275366, "source_save": "region2-00125-04-01-00125-04-01", "verified": true},
+  "df_tree_save_deleted": true,
+  "restored": {"year": 125, "tick": 101323, "citizens": 7, "drink": 38, "food": 32, "wood": 123},
+  "live_manual_checkpoint": {"name": "live-20261213-022835", "files": 423, "bytes": 46564458, "source_save": "gen2-region6-01050-01-15"},
+  "prune_scratch_dry_run": {"candidates": 2, "reclaimable_gib": 0.28, "kept": 166, "free_gib": 43.7},
+  "teardown": {"phase1_rc": 0, "phase2_rc": 0, "ports_free": [5020, 8805]}
+}

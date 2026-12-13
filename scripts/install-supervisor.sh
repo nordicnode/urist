@@ -151,8 +151,16 @@ for unit in urist-xvfb-main urist-xvfb-scratch urist-df-main \
   cp "$HARNESS/systemd/$unit.service" "$UNIT_DIR/" 2>/dev/null \
     || cp "$HARNESS/systemd/$unit.target" "$UNIT_DIR/"
 done
+# Scratch disk guard (2026-12-13): weekly DRY-RUN prune report.
+# Copied + timer enabled here so the report actually runs;
+# the service deletes nothing (no --delete — arming deletion
+# is a coordinator decision, see the unit header). Not part
+# of the stack target.
+cp "$HARNESS/systemd/urist-prune-scratch.service" "$UNIT_DIR/"
+cp "$HARNESS/systemd/urist-prune-scratch.timer" "$UNIT_DIR/"
 systemctl daemon-reload
 systemctl enable urist-stack.target >/dev/null
+systemctl enable urist-prune-scratch.timer >/dev/null
 echo "install-supervisor: units installed, urist-stack.target enabled"
 
 if [[ "$INSTALL_ONLY" == "1" ]]; then

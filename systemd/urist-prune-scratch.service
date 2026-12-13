@@ -1,0 +1,34 @@
+# urist-prune-scratch — weekly scratch disk-guard REPORT
+# (2026-12-13). Scratch grew to 122 GB of per-track DF-tree
+# copies; the quota churn around it made third_party/df_47_05
+# vanish and took the live save with it.
+#
+# System unit on the VM (same paths as urist-fort-watch):
+# HOME=/home/hatch, repo ~/workspace/df-agent-harness, live
+# state dir ~/.config/df-agent-harness-scratch-s2 (protected
+# by the script's guards, named here explicitly).
+# Deliberately NOT PartOf urist-stack.target: the disk guard
+# is independent of the game and must never be pulled up or
+# down with it.
+#
+# DRY-RUN ONLY: ExecStart has no --delete, so this service
+# only reports what the pruner WOULD delete (scratch df/ +
+# state/ subtrees and ~/.config scratch state dirs older than
+# 14 days; never the live tree/state, proofs, scenario saves,
+# retired archives, crash evidence, young or occupied trees —
+# guards in scripts/prune_scratch.py) to the journal.
+#
+# ARMING DELETION (coordinator-owned, after reviewing a
+# dry-run report): add --delete to ExecStart,
+# `systemctl daemon-reload`, run once with
+# `systemctl start urist-prune-scratch.service`.
+[Unit]
+Description=Urist scratch prune report (disk guard, dry-run only)
+
+[Service]
+Type=oneshot
+Environment=HOME=/home/hatch
+WorkingDirectory=/home/hatch/workspace/df-agent-harness
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/prune_scratch.py --scratch-root /home/hatch/workspace/df-agent-harness/scratch --config-root /home/hatch/.config --live-state-dir /home/hatch/.config/df-agent-harness-scratch-s2
+StandardOutput=journal
+StandardError=journal

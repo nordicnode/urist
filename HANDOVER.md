@@ -24,6 +24,34 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/live-checkpoint` (scheduled live checkpoints + scratch disk guard, UNMERGED; coordinator gates merge/deploy)
+
+Live Zokunthob save LOST 2026-12-13 when `third_party/df_47_05`
+vanished (VM replacement / disk-quota churn; scratch 122 GB):
+R2-29 checkpoints existed but were never scheduled for live.
+Fix: daemon checkpoints the verified save OUTSIDE the DF tree
+(`<state-dir>/checkpoints`) after every verified quicksave
+(pointer-write hook), on a startup thread (immediate check,
+then `live_checkpoint_interval` 1800 s — tick tail alone is not
+a schedule under load, proven on scratch), and on the tick
+tail; sha256-manifest verified, deduped by world.sav hash,
+torn-copy discarding, bounded retention `live_checkpoint_keep`
+8 (manual checkpoints never pruned, corrupt kept+journaled).
+`checkpoint.py create-live/restore-latest/prune-live` recovery
+handles. Scratch disk guard `scripts/prune_scratch.py` +
+weekly dry-run `urist-prune-scratch.timer` (install-supervisor
+copies+enables; arming `--delete` coordinator-owned): old
+scratch df/state + config state dirs, never live/proofs/
+scenario/retired/crash/young/occupied. Live proof scratch
+:120/5020/8805: daemon checkpoint at startup + stop-quicksave
+hook checkpoint, DF-tree save deleted, restore-latest +
+reload identical tick 101323 / citizens 7. One manual
+create-live checkpoint of the live pointer save
+`gen2-region6-01050-01-15` taken 2026-12-13
+(`live-20261213-022835`, 46.6 MB, in the live state dir) —
+scheduled mechanism deploys with daemon merge/restart.
+Proof: `proof/live-checkpoint/PROOF.md`. Offline: 8678 passed + 10 fixed/environmental re-run green (99 targeted); full-suite gate re-run owed (see PROOF).
+
 ## 2026-12-12 — branch `track/tick-throughput` (guaranteed advance window, UNMERGED; coordinator gates merge/deploy)
 
 Live Zokunthob frozen at tick 369497 across decisions 597-609

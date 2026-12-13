@@ -154,3 +154,123 @@ def test_list_reports_corrupt_entries(tmp_path):
     assert listed["bad"]["ok"] is False
     assert "error" in listed["bad"]
     assert list_checkpoints(tmp_path / "missing") == []
+
+
+# -- scheduled live checkpoints (2026-12-13) -------------------
+# The live save was lost when the DF tree vanished because
+# nothing scheduled R2-29 checkpoints for live. These pin the
+# scheduled mechanism: dedupe, bounded retention that never
+# touches manual checkpoints, torn-copy refusal, latest restore.
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from dfagent_harness.checkpoints import (  # noqa: E402
+    create_live_checkpoint, latest_live_checkpoint,
+    prune_live_checkpoints, restore_latest_live_checkpoint)
+
+_T0 = datetime(2026, 12, 13, tzinfo=timezone.utc)
+
+
+def _live(tmp_path, world=b"world-v1", minutes=0, keep=8):
+    save = tmp_path / "df" / "data" / "save" / \
+        "region2-00125-04-01"
+    if not save.is_dir():
+        save = make_save(tmp_path / "df")
+    (save / "world.sav").write_bytes(world)
+    root = tmp_path / "state" / "checkpoints"
+    return save, root, create_live_checkpoint(
+        save, root, keep=keep, now=_T0 + timedelta(minutes=minutes))
+
+
+def test_live_checkpoint_created_verified_and_deduped(tmp_path):
+    save, root, first = _live(tmp_path)
+    assert first["created"] is True
+    assert verify_checkpoint(root / first["name"])["kind"] == \
+        "live-auto"
+    again = create_live_checkpoint(
+        save, root, now=_T0 + timedelta(minutes=30))
+    assert again["created"] is False
+    assert again["name"] == first["name"]
+    assert len(list_checkpoints(root)) == 1
+
+
+def test_live_checkpoint_retention_bounded_manual_kept(tmp_path):
+    save, root, _first = _live(tmp_path, keep=3)
+    create_checkpoint(save, root, "before-siege")
+    for i in range(1, 6):
+        _s, _r, result = _live(
+            tmp_path, world=f"world-v{i + 1}".encode(),
+            minutes=i * 30, keep=3)
+        assert result["created"] is True
+    names = {e["name"] for e in list_checkpoints(root)}
+    assert "before-siege" in names  # manual: never pruned
+    live = [n for n in names if n.startswith("live-")]
+    assert len(live) == 3
+    latest = latest_live_checkpoint(root)
+    assert latest is not None
+    assert latest[1]["name"] == max(live)
+
+
+def test_live_checkpoint_retention_keeps_corrupt(tmp_path):
+    save, root, first = _live(tmp_path, keep=1)
+    (root / first["name"] / "save" / "world.sav").write_bytes(
+        b"corrupt")
+    _s, _r, second = _live(tmp_path, world=b"world-v2",
+                           minutes=30, keep=1)
+    assert second["kept_corrupt"] == [first["name"]]
+    assert (root / first["name"]).is_dir()
+
+
+def test_live_checkpoint_bad_keep_refused(tmp_path):
+    save = make_save(tmp_path / "df")
+    for keep in (0, -1, 101, True, "8", None):
+        with pytest.raises(CheckpointError, match="keep"):
+            create_live_checkpoint(save, tmp_path / "cp", keep=keep)
+        with pytest.raises(CheckpointError, match="keep"):
+            prune_live_checkpoints(tmp_path / "cp", keep=keep)
+
+
+def test_restore_latest_live_checkpoint(tmp_path):
+    _live(tmp_path)
+    _s, root, second = _live(tmp_path, world=b"world-v2",
+                             minutes=30)
+    dest = tmp_path / "newdf" / "data" / "save" / \
+        "region2-00125-04-01"
+    manifest = restore_latest_live_checkpoint(root, dest)
+    assert manifest["name"] == second["name"]
+    assert (dest / "world.sav").read_bytes() == b"world-v2"
+    with pytest.raises(CheckpointError, match="no live-auto"):
+        restore_latest_live_checkpoint(tmp_path / "empty", dest)
+
+
+def test_daemon_config_live_checkpoint_validation():
+    from dfagent_harness.daemon import DaemonConfig
+    assert DaemonConfig().live_checkpoint_keep == 8
+    assert DaemonConfig(live_checkpoint_keep=0) \
+        .live_checkpoint_keep == 0
+    for kwargs in ({"live_checkpoint_keep": -1},
+                   {"live_checkpoint_keep": True},
+                   {"live_checkpoint_keep": "8"},
+                   {"live_checkpoint_interval": 1},
+                   {"live_checkpoint_interval": "x"}):
+        with pytest.raises(ValueError):
+            DaemonConfig(**kwargs)
+
+
+def test_live_checkpoint_torn_copy_discarded(tmp_path, monkeypatch):
+    """A save landing mid-copy must not be stored under a
+    verified manifest: the checkpoint is discarded loudly."""
+    import dfagent_harness.checkpoints as cp
+    save = make_save(tmp_path / "df")
+    root = tmp_path / "state" / "checkpoints"
+    real = cp.create_checkpoint
+
+    def mutating(*args, **kwargs):
+        manifest = real(*args, **kwargs)
+        (save / "world.sav").write_bytes(b"landed-mid-copy")
+        return manifest
+
+    monkeypatch.setattr(cp, "create_checkpoint", mutating)
+    with pytest.raises(CheckpointError, match="discarded"):
+        create_live_checkpoint(save, root, now=_T0)
+    assert list_checkpoints(root) == []

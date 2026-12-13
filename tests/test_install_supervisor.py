@@ -183,6 +183,12 @@ class TestInstallSupervisorStep2(unittest.TestCase):
                        + env["PATH"])
         env["URIST_SYSTEMD_UNIT_DIR"] = str(self.units_dir)
         env["URIST_SYSTEMD_RUN_DIR"] = str(self.run_dir)
+        # Hermetic pointer pre-flight (2026-12-13): without
+        # these seams the script resolves the LIVE pointer,
+        # whose save lineage changed with the new fort and
+        # refuses (rc 7) inside an offline test.
+        env["URIST_STATE_DIR"] = str(self.tmp / "state")
+        env["URIST_SAVE_DIR"] = str(self.tmp / "save")
         env["FAKE_SYSTEMCTL_STATE"] = str(self.state_file)
         env["FAKE_SYSTEMCTL_LOG"] = str(self.calls_file)
         env["FAKE_PGREP_LOG"] = str(self.pgrep_file)
@@ -210,7 +216,8 @@ class TestInstallSupervisorStep2(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertIn("already supervised", proc.stdout)
         # Step 1 ran (units installed into the scratch dir)...
-        self.assertEqual(len(list(self.units_dir.iterdir())), 7)
+        # 7 stack/scratch units + prune-scratch service/timer.
+        self.assertEqual(len(list(self.units_dir.iterdir())), 9)
         # ...but no unit was reset or started, and the target
         # was never (re)started: the handover was not taken.
         self.assertEqual(self._calls_starting(calls, "reset-failed"),

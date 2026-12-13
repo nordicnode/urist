@@ -619,10 +619,12 @@ def _need_route(summary: dict[str, Any], citizen: dict[str, Any],
                 f"{label} (idle, no craft queued)")
     if need == "EatGoodMeal":
         kitchen = _workshop(summary, "Kitchen")
-        # Cookable is raw food stacks, not food_stacks (meals
+        # Cookable is cookable food stacks, not food_stacks (meals
         # count in food_stacks — see _cook_affordable). A summary
         # predating the key falls back to food_stacks.
-        raw = summary.get("raw_food_stacks")
+        raw = summary.get("cookable_stacks")
+        if not isinstance(raw, int) or isinstance(raw, bool):
+            raw = summary.get("raw_food_stacks")
         stacks = (_count(raw) if isinstance(raw, int)
                   and not isinstance(raw, bool)
                   else _count(summary.get("food_stacks")))
@@ -649,8 +651,8 @@ def _need_route(summary: dict[str, Any], citizen: dict[str, Any],
                     f"it is in progress")
         if stacks < 1:
             return (f"EatGoodMeal deeply unmet (focus {focus}) "
-                    f"but only {stacks} raw food stack(s) are "
-                    f"on hand — a meal needs 1 raw food stack, "
+                    f"but only {stacks} cookable food stack(s) are "
+                    f"on hand — a meal needs 1 cookable food stack, "
                     f"so gather food first")
         return (f"EatGoodMeal deeply unmet (focus {focus}): "
                 f"meal relief — order a meal at {label} "

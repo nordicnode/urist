@@ -4398,7 +4398,7 @@ class GatherBoxTests(unittest.TestCase):
                         {"center": [98, 98, 175]},
                         {"center": [96, 96, 175]}]}}
 
-            def _probe(client, name, params):
+            def _probe(client, name, params, **kw):
                 z = params["z0"]
                 if z == 175:
                     shrubs = [self._shrub(100, 100), self._shrub(101, 100),
@@ -4610,12 +4610,16 @@ class TaskGatherSurfaceTests(unittest.TestCase):
         (result, probe_calls, act_calls)."""
         calls = {"probe": [], "act": []}
 
-        def _probe(client, name, params):
+        def _probe(client, name, params, **kw):
             calls["probe"].append(params)
             z = params["z0"]
             return {"ok": True,
                     "plants": [{"pos": [100, 100, z],
-                                "des": [100, 100, z]}]}
+                                "des": [100, 100, z],
+                                "brewable": True,
+                                "edible": True,
+                                "marked": False,
+                                "dead": False}]}
 
         def _fake_act(client, action_name, **kw):
             calls["act"].append((action_name, kw))
@@ -4678,7 +4682,7 @@ class TaskGatherSurfaceTests(unittest.TestCase):
                      "buildings": {"list": []}}
             result, calls = self._run_gather(daemon, state)
             self.assertFalse(result["ok"])
-            self.assertIn("surface level", result["reason"])
+            self.assertIn("nothing to gather", result["reason"])
             self.assertEqual(calls["probe"], [])
             self._close(daemon)
 
@@ -5104,7 +5108,7 @@ class GatherBoxDiagTests(unittest.TestCase):
                         self._shrub(100, 100, z=50, marked=True),
                         self._shrub(101, 101, z=50, marked=True)]
 
-            def _probe(client, name, params):
+            def _probe(client, name, params, **kw):
                 if params["z0"] == 50:
                     return {"ok": True, "plants": shrubs50}
                 return {"ok": True, "plants": []}
@@ -5112,7 +5116,10 @@ class GatherBoxDiagTests(unittest.TestCase):
             with mock.patch("dfagent_harness.actions._run_helper",
                             side_effect=_probe):
                 box = daemon._derive_gather_box(state)
-            self.assertEqual(box, (95, 95, 50, 105, 105, 50))
+            # Distance-aware scoring (2026-12-12): the
+            # 3-shrub cluster beside the fort beats the
+            # 6-shrub cluster ~85 tiles out.
+            self.assertEqual(box, (45, 45, 50, 55, 55, 50))
             rows = self._diag_rows(tmp)
             self.assertEqual(len(rows), 1)
             detail = rows[0][1]
@@ -5121,7 +5128,7 @@ class GatherBoxDiagTests(unittest.TestCase):
                           "brewable_unmarked=9", detail)
             self.assertIn("z49: ok=True total=0 unmarked=0 "
                           "brewable_unmarked=0", detail)
-            self.assertIn("box=(95, 95, 50, 105, 105, 50)", detail)
+            self.assertIn("box=(45, 45, 50, 55, 55, 50)", detail)
             self._close(daemon)
 
 

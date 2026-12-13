@@ -20,11 +20,13 @@ Every quantity here is verified against the live game, never guessed:
   (raw/objects/reaction_other.txt:265-294).
 * Cook (PrepareMeal, job_type 115, no reaction): live 2026-12-04
   (scratch fort, six manager-order meals) — one meal needs 1
-  raw food stack, not the wiki recipe's 2 distinct stacks; the
-  manager-order job carries one placeholder item and takes one
-  stack. The fail-fast floor is 1 raw food stack per meal
-  (``raw_food_stacks`` in the stocks section — NOT
-  ``food_stacks``, which counts prepared meals too).
+  cookable food stack, not the wiki recipe's 2 distinct stacks;
+  the manager-order job carries one placeholder item and takes
+  one stack. The fail-fast floor is 1 cookable stack per meal
+  (``cookable_stacks`` in the stocks section — NOT
+  ``raw_food_stacks``, which counts process-only/rotten plants
+  a meal cannot take, and NOT ``food_stacks``, which counts
+  prepared meals too; live Zokunthob 2026-12-12).
 * Workshops: WORKSHOP_CATALOG in actions.py (materials list) — a
   build needs 1 accessible unit of one of its materials (the build
   action already probes this live via probe_material.lua).
@@ -150,11 +152,17 @@ _BARREL_1 = {
 #: (prepared meals) — the raw MEAT/FISH/PLANT/CHEESE/EGG stacks
 #: on hand.
 _RAW_FOOD_STACKS_1 = {
-    "stock": "raw_food_stacks",
+    # Cookable, not raw: raw_food_stacks counts process-only and
+    # rotten plants a meal cannot take (live Zokunthob
+    # 1051-11-20: raw 1 = RYE, cook cancelled daily with "Needs
+    # unrotten cookable solid item" while the opportunity line
+    # invited the cook). stock_count falls back cookable ->
+    # raw -> food for collects predating cookable_stacks.
+    "stock": "cookable_stacks",
     "per_job": 1,
-    "label": "1 raw food stack",
-    "gather": "gather plants (designate_gather), fish, or hunt — "
-              "a meal needs 1 raw food stack",
+    "label": "1 cookable food stack",
+    "gather": "gather edible plants (designate_gather), fish, "
+              "or hunt — a meal needs 1 cookable food stack",
 }
 
 #: 1 stone (boulder) — one memorial slab at the mason's (LP-13).
@@ -494,7 +502,8 @@ def is_brewable_entry(entry: dict[str, Any]) -> bool:
     return entry.get("type") == "PLANT"
 
 
-def brewable_plants(stocks: dict[str, Any]) -> int:
+def brewable_plants(stocks: dict[str, Any],
+                    include_excluded: bool = False) -> int:
     """Brewable plant units in stock: PLANT items whose plant has
     a DRINK product. The planner's and the assembler's
     ``_brewable_plants`` both delegate here, so the rule lives in
@@ -504,14 +513,30 @@ def brewable_plants(stocks: dict[str, Any]) -> int:
     units (2026-12-05) — the game cancels their brew with
     "Needs unrotten DRINK_MAT-producing plants".
     """
+    # Kitchen brew-excluded species never count either
+    # (2026-12-12): stocks.lua flags them brew_excluded; the
+    # game cancels their brew with the same "Needs unrotten
+    # DRINK_MAT-producing plants" (live Zokunthob: the only
+    # brewable stack was brew-forbidden RYE, counted as "1 more
+    # brews possible"). include_excluded is for the Kitchen
+    # section's in-stock annotation, which must still see the
+    # excluded units it names.
     total = 0
     for e in stocks.get("by_material") or []:
-        if is_brewable_entry(e):
-            total += int(e.get("units") or 0)
+        if is_brewable_entry(e) and (
+                include_excluded
+                or not (isinstance(e, dict)
+                        and e.get("brew_excluded") is True)):
+            units = e.get("units") if isinstance(e, dict) else None
+            if isinstance(units, int) \
+                    and not isinstance(units, bool):
+                total += units
     return total
 
 
-def brewable_plant_units(stocks: dict[str, Any]) -> dict[str, int]:
+def brewable_plant_units(
+        stocks: dict[str, Any],
+        include_excluded: bool = False) -> dict[str, int]:
     """Brewable plant units in stock, per plant raw id.
 
     The per-species split of :func:`brewable_plants` — the
@@ -536,6 +561,43 @@ def brewable_plant_units(stocks: dict[str, Any]) -> dict[str, int]:
         if not isinstance(e, dict):
             continue
         if not is_brewable_entry(e):
+            continue
+        if not include_excluded \
+                and e.get("brew_excluded") is True:
+            continue
+        parts = str(e.get("material") or "").split(":")
+        if len(parts) != 3 or parts[0] != "PLANT":
+            continue
+        units = e.get("units")
+        if isinstance(units, int) and not isinstance(units, bool):
+            out[parts[1]] = out.get(parts[1], 0) + units
+    return out
+
+
+def edible_brewable_plant_units(
+        stocks: dict[str, Any]) -> dict[str, int]:
+    """Brewable plant units per species that are also FOOD.
+
+    The kitchen K2 rule (forbid brewing to protect the food
+    stock) must only ban species a dwarf can actually eat:
+    RYE/QUINOA/millets are brewable but their structural
+    material is inedible, so banning their brew protects no
+    food and only kills the drink supply (live Zokunthob
+    1051-11: K2 brew-forbade RYE + WEED_RAT at food-critical;
+    the remaining brewable stack was RYE, every later brew
+    cancelled). stocks.lua flags PLANT entries ``edible``
+    (a stack in ANY_EDIBLE_RAW). An entry with no flag (old
+    collect) reads as edible — the pre-flag behaviour — so
+    only an explicit ``edible: False`` removes a species.
+    Brew-excluded units are included: K2 decides what to ban,
+    it must see the stock before the ban."""
+    out: dict[str, int] = {}
+    if not isinstance(stocks, dict):
+        return out
+    for e in stocks.get("by_material") or []:
+        if not isinstance(e, dict) or not is_brewable_entry(e):
+            continue
+        if e.get("edible") is False:
             continue
         parts = str(e.get("material") or "").split(":")
         if len(parts) != 3 or parts[0] != "PLANT":
@@ -585,6 +647,19 @@ def stock_count(stocks: dict[str, Any], key: str) -> Optional[int]:
         if "empty_barrels" in stocks:
             return stocks.get("empty_barrels")
         return stocks.get("barrels")
+    if key == "cookable_stacks":
+        # stocks.lua counts these since 2026-12-12 (edible-raw
+        # stacks minus cook-excluded species, plus unrotten
+        # meat/fish/cheese/egg). Older collects fall back to
+        # raw_food_stacks, then food_stacks — each step
+        # over-approves, but an old collect cannot do better.
+        for fallback in ("cookable_stacks", "raw_food_stacks",
+                         "food_stacks"):
+            val = stocks.get(fallback)
+            if isinstance(val, int) \
+                    and not isinstance(val, bool):
+                return val
+        return None
     if key == "raw_food_stacks":
         # stocks.lua counts these since 2026-12-04; an older collect
         # has no key — fall back to food_stacks (the old number: it

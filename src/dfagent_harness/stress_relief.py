@@ -61,7 +61,7 @@ hunger crosses 30,000.
 Guards (no spam): each step fires at most one decision per
 tick, one job at a time (a MakeCrafts / PrepareMeal already
 queued suppresses the queue step), and the queue steps gate on
-material (stone for a stone craft; 1 raw food stack for
+material (stone for a stone craft; 1 cookable food stack for
 a meal — the live rule, 2026-12-04). VG-34: the
 craft queue step also gates on the workshop being built
 (construction_stage 0 waits, it does not queue), and the build
@@ -636,8 +636,8 @@ def cook_step(summary: Any, workshop_sites: Any = None,
     being present (``has_buildings`` False waits, the VG-34 rule
     — a failed collect reads as "no kitchen" and would order a
     second placement while one is pending). The order step gates
-    on raw food stacks >= 1 (live 2026-12-04: a manager-order
-    meal consumes one raw food stack — food_stacks counts
+    on cookable food stacks >= 1 (live 2026-12-04: a manager-order
+    meal consumes one cookable food stack — food_stacks counts
     prepared meals too, so it would over-order on a fort sitting
     on meals) and on no PrepareMeal already queued or ordered.
     ``manager`` is the noble read
@@ -738,10 +738,12 @@ def cook_step(summary: Any, workshop_sites: Any = None,
             or _pending_manager_order_amount(summary, "PrepareMeal") \
             > 0:
         return None
-    # Cookable is raw food stacks, not food_stacks (meals count
+    # Cookable is cookable food stacks, not food_stacks (meals count
     # in food_stacks — see _cook_affordable). A summary predating
     # the key falls back to food_stacks, the old number.
-    raw = summary.get("raw_food_stacks")
+    raw = summary.get("cookable_stacks")
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        raw = summary.get("raw_food_stacks")
     stacks = (_count(raw) if isinstance(raw, int)
               and not isinstance(raw, bool)
               else _count(summary.get("food_stacks")))
@@ -758,7 +760,7 @@ def cook_step(summary: Any, workshop_sites: Any = None,
         "reason": (f"a citizen's EatGoodMeal need is deeply "
                    f"unmet (focus {focus}); kitchen "
                    f"#{kitchen.get('id')} idle, no meal queued, "
-                   f"{stacks} raw food stacks — a cooked meal "
+                   f"{stacks} cookable food stacks — a cooked meal "
                    f"satisfies the need when eaten"),
         "action": "manager_order_create",
         "kwargs": {"job_type": "PrepareMeal",

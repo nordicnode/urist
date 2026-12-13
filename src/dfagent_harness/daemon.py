@@ -9660,16 +9660,18 @@ class Daemon:
             ) -> Optional[tuple[int, ...]]:
         """The planner's gather box, derived from a shrub probe on
         the surface (never the hardcoded GATHER_BOX). The box is the
-        11x11 rect around the richest cluster of UNMARKED brewable
-        shrubs, scored by unmarked brewable count (tie-breaks: more
-        unmarked shrubs of any kind, then nearest the fort centre)
-        — so the planner gathers where the drink plants actually
+        11x11 rect around the richest cluster of UNMARKED edible
+        or brewable shrubs, scored by useful (edible + brewable)
+        count minus travel distance (2026-12-12 food-chain: the
+        brewable-only score never targeted edible CABBAGE/LEEK
+        while the fort starved gathering inedible brewables)
+        — so the planner gathers where the food/drink plants actually
         are instead of re-designating the first shrub in probe order
         (LP-4, 2026-11-29: the old code anchored on shrubs[0] at
         min-citizen-z, re-derived identically every tick, and
         spawned ~11 duplicate designations of the same 6 brewable
-        shrubs). Returns None when there are no unmarked brewable
-        shrubs, no shrubs, or the probe fails — the planner then
+        shrubs). Returns None when there are no unmarked edible or
+        brewable shrubs, no shrubs, or the probe fails — the planner then
         does not gather rather than designating a stale box.
 
         Ground level: EVERY candidate level from _ground_levels
@@ -9750,7 +9752,8 @@ class Daemon:
             levels.append(min(zs))
         if centre is None and isinstance(areas, dict):
             centre = _fort_centre(areas)
-        best: Optional[tuple[tuple[int, int, int], tuple[int, ...]]] = None
+        best: Optional[tuple[tuple[float, int, int, int, int],
+                             tuple[int, ...]]] = None
         outcomes: list[str] = []
         probe_ok: list[bool] = []
         brewable_counts: list[int] = []
@@ -9811,7 +9814,7 @@ class Daemon:
                     self.client, "probe_plants.lua",
                     {"x0": 0, "y0": 0, "z0": surface_z,
                      "x1": 191, "y1": 191, "z1": surface_z,
-                     "kind": "shrub"})
+                     "kind": "shrub"}, timeout=90.0)
             except Exception as exc:  # noqa: BLE001 - no box is "no gather"
                 outcomes.append(f"z{surface_z}: "
                                 f"error={type(exc).__name__}")
@@ -9824,6 +9827,7 @@ class Daemon:
             # brewable flag (old probe) counts as NOT brewable —
             # fail closed.
             brew: list[tuple[int, int]] = []
+            edible: list[tuple[int, int]] = []
             unmarked: list[tuple[int, int]] = []
             total = 0
             dead_n = 0
@@ -9865,26 +9869,50 @@ class Daemon:
                     unmarked.append((pos[0], pos[1]))
                     if p.get("brewable") is True:
                         brew.append((pos[0], pos[1]))
+                    if p.get("edible") is True:
+                        edible.append((pos[0], pos[1]))
             ok = probe.get("ok") if isinstance(probe, dict) else None
             outcomes.append(f"z{surface_z}: ok={ok} total={total} "
                             f"unmarked={len(unmarked)} "
                             f"brewable_unmarked={len(brew)} "
+                            f"edible_unmarked={len(edible)} "
                             f"dead={dead_n}")
             if ok is True:
                 probe_ok.append(True)
                 brewable_counts.append(len(brew))
             else:
                 probe_ok.append(False)
-            for ax, ay in brew:
+            # Food-chain (2026-12-12): score edible AND
+            # brewable shrubs. The brewable-only score never
+            # targeted CABBAGE/LEEK (edible, not brewable —
+            # 643 shrubs on Zokunthob) while the fort starved
+            # at edible 0 gathering inedible RYE/GRAPE/
+            # RASPBERRY for drink. One box serves the food and
+            # drink gather rules, so the primary score is
+            # useful shrubs (edible + brewable in the box),
+            # then edible, then brewable: a box rich in both
+            # wins, and a dense edible cluster beats a sparse
+            # brewable one. Absent `edible` (old probe) reads
+            # not edible — the old brewable-only behaviour.
+            for ax, ay in set(brew) | set(edible):
                 x0, y0 = max(0, ax - 5), max(0, ay - 5)
                 x1, y1 = min(191, ax + 5), min(191, ay + 5)
-                score = sum(1 for x, y in brew
-                            if x0 <= x <= x1 and y0 <= y <= y1)
+                brew_n = sum(1 for x, y in brew
+                             if x0 <= x <= x1 and y0 <= y <= y1)
+                edible_n = sum(1 for x, y in edible
+                               if x0 <= x <= x1 and y0 <= y <= y1)
                 total = sum(1 for x, y in unmarked
                             if x0 <= x <= x1 and y0 <= y <= y1)
                 d2 = ((ax - centre[0]) ** 2 + (ay - centre[1]) ** 2
                       if centre is not None else 0)
-                key = (score, total, -d2)
+                # Distance is a real cost, not a tie-break: live
+                # Zokunthob the richest box held 24 useful shrubs
+                # 112 tiles from the fort while a 17-shrub box sat
+                # 12 tiles away — starving dwarves walk the extra
+                # 100 tiles per job. One useful shrub is worth
+                # ~10 tiles of travel.
+                key = (edible_n + brew_n - (d2 ** 0.5) / 10.0,
+                       edible_n, brew_n, total, -d2)
                 if best is None or key > best[0]:
                     best = (key, (x0, y0, surface_z, x1, y1, surface_z))
         # The field count rides with the box (same derivation,
@@ -14308,7 +14336,14 @@ class Daemon:
         from .actions import _wait_for_paused
 
         stocks = state.get("stocks") or {}
-        stacks = stocks.get("raw_food_stacks")
+        # Cookable first (2026-12-12): raw_food_stacks counts
+        # process-only/rotten plants (live Zokunthob raw 1 =
+        # inedible RYE); orders created against it pend forever
+        # (amount_left 12 held against raw 1, cook blocked at
+        # "-11 free"). Fallbacks keep old collects working.
+        stacks = stocks.get("cookable_stacks")
+        if not isinstance(stacks, int) or isinstance(stacks, bool):
+            stacks = stocks.get("raw_food_stacks")
         if not isinstance(stacks, int) or isinstance(stacks, bool):
             stacks = stocks.get("food_stacks")
         if not isinstance(stacks, int) or isinstance(stacks, bool):
@@ -14323,13 +14358,14 @@ class Daemon:
                 + _pending_prepare_meal_orders(state))
         available = stacks - held
         if available < count:
-            msg = (f"cannot cook: need {count} raw food "
+            msg = (f"cannot cook: need {count} cookable food "
                    f"stack(s), have {available} free of {stacks} "
                    f"({held} held by queued meals)")
             return {"ok": False, "action": f"task:{name}",
                     "reason": msg, "detail": msg,
-                    "fix": ("Fix: gather plants for raw food "
-                            "first, then retry the cook."),
+                    "fix": ("Fix: gather edible plants first "
+                            "(designate_gather / task:gather), "
+                            "then retry the cook."),
                     "evidence": None,
                     "took_ms": round((time.monotonic() - started)
                                      * 1000)}
@@ -14858,104 +14894,35 @@ class Daemon:
                         "took_ms": round((time.monotonic() - started)
                                          * 1000)}
         if name == "gather":
-            # The gather box is derived from the live state, never
-            # hardcoded: probe the surface for shrubs and build a
-            # box around a cluster. The old GATHER_BOX was Athelunol
-            # z=42 coordinates — on Erushtathtat (surface z=175)
-            # it designated gathering in solid rock, with no
-            # plants. The citizens' mean position is no good
-            # either (verified live: no shrubs there) — the box
-            # must be where the plants are.
-            #
-            # The surface level is derived the same way, never
-            # hardcoded and never the lowest citizen z: the old
-            # code probed min-citizen-z (a miner below ground
-            # dragged it to z170 while the fort lives at z175,
-            # live 2026-11-29) and fell back to a hardcoded 175
-            # (Erushtathtat's surface — solid rock on any other
-            # fort) when there were no citizens. _ground_levels
-            # is the shared derivation (placement anchor's ground
-            # building z first, areas.surface_z second); the
-            # citizen minimum survives only as the last resort,
-            # exactly as in _derive_gather_box. With nothing to
-            # derive from, the task fails honestly instead of
-            # probing a guessed level.
-            from .actions import _run_helper
-            cache = getattr(self.server, "spatial_cache", None) \
-                if self.server is not None else None
-            areas = cache.get("areas") if cache else None
-            _centre, levels = self._ground_levels(state, areas)
-            citizens = (state.get("units") or {}).get("citizens") or []
-            if levels:
-                surface_z = levels[0]
-            else:
-                zs = [c["pos"][2] for c in citizens
-                      if isinstance(c, dict)
-                      and isinstance(c.get("pos"), list)
-                      and len(c["pos"]) == 3
-                      and isinstance(c["pos"][2], int)
-                      and not isinstance(c["pos"][2], bool)]
-                if zs:
-                    surface_z = min(zs)
-                else:
-                    return {
-                        "ok": False, "action": f"task:{name}",
-                        "reason": "cannot determine the surface "
-                                  "level — no buildings, no areas "
-                                  "cache, and no citizens to read "
-                                  "it from",
-                        "detail": "cannot determine the surface "
-                                  "level — no buildings, no areas "
-                                  "cache, and no citizens to read "
-                                  "it from",
-                        "fix": "Fix: wait for the areas cache to "
-                               "warm up or for a citizen or "
-                               "building to pin the level, then "
-                               "retry the gather.",
-                        "evidence": None,
-                        "took_ms": round((time.monotonic() - started)
-                                         * 1000)}
-            probe = _run_helper(
-                self.client, "probe_plants.lua",
-                {"x0": 0, "y0": 0, "z0": surface_z,
-                 "x1": 191, "y1": 191, "z1": surface_z,
-                 "kind": "shrub"})
-            shrubs = probe.get("plants") or []
-            if not shrubs:
+            # The gather box is the planner's derived box
+            # (_derive_gather_box: richest unmarked edible+
+            # brewable cluster, dead/jobbed shrubs excluded,
+            # every ground level probed) — never the first
+            # shrub in probe order. The old task path anchored
+            # on shrubs[0] (live Zokunthob: box [60,38,55,
+            # 70,48,55], 8 marked / 4 jobs, repeatedly, while
+            # the verified box held 18-24 jobs and 643 edible
+            # cabbage/leek shrubs stood ungathered) and ignored
+            # the probe's dead/marked/brewable flags entirely.
+            # The derivation is the single box definition; the
+            # task and the planner can no longer disagree.
+            box = self._derive_gather_box(state)
+            if box is None:
+                msg = ("no unmarked edible or brewable shrubs "
+                       "on the surface — nothing to gather")
                 return {"ok": False, "action": f"task:{name}",
-                        "reason": "no shrubs on the surface — "
-                                  "nothing to gather",
-                        "detail": "no shrubs on the surface — "
-                                  "nothing to gather",
-                        "fix": "Fix: plant a farm plot (action "
-                               "build_farm_plot) and grow plump "
-                               "helmets instead of gathering.",
+                        "reason": msg, "detail": msg,
+                        "fix": ("Fix: plant a farm plot (action "
+                                "build_farm_plot, underground "
+                                "for plump helmets), fish, or "
+                                "butcher livestock instead of "
+                                "gathering."),
                         "evidence": None,
-                        "took_ms": round((time.monotonic() - started)
-                                         * 1000)}
-            # A 10x10 box around the first shrub found (the probe
-            # returns them in world order, so this is deterministic
-            # for a given fort state).
-            sx, sy = shrubs[0]["pos"][0], shrubs[0]["pos"][1]
-            box = (max(0, sx - 5), max(0, sy - 5), surface_z,
-                   min(191, sx + 5), min(191, sy + 5), surface_z)
-            # The probe above proved shrubs are in this box — any
-            # picked-out record covering it is stale; clear it
-            # before designating (same rule as _derive_gather_box:
-            # clear_containing, so a recorded larger box cannot
-            # fail-fast a box the probe just proved rich).
-            try:
-                self._picked_out_areas.clear_containing(box)
-            except (TypeError, ValueError, AttributeError):
-                pass
-            # The picked-out memory rides along: a successful mark
-            # clears any stale record for this box (the probe above
-            # proves shrubs are here this run, so the fail-fast
-            # cannot fire on a fresh box).
-            result = act(self.client, "designate_gather", box=box,
+                        "took_ms": round(
+                            (time.monotonic() - started) * 1000)}
+            result = act(self.client, "designate_gather",
+                         box=tuple(box),
                          picked_out=self._picked_out_areas)
-            # The box is returned so the caller can verify where the
-            # gathering was designated (the surface z, never z=42).
             return {**result.to_dict(), "action": f"task:{name}",
                     "box": list(box)}
         if name == "farm":

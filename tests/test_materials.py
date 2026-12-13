@@ -109,9 +109,9 @@ class TestRequirementsTable(unittest.TestCase):
         # NOT food_stacks, which counts prepared meals too.
         reqs = materials.JOB_MATERIALS["cook"]
         self.assertEqual(len(reqs), 1)
-        self.assertEqual(reqs[0]["stock"], "raw_food_stacks")
+        self.assertEqual(reqs[0]["stock"], "cookable_stacks")
         self.assertEqual(reqs[0]["per_job"], 1)
-        self.assertEqual(reqs[0]["label"], "1 raw food stack")
+        self.assertEqual(reqs[0]["label"], "1 cookable food stack")
 
 
 class TestStockCounts(unittest.TestCase):
@@ -768,7 +768,7 @@ class TestCatalogMaterials(unittest.TestCase):
         self.assertIn(
             "brew: 1 brewable plant stack + 1 brewable plant + "
             "1 empty barrel", constraints)
-        self.assertIn("cook: 1 raw food stack", constraints)
+        self.assertIn("cook: 1 cookable food stack", constraints)
         self.assertIn("make_bed: 1 wood (log)", constraints)
 
     def test_build_workshop_names_per_kind_material(self):

@@ -460,8 +460,8 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("CustomReaction", "MAKE WOODEN BIN"): [("wood_units", 1, "1 wood")],
     ("CustomReaction", "MAKE WOODEN CHEST"): [("wood_units", 1, "1 wood")],
     ("CustomReaction", "MAKE WOODEN CABINET"): [("wood_units", 1, "1 wood")],
-    ("PrepareMeal", None): [("raw_food_stacks", 1,
-                             "1 raw food stack")],
+    ("PrepareMeal", None): [("cookable_stacks", 1,
+                             "1 cookable food stack")],
     ("MakeBarrel", None): [("wood_units", 1, "1 wood")],
     # LP-13: memorial slabs. ConstructSlab takes 1 stone; the
     # engraving takes the slab itself ("SLAB" is not a
@@ -1372,11 +1372,18 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
         _set_covered = True
         _set_short: Optional[tuple[str, int, str, int]] = None
         for stock_key, per_job, label in _set:
-            if stock_key not in stocks:
+            if stock_key not in stocks and not (
+                    stock_key == "cookable_stacks"
+                    and "raw_food_stacks" in stocks):
                 checks.append(f"material {stock_key}: not in stocks")
                 _set_covered = False
                 continue
             have = stocks.get(stock_key)
+            if have is None and stock_key == "cookable_stacks":
+                # Collect predating cookable_stacks: raw is the
+                # old number (over-approves, never invents a
+                # shortage the old collect could not see).
+                have = stocks.get("raw_food_stacks")
             if not _is_int(have):
                 checks.append(f"material {stock_key}: unreadable")
                 _set_covered = False
@@ -1652,12 +1659,12 @@ def _material_fix(job: dict[str, Any], stock_key: str) -> str:
     if stock_key == "stone_units":
         return ("Dig for stone first (the deep-stone dig — stone "
                 "comes from below the surface).")
-    if stock_key == "raw_food_stacks":
+    if stock_key in ("cookable_stacks", "raw_food_stacks"):
         return ("Gather plants (action designate_gather), fish, or "
-                "hunt — a meal needs 1 raw food stack.")
+                "hunt — a meal needs 1 cookable food stack.")
     if stock_key == "food_stacks":
         return ("Gather plants (action designate_gather), fish, or "
-                "hunt — a meal needs 1 raw food stack.")
+                "hunt — a meal needs 1 cookable food stack.")
     return "Obtain the missing material, then re-queue the job."
 
 

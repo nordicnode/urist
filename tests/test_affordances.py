@@ -226,8 +226,8 @@ class TestCook(unittest.TestCase):
         item = _by_family(_items(state))["cook"]
         self.assertEqual(item["status"], "blocked")
         self.assertEqual(item["blocker"],
-                         "need 1 raw food stack, have 0")
-        self.assertIn("gather plants", item["unblock"])
+                         "need 1 cookable food stack, have 0")
+        self.assertIn("gather edible plants", item["unblock"])
 
     def test_blocked_no_manager(self):
         state = _state()
@@ -256,7 +256,7 @@ class TestCook(unittest.TestCase):
             _items(state, manager_present=None))["cook"]
         self.assertEqual(item["status"], "blocked")
         self.assertEqual(item["blocker"],
-                         "need 1 raw food stack, have 0")
+                         "need 1 cookable food stack, have 0")
 
 
 class TestCraftAndCarpenter(unittest.TestCase):
@@ -725,12 +725,13 @@ class TestGather(unittest.TestCase):
         item = _by_family(_items(_state()))["gather"]
         self.assertEqual(item["status"], "available")
 
-    def test_blocked_picked_out(self):
+    def test_edible_only_box_available(self):
+        # A derived box with 0 brewable shrubs is an edible-only
+        # box (cabbage/leek, food-chain 2026-12-12): gathering
+        # it is the food route, not a picked-out area.
         item = _by_family(
             _items(_state(), gather_brewable_unmarked=0))["gather"]
-        self.assertEqual(item["status"], "blocked")
-        self.assertIn("picked out", item["blocker"])
-        self.assertIn("plant a farm plot", item["unblock"])
+        self.assertEqual(item["status"], "available")
 
     def test_blocked_no_herbalist(self):
         state = _state()

@@ -1889,8 +1889,10 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
             gather_box=[134, 42, 50, 144, 52, 50])
         head = text.split("\n")[0]
         self.assertIn("brewable ungathered in the field: "
-                      "1029 shrubs (gather box "
-                      "[134, 42, 50, 144, 52, 50])", head)
+                      "1029 shrubs across the map (gather box "
+                      "[134, 42, 50, 144, 52, 50] is one "
+                      "11x11 patch of it, scored for "
+                      "edible+brewable shrubs)", head)
 
     def test_stocks_head_line_ungathered_zero_and_unknown(self):
         # 0 is a real probe read (nothing left to gather); None
@@ -1905,8 +1907,9 @@ class TestBuildingsAndStocksVisibility(unittest.TestCase):
         text, _short = _stocks(
             st, None, 0, gather_brewable_unmarked=0,
             gather_box=[134, 42, 50, 144, 52, 50])
-        self.assertIn("brewable ungathered in the field: 0 shrubs "
-                      "— nothing left to gather",
+        self.assertIn("brewable ungathered in the field: 0 "
+                      "shrubs — the gather box holds edible "
+                      "shrubs instead (gather for food)",
                       text.split("\n")[0])
         text, _short = _stocks(st, None, 0)
         self.assertNotIn("ungathered", text.split("\n")[0])
@@ -5378,7 +5381,8 @@ class TestOpportunities(unittest.TestCase):
                 self._workshop("Kitchen", 9)))
         snap = self._snap(state)
         self.assertIn(
-            "Raw food stacks: 4 in stock, Kitchen bldg_9 has no "
+            "Cookable food stacks: 4 in stock, Kitchen "
+            "bldg_9 has no "
             "cook queued.", snap["sections"]["opportunities"])
 
     def test_cook_not_when_queued(self):
@@ -5391,7 +5395,7 @@ class TestOpportunities(unittest.TestCase):
                  "job_type": 115}],
                 "manager_orders": []})
         snap = self._snap(state)
-        self.assertNotIn("Raw food stacks",
+        self.assertNotIn("Cookable food stacks",
                          snap["sections"]["opportunities"])
 
     def test_cook_with_one_stack(self):
@@ -5402,7 +5406,7 @@ class TestOpportunities(unittest.TestCase):
             buildings=self._buildings(
                 self._workshop("Kitchen", 9)))
         snap = self._snap(state)
-        self.assertIn("Raw food stacks",
+        self.assertIn("Cookable food stacks",
                       snap["sections"]["opportunities"])
 
     def test_cook_not_when_only_meals(self):
@@ -5413,7 +5417,7 @@ class TestOpportunities(unittest.TestCase):
             buildings=self._buildings(
                 self._workshop("Kitchen", 9)))
         snap = self._snap(state)
-        self.assertNotIn("Raw food stacks",
+        self.assertNotIn("Cookable food stacks",
                          snap["sections"]["opportunities"])
 
     def test_cook_not_without_kitchen(self):
@@ -5422,7 +5426,7 @@ class TestOpportunities(unittest.TestCase):
             buildings=self._buildings(
                 self._workshop("Still", 10)))
         snap = self._snap(state)
-        self.assertNotIn("Raw food stacks",
+        self.assertNotIn("Cookable food stacks",
                          snap["sections"]["opportunities"])
 
     def test_vein_renders_and_is_checkable(self):
@@ -5482,7 +5486,7 @@ class TestOpportunities(unittest.TestCase):
             state, self._survey(), 72000)
         self.assertNotIn("\n", compact)
         self.assertIn("brewable plants 3 stacks", compact)
-        self.assertIn("raw food stacks 4", compact)
+        self.assertIn("cookable food stacks 4", compact)
         self.assertIn("mineral vein 120 tiles", compact)
         self.assertEqual(
             _opportunities_compact(_state(), None, 72000),

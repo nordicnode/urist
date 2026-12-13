@@ -422,7 +422,8 @@ def _cook(state: Any, sites: Any,
     buildings = _buildings(state)
     if stocks is None or buildings is None:
         return None
-    if not _known(stocks, "raw_food_stacks"):
+    if not (_known(stocks, "cookable_stacks")
+            or _known(stocks, "raw_food_stacks")):
         return None
     if not _has_built(state, "Kitchen"):
         return _blocked(
@@ -887,12 +888,11 @@ def _gather(state: Any, gather_box: Any,
             or isinstance(gather_brewable_unmarked, bool)):
         return None
     if gather_brewable_unmarked <= 0:
-        return _blocked(
-            "gather",
-            "no unmarked brewable shrubs left in the probed "
-            "area — the area is picked out",
-            "plant a farm plot and grow your own "
-            "(build_farm_plot), or wait for shrubs to regrow")
+        # A derived box with zero brewable shrubs is an
+        # edible-only box (cabbage/leek — the derivation
+        # scores edible+brewable since 2026-12-12): gathering
+        # it is exactly the food route, not a picked-out area.
+        pass
     citizens = None
     units = state.get("units") if isinstance(state, dict) else None
     if isinstance(units, dict):

@@ -112,7 +112,7 @@ class TestCatalogOffline(unittest.TestCase):
                       text)
         self.assertIn("cook ONLY through manager_order_create",
                       text)
-        self.assertIn("1 raw food stack per meal", text)
+        self.assertIn("1 cookable food stack per meal", text)
 
     def test_manager_order_names_weapon_requirement(self):
         # 2026-12-04 (full-industry-chain): a MakeWeapon order
@@ -148,7 +148,7 @@ class TestCatalogOffline(unittest.TestCase):
         desc = catalog.describe("task:cook")
         text = str(desc["constraints"])
         self.assertIn("appointed manager", text)
-        self.assertIn("1 raw food stack per meal", text)
+        self.assertIn("1 cookable food stack per meal", text)
 
     def test_trap_catalog_names_trapparts_not_trapcomp(self):
         # VG-25: a mechanism is TRAPPARTS, not TRAPCOMP — the

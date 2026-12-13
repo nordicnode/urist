@@ -252,6 +252,45 @@ local ok, err = pcall(function()
   -- matinfo.decode + getToken ran for every gated stack
   -- (thousands on a mature fort). Cache per collect, false =
   -- decode failed (the old early return). Identical output.
+
+  -- VG-17 edible-raw set + kitchen exclusions, built BEFORE
+  -- add_mat/the IN_PLAY loop so every accumulator below reads
+  -- the same populations. ANY_EDIBLE_RAW is the game's ground
+  -- truth for "can eat now" (excludes rotten/forbidden; live
+  -- 2026-11-30). Kitchen exclusions (ui.kitchen parallel
+  -- vectors, kitchen.lua): a brew-excluded plant stack is NOT
+  -- brewable stock and a cook-excluded stack is NOT cookable
+  -- stock — the game cancels both jobs ("Needs unrotten
+  -- DRINK_MAT-producing plants" / "Needs unrotten cookable
+  -- solid item") exactly as it cancels rotten stock. Live
+  -- Zokunthob 1051-11-20: the ONLY brewable stack was RYE 1u,
+  -- brew-forbidden by the planner's own K2 rule, yet stocks
+  -- read "1 more brews possible" and every brew cancelled.
+  -- Excluded stacks are reported separately
+  -- (brewable_excluded_stacks), never silently dropped.
+  local edible_raw_set = {}
+  for _, it in ipairs(df.global.world.items.other[df.items_other_id.ANY_EDIBLE_RAW]) do
+    edible_raw_set[it.id] = true
+  end
+  local brew_excluded_plants = {}
+  local cook_excluded_plants = {}
+  do
+    local k = dfh_try(function() return df.global.ui.kitchen end, nil)
+    if k ~= nil then
+      for i = 0, #k.exc_types - 1 do
+        if k.item_types[i] == df.item_type.PLANT then
+          if k.exc_types[i] == df.kitchen_exc_type.Brew then
+            brew_excluded_plants[k.mat_indices[i]] = true
+          elseif k.exc_types[i] == df.kitchen_exc_type.Cook then
+            cook_excluded_plants[k.mat_indices[i]] = true
+          end
+        end
+      end
+    end
+  end
+  local function plant_mat_index(it)
+    return dfh_try(function() return it:getMaterialIndex() end, nil)
+  end
   local mat_token_cache = {}
   local function add_mat(itype, it)
     -- A rotten/forbidden PLANT is not brewable stock (the game
@@ -304,8 +343,24 @@ local ok, err = pcall(function()
         e = {units = 0}
         if itype == df.item_type.PLANT then
           e.brewable = plant_is_brewable(it)
+          -- Species traits the kitchen/food rules need: edible
+          -- (a stack of this species is in ANY_EDIBLE_RAW — a
+          -- dwarf can eat it raw, so brew-protecting it protects
+          -- food; RYE/QUINOA/millets are brewable but NOT
+          -- edible, live-probed 2026-12-12) and the kitchen
+          -- bans on this species. Set on first sight; edible
+          -- is OR-ed below as more stacks arrive.
+          e.edible = edible_raw_set[it.id] == true
+          e.brew_excluded =
+            brew_excluded_plants[mat_idx] == true
+          e.cook_excluded =
+            cook_excluded_plants[mat_idx] == true
         end
         mat_breakdown[key] = e
+      end
+      if itype == df.item_type.PLANT
+        and edible_raw_set[it.id] then
+        e.edible = true
       end
       e.units = e.units + it:getStackSize()
     end
@@ -321,10 +376,6 @@ local ok, err = pcall(function()
   -- under ANY_GOOD_FOOD — so they are counted in food below but
   -- not here; the Python eat-now helper adds them from
   -- items.by_type instead (see materials.eat_now_units).
-  local edible_raw_set = {}
-  for _, it in ipairs(df.global.world.items.other[df.items_other_id.ANY_EDIBLE_RAW]) do
-    edible_raw_set[it.id] = true
-  end
   local edible_raw_units, edible_raw_stacks = 0, 0
   -- Brewable stacks (2026-12-03): one brew job consumes one whole
   -- plant STACK (DF wiki, Still page: "A single stack of plants
@@ -348,6 +399,16 @@ local ok, err = pcall(function()
   local brewable_stacks = 0
   local brewable_rotten_stacks = 0
   local brewable_forbidden_stacks = 0
+  local brewable_excluded_stacks = 0
+  -- Cookable stacks: what a PrepareMeal job can actually take
+  -- — edible-raw stacks (ANY_EDIBLE_RAW, minus cook-excluded
+  -- plant species) plus unrotten/unforbidden MEAT/FISH/CHEESE/
+  -- EGG stacks. NOT raw_food_stacks (counts process-only and
+  -- rotten plants: live Zokunthob raw 1 = RYE, cook cancelled
+  -- daily) and NOT the ANY_COOKABLE category (391 on that fort,
+  -- mostly seeds; it includes the same RYE stack the cook
+  -- refused — the category is broader than meal ingredients).
+  local cookable_stacks = 0
   -- Usable stone/wood/beds (see header): only a boulder/rough/block,
   -- log, or bed a dwarf can actually pick up counts — construction
   -- material (in_building) never reaches these accumulators. A bed
@@ -496,9 +557,21 @@ local ok, err = pcall(function()
         brewable_rotten_stacks = brewable_rotten_stacks + 1
       elseif it.flags.forbid then
         brewable_forbidden_stacks = brewable_forbidden_stacks + 1
+      elseif brew_excluded_plants[plant_mat_index(it)] then
+        brewable_excluded_stacks = brewable_excluded_stacks + 1
       else
         brewable_stacks = brewable_stacks + 1
       end
+    end
+    if edible_raw_set[it.id] then
+      if not (t == df.item_type.PLANT
+          and cook_excluded_plants[plant_mat_index(it)]) then
+        cookable_stacks = cookable_stacks + 1
+      end
+    elseif (t == df.item_type.MEAT or t == df.item_type.FISH
+        or t == df.item_type.CHEESE or t == df.item_type.EGG)
+        and not it.flags.rotten and not it.flags.forbid then
+      cookable_stacks = cookable_stacks + 1
     end
     local e = by_type[t]
     if not e then e = {stacks = 0, units = 0}; by_type[t] = e end
@@ -637,6 +710,13 @@ local ok, err = pcall(function()
     -- Only PLANT entries carry brewable (true iff the plant raw
     -- defines a DRINK material; see plant_is_brewable above).
     if v.brewable ~= nil then entry.brewable = v.brewable end
+    if v.edible ~= nil then entry.edible = v.edible end
+    if v.brew_excluded ~= nil then
+      entry.brew_excluded = v.brew_excluded
+    end
+    if v.cook_excluded ~= nil then
+      entry.cook_excluded = v.cook_excluded
+    end
     mats[#mats+1] = entry
   end
   table.sort(mats, function(a, b) return a.units > b.units end)
@@ -675,6 +755,8 @@ local ok, err = pcall(function()
       brewable_stacks = brewable_stacks,
       brewable_rotten_stacks = brewable_rotten_stacks,
       brewable_forbidden_stacks = brewable_forbidden_stacks,
+      brewable_excluded_stacks = brewable_excluded_stacks,
+      cookable_stacks = cookable_stacks,
       seeds_stacks = get(df.item_type.SEEDS).stacks,
       seeds_units = get(df.item_type.SEEDS).units,
       wood_stacks = wood_stacks,

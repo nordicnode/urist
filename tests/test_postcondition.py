@@ -1468,7 +1468,7 @@ class TestQueueJobLimitingFactor(unittest.TestCase):
             "8 empty barrels in stock)", out.reason)
         self.assertNotIn("short — only", out.reason)
 
-    def test_cook_shortfall_names_raw_food_stacks(self):
+    def test_cook_shortfall_names_cookable_food_stacks(self):
         # Decision 579's shape: cook x2, 0 -> 1, with 1 edible
         # raw stack — a meal needs 1 stack each (live 2026-12-04),
         # so 1 stack covers one meal, not two.
@@ -1484,7 +1484,7 @@ class TestQueueJobLimitingFactor(unittest.TestCase):
                      before, after)
         self.assertEqual(out.outcome, FAIL)
         self.assertIn(
-            "1 short — only 1 raw food stacks in stock",
+            "1 short — only 1 cookable food stacks in stock",
             out.reason)
 
     def test_make_barrel_shortfall_names_wood(self):

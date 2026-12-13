@@ -66,6 +66,26 @@ local ok, err = pcall(function()
       local species = raw and raw.id or nil
       local brewable = raw ~= nil and raw.flags ~= nil
         and raw.flags.DRINK == true
+      -- Edible (food-chain, 2026-12-12): the STRUCTURAL
+      -- material's EDIBLE_RAW flag — a gathered stack of this
+      -- species can be eaten raw / cooked. Brewable is NOT
+      -- edible: RYE, QUINOA, the millets, GRAPE and RASPBERRY
+      -- are brewable with inedible structural material, while
+      -- CABBAGE and LEEK are edible but not brewable
+      -- (live-probed on Zokunthob scratch: 315 cabbage + 328
+      -- leek shrubs the brewable-only gather derivation never
+      -- targeted while the fort starved at edible 0). Unknown
+      -- raw reads not edible (fail closed, same as brewable).
+      local edible = false
+      if raw ~= nil and raw.material ~= nil then
+        for _, m in ipairs(raw.material) do
+          if m.id == 'STRUCTURAL' and m.flags ~= nil
+              and m.flags.EDIBLE_RAW == true then
+            edible = true
+            break
+          end
+        end
+      end
       -- Sterile-shrub gather, 2026-12-05: a DEAD shrub (tiletype
       -- ShrubDead, special=DEAD) can be designated but the game
       -- never creates a GatherPlants job for it — there is nothing
@@ -92,6 +112,7 @@ local ok, err = pcall(function()
         marked = is_marked,
         species = species,
         brewable = brewable,
+        edible = edible,
         dead = dead,
       }
     end

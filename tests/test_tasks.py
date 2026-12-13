@@ -432,7 +432,7 @@ class TestCookTaskOffline(unittest.TestCase):
         # either (the material check precedes it).
         res, calls = self._run(self._state(raw=0))
         self.assertFalse(res["ok"])
-        self.assertIn("need 1 raw food stack", res["reason"])
+        self.assertIn("need 1 cookable food stack", res["reason"])
         self.assertEqual(calls["act"], [])
 
     def test_cook_held_food_does_not_double_spend(self):

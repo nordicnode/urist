@@ -149,8 +149,23 @@ FLYING_RACES = frozenset({
 })
 
 #: Races that tear apart doors and workshops (MILITARY.md §7.1).
+#: Level 2 (any door material) plus level 1 (wooden doors and
+#: hatches only) — wiki "Building destroyer", checked against
+#: the 0.47.05 raws list 2026-12-13 (seal-hardening). Completed
+#: constructions (walls/floors/stairs) are safe from both
+#: levels; only buildings are destroyed. Forgotten beasts /
+#: demons / werebeasts carry the tag too but their race ids do
+#: not name it, so they stay unflagged here.
 BUILDING_DESTROYER_RACES = frozenset({
-    "troll", "giant", "titan", "dragon",
+    # level 2
+    "troll", "ogre", "blind cave ogre", "ettin", "cyclops",
+    "minotaur", "giant", "hydra", "dragon", "cave dragon",
+    "bronze colossus", "sasquatch", "yeti",
+    "voracious cave crawler", "amethyst man", "gabbro man",
+    "iron man", "magma man", "mud man", "fire man", "titan",
+    # level 1 (wooden doors/hatches)
+    "cave crocodile", "giant cave spider", "giant olm",
+    "giant cave toad",
 })
 
 #: df.skill_rating words, in order (Dabbling 0 .. Legendary 15).

@@ -24,6 +24,25 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/seal-hardening` (RR3-6/7/9 straggler/destroyer/migrant seal, UNMERGED; coordinator gates merge/deploy)
+
+Wall-seal no longer waits for every citizen: hostiles ≤8
+tiles from the doorway with ≥1 inside, or a building
+destroyer ≤25 tiles with ≥half inside, walls whoever is in.
+Admission: alert up, citizen outside within 12 tiles,
+hostiles >25 away → remove wall + unlock, re-wall once all
+inside (stragglers and mid-siege migrants). Destroyer race
+list completed (level 1 + 2). Destroyed shelter door is
+rebuilt in the doorway derived from the room, not the moved
+dig site. Live scratch (:161/5061, torn down rc=0, check
+rc=0): troll smashed locked wooden door, route rebuilt it;
+destroyer-tier wall with straggler out; admission + re-wall;
+real 4-dwarf migrant wave admitted 11/11 and re-sealed;
+troll held by constructed wall 4×1500 ticks, entered=[];
+stand-down removed wall. Proof: `proof/seal-hardening/PROOF.md`.
+Limits: no admission while hostiles ≤25 from doorway;
+FB/demon/werebeast destroyers unflagged by race.
+
 ## 2026-12-13 — branch `track/cheap-closures` (RR3-10 outcome window fix; THR-B bars 3+5 and LP-14 boundary checked live, UNMERGED; coordinator gates merge/deploy)
 
 RR3-10: `Journal.outcome_history` returns the newest 1000

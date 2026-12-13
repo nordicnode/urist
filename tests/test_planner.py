@@ -1765,6 +1765,39 @@ class DecideSealableShelterTests(unittest.TestCase):
         self.assertFalse(_route(decide(state, dig_site=moved)))
         self.assertFalse(_route(decide(state, dig_site=None)))
 
+    def test_destroyed_door_is_rebuilt_in_doorway(self):
+        # RR3-7 live: troll smashed the locked shelter door;
+        # burrow bbox + stockpiles remain, dig-site stairs
+        # moved below. Route must rebuild the door in the
+        # doorway (derived from the room), not dig under it.
+        state = load_state()
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 9, "units": [],
+             "bbox": [98, 95, 41, 100, 97, 41]}]
+        _add_building(state, "Workshop", subtype="Carpenters",
+                      bid=77)
+        _add_building(state, "Stockpile", bid=55)
+        pile = state["buildings"]["list"][-1]
+        pile.update({"x1": 99, "y1": 95, "x2": 100, "y2": 96,
+                     "z": 41, "center": [99, 95, 41],
+                     "stockpile_categories": ["food"]})
+        _add_building(state, "Stockpile", bid=56)
+        pile = state["buildings"]["list"][-1]
+        pile.update({"x1": 98, "y1": 95, "x2": 98, "y2": 95,
+                     "z": 41, "center": [98, 95, 41],
+                     "stockpile_categories": ["wood"]})
+        moved = {"stairs": (96, 96, 41),
+                 "room": (93, 93, 40, 99, 99, 40),
+                 "surface_z": 41, "stage": "upstairs"}
+        route = _route(decide(state, dig_site=moved))
+        self.assertEqual(len(route), 1)
+        self.assertIn(route[0].goal_key, (
+            "threat:shelter_route:build_door",
+            "threat:shelter_route:make_door"))
+        if route[0].action == "build_furniture":
+            self.assertEqual(route[0].kwargs["pos"],
+                             [97, 96, 41])
+
     def test_malformed_inputs_abstain_never_raise(self):
         for site in (None, {}, {"stairs": "x"},
                      {"stairs": (96, 1, 42), "stage": "stairs"},
@@ -1895,6 +1928,93 @@ class DecideSealableShelterTests(unittest.TestCase):
             c["pos"] = [60, 60, 42]
         self.assertFalse([d for d in decide(state)
                           if d.action == "lock_door"])
+
+    def test_critical_doorway_walls_with_straggler_out(self):
+        # RR3-6: hostiles 8 tiles from the doorway, one
+        # straggler still out — wall whoever is inside; the
+        # forbidden door alone leaks (citizen clears its bit,
+        # hostile follows), so waiting loses the room.
+        state = self._siege_state(True, [105, 96, 42])
+        _set_stock(state, wood_units=3)
+        state["units"]["citizens"][-1]["pos"] = [60, 60, 42]
+        walls = [d for d in decide(state)
+                 if d.goal_key == "threat:seal_wall:bldg_41"]
+        self.assertEqual(len(walls), 1)
+        self.assertEqual(walls[0].kwargs, {"pos": [98, 96, 41]})
+        # Nobody inside: no wall for an empty room.
+        state = self._siege_state(False, [105, 96, 42])
+        _set_stock(state, wood_units=3)
+        for c in state["units"]["citizens"]:
+            c["pos"] = [60, 60, 42]
+        self.assertFalse([d for d in decide(state)
+                          if d.goal_key
+                          == "threat:seal_wall:bldg_41"])
+
+    def test_destroyer_walls_at_lock_tier(self):
+        # RR3-7: a troll (building destroyer) 20 tiles from
+        # the doorway, half inside — wall now, do not wait
+        # for the stragglers while it smashes the door. The
+        # same shape with goblins locks but does not wall.
+        for race, want_wall in (("TROLL", True),
+                                ("GOBLIN", False)):
+            state = self._siege_state(True, [117, 96, 42])
+            _set_stock(state, wood_units=3)
+            citizens = state["units"]["citizens"]
+            for c in citizens[(len(citizens) + 1) // 2:]:
+                c["pos"] = [60, 60, 42]
+            _add_hostiles(state, [[117, 96, 42]] * 5, race=race)
+            walls = [d for d in decide(state)
+                     if d.goal_key == "threat:seal_wall:bldg_41"]
+            self.assertEqual(bool(walls), want_wall, race)
+
+    def test_admission_opens_seal_for_outsider(self):
+        # RR3-6/9: sealed room, one citizen outside near the
+        # doorway (straggler or mid-siege migrant), hostiles
+        # far — remove the wall-seal and unlock; re-wall is
+        # the all-inside rule's job once he is in.
+        state = self._siege_state(True, [40, 0, 41])
+        _set_stock(state, wood_units=3)
+        door = [b for b in state["buildings"]["list"]
+                if b.get("type") == "Door"][0]
+        door["forbidden"] = True
+        state["units"]["citizens"][-1]["pos"] = [95, 96, 42]
+        decisions = decide(state)
+        admit = [d for d in decisions
+                 if d.goal_key.startswith("threat:admit")]
+        self.assertEqual(
+            [(d.action, d.goal_key) for d in admit],
+            [("remove_wall", "threat:admit_wall:bldg_41"),
+             ("unlock_door", "threat:admit_unlock:bldg_41")])
+        self.assertEqual(admit[0].kwargs, {"pos": [98, 96, 41]})
+        self.assertFalse([d for d in decisions
+                          if d.action == "lock_door"])
+        # Hostiles closing on the doorway: seal stays shut.
+        _add_hostiles(state, [[117, 96, 42]] * 5)
+        self.assertFalse([d for d in decide(state)
+                          if d.goal_key.startswith(
+                              "threat:admit")])
+        # Outsider still far away: no opening yet.
+        state = self._siege_state(True, [40, 0, 41])
+        door = [b for b in state["buildings"]["list"]
+                if b.get("type") == "Door"][0]
+        door["forbidden"] = True
+        state["units"]["citizens"][-1]["pos"] = [60, 60, 42]
+        self.assertFalse([d for d in decide(state)
+                          if d.goal_key.startswith(
+                              "threat:admit")])
+        # Gathering phase (door never locked, outsider not
+        # at the door): no no-op removal spam.
+        door["forbidden"] = False
+        state["units"]["citizens"][-1]["pos"] = [93, 96, 42]
+        self.assertFalse([d for d in decide(state)
+                          if d.goal_key.startswith(
+                              "threat:admit")])
+        # Outsider AT the door (touching it cleared the
+        # forbidden bit) beside a standing wall: admit.
+        state["units"]["citizens"][-1]["pos"] = [96, 96, 41]
+        self.assertTrue([d for d in decide(state)
+                         if d.goal_key
+                         == "threat:admit_wall:bldg_41"])
 
 
 class DecideNoblesTests(unittest.TestCase):

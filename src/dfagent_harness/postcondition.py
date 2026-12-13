@@ -1952,6 +1952,11 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "engrave_slab": ((("SLAB", 1, "slabs"),),),
     # A lever pull needs no items.
     "pull_lever": (),
+    # R2-21 animal jobs need animals, not items
+    # (materials.JOB_MATERIALS rows are []).
+    "milk_creature": (),
+    "shear_creature": (),
+    "slaughter_animal": (),
     # R2-19 clothing: one thread per weave, one cloth per
     # garment (materials.JOB_MATERIALS).
     "weave_cloth": ((("thread_units", 1, "thread"),),),
@@ -3116,6 +3121,23 @@ _CHECKS: dict[str, Any] = {
     "create_stockpile": _check_create_stockpile,
     "create_zone": _check_create_zone,
     "set_coffin_burial": _check_set_coffin_burial,
+    # R2-21 animal handling: the observe state carries no
+    # per-animal pasture/slaughter fields (GET /v1/animals is
+    # the read route); each action's Lua read-back is the
+    # evidence, live-proved in proof/r2-21-farming.
+    "assign_pasture": _make_unobservable_check(
+        "the observe state carries no per-animal pasture "
+        "assignment; the action's zone+ref read-back is the "
+        "evidence (GET /v1/animals re-reads it)"),
+    "unassign_pasture": _make_unobservable_check(
+        "the observe state carries no per-animal pasture "
+        "assignment; the action's cleared-assignment "
+        "read-back is the evidence (GET /v1/animals "
+        "re-reads it)"),
+    "mark_slaughter": _make_unobservable_check(
+        "the observe state carries no per-animal slaughter "
+        "mark; the action's flags2.slaughter read-back is "
+        "the evidence (GET /v1/animals re-reads it)"),
     "build_well": _check_build_well,
     "build_pump": _check_build_pump,
     # operate_pump: pump_manually is not in the observe

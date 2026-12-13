@@ -105,7 +105,7 @@ HOW THIS WORKS
 - You reply with JSON only: {"reasoning": "<one or two sentences>", "actions": [{"action": "<name>", "kwargs": {...}, "reason": "<why, in game terms>"}]}.
 - At most 6 actions per turn. You may also reply with zero actions if nothing needs doing — but a fort always has something to do; an empty turn is suspicious.
 - Prefer bulk forms over repeated calls: one `queue_job` with `count=N` instead of N `queue_job` calls, one large `designate_dig` box instead of many small ones. The cap counts actions, not work done — a bulk call does more per slot.
-- You may also use a "query" action to pull detail the observation only indexes: {"action": "query", "kwargs": {"route": "/v1/column?x=97&y=97"}}. Valid query routes: /v1/slice, /v1/column, /v1/overview, /v1/areas, /v1/area/<id|name>, /v1/path, /v1/survey, /v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/memory/why/<unit_id>, /v1/wiki. The result comes back in your next observation. A query does not count toward the 6-action limit, but do not query when the observation already answers the question. To find a place to build, query /v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|trap|room>&w=N&h=N — it returns verified-free sites with their coordinates, and a failed build names a verified alternative to use instead of the blocked site. When you do not know how something works or what to do about an event, look it up in the wiki instead of guessing: {"action": "query", "kwargs": {"route": "/v1/wiki?q=how does brewing work"}}. The briefing lines in the observation already name the wiki pages for the event you are facing — read the full page with /v1/wiki/<slug> when the briefing is not enough.
+- You may also use a "query" action to pull detail the observation only indexes: {"action": "query", "kwargs": {"route": "/v1/column?x=97&y=97"}}. Valid query routes: /v1/slice, /v1/column, /v1/overview, /v1/areas, /v1/area/<id|name>, /v1/path, /v1/survey, /v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, /v1/animals, /v1/memory/why/<unit_id>, /v1/wiki. The result comes back in your next observation. A query does not count toward the 6-action limit, but do not query when the observation already answers the question. To find a place to build, query /v1/sites?kind=<workshop|stockpile|zone|farm_plot|furniture|trap|room>&w=N&h=N — it returns verified-free sites with their coordinates, and a failed build names a verified alternative to use instead of the blocked site. When you do not know how something works or what to do about an event, look it up in the wiki instead of guessing: {"action": "query", "kwargs": {"route": "/v1/wiki?q=how does brewing work"}}. The briefing lines in the observation already name the wiki pages for the event you are facing — read the full page with /v1/wiki/<slug> when the briefing is not enough.
 - The harness executes your actions through the real game and reports what happened (ok or failed, with the cause and the fix). A failed action is information, not a reason to stop: change approach next turn.
 - NEVER invent coordinates, ids, or values. Use only what the observation and the catalog give you. If a coordinate is not in the observation, ask for it with a query or use the suggested action's parameters.
 - Ids are typed: buildings are bldg_<n>, jobs job_<n>, items item_<n>, dwarves unit_<n>, manager orders order_<n>. Copy the typed id exactly as the observation shows it — a bare number is rejected.
@@ -192,7 +192,7 @@ _LIVE_PROMPT_STRIPS = (
      "/v1/slice, /v1/column, /v1/overview, /v1/areas, "
      "/v1/area/<id|name>, /v1/path, /v1/survey, "
      "/v1/sites?kind=workshop, /v1/unit/<id>, /v1/units, "
-     "/v1/memory/why/<unit_id>, /v1/wiki. "
+     "/v1/animals, /v1/memory/why/<unit_id>, /v1/wiki. "
      "The result comes back in your next observation. A query does "
      "not count toward the 6-action limit, but do not query when "
      "the observation already answers the question. To find a "
@@ -423,7 +423,12 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # (position names, the display rule, the screen read-back): 48,220
 # chars, so the cap moves 47,500 -> 48,400 and no action is omitted
 # (the completeness tests pin both measurements).
-CATALOG_MAX_CHARS = 48400
+# R2-21 animal handling (2026-12-12) added assign_pasture /
+# unassign_pasture / mark_slaughter + milk/shear/slaughter job
+# rows: full catalog measures 49,548 / live (tasks, no
+# query routes) 48,725
+# chars with nothing omitted, so the cap moves 48,400 -> 49,600.
+CATALOG_MAX_CHARS = 49600
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -576,6 +581,11 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "deconstruct_building": ("production", 4),
     "create_stockpile": ("expansion", 5),
     "create_zone": ("expansion", 5),
+    # R2-21 animal handling: pasture/slaughter are food
+    # survival (grazers starve, slaughter is meat now).
+    "assign_pasture": ("needs", 2),
+    "unassign_pasture": ("needs", 3),
+    "mark_slaughter": ("needs", 2),
     # G1/VG-37: enabling burial is ghost prevention (needs).
     "set_coffin_burial": ("needs", 3),
     "build_well": ("needs", 2),
@@ -836,6 +846,7 @@ def _derived_site_label(box: Any) -> str:
 _BUILDING_ID_CHECKS: dict[str, list[tuple[str, str | None]]] = {
     "queue_job": [("building_id", "Workshop")],
     "set_farm_crop": [("building_id", "FarmPlot")],
+    "assign_pasture": [("building_id", "Civzone")],
     "deconstruct_building": [("building_id", None)],
     "lock_door": [("building_id", "Door")],
     "unlock_door": [("building_id", "Door")],

@@ -160,3 +160,49 @@ def section(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
                {"error": str(exc)})
         return
     _json(handler, 200, state.get(section, state))
+
+def animals(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # GET /v1/animals (R2-21, docs/ANIMAL_HUSBANDRY.md §17.2):
+    # the fort's tame animals + pen/pasture zones, read fresh
+    # through the read-safety gate, with the derived summary
+    # (grazers without pasture, milk/shear-ready, marked for
+    # slaughter, pasture capacity) and guidance lines.
+    unknown = sorted(set(query))
+    if unknown:
+        _error(handler, 400, "BAD_REQUEST",
+               f"unknown animals filters {unknown}")
+        return
+    if ctx.client is None:
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "no DFHack client")
+        return
+    try:
+        from ..actions import _run_helper
+        from ..read_safety import paused_read
+        with ctx.rpc_lock:
+            out = paused_read(
+                ctx.client,
+                lambda: _run_helper(
+                    ctx.client, "probe_animals.lua", {},
+                    timeout=30.0))
+    except ReadRefused as exc:
+        _error(handler, 503, "READ_REFUSED", str(exc),
+               {"error": str(exc)})
+        return
+    except Exception as exc:  # noqa: BLE001
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               "DFHack RPC is not reachable",
+               {"error": str(exc)})
+        return
+    from .. import animals as animals_mod
+    try:
+        normalized = animals_mod.normalize_probe(out)
+    except ValueError as exc:
+        _error(handler, 503, "GAME_NOT_RUNNING",
+               f"animals probe malformed: {exc}")
+        return
+    _json(handler, 200, {
+        "animals": normalized["animals"],
+        "pastures": normalized["pastures"],
+        "summary": animals_mod.summarize(normalized),
+    })

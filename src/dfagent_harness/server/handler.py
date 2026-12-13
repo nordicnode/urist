@@ -22,7 +22,7 @@ from .routes_reflection import reflection_read, reflection_run
 from .routes_skills import skill_create, skill_failure, skill_get, skill_success, skills_list
 from .routes_spatial import area, areas, column, overview, path, sites, slice_, survey
 from .routes_tasks import task_plan, task_run, tasks_list
-from .routes_units import section, unit, units
+from .routes_units import animals, section, unit, units
 from .routes_wiki import wiki, wiki_page
 
 
@@ -32,6 +32,7 @@ ROUTES: list[tuple[str, Callable[[str], bool],
     ("GET", _exact("/v1/state"), state),
     ("GET", _exact("/v1/status"), status),
     ("GET", _exact("/v1/units"), units),
+    ("GET", _exact("/v1/animals"), animals),
     ("GET", _prefix("/v1/unit/"), unit),
     ("GET", _exact("/v1/buildings"), section),
     ("GET", _exact("/v1/stocks"), section),

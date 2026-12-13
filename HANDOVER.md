@@ -24,6 +24,40 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/hunger-preemption` (hunger/thirst preemption of long jobs, UNMERGED; coordinator gates merge/deploy)
+
+Root causes (live decisions 698/699: hunger ~39k mid-GatherPlants,
+model-improvised suspends ok=0 "flag set but worker still on it"):
+(1) `dfhack.job.removeWorker(job, cooldown)` only detaches a
+WORKSHOP job's worker — second arg is a cooldown, returns false
+for GatherPlants; every eat-suspend of a claimed gather job
+failed (also 509-511, 544-546), earlier ok=1s were unclaimed
+refs. Scratch-proven paused (Mestthos GatherPlants #89, hunger
+staged 39041): removeWorker false, ref+current_job unchanged.
+Fix in `act_job_suspend.lua`: try removeWorker, then unlink
+UNIT_WORKER general_ref(s) + clear current_job; detail carries
+`detach`/`worker_after`, Python verification unchanged.
+(2) No thirst rule, and Drink does NOT preempt (scratch: thirst
+26001→26935 across GatherPlants #101, Drink2 at boundary only,
+drank to 162; idle drink line ~20000). New rule 1e4
+`drink_boundary_actions` mirrors eat (suspend thirst ≥30000 with
+drink in stock, re-suspend chain, resume all <5000; own resume
+map, journal rebuild, prune).
+(3) Ladder never took over in model mode: eat-suspend credited
+the "food" family, so landed cook/gather (decisions 700/701)
+reset its counter, and only the top supply candidate was
+tracked. Boundary needs are now own families ("eat"/"thirst"),
+tracked ahead of supply candidates, fired on the first
+unaddressed tick (exact-target model suspend still holds).
+Live scratch rule loop: eat arm suspends #100/#103 ok=1 detach
+unlink, Eat hunger 40564→27, resumes #100/#103 ok=1; drink arm
+suspend #106 ok=1, Drink2 thirst 31151→303 (VM wipe before its
+resume; re-run on fresh scratch: suspend #90 ok=1, Drink2
+30690→650, resume #90 ok=1). Suite 8774 passed, 2 skipped, 13 deselected, 1948 subtests; ruff clean;
+scratch stacks DOWN verified (first wiped by VM restart,
+second teardown+check rc=0, ports free). Proof:
+`proof/hunger-preemption/PROOF.md`.
+
 ## 2026-12-12 — branch `track/gather-box-cost` (gather_box probe 21-90 s/tick, UNMERGED; coordinator gates merge/deploy)
 
 Root cause measured on scratch Zokunthob copy (tick 361371,

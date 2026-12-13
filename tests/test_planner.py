@@ -11133,7 +11133,10 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                        "pos": [1, 2, 3], "suspend": False}],
                 sole=True)
             # Tick 1: the model suspends a DIFFERENT job - the
-            # need is unaddressed, the count rises to 1.
+            # need is unaddressed, the count rises to 1 and the
+            # boundary ladder fires on the first unaddressed
+            # tick (hunger-preemption; the injected suspend
+            # fails here on the mock precondition).
             with mock.patch("dfagent_harness.planner.act",
                             return_value=ActionResult(
                                 ok=False, action="suspend_job",
@@ -11145,7 +11148,7 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 planner.status()["survival_ignored_needs"],
                 {"needs:eat-suspend:15196": 1})
             # Tick 2: the model suspends the EXACT job the rule
-            # named. The proposal holds the count (pending food)
+            # named. The proposal holds the count (pending eat)
             # - it does not rise, and the ladder stays silent.
             planner._model_decider = _SuspendingDecider(5816)
             after = json.loads(json.dumps(state))
@@ -11166,13 +11169,14 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                 {"needs:eat-suspend:15196": 1})
             self.assertEqual(
                 planner.status()["survival_pending_families"],
-                ["food"])
+                ["eat"])
             self.assertEqual(
                 planner.status()["survival_landed_last_tick"],
-                ["food"])
-            self.assertEqual(self._events(journal,
-                                          "survival_escalation"),
-                             [])
+                ["eat"])
+            # One escalation event: tick 1's first-tick boundary
+            # injection. Tick 2's exact suspend held the ladder.
+            self.assertEqual(len(self._events(
+                journal, "survival_escalation")), 1)
             # Tick 3: the model ignores again. The landing from
             # tick 2 cleared the count - and the job is now
             # suspended, so the rule no longer offers the
@@ -11191,9 +11195,8 @@ class TestSurvivalEscalationTick(unittest.TestCase):
                              snapshot_text="snapshot")
             self.assertEqual(
                 planner.status()["survival_ignored_needs"], {})
-            self.assertEqual(self._events(journal,
-                                          "survival_escalation"),
-                             [])
+            self.assertEqual(len(self._events(
+                journal, "survival_escalation")), 1)
             journal.close()
 
     def test_dying_dwarf_escalates_on_the_first_tick(self):

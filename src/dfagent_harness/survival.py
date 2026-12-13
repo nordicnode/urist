@@ -66,6 +66,9 @@ __all__ = [
     "HUNGER_EAT_SUSPEND",
     "HUNGER_EAT_RESUME",
     "EAT_THRESHOLD",
+    "THIRST_DRINK_SUSPEND",
+    "THIRST_DRINK_RESUME",
+    "DRINK_THRESHOLD",
     "EAT_SUSPENDABLE_JOBS",
     "EAT_NEVER_SUSPEND_JOBS",
     "NEED_JOB_TYPES",
@@ -85,6 +88,9 @@ __all__ = [
     "should_log_distress",
     "trend_survival_actions",
     "eat_boundary_actions",
+    "drink_boundary_actions",
+    "rebuild_eat_suspended",
+    "rebuild_drink_suspended",
     "construction_boundary_actions",
     "pending_workshop_constructions",
     "survival_attention_items",
@@ -172,6 +178,32 @@ HUNGER_EAT_SUSPEND = 30_000
 HUNGER_EAT_RESUME = 10_000
 EAT_THRESHOLD = 39_726
 
+#: Thirst (counters2.thirst_timer) drink-boundary lines
+#: (hunger-preemption track, live scratch 2026-12-12). Drink is
+#: boundary-assigned like Eat, it does not preempt mid-job:
+#: Mestthos staged at thirst 26000 on GatherPlants #101 worked
+#: the job to completion (thirst 26001 -> 26935) and only then
+#: took Drink2 at the boundary, drank to thirst 162, and
+#: resumed gathering. The boundary choice does favour Drink
+#: over the next gather (unlike Eat, where the chain took new
+#: gathers past the eat threshold), so the thirst trap needs a
+#: single very long job, not a chain — but a ~14000-tick
+#: GatherPlants job claimed at thirst ~20000 (the idle drink
+#: line: clean-base citizens sat on Drink2 at thirst
+#: 19978-20436) ends near 34000, and a PickupEquipment chain
+#: with no idle boundary is the VG-18 shape exactly. The
+#: suspend line is the 30000 distress line: past it the dwarf
+#: is named thirsty, Drink fires at once once he is idle
+#: (threshold ~20000 already crossed, so no long idle wait
+#: like the eat rule's 30000 -> 39726), and the margin to the
+#: one observed thirst death (Fikod, 65190) is ~35000 ticks.
+#: Resume below 5000: after drinking thirst is ~162, so the
+#: resume fires on the next planner tick, and the 25000-tick
+#: dead band prevents flapping.
+THIRST_DRINK_SUSPEND = 30_000
+THIRST_DRINK_RESUME = 5_000
+DRINK_THRESHOLD = 20_000
+
 #: Job types the eat-boundary rule may suspend (VG-29 widening of
 #: the VG-23 PickupEquipment-only scope). Every member is a
 #: NON-SURVIVAL long job: a pure walk-and-carry (or walk-and-work)
@@ -228,11 +260,15 @@ EAT_SUSPENDABLE_JOBS = frozenset({
 #: out by the closed allowlist even though it is not named here.
 EAT_NEVER_SUSPEND_JOBS = frozenset({"GiveWater", "RecoverWounded"})
 
-#: Need jobs that must never be suspended: Eat is the goal itself,
-#: and Sleep DOES preempt mid-job (VG-18 V11, CleanSelf -> Sleep
-#: at sleepiness 57611) and Drink serves readily (V15, drank at
-#: thirst ~26k) — suspending one would block the need it serves.
-#: Drink2 is the second Drink variant (same need, same guard).
+#: Need jobs that must never be suspended: Eat/Drink are the
+#: goals themselves, and Sleep DOES preempt mid-job (VG-18 V11,
+#: CleanSelf -> Sleep at sleepiness 57611) — suspending one
+#: would block the need it serves. Drink does NOT preempt
+#: mid-job (live scratch 2026-12-12: thirst 26001 -> 26935
+#: across GatherPlants #101, Drink2 only at the boundary; the
+#: V15 "drank at thirst ~26k" was a boundary drink) — that is
+#: what drink_boundary_actions exists for. Drink2 is the second
+#: Drink variant (same need, same guard).
 NEED_JOB_TYPES = frozenset({"Eat", "Drink", "Drink2", "Sleep"})
 
 #: Construction labors — REMOVED (VG-55, 2026-12-02): there is
@@ -334,6 +370,7 @@ ESCALATION_CANDIDATE_GOAL_KEYS = frozenset({
 ESCALATION_CANDIDATE_PREFIXES = (
     "labor:HERBALIST:", "labor:PLANT:", "labor:BREWER:",
     "labor:COOK:", "needs:eat-suspend:", "needs:eat-resume:",
+    "needs:drink-suspend:", "needs:drink-resume:",
     "labor:MILK:", "labor:BUTCHER:",
     "food:pasture:", "food:slaughter-mark:",
     "food:fish-labor:", "food:fish-clean-labor:",
@@ -717,93 +754,22 @@ def trend_survival_actions(summary: Any, trends: Any,
     return out
 
 
-def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
-                         eat_suspended: Any = None,
-                         other_suspended: Any = None
-                         ) -> list[dict[str, Any]]:
-    """Eat-boundary decisions for hungry dwarves stuck mid-long-job
-    (VG-23, planner rule 1e). Returns plain decision dicts (the
-    trend_survival_actions shape: priority, domain, decision,
-    reason, action, kwargs, goal_key) so decide() lifts them
-    verbatim into Decision() calls.
-
-    ``citizens`` is the living citizen list (units.lua records:
-    ``id``, ``name``, ``counters.hunger``, ``job`` {type, id, pos}
-    or None, ``mood``/``mood_name``). ``jobs`` is the world jobs
-    list (jobs.lua records: ``id``, ``type``, ``suspend``).
-    ``eat_now`` is the eat-now stock (edible raw + prepared meals,
-    planner._summary's number — never the legacy food total).
-    ``eat_suspended`` is the Planner's resume map (unit id ->
-    SET of job ids, the jobs this rule suspended and has not
-    resumed yet — VG-35 shape; a legacy one-record int value
-    reads as a one-element set);
-    a non-dict value reads as no map, and a malformed entry is
-    dropped, never raised over. ``other_suspended`` is the same
-    shape for units suspended by ANOTHER rule (VG-34: the
-    construction-boundary rule): those units are skipped in the
-    suspend branch only — their job is already suspended, and the
-    eat rule must neither re-suspend it nor resume it (the other
-    rule owns its resume trigger).
-
-    Suspend (priority 1): a sane citizen whose hunger is at or
-    above HUNGER_EAT_SUSPEND, whose current job is a suspendable
-    long job (EAT_SUSPENDABLE_JOBS — PickupEquipment and
-    GatherPlants proven live to hold a dwarf past the eat
-    threshold, plus the hauling family and StoreItemInStockpile,
-    all pure walk-carry-drop jobs; VG-29), and with food in stock
-    to eat. Suspending drops him to idle, and the game's Eat check
-    fires at the next boundary (~39.7k hunger). One decision per
-    citizen per tick. A citizen already in ``eat_suspended`` is
-    NOT done: the first suspend only buys the boundary at which
-    the game hands him a NEW long job, so a still-hungry dwarf
-    in the map whose current job is a new suspendable job gets
-    THAT job suspended too (chain gap, live 2026-12-06: Mestthos
-    #5412 suspended once on GatherPlants #364, took #265 instead
-    and kept working to hunger 44722 — the VG-35 construction
-    rule already re-suspends each new link, one suspension per
-    boundary, draining the competing pool; the eat rule does the
-    same). A current job whose suspend flag is already set is
-    never re-suspended either (run-review item 6: re-setting the
-    flag verifies ok=1 but changes nothing — a no-op journalled
-    as a fresh suspend), and neither is a job already in the
-    dwarf's resume set; a job absent from the jobs list does not
-    skip, so the action fails its precondition loudly instead.
-
-    Resume (priority 2): a citizen in ``eat_suspended`` whose
-    hunger is back below HUNGER_EAT_RESUME (he ate) resumes ALL
-    of his suspended jobs, one decision per job id — no suspended
-    job is ever lost. The job's flag is cleared; the game
-    re-dispatches it at the next boundary. A job that vanished is
-    skipped here (the Planner prunes the record instead). No
-    decision while he is still hungry, or when the citizen is
-    gone or insane (an insane dwarf will not eat — VG-14).
-    A job that is present but not suspended never reaches this
-    branch in the planner flow: the Planner prunes that record
-    before decide() runs — a save restore can rewind the game
-    past the suspend while the journal keeps the old row, so
-    the rebuilt map can hold a job that was never suspended in
-    this game state (live decision 221, tick 181185).
-    Re-adoption (same priority): a citizen NOT in the map whose
-    current job is a suspendable type, suspended, and who is fed
-    (hunger below the resume line) resumes that job too — the
-    map is per daemon run, so a restart loses it, but the game
-    state still names the job (the game releases the worker
-    when IT suspends a job, so an attached suspended job is
-    the harness's own). Units suspended by another rule
-    (VG-34) are skipped here as everywhere else.
-
-    Never fires: an idle citizen (the Eat check fires on its own),
-    a citizen on a need job (Eat/Drink/Drink2/Sleep — suspending
-    one would block the need it serves), a citizen on a
-    never-suspend hospital job (GiveWater/RecoverWounded — the
-    patient may die while the job is suspended), a citizen on any
-    other job type (short jobs reach a boundary on their own, and
-    unproven long-looking types stay out until live evidence
-    shows they hold a dwarf past the threshold), a citizen
-    with no food in stock (suspending gains no meal), or a
-    malformed record (unknown is never read as hungry — a
-    non-int hunger, a missing counters dict, or a job without an
-    int id all abstain).
+def _needs_boundary_actions(citizens: Any, jobs: Any, stock: Any,
+                            suspended_map: Any,
+                            other_suspended: Any,
+                            cfg: dict[str, Any]
+                            ) -> list[dict[str, Any]]:
+    """Shared core of the eat/drink boundary rules (VG-23/VG-29
+    eat, hunger-preemption drink): suspend a sane citizen's
+    suspendable long job once his need counter crosses the
+    suspend line (with stock to consume), re-suspend each new
+    long job he chains to at the created boundary, and resume
+    ALL suspended jobs once the counter falls below the resume
+    line. ``cfg`` carries the per-need counter name, lines,
+    threshold, goal-key prefix, and reason wording; the two
+    public wrappers below supply it. Malformed records abstain;
+    need/hospital jobs are never suspended; units another rule
+    suspended are skipped (that rule owns their resume).
     """
     if not isinstance(citizens, list):
         return []
@@ -823,8 +789,8 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
     # reads as a one-element set; a malformed value reads as
     # no map, never raised over.
     suspended: dict[int, set[int]] = {}
-    if isinstance(eat_suspended, dict):
-        for uid, value in eat_suspended.items():
+    if isinstance(suspended_map, dict):
+        for uid, value in suspended_map.items():
             if isinstance(uid, int) and not isinstance(uid, bool):
                 job_ids = _as_job_id_set(value)
                 if job_ids:
@@ -843,8 +809,8 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
             if (isinstance(uid, int) and not isinstance(uid, bool)
                     and _as_job_id_set(value)):
                 other.add(uid)
-    food = (eat_now if isinstance(eat_now, int)
-            and not isinstance(eat_now, bool) else 0)
+    stock_units = (stock if isinstance(stock, int)
+            and not isinstance(stock, bool) else 0)
     out: list[dict[str, Any]] = []
     for citizen in citizens:
         if not isinstance(citizen, dict):
@@ -855,9 +821,9 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
         if _is_mood_insane(citizen):
             continue
         counters = citizen.get("counters")
-        hunger = (counters.get("hunger")
+        level = (counters.get(cfg["counter"])
                   if isinstance(counters, dict) else None)
-        if not isinstance(hunger, int) or isinstance(hunger, bool):
+        if not isinstance(level, int) or isinstance(level, bool):
             continue
         name = citizen.get("name")
         name = name if isinstance(name, str) and name else f"#{uid}"
@@ -881,7 +847,7 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
             # never suspended, and no food means no suspend.
             ours = sorted(j for j in suspended[uid]
                           if j in job_by_id)
-            if hunger < HUNGER_EAT_RESUME:
+            if level < cfg["resume_line"]:
                 for job_id in ours:
                     job = job_by_id[job_id]
                     job_type = job.get("type")
@@ -890,26 +856,27 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
                     out.append({
                         "priority": 2, "domain": "needs",
                         "decision": (f"resume {job_type} for {name} "
-                                     "(fed)"),
-                        "reason": (f"{name} ate (hunger {hunger}, "
-                                   f"below the {HUNGER_EAT_RESUME} "
+                                     f"({cfg['done_label']})"),
+                        "reason": (f"{name} {cfg['past']} "
+                                   f"({cfg['counter']} {level}, "
+                                   f"below the {cfg["resume_line"]} "
                                    f"resume line) — resume "
                                    f"{job_type} job {job_id} so he "
                                    f"picks up where he left off"),
                         "action": "resume_job",
                         "kwargs": {"job_id": job_id, "unit": uid},
-                        "goal_key": f"needs:eat-resume:{uid}"})
+                        "goal_key": f"{cfg['key_prefix']}-resume:{uid}"})
                 continue
             # Still hungry: fall through to the suspend branch
             # below. The re-adoption block there is gated on
-            # hunger < HUNGER_EAT_RESUME, so it is skipped, and
+            # level < cfg["resume_line"], so it is skipped, and
             # the other-rule check keeps a unit the
             # construction rule owns out (VG-34).
         if uid in other:
             continue  # suspended by another rule (VG-34): that
             # rule owns the resume, so this rule neither
             # re-suspends the job nor touches it
-        if hunger < HUNGER_EAT_RESUME:
+        if level < cfg["resume_line"]:
             # Re-adoption (run-review item 6): the resume map is
             # per daemon run, so a restart between the suspend
             # and the meal loses it — and the resume branch
@@ -939,10 +906,12 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
                         out.append({
                             "priority": 2, "domain": "needs",
                             "decision": (f"resume {_rtype} for "
-                                       f"{name} (fed)"),
-                            "reason": (f"{name} ate (hunger "
-                                       f"{hunger}, below the "
-                                       f"{HUNGER_EAT_RESUME} "
+                                       f"{name} "
+                                       f"({cfg['done_label']})"),
+                            "reason": (f"{name} {cfg['past']} "
+                                       f"({cfg['counter']} "
+                                       f"{level}, below the "
+                                       f"{cfg["resume_line"]} "
                                        f"resume line) — resume "
                                        f"{_rtype} job {_rid} so "
                                        f"he picks up where he left "
@@ -952,11 +921,11 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
                                        f"job)"),
                             "action": "resume_job",
                             "kwargs": {"job_id": _rid, "unit": uid},
-                            "goal_key": f"needs:eat-resume:{uid}"})
+                            "goal_key": f"{cfg['key_prefix']}-resume:{uid}"})
                         continue
-        if hunger < HUNGER_EAT_SUSPEND:
+        if level < cfg["suspend_line"]:
             continue
-        if food <= 0:
+        if stock_units <= 0:
             continue
         current = citizen.get("job")
         if not isinstance(current, dict):
@@ -996,23 +965,86 @@ def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
             continue
         out.append({
             "priority": 1, "domain": "needs",
-            "decision": (f"suspend {job_type} so {name} can eat"),
-            "reason": (f"{name} is hungry (hunger {hunger}, at or "
-                       f"above the {HUNGER_EAT_SUSPEND} suspend "
-                       f"line — Eat fires at ~{EAT_THRESHOLD}) and "
+            "decision": (f"suspend {job_type} so {name} can {cfg['verb']}"),
+            "reason": (f"{name} is {cfg['adjective']} "
+                       f"({cfg['counter']} {level}, at or "
+                       f"above the {cfg['suspend_line']} suspend "
+                       f"line — {cfg['need']} fires at "
+                       f"~{cfg['threshold']}"
+                       f"{cfg['threshold_tail']}) and "
                        f"is mid-{job_type} job {job_id}, a long job "
-                       f"Eat never preempts (VG-18: starved to "
-                       f"berserk at hunger 50885 across the chain) "
-                       f"— suspend it so he goes idle and eats "
-                       f"({food} edible units in stock)"),
+                       f"{cfg['need']} never preempts "
+                       f"({cfg['evidence']}) "
+                       f"— suspend it so he goes idle and "
+                       f"{cfg['verb']}s "
+                       f"({stock_units} {cfg['stock_label']} "
+                       f"in stock)"),
             "action": "suspend_job",
             "kwargs": {"job_id": job_id, "unit": uid},
-            "goal_key": f"needs:eat-suspend:{uid}"})
+            "goal_key": f"{cfg['key_prefix']}-suspend:{uid}"})
     return out
 
 
-def rebuild_eat_suspended(decisions: Any) -> dict[int, set[int]]:
-    """Rebuild the eat-suspended resume map from journal rows.
+def eat_boundary_actions(citizens: Any, jobs: Any, eat_now: Any,
+                         eat_suspended: Any = None,
+                         other_suspended: Any = None
+                         ) -> list[dict[str, Any]]:
+    """Eat-boundary decisions for hungry dwarves stuck
+    mid-long-job (VG-23, planner rule 1e; VG-29 allowlist).
+    ``eat_now`` is the eat-now stock (edible raw + prepared
+    meals); ``eat_suspended`` is the Planner's resume map;
+    ``other_suspended`` names units another rule suspended.
+    Suspend at hunger >= HUNGER_EAT_SUSPEND with food in stock,
+    re-suspend chain links, resume all below
+    HUNGER_EAT_RESUME — see _needs_boundary_actions."""
+    return _needs_boundary_actions(
+        citizens, jobs, eat_now, eat_suspended, other_suspended,
+        {"counter": "hunger", "suspend_line": HUNGER_EAT_SUSPEND,
+         "resume_line": HUNGER_EAT_RESUME,
+         "threshold": EAT_THRESHOLD, "threshold_tail": "",
+         "key_prefix": "needs:eat", "need": "Eat", "verb": "eat",
+         "past": "ate", "adjective": "hungry",
+         "done_label": "fed", "stock_label": "edible units",
+         "evidence": "VG-18: starved to berserk at hunger 50885 "
+                     "across the chain"})
+
+
+def drink_boundary_actions(citizens: Any, jobs: Any, drink: Any,
+                           drink_suspended: Any = None,
+                           other_suspended: Any = None
+                           ) -> list[dict[str, Any]]:
+    """Drink-boundary decisions for thirsty dwarves stuck
+    mid-long-job (hunger-preemption track, planner rule 1e4) —
+    the thirst mirror of eat_boundary_actions. Drink does not
+    preempt mid-job (live scratch 2026-12-12: thirst 26001 ->
+    26935 across GatherPlants #101, Drink2 only at the
+    boundary), so a dwarf on one very long suspendable job
+    (EAT_SUSPENDABLE_JOBS — the same proven long-job allowlist)
+    is freed at thirst >= THIRST_DRINK_SUSPEND with drink in
+    stock, chain links are re-suspended, and all suspended
+    jobs resume below THIRST_DRINK_RESUME. ``drink`` is the
+    drink stock in units; ``drink_suspended`` is the Planner's
+    resume map; ``other_suspended`` names units another rule
+    suspended."""
+    return _needs_boundary_actions(
+        citizens, jobs, drink, drink_suspended, other_suspended,
+        {"counter": "thirst", "suspend_line": THIRST_DRINK_SUSPEND,
+         "resume_line": THIRST_DRINK_RESUME,
+         "threshold": DRINK_THRESHOLD,
+         "threshold_tail": " at a boundary",
+         "key_prefix": "needs:drink", "need": "Drink",
+         "verb": "drink", "past": "drank",
+         "adjective": "thirsty", "done_label": "drank",
+         "stock_label": "drink units",
+         "evidence": "live scratch 2026-12-12: thirst 26001 to "
+                     "26935 across GatherPlants #101, Drink2 "
+                     "only at the boundary"})
+
+
+def _rebuild_suspended(decisions: Any,
+                       key_prefix: str) -> dict[int, set[int]]:
+    """Rebuild a boundary rule's resume map from journal rows
+    (``key_prefix`` is "needs:eat" or "needs:drink").
 
     Run-review item 6: the Planner's ``_eat_suspended`` map is
     per daemon run, so a restart loses it and the resume can
@@ -1061,16 +1093,27 @@ def rebuild_eat_suspended(decisions: Any) -> dict[int, set[int]]:
                 or isinstance(job_id, bool)):
             continue
         if (action == "suspend_job"
-                and goal_key.startswith("needs:eat-suspend:")):
+                and goal_key.startswith(key_prefix + "-suspend:")):
             out.setdefault(unit, set()).add(job_id)
         elif (action == "resume_job"
-                and goal_key.startswith("needs:eat-resume:")):
+                and goal_key.startswith(key_prefix + "-resume:")):
             _jobs = out.get(unit)
             if _jobs is not None:
                 _jobs.discard(job_id)
                 if not _jobs:
                     del out[unit]
     return out
+
+def rebuild_eat_suspended(decisions: Any) -> dict[int, set[int]]:
+    """The eat rule's resume map from journal rows
+    (needs:eat-suspend:/needs:eat-resume:)."""
+    return _rebuild_suspended(decisions, "needs:eat")
+
+
+def rebuild_drink_suspended(decisions: Any) -> dict[int, set[int]]:
+    """The drink rule's resume map from journal rows
+    (needs:drink-suspend:/needs:drink-resume:)."""
+    return _rebuild_suspended(decisions, "needs:drink")
 
 
 def _as_job_id_set(value: Any) -> set[int]:
@@ -2241,10 +2284,14 @@ def stuck_hungry_citizens(citizens: Any, jobs: Any,
 
 
 def rule_survival_family(goal_key: Any) -> Optional[str]:
-    """The need family of a rule goal key: "drink", "food",
-    "both" (a step that serves either — the gather labors), or
-    None when the key is not a survival need. A malformed key
-    reads as None, never a guessed family."""
+    """The need family of a rule goal key: "drink"/"food" (the
+    supply needs), "eat"/"thirst" (the boundary suspend/resume
+    needs — freeing one stuck dwarf, credited only by an
+    exact-target or landed boundary step, never by supply
+    work), "both" (a step that serves either supply need — the
+    gather labors), or None when the key is not a survival
+    need. A malformed key reads as None, never a guessed
+    family."""
     if not isinstance(goal_key, str) or not goal_key:
         return None
     if goal_key.startswith("drink:"):
@@ -2258,9 +2305,24 @@ def rule_survival_family(goal_key: Any) -> Optional[str]:
         return "food"
     if goal_key.startswith(("labor:HERBALIST:", "labor:PLANT:")):
         return "both"
+    # The boundary suspend/resume needs are their OWN families,
+    # not the supply families: cooking/gathering more food does
+    # not free the specific dwarf stuck mid-long-job, and
+    # brewing does not free the thirsty one. Live decisions
+    # 698-701: the model's improvised eat suspends failed, it
+    # then cooked/gathered, each landed food step credited the
+    # "food" family and reset the ladder counter, and the
+    # deterministic eat-suspend never took over while the
+    # dwarves stayed on their gather jobs at hunger ~39k. Only
+    # an exact-target suspend/resume (the planner's exact-target
+    # check) or a landed needs:eat-/needs:drink- step addresses
+    # these families.
     if goal_key.startswith(("needs:eat-suspend:",
                             "needs:eat-resume:")):
-        return "food"
+        return "eat"
+    if goal_key.startswith(("needs:drink-suspend:",
+                            "needs:drink-resume:")):
+        return "thirst"
     return None
 
 
@@ -2268,8 +2330,11 @@ def family_addressed(family: Optional[str],
                      model_families: Any) -> bool:
     """True when the model's families cover a rule need's
     family: an exact match, a "both" model step (gather serves
-    either need), or a "both" need (gather labors) covered by
-    any model survival step. A None family is never addressed
+    either supply need), or a "both" need (gather labors)
+    covered by a supply step. Boundary families ("eat"/
+    "thirst") are covered only by an exact match — supply work
+    does not free a stuck dwarf, and a boundary suspend does
+    not staff a gather labor. A None family is never addressed
     — the model cannot have addressed a need that has no
     family. Malformed model_families reads as empty."""
     if family is None:
@@ -2280,7 +2345,8 @@ def family_addressed(family: Optional[str],
         return True
     if "both" in model_families and family in ("drink", "food"):
         return True
-    if family == "both" and model_families:
+    if family == "both" and model_families & {
+            "food", "drink", "both"}:
         return True
     return False
 
@@ -2378,9 +2444,15 @@ def model_survival_families(decisions: Any) -> set[str]:
         elif action in ("task:gather", "task:farm"):
             families.add("both")
         elif action in ("suspend_job", "resume_job"):
+            # Boundary steps credit only their own family (see
+            # rule_survival_family): an eat suspend is not a
+            # food-supply step, a drink suspend is not a brew.
             if isinstance(goal_key, str) and goal_key.startswith(
                     "needs:eat-"):
-                families.add("food")
+                families.add("eat")
+            elif isinstance(goal_key, str) \
+                    and goal_key.startswith("needs:drink-"):
+                families.add("thirst")
     return families
 
 

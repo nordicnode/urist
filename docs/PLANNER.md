@@ -155,29 +155,57 @@ that could unblock it.
   raw, so the lever alone cannot hold the buffer — it must be
   paired with supply (gather / farm) and prompt brewing.
 
-### Needs: eat boundary (VG-23, widened VG-29)
+### Needs: eat/drink boundary (VG-23, widened VG-29; drink 2026-12-12)
 - Eat fires ONLY at job boundaries (VG-18: Logem starved to berserk
   at hunger 50885 across a PickupEquipment chain, but ate at once
   when idle at ~39.7k). A hungry dwarf mid-long-job never gets a
   boundary in time, so rule 1e creates one: a sane citizen at hunger
   ≥30000 whose current job is a suspendable long job
   (PickupEquipment — proven live, ~5000 ticks per job, chained —
-  and GatherPlants — proven live, ~14000 ticks, VG-29 — plus the
-  hauling family HaulStone/HaulWood/HaulItem/HaulFood/
-  HaulFurniture/HaulBody and StoreItemInStockpile, all pure
-  walk-carry-drop jobs) is suspended (priority 1, `suspend_job`)
-  when food is in stock, so he goes idle and Eat fires; once hunger
-  is back below 10000 after the meal the job is resumed (priority 2,
-  `resume_job`). Never fires for an idle citizen, a need job
-  (Eat/Drink/Drink2/Sleep — Sleep preempts mid-job, Drink serves
-  readily), a hospital job (GiveWater/RecoverWounded — the patient
-  may die while the job is suspended), any other job type (short
-  jobs reach a boundary on their own; unproven long-looking types
-  stay out until live evidence shows they hold a dwarf past the
-  threshold), without food in stock, or for an insane
-  citizen / when the last dwarf is insane. The Planner holds the
-  unit → job resume map; a daemon restart loses it (the R2-3
-  diagnosis names the `resume_job` action for the orphaned job).
+  GatherPlants — proven live, ~14000 ticks, VG-29 — and
+  StoreItemInStockpile; there are no Haul* job types in 0.47.05)
+  is suspended (priority 1, `suspend_job`) when food is in stock,
+  so he goes idle and Eat fires; each new long job he chains to at
+  the created boundary is re-suspended, and once hunger is back
+  below 10000 after the meal ALL suspended jobs are resumed
+  (priority 2, `resume_job`).
+- Drink is boundary-assigned too, it does not preempt mid-job
+  (live scratch 2026-12-12: thirst 26001 → 26935 across
+  GatherPlants #101, Drink2 only at the boundary, drank to 162).
+  Rule 1e4 is the thirst mirror: suspend at thirst ≥30000 with
+  drink in stock, resume all below thirst 5000. The boundary
+  choice favours Drink over the next gather, so the thirst trap
+  needs one very long job rather than a chain — the rule covers
+  it at the distress line, where Drink fires at once once idle
+  (idle drink line ~20000).
+- Suspending must DETACH the worker, not just set the flag (the
+  flag alone does not interrupt a dwarf mid-job).
+  `dfhack.job.removeWorker(job, cooldown)` only detaches a
+  workshop job's worker and returns false for GatherPlants —
+  live decisions 698/699 (hunger ~39k mid-GatherPlants, suspend
+  ok=0, worker still attached). The Lua helper tries removeWorker
+  first, then unlinks the UNIT_WORKER general_ref and the
+  worker's current_job; the action verifies no worker remains
+  and reports the detach route in detail.
+- In model mode the boundary suspend/resume is a survival
+  escalation candidate in its own family ("eat"/"thirst"):
+  cooking/gathering/brewing supply work does not address it
+  (live decisions 700/701 credited the food family and reset
+  the ladder while the dwarves stayed stuck), boundary
+  candidates are tracked ahead of supply candidates, and the
+  ladder takes the step on the first unaddressed tick — an
+  exact-target model suspend still holds the count and is
+  judged by landing.
+- Never fires for an idle citizen, a need job
+  (Eat/Drink/Drink2/Sleep — Sleep preempts mid-job), a hospital
+  job (GiveWater/RecoverWounded — the patient may die while the
+  job is suspended), any other job type (short jobs reach a
+  boundary on their own; unproven long-looking types stay out
+  until live evidence shows they hold a dwarf past the
+  threshold), without stock to consume, or for an insane
+  citizen / when the last dwarf is insane. The Planner holds
+  unit → job-set resume maps per rule, rebuilt from the journal
+  at construction so a restart does not lose pending resumes.
   The suspend action re-verifies from fresh reads immediately
   before writing the flag that the job still exists and the dwarf
   is still on it — a stale job or a dwarf who moved on fails

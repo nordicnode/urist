@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/register-refresh3` (gap register refresh 3, UNMERGED; coordinator gates merge)
+
+Register re-audited against main `dc1716a`: 168 rows
+(139 CLOSED / 16 OPEN / 3 IN PROGRESS / 10 DEFERRED) to
+179 rows (145 / 22 / 3 / 9). Flips with proof in-row:
+R2-9 clean-machine CLOSED (`dc1716a`), LP-25 Store/bus
+voiding CLOSED (`b751a32`, register had lagged the gate
+merge), R3-P2-5 milestones DEFERRED to CLOSED (evidence-
+gated detectors, farm/trade live-proved). 18 flips rejected
+with remainders named (diary-gated R3-P1-4/LP-18/VG-39/
+THR-D behind new gate row RR3-8 diary cutover pending
+Mikey; R2-1 persistence fixed but full M1 day owed; R2-6
+S0-S6 verified, headline suite owed; R2-21/R2-28 partials;
+LP-26/VG-49; THR-E/B ages/promotion/threat-ordering).
+New rows RR3-1..11 from recent PROOF limits: thread
+reachability, drink:gather CLOSED, wood/stone CLOSED,
+safety-net decide-only remainder, wall-seal stragglers,
+building-destroyers, mid-siege migrants, outcome_history
+1000 window, barrel chain binding live. Queue: barrel
+throughput + net drink chain/labors, sustained food-buffer
+verification, seal hardening. Proof:
+`proof/register-refresh3/PROOF.md`. No scratch stack started.
+Note: Dec 12-13 HANDOVER headings still read UNMERGED for
+merged/deployed tracks — coordinator to flip on merge.
+
 ## 2026-12-13 — branch `track/outcome-classify-audit` (outcome classification audit, UNMERGED; coordinator gates merge/deploy)
 
 Root cause (brew-warn proof, live): `outcome:drink:gather`

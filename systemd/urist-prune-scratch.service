@@ -12,11 +12,16 @@
 # down with it.
 #
 # DRY-RUN ONLY: ExecStart has no --delete, so this service
-# only reports what the pruner WOULD delete (scratch df/ +
-# state/ subtrees and ~/.config scratch state dirs older than
-# 14 days; never the live tree/state, proofs, scenario saves,
-# retired archives, crash evidence, young or occupied trees —
-# guards in scripts/prune_scratch.py) to the journal.
+# only reports what the pruner WOULD delete (dated save
+# backups thinned inside scratch df/ trees beyond the newest
+# 3 saves / 3 days, whole df/ trees older than 7 days, state/
+# subtrees and ~/.config scratch state dirs older than 14
+# days; never the live tree/state, checkpoints, proofs,
+# scenario saves, retired archives, crash evidence, young or
+# occupied trees — guards in scripts/prune_scratch.py) to
+# the journal. The 14-day whole-tree-only guard reclaimed
+# 0.28 GiB of 122 GB: the bulk is ~150 inherited save
+# folders inside every copied df/ tree.
 #
 # ARMING DELETION (coordinator-owned, after reviewing a
 # dry-run report): add --delete to ExecStart,

@@ -1,0 +1,89 @@
+{
+ "before_leg": {
+  "before": {
+   "tick": 108565,
+   "edible_raw_units": 32,
+   "food_units": 32,
+   "drink_units": 32,
+   "gather_jobs": 9,
+   "jobs": 9
+  },
+  "after": {
+   "tick": 110258,
+   "edible_raw_units": 32,
+   "food_units": 32,
+   "drink_units": 32,
+   "gather_jobs": 7,
+   "jobs": 7
+  },
+  "windows": [
+   {
+    "advanced": null,
+    "end_tick": null,
+    "reason": "interval",
+    "reunpauses": 0,
+    "start_tick": null,
+    "target_ticks": 0,
+    "wall_s": 2.0
+   },
+   {
+    "advanced": null,
+    "end_tick": null,
+    "reason": "interval",
+    "reunpauses": 0,
+    "start_tick": null,
+    "target_ticks": 0,
+    "wall_s": 0.0
+   }
+  ],
+  "daemon_pid": 60347
+ },
+ "after_leg": {
+  "before": {
+   "tick": 110258,
+   "edible_raw_units": 32,
+   "food_units": 32,
+   "drink_units": 32,
+   "gather_jobs": 7,
+   "jobs": 7
+  },
+  "after": {
+   "tick": 123714,
+   "edible_raw_units": 35,
+   "food_units": 38,
+   "drink_units": 28,
+   "gather_jobs": 0,
+   "jobs": 2
+  },
+  "windows": [
+   {
+    "advanced": 1221,
+    "end_tick": 50513338,
+    "reason": "target",
+    "reunpauses": 0,
+    "start_tick": 50512117,
+    "target_ticks": 1200,
+    "wall_s": 12.2
+   },
+   {
+    "advanced": 1225,
+    "end_tick": 50515832,
+    "reason": "target",
+    "reunpauses": 0,
+    "start_tick": 50514607,
+    "target_ticks": 1200,
+    "wall_s": 12.3
+   },
+   {
+    "advanced": 1222,
+    "end_tick": 50518203,
+    "reason": "target",
+    "reunpauses": 0,
+    "start_tick": 50516981,
+    "target_ticks": 1200,
+    "wall_s": 12.2
+   }
+  ],
+  "daemon_pid": 62374
+ }
+}

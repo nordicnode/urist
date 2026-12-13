@@ -736,6 +736,27 @@ class DaemonConfig:
     paused_interval: float = 10.0
     slow_interval: float = 60.0
     planner_interval: float = 30.0
+    # Advance window (tick-throughput, 2026-12-12): between
+    # planner ticks the game must advance a meaningful number of
+    # GAME ticks, not merely sit unpaused for planner_interval
+    # wall seconds. Live Zokunthob sat at tick 369497 across
+    # decisions 597-609: the paused tick body took 200-700 s
+    # (collect/probes/derive/planner) and the 30 s unpaused
+    # window advanced 0-3 ticks under CPU contention, so
+    # GatherPlants jobs never completed and starving dwarves
+    # never ate. The window now waits until the game tick has
+    # advanced advance_target_ticks (1200 = one in-game day,
+    # enough for a gather/eat job to complete) AND at least
+    # planner_interval wall seconds, capped at
+    # advance_max_seconds wall so siege/dialog responsiveness is
+    # bounded; a modal focus, a critical watcher event, a loop
+    # pause, a task, or stop breaks it early. The watchdog
+    # re-unpauses (guarded, bounded) if the flag flips back
+    # while the loop owns the clock, and journals the measured
+    # advance either way — a frozen window is never silent.
+    advance_target_ticks: int = 1200
+    advance_max_seconds: float = 240.0
+    advance_poll_seconds: float = 2.0
     # Throughput step B: planner_max_actions is the SURVIVAL
     # budget (threat P1 + needs P1/P2), kept under its old name
     # for backward compatibility — a config.json written before
@@ -833,6 +854,21 @@ class DaemonConfig:
             raise ValueError(
                 f"bad diary_writer: {self.diary_writer!r} "
                 f"(want 'llm' or 'external')")
+        if isinstance(self.advance_target_ticks, bool) \
+                or not isinstance(self.advance_target_ticks, int) \
+                or not 0 <= self.advance_target_ticks <= 403200:
+            raise ValueError(
+                f"bad advance_target_ticks: "
+                f"{self.advance_target_ticks!r}")
+        for _name, _val, _lo, _hi in (
+                ("advance_max_seconds", self.advance_max_seconds,
+                 0.1, 3600.0),
+                ("advance_poll_seconds", self.advance_poll_seconds,
+                 0.01, 60.0)):
+            if isinstance(_val, bool) \
+                    or not isinstance(_val, (int, float)) \
+                    or not _lo <= _val <= _hi:
+                raise ValueError(f"bad {_name}: {_val!r}")
     backoff_s: float = 180.0
     quicksave_interval: float = 1800.0
     #: Poll budget for one quicksave, from the unpause. A
@@ -1272,6 +1308,22 @@ FARM_PLANT_VERIFY_S = 60.0
 #: flood that starts between polls is caught by the next one,
 #: and the per-tick detection on the cached scan costs nothing.
 WATER_SCAN_EVERY_TICKS = 10
+
+#: Water-scan cadence in GAME ticks (tick-throughput,
+#: 2026-12-12): the planner-tick modulo above rescanned on
+#: every daemon restart (planner.ticks resets to 0, and
+#: 0 % 10 == 0) — live flood probe_ms was 16-19 s on restart
+#: ticks that came every 1-2 decisions, pure paused-body waste
+#: while the game tick was frozen. The scan is now due when
+#: the game tick has advanced this far since the last scan
+#: (12000 = 10 advance windows of 1200, the old 10-planner-tick
+#: cadence in game time), with the last scan's absolute tick
+#: persisted in the state dir so a restart does not rescan a
+#: fort whose clock has barely moved. A rewind (current tick
+#: below the last scan) is due at once: a new timeline gets a
+#: fresh scan. The modulo remains only as the no-clock /
+#: never-scanned fallback.
+WATER_SCAN_EVERY_GAME_TICKS = 12000
 
 #: Largest fort bbox (tiles) the water scan will cover: the scan
 #: reads ~30 us per tile, so this caps it at ~4.5 s of paused
@@ -3653,6 +3705,185 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - retry next tick
             print(f"dfh pause_guard: check failed: {exc}", flush=True)
 
+    def _advance_window(self) -> dict[str, Any]:
+        """Guaranteed game-advance window between planner ticks.
+
+        Replaces the fixed ``planner_interval`` wall wait: the
+        tick body runs paused for minutes, so a fixed 30 s
+        unpaused window advanced 0-3 game ticks per cycle on the
+        live fort under contention (tick 369497 across decisions
+        597-609) and jobs never completed. This window waits
+        until BOTH ``planner_interval`` wall seconds have passed
+        AND the game tick has advanced
+        ``advance_target_ticks``, capped at
+        ``advance_max_seconds`` wall. Decision atomicity is
+        untouched: the window runs after the tick's actions, the
+        next tick still collects paused, and nothing here reads
+        world state while running — only the clock (one Lua
+        print of two globals, the measure_fps shape), the pause
+        flag (RFR), and, on a stall/flip, the focus probe.
+
+        Watchdog: if the pause flag flips back while the loop
+        owns the clock (auto-pause announcement, a queued Space,
+        a force-pause that cleared), re-unpause through the same
+        guarded tick-end path, at most 3 times; a modal focus
+        breaks the window so the next tick's dialog advance owns
+        it. A new critical watcher event (invasion/hostile)
+        breaks early for siege responsiveness, as do loop-pause,
+        an in-flight task (it owns the flag), fort-ended, and
+        stop. Every window journals one ``advance_window`` row
+        with the measured advance and the exit reason, so a
+        frozen fort is diagnosable from the journal alone.
+        Never raises.
+        """
+        cfg = self.config
+        interval = max(0.0, float(cfg.planner_interval))
+        target = int(cfg.advance_target_ticks)
+        cap = max(interval, float(cfg.advance_max_seconds))
+        poll = max(0.1, float(cfg.advance_poll_seconds))
+        started = time.monotonic()
+        stats: dict[str, Any] = {
+            "target_ticks": target, "advanced": None,
+            "wall_s": 0.0, "reason": "interval",
+            "reunpauses": 0, "start_tick": None, "end_tick": None,
+        }
+
+        def _finish(reason: str) -> dict[str, Any]:
+            stats["reason"] = reason
+            stats["wall_s"] = round(time.monotonic() - started, 1)
+            if stats["start_tick"] is not None \
+                    and stats["end_tick"] is not None:
+                stats["advanced"] = \
+                    stats["end_tick"] - stats["start_tick"]
+            # No journal row for a plain interval while the loop
+            # is paused: that wait repeats every planner_interval
+            # indefinitely and would spam the journal with a
+            # non-event. Every window that owned the clock (or
+            # tried to) journals its measured advance.
+            if not (reason == "interval" and self._loop_paused):
+                try:
+                    self.journal.log_event(
+                        "advance_window",
+                        json.dumps(stats, sort_keys=True),
+                        tick=(stats["end_tick"] % 403200
+                              if stats["end_tick"] is not None
+                              else None))
+                except Exception:  # noqa: BLE001 - advisory
+                    pass
+            print(f"dfh advance: {stats['advanced']} ticks in "
+                  f"{stats['wall_s']}s ({reason}, "
+                  f"reunpauses={stats['reunpauses']})",
+                  flush=True)
+            return stats
+
+        # Plain-interval exits: the loop does not own the clock
+        # (paused loop, task in flight, fort ended, no client,
+        # target disabled) — exactly the old wait.
+        if self._loop_paused or self._fort_ended \
+                or self.client is None or target <= 0 \
+                or getattr(self, "_task_depth", 0) > 0:
+            self._stop.wait(interval)
+            return _finish("interval")
+        from .announcement_popup import read_game_date
+
+        def _abs_tick() -> Optional[int]:
+            date = read_game_date(self.client)
+            if date is None:
+                return None
+            return date[0] * 403200 + date[1]
+
+        start_tick = _abs_tick()
+        if start_tick is None:
+            self._stop.wait(interval)
+            return _finish("unreadable")
+        stats["start_tick"] = start_tick
+        stats["end_tick"] = start_tick
+        # Only extend past the interval when the game is actually
+        # running at window start; a paused/modal game is the
+        # next tick's dialog/LP-17 work, and extending here would
+        # spin ticks against it. The tick-end unpause already ran
+        # (or deliberately did not); one watchdog re-unpause is
+        # allowed below if the flag flips mid-window.
+        try:
+            if get_paused(self.client):
+                self._stop.wait(interval)
+                stats["end_tick"] = _abs_tick() or start_tick
+                return _finish("paused_at_start")
+        except Exception:  # noqa: BLE001 - old behaviour
+            self._stop.wait(interval)
+            return _finish("unreadable")
+        events_at_start = len(self._recent_events)
+        last_tick = start_tick
+        last_advance_at = started
+        while True:
+            elapsed = time.monotonic() - started
+            advanced = last_tick - start_tick
+            if elapsed >= interval and advanced >= target:
+                return _finish("target")
+            if elapsed >= cap:
+                return _finish(
+                    "cap" if advanced > 0 else "stalled_cap")
+            if self._stop.wait(min(poll, max(0.0, cap - elapsed))):
+                return _finish("stop")
+            if self._loop_paused or self._fort_ended:
+                return _finish("loop_paused")
+            if getattr(self, "_task_depth", 0) > 0:
+                return _finish("task")
+            # Critical watcher event since window start: decide
+            # now (siege/shelter), do not ride out the window.
+            for event in self._recent_events[events_at_start:]:
+                if isinstance(event, dict) \
+                        and event.get("severity") == "critical":
+                    stats["end_tick"] = _abs_tick() or last_tick
+                    return _finish("critical_event")
+            tick = _abs_tick()
+            if tick is None:
+                continue
+            if tick < start_tick:
+                stats["end_tick"] = tick
+                return _finish("rewind")
+            if tick > last_tick:
+                last_tick = tick
+                last_advance_at = time.monotonic()
+            stats["end_tick"] = last_tick
+            try:
+                paused = get_paused(self.client)
+            except Exception:  # noqa: BLE001 - keep waiting
+                paused = False
+            stalled = time.monotonic() - last_advance_at > 15.0
+            if paused or stalled:
+                # A modal freezes the tick (and usually
+                # force-pauses): hand it to the next tick's
+                # dialog advance instead of fighting it here.
+                try:
+                    from .ui import get_focus
+                    focus = get_focus(
+                        self.client, timeout=5.0).get("focus")
+                except Exception:  # noqa: BLE001 - unknown focus
+                    focus = None
+                if focus is not None \
+                        and focus != "dwarfmode/Default":
+                    return _finish("modal")
+                if paused:
+                    if stats["reunpauses"] >= 3:
+                        return _finish("reunpause_exhausted")
+                    stats["reunpauses"] += 1
+                    try:
+                        self._unpause_at_tick_end()
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"dfh advance: watchdog re-unpause "
+                              f"failed: {exc}", flush=True)
+                        return _finish("reunpause_failed")
+                    last_advance_at = time.monotonic()
+                elif stalled:
+                    # Unpaused, map focus, tick not moving: FPS
+                    # collapse or a held screen the focus probe
+                    # cannot see. Keep the window (the game gets
+                    # the CPU; a decision on a frozen state is
+                    # worthless) but reset the stall clock so the
+                    # focus probe runs at most every 15 s.
+                    last_advance_at = time.monotonic()
+
     def _planner_loop(self) -> None:
         # The first tick waits one full interval after startup: a
         # fresh daemon must not fire a planner tick (which unpauses
@@ -3734,7 +3965,16 @@ class Daemon:
                 # process stays up (HTTP + journal); stop() still
                 # runs a clean shutdown.
                 break
-            self._stop.wait(self.config.planner_interval)
+            # Advance window (tick-throughput): guarantee game
+            # ticks between decisions, not just wall seconds.
+            # Never raises; plain interval when the loop does not
+            # own the clock.
+            try:
+                self._advance_window()
+            except Exception as exc:  # noqa: BLE001 - loop lives
+                print(f"dfh advance: window failed: {exc}",
+                      flush=True)
+                self._stop.wait(self.config.planner_interval)
 
     # -- H10 tick-watch / hang detector (alert + frozen-tick guard) ----
     def _tick_watch_note_tick(self, tick: Optional[int], *,
@@ -13406,7 +13646,41 @@ class Daemon:
         self._flood_scan = water["tiles"]
         self._flood_scan_tick = scan_tick
         self._flood_scan_bbox = bbox
+        # Persist the scan tick so a daemon restart does not
+        # rescan while the game clock has barely moved
+        # (tick-throughput: planner.ticks resets to 0 and
+        # 0 % WATER_SCAN_EVERY_TICKS == 0 made every restart
+        # tick pay the 16-19 s scan). Best-effort: a failed
+        # write only costs a rescan after restart.
+        if scan_tick is not None:
+            try:
+                path = self.state_dir / "flood-scan.json"
+                tmp = path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(
+                    {"abs_tick": scan_tick}), encoding="utf-8")
+                tmp.replace(path)
+            except Exception:  # noqa: BLE001 - advisory
+                pass
         return water["tiles"]
+
+    def _persisted_flood_scan_tick(self) -> Optional[int]:
+        """Last scan's absolute tick from the state dir, or None.
+
+        Malformed/missing reads as None (never scanned), never a
+        guessed tick."""
+        try:
+            data = json.loads(
+                (self.state_dir / "flood-scan.json").read_text(
+                    encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - absent is normal
+            return None
+        if not isinstance(data, dict):
+            return None
+        tick = data.get("abs_tick")
+        if isinstance(tick, bool) or not isinstance(tick, int) \
+                or tick < 0:
+            return None
+        return tick
 
     def _maybe_water_scan(self, state: dict[str, Any]) -> bool:
         """The slow-cadence water scan (R2-14 wiring point 1).
@@ -13424,8 +13698,28 @@ class Daemon:
         ticks = self.planner.ticks if self.planner is not None else 0
         due = self._flood_scan_due
         self._flood_scan_due = False
-        if not due and ticks % WATER_SCAN_EVERY_TICKS != 0:
-            return False
+        if not due:
+            # Game-tick cadence (tick-throughput): due when the
+            # clock has advanced WATER_SCAN_EVERY_GAME_TICKS
+            # since the last scan — in-memory, or persisted
+            # across a restart — or on a rewind. Only when no
+            # scan tick is known at all does the old
+            # planner-tick modulo decide.
+            try:
+                from .clock import absolute_tick_from_status
+                current = absolute_tick_from_status(
+                    state.get("status") or {})
+            except Exception:  # noqa: BLE001 - clock advisory
+                current = None
+            last = self._flood_scan_tick
+            if last is None:
+                last = self._persisted_flood_scan_tick()
+            if current is not None and last is not None:
+                if 0 <= current - last \
+                        < WATER_SCAN_EVERY_GAME_TICKS:
+                    return False
+            elif ticks % WATER_SCAN_EVERY_TICKS != 0:
+                return False
         areas, _surface_z = self._spatial_areas()
         rects = _fort_area_rects(state, areas)
         if not rects:

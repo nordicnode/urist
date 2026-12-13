@@ -507,7 +507,7 @@ class TestDaemonDetectFlood(unittest.TestCase):
             {"id": 2, "type": "Workshop",
              "x1": 40, "y1": 40, "x2": 42, "y2": 42, "z": 1})
         self.daemon._flood_scan = moved
-        self.daemon._flood_scan_tick = 200000
+        self.daemon._flood_scan_tick = 125 * 403200 + 72000
         self.daemon.planner.ticks = 11
         self.daemon._detect_flood(state)
         self.assertEqual(self.daemon.bus.publish.call_count, 2)
@@ -515,7 +515,13 @@ class TestDaemonDetectFlood(unittest.TestCase):
     def test_dry_scan_fires_nothing_and_clears(self):
         self._detect(tiles=_flood_tiles())
         self.assertEqual(self.daemon.bus.publish.call_count, 1)
-        state = self._detect(tiles=[], ticks=20)
+        # Game-tick cadence: a dry rescan is due only once the
+        # clock has advanced WATER_SCAN_EVERY_GAME_TICKS.
+        self.daemon.planner.ticks = 20
+        self.daemon.client = FakeWaterClient([])
+        state = _daemon_state([])
+        state["status"]["year_tick"] += 12000
+        self.daemon._detect_flood(state)
         self.assertFalse(state["flood"]["flood"])
         self.assertNotIn("flood_plan", state)
         self.assertEqual(self.daemon.bus.publish.call_count, 1)

@@ -123,7 +123,10 @@ planner-loop runs and do not need a driver.
 | `fast_interval` | 6.0 s | poller lite collect while running |
 | `paused_interval` | 10.0 s | poller lite collect while paused |
 | `slow_interval` | 60.0 s | stocks + mandates cadence |
-| `planner_interval` | 30.0 s | planner tick cadence |
+| `planner_interval` | 30.0 s | minimum wall seconds between planner ticks |
+| `advance_target_ticks` | 1200 | game ticks the advance window guarantees between planner ticks (0 disables) |
+| `advance_max_seconds` | 240.0 s | advance-window wall cap |
+| `advance_poll_seconds` | 2.0 s | advance-window clock/pause poll cadence |
 | `planner_max_actions` | 2 | survival actions executed per tick (threat P1 + needs P1/P2; throughput step B) |
 | `planner_other_actions` | 1 | non-survival actions executed per tick (all other domains; throughput step B) — effective cap is the sum, 3/tick |
 | `backoff_s` | 180.0 s | per-goal backoff after a failed action |

@@ -24,6 +24,32 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/tick-throughput` (guaranteed advance window, UNMERGED; coordinator gates merge/deploy)
+
+Live Zokunthob frozen at tick 369497 across decisions 597-609
+(0-3 ticks/cycle): paused tick body 200-700 s, only advance was
+the fixed 30 s unpaused `planner_interval` window, which under
+contention bought ~no game ticks; GatherPlants never completed.
+Fix: `Daemon._advance_window` between ticks waits for BOTH the
+interval AND `advance_target_ticks` (1200 = 1 in-game day)
+game ticks, capped 240 s wall, watchdog re-unpause (guarded,
+max 3) on a flipped pause flag, modal/critical-event/loop-pause/
+task/stop break early, every window journals measured
+`advance_window` (stalled_cap never silent). Flood scan cadence
+moved to game ticks (12000) with persisted last-scan tick —
+planner-tick modulo rescanned 16-19 s on every daemon restart
+(ticks resets to 0). Live scratch proof (:119/5019/8804, clean
+base + 9 designated gather jobs; live save unavailable mid-track,
+live tree absent): before (target 0, 2 s interval) 1055
+ticks/cycle, edible flat 32, gather 9->7; after (target 1200)
+windows 1221/1225/1222 ticks in ~12.2 s, 2372-3096 ticks/cycle,
+gather 7->0 completed, edible_raw 32->35, food 32->38, flood
+probe 7/0/0/0 ms across restart. Suite 8661 passed + 8 known
+worktree install-supervisor + 5 sparse-cone evaluation failures
+(evaluation rerun green with scenarios in cone), ruff clean,
+teardown rc=0 + check rc=0. Proof:
+`proof/tick-throughput/PROOF.md`.
+
 ## 2026-12-12 — branch `track/collect-blindness` (collect latency / section-timeout blindness, UNMERGED; coordinator gates merge/deploy)
 
 Food-chain audit survival critical path #2. Profiled on

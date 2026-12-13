@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from dfagent_harness import actions
 from dfagent_harness.justice import (
     HAMMERSTRIKES_EXECUTION,
     PRISON_MONTHS_CAPITAL,
@@ -391,10 +392,13 @@ class TestAssessJail(unittest.TestCase):
 
 class TestPlanJail(unittest.TestCase):
     def test_chain_plan(self):
+        # 47.05: no dungeon zone — build + designate_jail each
+        # restraint (r2-16-rest raw-96 civzone never honoured).
         out = plan_jail((90, 90, 175), 5, 5, restraints=2)
-        self.assertEqual(out["zone"]["zone_type"], "dungeon")
-        self.assertEqual(out["zone"]["action"], "create_zone")
-        self.assertTrue(out["zone_unverified"])
+        self.assertNotIn("zone", out)
+        self.assertEqual(out["designate"]["action"],
+                         "designate_jail")
+        self.assertTrue(out["designate"]["per_restraint"])
         build = out["restraints"][0]
         self.assertEqual(build["building"], "Chain")
         self.assertEqual(build["count"], 2)
@@ -407,10 +411,11 @@ class TestPlanJail(unittest.TestCase):
                         restraint_type="rope")
         self.assertEqual(out["restraints"][0]["material"], "cloth")
 
-    def test_cage_plan_flagged_unverified(self):
+    def test_cage_plan(self):
+        # Cage build proven live 2026-12-12 (make_cage).
         out = plan_jail((90, 90, 175), 3, 3, restraints=1,
                         restraint_type="cage")
-        self.assertTrue(out["restraint_unverified"])
+        self.assertNotIn("restraint_unverified", out)
         self.assertEqual(out["restraints"][0]["building"], "Cage")
 
     def test_zero_restraints_refused(self):
@@ -1009,12 +1014,52 @@ class TestJailInventory(unittest.TestCase):
         self.assertEqual(out["requested"], 2)
         self.assertEqual(out["missing"], 0)
 
-    def test_inside_dungeon_unknown_until_probe(self):
+    def test_inside_dungeon_unknown_on_old_collect(self):
+        # No is_room field (old buildings probe): unknown, never
+        # guessed.
         out = jail_inventory([_building(type="Chain", id=1)])
         self.assertIsNone(out["inside_dungeon"])
-        self.assertIn("DUNGEON_PROBE",
-                      out["inside_dungeon_reason"])
+        self.assertIn("is_room", out["inside_dungeon_reason"])
         self.assertIn("wiki rule", out["requested_rule"])
+
+    def test_designated_cells_count_undesignated_do_not(self):
+        out = jail_inventory(
+            # Live shape (r2-16-remainder): designated Chain
+            # reads is_room True, room_desc absent (game desc
+            # empty for restraints).
+            [_building(type="Chain", id=1, is_room=True),
+             _building(type="Cage", id=2, is_room=False)],
+            citizens=[_citizen(id=i) for i in range(20)],
+            occupied={})
+        self.assertEqual(out["designated_cells"], 1)
+        self.assertEqual(out["undesignated"], [2])
+        self.assertEqual(out["inside_dungeon"], 1)
+        self.assertTrue(out["dungeon_present"])
+        # Only the designated cell is free / meets the request.
+        self.assertEqual(out["free_restraints"], 1)
+        self.assertEqual(out["requested"], 2)
+        self.assertEqual(out["missing"], 1)
+        self.assertIsNone(out["cells"][0]["room_desc"])
+
+    def test_no_restraints_inside_dungeon_zero(self):
+        out = jail_inventory([])
+        self.assertEqual(out["inside_dungeon"], 0)
+
+    def test_malformed_is_room_raises(self):
+        with self.assertRaises(ValueError):
+            jail_inventory(
+                [_building(type="Chain", id=1, is_room="yes")])
+
+    def test_undesignated_chain_hammering_downgrades(self):
+        jail = jail_inventory(
+            [_building(type="Chain", id=7, is_room=False)],
+            citizens=[_citizen()], occupied={})
+        out = punishment_readiness(
+            [_probe_punishment(hammer_strikes=5,
+                               prison_counter=0)], jail)
+        self.assertEqual(out["downgrades"], 1)
+        self.assertEqual(out["punishments"][0]["missing"],
+                         "a free chain")
 
 
 class TestMandateWatch(unittest.TestCase):
@@ -1172,3 +1217,39 @@ class TestJusticeEvent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDesignateJailAction(unittest.TestCase):
+    """designate_jail over a fake client: helper write + buildings
+    re-read must agree is_room True; malformed id refused."""
+
+    def _run(self, building):
+        orig_helper = actions._helper_or_fail
+        orig_read = actions._read_section
+        actions._helper_or_fail = lambda c, name, params, timeout=30.0: {
+            "ok": True, "was_room": False, "room_desc": ""}
+        actions._read_section = lambda c, section, timeout=30.0: {
+            "list": [building], "count": 1}
+        try:
+            return actions.designate_jail(object(), building["id"])
+        finally:
+            actions._helper_or_fail = orig_helper
+            actions._read_section = orig_read
+
+    def test_designated_chain_verified(self):
+        out = self._run({"id": 9, "type": "Chain",
+                         "is_room": True})
+        self.assertTrue(out.ok)
+        self.assertIn("jail cell", out.reason)
+        self.assertIn("designate_jail", actions.ACTIONS)
+
+    def test_undesignated_readback_fails(self):
+        out = self._run({"id": 9, "type": "Chain",
+                         "is_room": False})
+        self.assertFalse(out.ok)
+        self.assertEqual(out.error_kind, "verification")
+
+    def test_malformed_building_id_refused(self):
+        for bad in (True, -1, "9", None):
+            with self.assertRaises(Exception):
+                actions.designate_jail(object(), bad)

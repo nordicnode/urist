@@ -101,6 +101,7 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     "lock_door": {"building_id": "bldg"},
     "unlock_door": {"building_id": "bldg"},
     "set_coffin_burial": {"building_id": "bldg"},
+    "designate_jail": {"building_id": "bldg"},
     "operate_pump": {"building_id": "bldg"},
     "pull_lever": {"lever_id": "bldg"},
     "link_lever": {

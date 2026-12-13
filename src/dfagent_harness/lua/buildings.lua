@@ -264,6 +264,23 @@ local ok, err = pcall(function()
         entry.occupant_id = occ
       end
     end
+    -- R2-16 remainder: jail designation is a room from a
+    -- Chain/Cage (is_room; sentencing honour unproven).
+    -- Emit the
+    -- designation + the game's room description so
+    -- justice.jail_inventory counts designated cells only.
+    -- Unreadable omits both (unknown, never "not a jail").
+    if tname == 'Chain' or tname == 'Cage' then
+      local is_room = dfh_try(function() return b.is_room end, nil)
+      if is_room ~= nil then entry.is_room = is_room end
+      if is_room then
+        local desc = dfh_try(function()
+          return dfhack.buildings.getRoomDescription(b) end, nil)
+        if desc ~= nil and desc ~= '' then
+          entry.room_desc = desc
+        end
+      end
+    end
     if forbidden ~= nil then entry.forbidden = forbidden end
     if captured ~= nil then entry.captured = captured end
     if gate_flags ~= nil then entry.gate_flags = gate_flags end

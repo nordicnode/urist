@@ -431,7 +431,10 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # Shelter-sealing (2026-12-13) added retarget_burrow +
 # build_wall + remove_wall: live catalog 50,120 with
 # nothing omitted at cap 51,200.
-CATALOG_MAX_CHARS = 51200
+# R2-16 remainder (2026-12-13) added designate_jail (prose
+# tightened): full catalog 51,332 / live 50,509, nothing
+# omitted, so the cap moves 51,200 -> 51,400.
+CATALOG_MAX_CHARS = 51400
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -601,6 +604,10 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "mark_slaughter": ("needs", 2),
     # G1/VG-37: enabling burial is ghost prevention (needs).
     "set_coffin_burial": ("needs", 3),
+    # R2-16: designating a jail cell is the presumed-necessary
+    # preparation step (needs, like burial); sentencing honour
+    # still unproven.
+    "designate_jail": ("needs", 3),
     "build_well": ("needs", 2),
     "build_pump": ("needs", 2),
     "operate_pump": ("needs", 2),

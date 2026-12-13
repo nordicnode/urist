@@ -589,7 +589,8 @@ NOTES: dict[str, dict[str, Any]] = {
             "Chain needs a chain ITEM (embark/MakeChain, proven "
             "2026-12-04); Cage needs a cage ITEM (queue_job "
             "job=make_cage, carpenter, 1 wood; proven 2026-12-12). "
-            "Restraints count only inside a dungeon.",
+            "Then designate_jail Chain/Cage (sentencing "
+            "honour unproven, R2-16).",
         ],
         "example": {"kind": "Bed", "pos": [95, 95, 175]},
     },
@@ -706,6 +707,16 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"building_id": "bldg_41",
                     "allow_citizens": True},
+    },
+    "designate_jail": {
+        "params": {
+            "building_id": "Built Chain/Cage id (bldg_<n>).",
+        },
+        "constraints": [
+            "No dungeon zone in 47.05; sentencing honour "
+            "unproven (R2-16).",
+        ],
+        "example": {"building_id": "bldg_9"},
     },
     "build_well": {
         "params": {

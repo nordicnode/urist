@@ -2350,6 +2350,7 @@ class TestCoverage(unittest.TestCase):
                           "rect": [90, 88, 175, 95, 93, 175]},
         "set_civilian_alert": {"burrow_name": "Shelter"},
         "set_coffin_burial": {"building_id": 41},
+        "designate_jail": {"building_id": 9},
         "assign_pasture": {"unit_id": 5418, "building_id": 8},
         "unassign_pasture": {"unit_id": 5418},
         "mark_slaughter": {"unit_id": 5414, "enable": True},

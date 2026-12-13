@@ -374,7 +374,9 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # decision_llm.CATALOG_MAX_CHARS measurement note).
         # shelter-sealing 2026-12-13: retarget_burrow +
         # build_wall + remove_wall; cap 51,200.
-        self.assertLess(len(text), 51200)
+        # r2-16-remainder 2026-12-13: designate_jail; full
+        # 51,332, cap 51,400.
+        self.assertLess(len(text), 51400)
         self.assertGreater(len(text), 20000)
 
 
@@ -830,7 +832,9 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # pin 48,800, cap moved to 49,600.
         # shelter-sealing 2026-12-13: live 50,120, omitted [];
         # pin 50,200, cap 51,200.
-        self.assertLess(len(text), 50200)
+        # r2-16-remainder 2026-12-13: designate_jail added,
+        # live 50,509, omitted []; pin 50,600, cap 51,400.
+        self.assertLess(len(text), 50600)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

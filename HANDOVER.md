@@ -24,6 +24,32 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/collect-blindness` (collect latency / section-timeout blindness, UNMERGED; coordinator gates merge/deploy)
+
+Food-chain audit survival critical path #2. Profiled on
+scratch (:116/5016/8801, Zokunthob 1051-11-28 copy, food 1):
+units.lua 80.5 s and stocks.lua 78.6 s under contention,
+every other helper ≤1.5 s — the flat 30 s section timeout is
+a cliff on exactly the survival helpers; pre-fix both timed
+out, survival abstained on unknown levels, expansion still
+fired. Fix: (1) blindness gate — a collect that attempted
+stocks/units and failed/degraded emits survival-only
+(threat P1, needs P1/P2) + logs, with a `collect:blind-hold`
+log naming held decisions; tick() re-gates after all
+injections and journals held rows blocked + a
+`collect_blind_hold` event (model/safety-net/rule alike);
+partial collects scope via new `meta.sections`. (2) failed
+survival helper on a full-budget collect retries once at
+90 s after reset (`meta.section_retries`); fast polls never
+retry. Live proof under 6 CPU burners: degraded collect
+blind on both sections → decide() 0 non-survival, tick()
+held expansion+production blocked/journaled, survival log
+fired; retry collect recovered drink/food/citizens,
+blind=[], expansion emitted again. Suite 8573 passed + 8
+known worktree install-supervisor failures (1 quota
+mkdir failure rerun green), ruff clean, teardown rc=0 +
+check rc=0. Proof: `proof/collect-blindness/PROOF.md`.
+
 ## 2026-12-12 — branch `track/food-chain` (Zokunthob food chain, MERGED+DEPLOYING)
 
 Root cause of edible-0 starvation (decisions 538-577) was

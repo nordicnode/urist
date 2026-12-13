@@ -288,7 +288,9 @@ class TestCollectWithFakeClient(unittest.TestCase):
         self.assertNotIn("units", state)
         self.assertIn("stocks", state)
         self.assertEqual(state["errors"],
-                         [{"section": "units", "error": "kaboom"}])
+                         [{"section": "units", "error": "kaboom "
+                          "(survival retry at 90s also "
+                          "failed: kaboom)"}])
 
     def test_stale_reply_wrong_section_resets_connection(self):
         # A reply tagged with another section is the previous call's

@@ -29,6 +29,26 @@ from test_kitchen import _kitchen_section  # noqa: E402
 from test_planner import _add_building, _set_stock, load_state  # noqa: E402
 
 
+def _shrub_field(shrubs):
+    """probe_shrubs.lua compact field string for shrub dicts
+    (flags 1=marked 2=brewable 4=edible 8=dead); a malformed
+    dict becomes a malformed token, mirroring the old probe's
+    malformed-entry shapes."""
+    tokens = []
+    for s in shrubs:
+        pos = s.get("pos") if isinstance(s, dict) else None
+        if (not isinstance(pos, list) or len(pos) != 3
+                or not isinstance(s.get("marked"), bool)):
+            tokens.append("junk")
+            continue
+        flags = ((1 if s["marked"] else 0)
+                 + (2 if s.get("brewable") is True else 0)
+                 + (4 if s.get("edible") is True else 0)
+                 + (8 if s.get("dead") is True else 0))
+        tokens.append(f"{pos[0]},{pos[1]},{pos[2]},{flags};")
+    return "".join(tokens)
+
+
 def _plant_entry(plant, units, brewable=True, edible=None,
                  brew_excluded=None):
     entry = {"type": "PLANT",
@@ -180,7 +200,7 @@ class TestGatherDerivationEdible(unittest.TestCase):
             with mock.patch(
                     "dfagent_harness.actions._run_helper",
                     return_value={"ok": True,
-                                  "plants": shrubs}):
+                                  "field": _shrub_field(shrubs)}):
                 box = daemon._derive_gather_box(state)
             daemon.journal.close()
             daemon.store.close()

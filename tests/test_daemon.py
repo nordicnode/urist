@@ -44,6 +44,26 @@ from dfagent_harness.planner import Decision  # noqa: E402
 from dfagent_harness.server import create_server  # noqa: E402
 
 
+def _shrub_field(shrubs):
+    """probe_shrubs.lua compact field string for shrub dicts
+    (flags 1=marked 2=brewable 4=edible 8=dead); a malformed
+    dict becomes a malformed token, mirroring the old probe's
+    malformed-entry shapes."""
+    tokens = []
+    for s in shrubs:
+        pos = s.get("pos") if isinstance(s, dict) else None
+        if (not isinstance(pos, list) or len(pos) != 3
+                or not isinstance(s.get("marked"), bool)):
+            tokens.append("junk")
+            continue
+        flags = ((1 if s["marked"] else 0)
+                 + (2 if s.get("brewable") is True else 0)
+                 + (4 if s.get("edible") is True else 0)
+                 + (8 if s.get("dead") is True else 0))
+        tokens.append(f"{pos[0]},{pos[1]},{pos[2]},{flags};")
+    return "".join(tokens)
+
+
 class ConfigTests(unittest.TestCase):
     def test_defaults_and_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4298,7 +4318,7 @@ class GatherBoxTests(unittest.TestCase):
             {"pos": [97, 97, 175]}, {"pos": [60, 60, 170]}]}}
 
     def _box(self, daemon, shrubs):
-        probe = {"ok": True, "plants": shrubs}
+        probe = {"ok": True, "field": _shrub_field(shrubs)}
         with mock.patch("dfagent_harness.actions._run_helper",
                         return_value=probe) as run:
             box = daemon._derive_gather_box(self._state())
@@ -4322,7 +4342,7 @@ class GatherBoxTests(unittest.TestCase):
             self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             # The probe ran at the areas' surface z, not the
             # miner's z170.
-            self.assertEqual(run.call_args[0][2]["z0"], 175)
+            self.assertEqual(run.call_args[0][2]["levels"], [175])
             self._close(daemon)
 
     def test_fully_marked_returns_none(self):
@@ -4376,9 +4396,9 @@ class GatherBoxTests(unittest.TestCase):
             shrubs = [self._shrub(100, 100, z=175)]
             with mock.patch("dfagent_harness.actions._run_helper",
                             return_value={"ok": True,
-                                          "plants": shrubs}) as run:
+                                          "field": _shrub_field(shrubs)}) as run:
                 box = daemon._derive_gather_box(self._state())
-            self.assertEqual(run.call_args[0][2]["z0"], 175)
+            self.assertEqual(run.call_args[0][2]["levels"], [175])
             self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             self._close(daemon)
 
@@ -4398,22 +4418,22 @@ class GatherBoxTests(unittest.TestCase):
                         {"center": [98, 98, 175]},
                         {"center": [96, 96, 175]}]}}
 
-            def _probe(client, name, params, **kw):
-                z = params["z0"]
-                if z == 175:
-                    shrubs = [self._shrub(100, 100), self._shrub(101, 100),
-                              self._shrub(100, 101), self._shrub(101, 101),
-                              self._shrub(102, 100), self._shrub(100, 102)]
-                else:
-                    shrubs = [self._shrub(50, 50, z=170),
-                              self._shrub(51, 50, z=170)]
-                return {"ok": True, "plants": shrubs}
-
-            with mock.patch("dfagent_harness.actions._run_helper",
-                            side_effect=_probe) as run:
+            shrubs = [self._shrub(100, 100), self._shrub(101, 100),
+                      self._shrub(100, 101), self._shrub(101, 101),
+                      self._shrub(102, 100), self._shrub(100, 102),
+                      self._shrub(50, 50, z=170),
+                      self._shrub(51, 50, z=170)]
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True,
+                                  "field": _shrub_field(shrubs)}) as run:
                 box = daemon._derive_gather_box(state)
-            probed = sorted(c[0][2]["z0"] for c in run.call_args_list)
-            self.assertEqual(probed, [170, 175])
+            # One probe_shrubs call carrying every candidate
+            # level (gather-box-cost: was one probe per level).
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args[0][1], "probe_shrubs.lua")
+            self.assertEqual(sorted(run.call_args[0][2]["levels"]),
+                             [170, 175])
             self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             self._close(daemon)
 
@@ -4456,7 +4476,7 @@ class GatherBoxTests(unittest.TestCase):
             jobs = [self._job(100, 100), self._job(101, 100),
                     self._job(100, 101), self._job(101, 101),
                     self._job(102, 100), self._job(100, 102)]
-            probe = {"ok": True, "plants": shrubs}
+            probe = {"ok": True, "field": _shrub_field(shrubs)}
             with mock.patch("dfagent_harness.actions._run_helper",
                             return_value=probe):
                 box = daemon._derive_gather_box(
@@ -4473,7 +4493,7 @@ class GatherBoxTests(unittest.TestCase):
             daemon.server.spatial_cache.get.return_value = self._areas()
             shrubs = [self._shrub(100, 100), self._shrub(101, 100)]
             jobs = [self._job(100, 100), self._job(101, 100)]
-            probe = {"ok": True, "plants": shrubs}
+            probe = {"ok": True, "field": _shrub_field(shrubs)}
             with mock.patch("dfagent_harness.actions._run_helper",
                             return_value=probe):
                 box = daemon._derive_gather_box(
@@ -4550,7 +4570,7 @@ class GatherBoxTests(unittest.TestCase):
                     {"type": "GatherPlants",
                      "pos": [101, True, 175]},
                     self._job(100, 100, type_="FellTree")]
-            probe = {"ok": True, "plants": shrubs}
+            probe = {"ok": True, "field": _shrub_field(shrubs)}
             with mock.patch("dfagent_harness.actions._run_helper",
                             return_value=probe):
                 box = daemon._derive_gather_box(
@@ -4612,14 +4632,12 @@ class TaskGatherSurfaceTests(unittest.TestCase):
 
         def _probe(client, name, params, **kw):
             calls["probe"].append(params)
-            z = params["z0"]
+            z = params["levels"][0]
             return {"ok": True,
-                    "plants": [{"pos": [100, 100, z],
-                                "des": [100, 100, z],
-                                "brewable": True,
-                                "edible": True,
-                                "marked": False,
-                                "dead": False}]}
+                    "field": _shrub_field(
+                        [{"pos": [100, 100, z], "brewable": True,
+                          "edible": True, "marked": False,
+                          "dead": False}])}
 
         def _fake_act(client, action_name, **kw):
             calls["act"].append((action_name, kw))
@@ -4649,7 +4667,7 @@ class TaskGatherSurfaceTests(unittest.TestCase):
             result, calls = self._run_gather(
                 daemon, self._state([]))
             self.assertTrue(result["ok"])
-            self.assertEqual(calls["probe"][0]["z0"], 50)
+            self.assertEqual(calls["probe"][0]["levels"][0], 50)
             self.assertEqual(result["box"],
                              [95, 95, 50, 105, 105, 50])
             self._close(daemon)
@@ -4667,7 +4685,7 @@ class TaskGatherSurfaceTests(unittest.TestCase):
                                  {"pos": [97, 97, 50]}])
             result, calls = self._run_gather(daemon, state)
             self.assertTrue(result["ok"])
-            self.assertEqual(calls["probe"][0]["z0"], 50)
+            self.assertEqual(calls["probe"][0]["levels"][0], 50)
             self.assertEqual(result["box"],
                              [95, 95, 50, 105, 105, 50])
             self._close(daemon)
@@ -5015,7 +5033,7 @@ class GatherBoxDiagTests(unittest.TestCase):
                       self._shrub(100, 100, marked=True),
                       self._shrub(101, 101, marked=True)]
             with mock.patch("dfagent_harness.actions._run_helper",
-                            return_value={"ok": True, "plants": shrubs}):
+                            return_value={"ok": True, "field": _shrub_field(shrubs)}):
                 box = daemon._derive_gather_box(self._state())
             self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             rows = self._diag_rows(tmp)
@@ -5037,7 +5055,7 @@ class GatherBoxDiagTests(unittest.TestCase):
                       self._shrub(101, 100, brewable=False,
                                   species="QUARRY_BUSH")]
             with mock.patch("dfagent_harness.actions._run_helper",
-                            return_value={"ok": True, "plants": shrubs}):
+                            return_value={"ok": True, "field": _shrub_field(shrubs)}):
                 box = daemon._derive_gather_box(self._state())
             self.assertIsNone(box)
             rows = self._diag_rows(tmp)
@@ -5062,7 +5080,7 @@ class GatherBoxDiagTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             detail = rows[0][1]
             self.assertIn("levels=[175]", detail)
-            self.assertIn("z175: error=RuntimeError", detail)
+            self.assertIn("error=RuntimeError", detail)
             self.assertIn("box=None", detail)
             self._close(daemon)
 
@@ -5075,7 +5093,7 @@ class GatherBoxDiagTests(unittest.TestCase):
                 side_effect=RuntimeError("journal down"))
             shrubs = [self._shrub(100, 100), self._shrub(101, 100)]
             with mock.patch("dfagent_harness.actions._run_helper",
-                            return_value={"ok": True, "plants": shrubs}):
+                            return_value={"ok": True, "field": _shrub_field(shrubs)}):
                 box = daemon._derive_gather_box(self._state())
             self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             self._close(daemon)
@@ -5108,13 +5126,10 @@ class GatherBoxDiagTests(unittest.TestCase):
                         self._shrub(100, 100, z=50, marked=True),
                         self._shrub(101, 101, z=50, marked=True)]
 
-            def _probe(client, name, params, **kw):
-                if params["z0"] == 50:
-                    return {"ok": True, "plants": shrubs50}
-                return {"ok": True, "plants": []}
-
-            with mock.patch("dfagent_harness.actions._run_helper",
-                            side_effect=_probe):
+            with mock.patch(
+                    "dfagent_harness.actions._run_helper",
+                    return_value={"ok": True,
+                                  "field": _shrub_field(shrubs50)}):
                 box = daemon._derive_gather_box(state)
             # Distance-aware scoring (2026-12-12): the
             # 3-shrub cluster beside the fort beats the

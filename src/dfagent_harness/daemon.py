@@ -152,8 +152,10 @@ _DERIVE_SITES_BUDGET_S = 120.0
 # and _derive_gather_box (~65 s on the measured tick) re-probed
 # the same world every planner tick. Both now cache across ticks,
 # keyed on collect data that would change the answer (buildings /
-# centre / areas / blocked sites; gather jobbed set / levels /
-# centre / picked-out areas) and bounded by BOTH a planner-tick
+# centre / areas / blocked sites; the gather shrub FIELD on
+# levels / building count / season, rescored fresh against the
+# jobbed set and centre — gather-box-cost) and bounded by
+# BOTH a planner-tick
 # TTL and a wall-clock TTL — whichever expires first. The wall
 # bound is the backstop for callers that never advance the
 # planner tick count (the loop-paused snapshot route, where each
@@ -298,39 +300,15 @@ def _blocked_fingerprint(memory: Any) -> Optional[tuple]:
     return tuple(sorted(rows))
 
 
-def _picked_out_fingerprint(memory: Any) -> Optional[tuple]:
-    """Live picked-out gather boxes as a key part (the gather
-    twin of _blocked_fingerprint): a box recorded picked-out
-    since the derivation must not be re-served from cache."""
-    if memory is None:
-        return ()
-    try:
-        records = memory.live()
-    except Exception:  # noqa: BLE001 - broken memory: no cache
-        return None
-    if not isinstance(records, list):
-        return None
-    rows = []
-    for rec in records:
-        if not isinstance(rec, dict):
-            return None
-        box = _cache_pos(rec.get("box"), 6)
-        if box is None:
-            return None
-        rows.append(box)
-    return tuple(sorted(rows))
-
-
 def _gather_jobbed(state: Any) -> Optional[frozenset]:
     """Tiles with a queued GatherPlants job, from the collect's
     jobs section — the derivation's "already designated" signal
-    (LP-26) and the gather cache's invalidation key: designating
-    a box spawns jobs, harvesting completes them, and either
-    changes this set. None when the jobs section is missing or
-    malformed (unknown is not "no jobs" for caching purposes:
-    the derivation still fails open toward gathering, it just
-    does not cache). Malformed job entries are skipped exactly
-    as the derivation skips them."""
+    (LP-26), applied fresh against the cached shrub field on
+    every call (gather-box-cost: it used to be the cache key,
+    which missed every tick while gathering). None when the
+    jobs section is missing or malformed (the derivation reads
+    that as no jobs, fail open toward gathering). Malformed job
+    entries are skipped exactly as the derivation skips them."""
     if not isinstance(state, dict):
         return None
     section = state.get("jobs")
@@ -349,6 +327,190 @@ def _gather_jobbed(state: Any) -> Optional[frozenset]:
         if pos is not None:
             jobbed.add(pos)
     return frozenset(jobbed)
+
+
+# Shrub field flags (probe_shrubs.lua): marked / brewable /
+# edible / dead bits in the compact field string.
+_SHRUB_MARKED = 1
+_SHRUB_BREWABLE = 2
+_SHRUB_EDIBLE = 4
+_SHRUB_DEAD = 8
+
+
+def _season_key(state: Any) -> Optional[tuple[int, int]]:
+    """(year, season index) from the collect's status clock, or
+    None when malformed (the gather field then derives but does
+    not cache — unknown season is not "same season"). Shrubs
+    die/regrow seasonally, so the season is part of the field
+    cache key: a season boundary re-probes inside the TTL."""
+    if not isinstance(state, dict):
+        return None
+    status = state.get("status")
+    if not isinstance(status, dict):
+        return None
+    year = status.get("year")
+    tick = status.get("year_tick")
+    if not _cache_int(year) or not _cache_int(tick):
+        return None
+    if not 0 <= tick < TICKS_PER_YEAR:
+        return None
+    return (year, tick // (TICKS_PER_YEAR // 4))
+
+
+def _parse_shrub_field(
+        field: Any, levels: list[int]
+        ) -> Optional[tuple[tuple[int, int, int, int], ...]]:
+    """Parse probe_shrubs.lua's compact field string
+    ("x,y,z,flags;...") into (x, y, z, flags) tuples. None when
+    the field is not a string at all (the probe payload is
+    distrusted whole); a malformed token is skipped, never
+    counted — the same rule the per-shrub JSON probe applied to
+    malformed entries. Coordinates must sit in the probed rect
+    (0..191) and z in the candidate levels, flags in 0..15."""
+    if not isinstance(field, str):
+        return None
+    wanted = set(levels)
+    out: list[tuple[int, int, int, int]] = []
+    for token in field.split(";"):
+        if not token:
+            continue
+        parts = token.split(",")
+        if len(parts) != 4:
+            continue
+        vals: list[int] = []
+        for part in parts:
+            digits = part[1:] if part.startswith("-") else part
+            if not digits.isdigit():
+                break
+            vals.append(int(part))
+        if len(vals) != 4:
+            continue
+        x, y, z, flags = vals
+        if not (0 <= x <= 191 and 0 <= y <= 191
+                and z in wanted and 0 <= flags <= 15):
+            continue
+        out.append((x, y, z, flags))
+    return tuple(out)
+
+
+def _valid_shrub_field(
+        field: Any, levels: list[int]
+        ) -> Optional[tuple[tuple[int, int, int, int], ...]]:
+    """A cached shrub field, validated, or None when malformed
+    (the caller then re-probes — fail open, never serve a
+    guessed field)."""
+    if not isinstance(field, (list, tuple)):
+        return None
+    wanted = set(levels)
+    out: list[tuple[int, int, int, int]] = []
+    for entry in field:
+        pos = _cache_pos(entry, 4)
+        if pos is None:
+            return None
+        x, y, z, flags = pos
+        if not (0 <= x <= 191 and 0 <= y <= 191
+                and z in wanted and 0 <= flags <= 15):
+            return None
+        out.append((x, y, z, flags))
+    return tuple(out)
+
+
+def _box_prefix(points: list[tuple[int, int]]) -> list[list[int]]:
+    """Integral image over the 192x192 field rect for O(1)
+    11x11 box counts (the anchors x pools scan it replaces cost
+    1.4-1.6 s on the measured Zokunthob field: 2,005 anchors x
+    3 pools)."""
+    ps = [[0] * 193 for _ in range(193)]
+    for x, y in points:
+        ps[y + 1][x + 1] += 1
+    for y in range(1, 193):
+        row = ps[y]
+        above = ps[y - 1]
+        running = 0
+        for x in range(1, 193):
+            running += row[x]
+            row[x] = above[x] + running
+    return ps
+
+
+def _prefix_count(ps: list[list[int]], x0: int, y0: int,
+                  x1: int, y1: int) -> int:
+    return (ps[y1 + 1][x1 + 1] - ps[y0][x1 + 1]
+            - ps[y1 + 1][x0] + ps[y0][x0])
+
+
+def _score_gather_field(
+        field: tuple[tuple[int, int, int, int], ...],
+        levels: list[int],
+        centre: Optional[tuple[int, int]],
+        jobbed: set[tuple[int, int, int]],
+        ) -> tuple[Optional[tuple[int, ...]], int, list[str]]:
+    """Score a shrub field into the gather box: the 11x11 rect
+    around the richest cluster of unmarked, unjobbed, live
+    edible-or-brewable shrubs, keyed (useful - travel/10,
+    edible, brewable, unmarked total, -distance^2) — the exact
+    food-chain scoring, with prefix-sum box counts. Dead shrubs
+    count in no pool (sterile-shrub gather, 2026-12-05: a dead
+    shrub never yields a GatherPlants job). Returns (box,
+    brewable_unmarked across levels, per-level diag outcomes).
+    Pure: the same field + jobbed + centre always scores the
+    same box, which is what makes the field cache honest."""
+    best: Optional[tuple[tuple[float, int, int, int, int],
+                         tuple[int, ...]]] = None
+    outcomes: list[str] = []
+    brewable_unmarked = 0
+    for surface_z in levels:
+        brew: list[tuple[int, int]] = []
+        edible: list[tuple[int, int]] = []
+        unmarked: list[tuple[int, int]] = []
+        total = 0
+        dead_n = 0
+        for x, y, z, flags in field:
+            if z != surface_z:
+                continue
+            if flags & _SHRUB_DEAD:
+                dead_n += 1
+                continue
+            total += 1
+            if (x, y, z) in jobbed:
+                continue
+            if not flags & _SHRUB_MARKED:
+                unmarked.append((x, y))
+                if flags & _SHRUB_BREWABLE:
+                    brew.append((x, y))
+                if flags & _SHRUB_EDIBLE:
+                    edible.append((x, y))
+        outcomes.append(
+            f"z{surface_z}: ok=True total={total} "
+            f"unmarked={len(unmarked)} "
+            f"brewable_unmarked={len(brew)} "
+            f"edible_unmarked={len(edible)} dead={dead_n}")
+        brewable_unmarked += len(brew)
+        if not brew and not edible:
+            continue
+        brew_ps = _box_prefix(brew)
+        edible_ps = _box_prefix(edible)
+        unmarked_ps = _box_prefix(unmarked)
+        for ax, ay in set(brew) | set(edible):
+            x0, y0 = max(0, ax - 5), max(0, ay - 5)
+            x1, y1 = min(191, ax + 5), min(191, ay + 5)
+            brew_n = _prefix_count(brew_ps, x0, y0, x1, y1)
+            edible_n = _prefix_count(edible_ps, x0, y0, x1, y1)
+            total_n = _prefix_count(unmarked_ps, x0, y0, x1, y1)
+            d2 = ((ax - centre[0]) ** 2 + (ay - centre[1]) ** 2
+                  if centre is not None else 0)
+            # Distance is a real cost, not a tie-break: live
+            # Zokunthob the richest box held 24 useful shrubs
+            # 112 tiles from the fort while a 17-shrub box sat
+            # 12 tiles away — starving dwarves walk the extra
+            # 100 tiles per job. One useful shrub is worth
+            # ~10 tiles of travel.
+            key = (edible_n + brew_n - (d2 ** 0.5) / 10.0,
+                   edible_n, brew_n, total_n, -d2)
+            if best is None or key > best[0]:
+                best = (key, (x0, y0, surface_z, x1, y1, surface_z))
+    box = best[1] if best is not None else None
+    return box, brewable_unmarked, outcomes
 
 
 def _derivation_cache_fresh(entry: Any, key: Any,
@@ -2555,14 +2717,14 @@ class Daemon:
         # probe would undercount the field — unknown, never a
         # guessed zero).
         self._gather_brewable_unmarked: Optional[int] = None
-        # Cross-tick _derive_gather_box cache entry (ranked plan
-        # item 2): {key, planner_tick, at, box, count} from the
-        # last all-levels-probed derivation, served while the
-        # jobbed set / levels / centre / picked-out key matches
-        # and both TTLs hold (see GATHER_BOX_CACHE_*). A cached
-        # None box (nothing unmarked left) is a real entry: the
-        # tick's cold-cache warm-up re-asks every tick while the
-        # box is None, and the hit makes that re-ask free.
+        # Cross-tick _derive_gather_box FIELD cache entry
+        # (gather-box-cost): {key, planner_tick, at, field} from
+        # the last probe_shrubs derivation, served while the
+        # levels / building-count / season key matches and both
+        # TTLs hold (see GATHER_BOX_CACHE_*); the box and count
+        # are rescored from the field against the fresh jobbed
+        # set and centre on every call, so a cached field whose
+        # shrubs are all jobbed correctly derives None.
         self._gather_box_cache_entry: Optional[dict[str, Any]] = None
         # R2-3: one suspended-job diagnoser per daemon run, fed once
         # per planner tick from the full paused collect. Pure state
@@ -10246,24 +10408,43 @@ class Daemon:
         (fail open toward gathering, as before — the planner's
         backlog gate is the backstop when jobs data is present).
 
-        Cross-tick cache (ranked plan item 2): a derivation in
-        which every level probed ok is served again while the
-        key — candidate levels, centre, the GatherPlants jobbed
-        set, the picked-out memory, and the building count — is
-        unchanged and both
-        TTLs hold (GATHER_BOX_CACHE_TICKS planner ticks,
-        GATHER_BOX_CACHE_MAX_AGE_S wall). Designating the box
-        spawns GatherPlants jobs and harvesting completes them,
-        so either changes the jobbed set and misses; a bare
-        designation that has not jobbed yet is not in the
-        collect (designations are not a FAST section), so within
-        the TTL the box can be re-suggested — designate_gather
-        re-probes the shrubs itself and records picked-out on
-        "no shrubs", which is in the key. A missing/malformed
-        jobs section still derives (fail open toward gathering)
-        but never caches. A hit restores the field count with
-        the box and journals a gather_box_diag cache_hit row, so
-        the one-row-per-call observability is kept."""
+        Cost (gather-box-cost, 2026-12-12): the probe was
+        21-90 s/tick live. Measured on a scratch copy of the
+        Zokunthob save (tick 361371, 13,509 plants, 3,449 shrubs
+        at z55): one probe_plants call per candidate level, each
+        returning a JSON object per shrub — Lua-side JSON
+        encoding alone was 19.0 CPU-s of a 40-78 s wall probe
+        (z54 another 29 s), classification uncached 0.78 CPU-s,
+        tile-block reads 1.02, the scan 0.04, Python scoring
+        1.4-1.6 s (anchors x pools). And the cross-tick cache
+        keyed on the jobbed set, which changes every tick while
+        gathering actually happens — the cache missed exactly
+        when it mattered. The fix is three parts, none of which
+        changes the scoring semantics: (1) probe_shrubs.lua
+        scans plants.all ONCE for all levels and returns the
+        field as one compact "x,y,z,flags;" string with the
+        species classification and tile blocks cached in Lua;
+        (2) the cache stores the FIELD, keyed on what the field
+        depends on (candidate levels, building count, season) —
+        the jobbed set, centre, and picked-out memory are
+        applied fresh in Python on every call, so designating /
+        harvesting / centre moves rescore a cached field in
+        milliseconds instead of re-probing; (3) scoring counts
+        box pools with prefix sums instead of anchors x pools
+        scans. What can still be stale within the TTL
+        (GATHER_BOX_CACHE_TICKS planner ticks /
+        GATHER_BOX_CACHE_MAX_AGE_S wall): a shrub dying,
+        regrowing, or being designated-but-not-yet-jobbed
+        (designations are not in the collect) — the same bound
+        as before, and designate_gather re-probes its box and
+        records picked-out on "no shrubs", so the failure mode
+        is a refused action, never a duplicate designation of
+        jobbed shrubs (the jobbed set is always fresh). A
+        missing/malformed season or building count derives but
+        never caches (fail open). A hit journals a
+        gather_box_diag cache_hit row with the rescored
+        per-level outcomes, so the one-row-per-call
+        observability is kept."""
         from .actions import _run_helper
         citizens = (state.get("units") or {}).get("citizens") or []
         # LP-21: NO early return on an empty citizen list. The box
@@ -10289,183 +10470,91 @@ class Daemon:
             levels.append(min(zs))
         if centre is None and isinstance(areas, dict):
             centre = _fort_centre(areas)
-        best: Optional[tuple[tuple[float, int, int, int, int],
-                             tuple[int, ...]]] = None
-        outcomes: list[str] = []
-        probe_ok: list[bool] = []
-        brewable_counts: list[int] = []
         # LP-26 Run B: tiles with a queued GatherPlants job are
-        # already designated (the game clears the designation when
-        # the job spawns, so the probe's `marked` flag cannot say
-        # so). Malformed job entries are skipped, never counted; a
-        # missing jobs section is no jobs, not an error — for the
-        # derivation. For the cache key a missing/malformed jobs
-        # section is unknown (None), never "no jobs": it derives
-        # but does not cache.
+        # already designated. Applied fresh on every call (see
+        # the docstring) — a missing/malformed jobs section reads
+        # as no jobs for the derivation, as before.
         _jobbed_key = _gather_jobbed(state)
         jobbed: set[tuple[int, int, int]] = (
             set(_jobbed_key) if _jobbed_key is not None else set())
-        # Cross-tick cache check (see the docstring).
-        _picked_fp = _picked_out_fingerprint(
-            getattr(self, "_picked_out_areas", None))
-        # Building count rides in the key too: a building placed
-        # on the box's shrubs changes what designate_gather will
-        # find, and the count is in the collect. (Count only —
-        # construction-stage churn must not miss every tick.)
+        # Field-cache key: what the shrub field itself depends
+        # on. Building count: a building placed on the field's
+        # shrubs changes what designate_gather will find (count
+        # only — construction-stage churn must not miss every
+        # tick). Season: shrubs die/regrow seasonally, so a
+        # season boundary re-probes even inside the TTL.
         _bldg_section = state.get("buildings") \
             if isinstance(state, dict) else None
         _bldg_list = (_bldg_section.get("list")
                       if isinstance(_bldg_section, dict) else None)
         _bldg_count = (len(_bldg_list)
                        if isinstance(_bldg_list, list) else None)
+        _season = _season_key(state)
         _cache_key = None
-        if (_jobbed_key is not None and _picked_fp is not None
-                and _bldg_count is not None):
-            _cache_key = (tuple(levels),
-                          tuple(centre) if centre is not None else None,
-                          _jobbed_key, _picked_fp, _bldg_count)
+        if _bldg_count is not None and _season is not None:
+            _cache_key = (tuple(levels), _bldg_count, _season)
         _planner_tick = self._planner_tick_count()
         _entry = getattr(self, "_gather_box_cache_entry", None)
+        field: Optional[tuple[tuple[int, int, int, int], ...]] = None
+        cache_hit = False
         if _derivation_cache_fresh(
                 _entry, _cache_key, _planner_tick, time.monotonic(),
                 GATHER_BOX_CACHE_TICKS, GATHER_BOX_CACHE_MAX_AGE_S):
-            _box = _entry.get("box")
-            _count = _entry.get("count")
-            if ((_box is None or _cache_pos(_box, 6) is not None)
-                    and (_count is None
-                         or (_cache_int(_count) and _count >= 0))):
-                _box = tuple(_box) if _box is not None else None
-                self._gather_brewable_unmarked = _count
-                self._log_gather_box_diag(
-                    levels, centre,
-                    [f"cache_hit age_s="
-                     f"{time.monotonic() - _entry['at']:.0f} "
-                     f"derived_tick={_entry['planner_tick']}"],
-                    _box)
-                return _box
-            # Malformed entry payload: fail open to recompute.
-            self._gather_box_cache_entry = None
-        for surface_z in levels:
+            field = _valid_shrub_field(_entry.get("field"), levels)
+            if field is not None:
+                cache_hit = True
+            else:
+                # Malformed entry payload: fail open to recompute.
+                self._gather_box_cache_entry = None
+        if field is None:
             try:
                 probe = _run_helper(
-                    self.client, "probe_plants.lua",
-                    {"x0": 0, "y0": 0, "z0": surface_z,
-                     "x1": 191, "y1": 191, "z1": surface_z,
-                     "kind": "shrub"}, timeout=90.0)
-            except Exception as exc:  # noqa: BLE001 - no box is "no gather"
-                outcomes.append(f"z{surface_z}: "
-                                f"error={type(exc).__name__}")
-                probe_ok.append(False)
-                continue
-            shrubs = probe.get("plants") or []
-            # Validate each entry (malformed-input rule): pos 3
-            # ints, marked a bool, brewable a bool-or-absent. A
-            # malformed entry is skipped, never counted; an absent
-            # brewable flag (old probe) counts as NOT brewable —
-            # fail closed.
-            brew: list[tuple[int, int]] = []
-            edible: list[tuple[int, int]] = []
-            unmarked: list[tuple[int, int]] = []
-            total = 0
-            dead_n = 0
-            for p in shrubs:
-                if not isinstance(p, dict):
-                    continue
-                pos = p.get("pos")
-                if (not isinstance(pos, (list, tuple)) or len(pos) != 3
-                        or not all(isinstance(v, int)
-                                   and not isinstance(v, bool)
-                                   for v in pos)):
-                    continue
-                if pos[2] != surface_z:
-                    continue
-                marked = p.get("marked")
-                if not isinstance(marked, bool):
-                    continue
-                # Sterile-shrub gather, 2026-12-05: a DEAD shrub
-                # (probe_plants `dead`, tiletype ShrubDead) can
-                # never yield a GatherPlants job, so it is not a
-                # gatherable shrub at all — it counts in NO pool
-                # (not total, not unmarked, not brewable). A box
-                # anchored on dead shrubs would send the model to
-                # burn the job timeout; a brewable dead shrub is
-                # still sterile. Absent `dead` reads as live (fail
-                # open — an old probe never blocks a gather).
-                if p.get("dead") is True:
-                    dead_n += 1
-                    continue
-                total += 1
-                # LP-26 Run B: unmarked is not enough — a shrub
-                # whose designation the game already consumed into
-                # a queued GatherPlants job reads unmarked, and
-                # re-marking it spawns a duplicate job. Jobbed
-                # shrubs are out of both pools.
-                if (pos[0], pos[1], pos[2]) in jobbed:
-                    continue
-                if not marked:
-                    unmarked.append((pos[0], pos[1]))
-                    if p.get("brewable") is True:
-                        brew.append((pos[0], pos[1]))
-                    if p.get("edible") is True:
-                        edible.append((pos[0], pos[1]))
-            ok = probe.get("ok") if isinstance(probe, dict) else None
-            outcomes.append(f"z{surface_z}: ok={ok} total={total} "
-                            f"unmarked={len(unmarked)} "
-                            f"brewable_unmarked={len(brew)} "
-                            f"edible_unmarked={len(edible)} "
-                            f"dead={dead_n}")
-            if ok is True:
-                probe_ok.append(True)
-                brewable_counts.append(len(brew))
+                    self.client, "probe_shrubs.lua",
+                    {"levels": list(levels), "x0": 0, "y0": 0,
+                     "x1": 191, "y1": 191}, timeout=90.0)
+            except Exception as exc:  # noqa: BLE001 - no box is
+                # "no gather"; a failed probe is never cached and
+                # the field count reads unknown, never a guessed
+                # zero (a partial field would undercount it).
+                self._log_gather_box_diag(
+                    levels, centre,
+                    [f"error={type(exc).__name__}"], None)
+                self._gather_brewable_unmarked = None
+                self._gather_box_cache_entry = None
+                return None
+            if not isinstance(probe, dict) \
+                    or probe.get("ok") is not True:
+                self._log_gather_box_diag(
+                    levels, centre, ["ok=False"], None)
+                self._gather_brewable_unmarked = None
+                self._gather_box_cache_entry = None
+                return None
+            field = _parse_shrub_field(probe.get("field"), levels)
+            if field is None:
+                self._log_gather_box_diag(
+                    levels, centre, ["field=malformed"], None)
+                self._gather_brewable_unmarked = None
+                self._gather_box_cache_entry = None
+                return None
+            if _cache_key is not None:
+                self._gather_box_cache_entry = {
+                    "key": _cache_key,
+                    "planner_tick": _planner_tick,
+                    "at": time.monotonic(),
+                    "field": field,
+                }
             else:
-                probe_ok.append(False)
-            # Food-chain (2026-12-12): score edible AND
-            # brewable shrubs. The brewable-only score never
-            # targeted CABBAGE/LEEK (edible, not brewable —
-            # 643 shrubs on Zokunthob) while the fort starved
-            # at edible 0 gathering inedible RYE/GRAPE/
-            # RASPBERRY for drink. One box serves the food and
-            # drink gather rules, so the primary score is
-            # useful shrubs (edible + brewable in the box),
-            # then edible, then brewable: a box rich in both
-            # wins, and a dense edible cluster beats a sparse
-            # brewable one. Absent `edible` (old probe) reads
-            # not edible — the old brewable-only behaviour.
-            for ax, ay in set(brew) | set(edible):
-                x0, y0 = max(0, ax - 5), max(0, ay - 5)
-                x1, y1 = min(191, ax + 5), min(191, ay + 5)
-                brew_n = sum(1 for x, y in brew
-                             if x0 <= x <= x1 and y0 <= y <= y1)
-                edible_n = sum(1 for x, y in edible
-                               if x0 <= x <= x1 and y0 <= y <= y1)
-                total = sum(1 for x, y in unmarked
-                            if x0 <= x <= x1 and y0 <= y <= y1)
-                d2 = ((ax - centre[0]) ** 2 + (ay - centre[1]) ** 2
-                      if centre is not None else 0)
-                # Distance is a real cost, not a tie-break: live
-                # Zokunthob the richest box held 24 useful shrubs
-                # 112 tiles from the fort while a 17-shrub box sat
-                # 12 tiles away — starving dwarves walk the extra
-                # 100 tiles per job. One useful shrub is worth
-                # ~10 tiles of travel.
-                key = (edible_n + brew_n - (d2 ** 0.5) / 10.0,
-                       edible_n, brew_n, total, -d2)
-                if best is None or key > best[0]:
-                    best = (key, (x0, y0, surface_z, x1, y1, surface_z))
+                self._gather_box_cache_entry = None
+        box, brewable_unmarked, outcomes = _score_gather_field(
+            field, levels, centre, jobbed)
         # The field count rides with the box (same derivation,
         # same one-tick lag in the snapshot): the total unmarked
-        # brewable shrubs across every probed level — the number
-        # the Stocks head prints as ungathered and the brew
-        # failure tail names. Only when EVERY level probed ok; a
-        # partial probe would undercount the field, so any error
-        # reads as unknown (None), never a guessed zero.
-        if probe_ok and all(probe_ok):
-            self._gather_brewable_unmarked = sum(brewable_counts)
-        else:
-            self._gather_brewable_unmarked = None
-        box = best[1] if best is not None else None
+        # brewable shrubs across every probed level, jobbed
+        # excluded fresh — the number the Stocks head prints as
+        # ungathered and the brew failure tail names.
+        self._gather_brewable_unmarked = brewable_unmarked
         if box is not None:
-            # The live probe just proved shrubs are in this box, so
+            # The field just proved shrubs are in this box, so
             # any picked-out record covering it is stale by
             # definition — clear_containing, not clear: a recorded
             # LARGER box would fail-fast the planner's own
@@ -10476,30 +10565,11 @@ class Daemon:
                 self._picked_out_areas.clear_containing(box)
             except (TypeError, ValueError, AttributeError):
                 pass
-        # Cache only an all-levels-ok derivation under a
-        # well-formed key; a partial/failed probe clears the
-        # entry so the next tick re-probes instead of pinning a
-        # subset-level box (or a guessed count) for the TTL. The
-        # stored key re-reads the picked-out memory AFTER the
-        # clear_containing above, so the next tick's key matches
-        # the post-derivation memory it will actually see.
-        if _cache_key is not None and probe_ok and all(probe_ok):
-            _picked_after = _picked_out_fingerprint(
-                getattr(self, "_picked_out_areas", None))
-            if _picked_after is not None:
-                self._gather_box_cache_entry = {
-                    "key": (_cache_key[0], _cache_key[1],
-                            _cache_key[2], _picked_after,
-                            _cache_key[4]),
-                    "planner_tick": _planner_tick,
-                    "at": time.monotonic(),
-                    "box": box,
-                    "count": self._gather_brewable_unmarked,
-                }
-            else:
-                self._gather_box_cache_entry = None
-        else:
-            self._gather_box_cache_entry = None
+        if cache_hit:
+            outcomes = [f"cache_hit age_s="
+                        f"{time.monotonic() - _entry['at']:.0f} "
+                        f"derived_tick={_entry['planner_tick']}"] \
+                + outcomes
         self._log_gather_box_diag(levels, centre, outcomes, box)
         return box
 

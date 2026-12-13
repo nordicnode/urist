@@ -53,6 +53,19 @@ from test_lp21_diagnosis import (  # noqa: E402
 )
 
 from dfagent_harness.daemon import Daemon, DaemonConfig  # noqa: E402
+
+
+def _shrub_field(shrubs):
+    """probe_shrubs.lua compact field string for shrub dicts."""
+    tokens = []
+    for s in shrubs:
+        pos = s["pos"]
+        flags = ((1 if s["marked"] else 0)
+                 + (2 if s.get("brewable") is True else 0)
+                 + (4 if s.get("edible") is True else 0)
+                 + (8 if s.get("dead") is True else 0))
+        tokens.append(f"{pos[0]},{pos[1]},{pos[2]},{flags};")
+    return "".join(tokens)
 from dfagent_harness.planner import (  # noqa: E402
     _able_workers,
     _is_mood_insane,
@@ -653,9 +666,9 @@ class GatherBoxNoCitizenTests(unittest.TestCase):
                 with mock.patch(
                         "dfagent_harness.actions._run_helper",
                         return_value={"ok": True,
-                                      "plants": shrubs}) as run:
+                                      "field": _shrub_field(shrubs)}) as run:
                     box = daemon._derive_gather_box(state)
-                self.assertEqual(run.call_args[0][2]["z0"], 175)
+                self.assertEqual(run.call_args[0][2]["levels"], [175])
                 self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             finally:
                 self._close(daemon)
@@ -672,11 +685,11 @@ class GatherBoxNoCitizenTests(unittest.TestCase):
                 with mock.patch(
                         "dfagent_harness.actions._run_helper",
                         return_value={"ok": True,
-                                      "plants": shrubs}) as run:
+                                      "field": _shrub_field(shrubs)}) as run:
                     box = daemon._derive_gather_box(state)
                 # The Surface bbox centre (96, 96) at the areas'
                 # surface_z 175 — not a citizen position.
-                self.assertEqual(run.call_args[0][2]["z0"], 175)
+                self.assertEqual(run.call_args[0][2]["levels"], [175])
                 self.assertEqual(box, (95, 95, 175, 105, 105, 175))
             finally:
                 self._close(daemon)

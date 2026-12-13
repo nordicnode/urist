@@ -111,6 +111,19 @@ class TestClassifyHostile(unittest.TestCase):
         # A lone troll is not guessed into a kind.
         self.assertEqual(cls["kind"], "unknown")
 
+    def test_destroyer_races_cover_both_levels(self):
+        # RR3-7: level 2 smashes any door, level 1 wooden
+        # doors; the seal rule walls early for either.
+        for race in ("OGRE", "BLIND_CAVE_OGRE", "ETTIN",
+                     "CYCLOPS", "MINOTAUR", "HYDRA",
+                     "BRONZE_COLOSSUS", "CAVE_CROCODILE",
+                     "GIANT_CAVE_SPIDER"):
+            cls = classify_hostile(_hostile(race=race))
+            self.assertIn("building_destroyer", cls["flags"],
+                          race)
+        cls = classify_hostile(_hostile(race="GOBLIN"))
+        self.assertNotIn("building_destroyer", cls["flags"])
+
     def test_dragon_flags_flying(self):
         cls = classify_hostile(_hostile(race="DRAGON"))
         self.assertIn("flying", cls["flags"])

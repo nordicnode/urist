@@ -258,6 +258,28 @@ local ok, err = pcall(function()
     end
     if forbidden ~= nil then entry.forbidden = forbidden end
     if gate_flags ~= nil then entry.gate_flags = gate_flags end
+    -- Stockpile categories (food-buffer-rot, 2026-12-12): the
+    -- settings.flags names that are on — the planner must tell a
+    -- FOOD stockpile (food hauled in, never rots) from a wood /
+    -- refuse pile, which stores no food at all. The live embark
+    -- fort had NO stockpile of any kind at tick 267926 and every
+    -- gathered plant rotted where it fell; a category-blind
+    -- "a stockpile exists" read would have hidden the same gap
+    -- behind a wood pile. Best-effort: an unreadable settings
+    -- struct omits the field (unknown, never "no categories").
+    if tname == 'Stockpile' then
+      local cats = dfh_try(function()
+        local out = dfh_arr()
+        for k, v in pairs(b.settings.flags) do
+          if v == true then out[#out+1] = tostring(k) end
+        end
+        table.sort(out)
+        return out
+      end, nil)
+      if cats ~= nil then entry.stockpile_categories = cats end
+      local mb = dfh_try(function() return b.max_barrels end, nil)
+      if mb ~= nil then entry.max_barrels = mb end
+    end
     if linked_mechanisms ~= nil then
       entry.linked_mechanisms = linked_mechanisms
     end

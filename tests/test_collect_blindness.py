@@ -120,8 +120,12 @@ class DecideGateTests(unittest.TestCase):
     def test_baseline_emits_non_survival(self):
         decisions = decide(_state(), sites=SITES, manager=False)
         domains = {d.domain for d in decisions}
-        self.assertIn("expansion", domains)
+        # Food storage is survival now (food-buffer-rot), not
+        # the expansion decision it used to be; nobles is the
+        # non-survival domain this baseline still emits.
         self.assertIn("nobles", domains)
+        self.assertIn("expansion:food-stockpile",
+                      [d.goal_key for d in decisions])
         self.assertTrue(any(_is_survival_decision(d)
                             for d in decisions))
 
@@ -139,20 +143,31 @@ class DecideGateTests(unittest.TestCase):
                 if d.goal_key == COLLECT_BLIND_GOAL]
         self.assertEqual(len(hold), 1)
         self.assertIn("units", hold[0].reason)
+        # Food storage fires as survival (buildings + site are
+        # known; units-blind is unknown citizens, not a dead
+        # fort) instead of being held as expansion.
         self.assertIn("expansion:food-stockpile",
-                      hold[0].reason)
+                      [d.goal_key for d in decisions])
 
     def test_stocks_blind_holds_everything_but_log(self):
         state = _blind(_state(), "stocks", "items")
         decisions = decide(state, sites=SITES, manager=False)
+        # Only the hold log plus the food-storage survival step
+        # (its guards read buildings/site/citizens, all known
+        # while stocks are blind).
         self.assertEqual([d.goal_key for d in decisions],
-                         [COLLECT_BLIND_GOAL])
+                         [COLLECT_BLIND_GOAL,
+                          "expansion:food-stockpile"])
 
     def test_both_blind_holds(self):
         state = _blind(_state(), "stocks", "units")
         decisions = decide(state, sites=SITES, manager=False)
-        self.assertTrue(all(d.action == "log"
-                            for d in decisions))
+        # Everything held but the hold log and the food-storage
+        # survival step (buildings + site known).
+        self.assertTrue(all(
+            d.action == "log"
+            or d.goal_key == "expansion:food-stockpile"
+            for d in decisions))
         self.assertIn("stocks, units", decisions[0].reason)
 
     def test_gate_idempotent(self):

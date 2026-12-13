@@ -9862,6 +9862,36 @@ class Daemon:
             _deadline_hit_kinds.append("stockpile")
         workshop_sites = [tuple(s["pos"]) for s in ws.get("sites") or []]
         stockpile_sites = [tuple(s["pos"]) for s in sp.get("sites") or []]
+        stockpile_size = 5
+        if not stockpile_sites:
+            # Food storage fallback (food-buffer-rot, live
+            # scratch 2026-12-12): the embark fort has NO
+            # verified free 5x5 within the search radius
+            # (shrubs/saplings/buildings everywhere near the
+            # centre) but verified 3x3 sites exist — and a 3x3
+            # food pile with barrels stores plenty. Without
+            # this, derivation fell through to derive_sites'
+            # fixed-offset box, the action rejected it
+            # ("site not free: SHRUB / sapling / stale
+            # occupancy", twice), and food kept rotting.
+            try:
+                sp3 = placement_mod.find_sites(
+                    self.client, "stockpile", 3, 3, centre,
+                    surface_z, from_pos, limit=3, ctx=score_ctx,
+                    slice_cache=_slice_cache, deadline=_deadline)
+            except Exception:  # noqa: BLE001 - no sites is "no build"
+                sp3 = {"sites": []}
+                _search_failed = True
+            if sp3.get("deadline_hit"):
+                _deadline_hit_kinds.append("stockpile:3x3")
+            stockpile_sites = [tuple(s["pos"])
+                               for s in sp3.get("sites") or []]
+            if stockpile_sites:
+                stockpile_size = 3
+                # The placement cache carries the fallback
+                # sites too (snapshot Placement section +
+                # alternative-site naming read it).
+                sp = sp3
         # Bed sites (LP bed loop, 2026-11-29): the planner's old
         # 5-wide grid from bed_origin was blind to tile class,
         # plants, and pathing — it proposed a WALL tile (98, 100,
@@ -10141,11 +10171,19 @@ class Daemon:
         except Exception:  # noqa: BLE001 - no sites is "no build"
             self._derive_sites_cache_entry = None
             return None
-        # The food stockpile box is the first VERIFIED 5x5 stockpile
-        # site, not derive_sites' fixed offset.
+        # The food stockpile box is the first VERIFIED stockpile
+        # site (5x5, else the 3x3 fallback above), never
+        # derive_sites' fixed offset: that offset is unverified
+        # and the action rejects it on shrub/sapling/occupied
+        # ground (live scratch, food-buffer-rot). No verified
+        # site = None, and the planner's held log names it.
         if stockpile_sites:
             sx, sy, sz = stockpile_sites[0]
-            out["food_stockpile_box"] = (sx, sy, sz, sx + 4, sy + 4, sz)
+            out["food_stockpile_box"] = (
+                sx, sy, sz,
+                sx + stockpile_size - 1, sy + stockpile_size - 1, sz)
+        else:
+            out["food_stockpile_box"] = None
         out["underground_farm_site"] = underground_farm_site
         out["pasture_site"] = pasture_site
         out["surface_z"] = surface_z

@@ -72,7 +72,9 @@ def _state(n_citizens=10, **over):
         "buildings": {"summary": [
             {"type": "Workshop", "count": 2},
             {"type": "Bed", "count": 10}],
-            "list": [{"id": 1, "type": "Workshop"}]},
+            "list": [{"id": 1, "type": "Workshop"},
+                     {"id": 2, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]},
         "jobs": {"list": [
             {"type": "Mine", "id": 1},
             {"type": "FellTree", "id": 2}],
@@ -772,7 +774,10 @@ class TestAccountant(WikiFixtureMixin, unittest.TestCase):
         # the no-well attention item + briefing + snapshot
         # line on this low-drink fixture (prose tightened
         # first: 2005 -> 1872). Deliberate addition.
-        self.assertEqual(uncut["tokens"], 1872)
+        # 1883 after food-buffer-rot (2026-12-12): +11 for the
+        # food stockpile entry the fixture state now carries
+        # (buildings line). Deliberate fixture addition.
+        self.assertEqual(uncut["tokens"], 1883)
 
     def test_no_affordances_env_omits_the_section(self):
         # DFH_NO_AFFORDANCES=1 (affordance A/B re-run,
@@ -967,7 +972,9 @@ class TestSuggest(unittest.TestCase):
         st = _state(buildings={
             "summary": [{"type": "Workshop", "count": 2}],
             "list": [{"id": 1, "type": "Workshop",
-                      "subtype": "Still"}]})
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         out = suggest(st, items)
         self.assertIn("run the brew task", out)
         self.assertNotIn("NO STILL EXISTS", out)
@@ -1003,7 +1010,9 @@ class TestSuggest(unittest.TestCase):
         st = _state(buildings={
             "summary": [{"type": "Workshop", "count": 1}],
             "list": [{"id": 1, "type": "Workshop",
-                      "subtype": "Still"}]})
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         st["stocks"] = dict(st["stocks"])
         st["stocks"]["drink_units"] = 828
         st["stocks"]["food_units"] = 59
@@ -1027,7 +1036,9 @@ class TestSuggest(unittest.TestCase):
         st = _state(buildings={
             "summary": [{"type": "Workshop", "count": 1}],
             "list": [{"id": 1, "type": "Workshop",
-                      "subtype": "Still"}]})
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         st["stocks"] = dict(st["stocks"])
         st["stocks"]["drink_units"] = 85
         self.assertIsNone(suggest(st, items))
@@ -1042,7 +1053,9 @@ class TestSuggest(unittest.TestCase):
         st = _state(buildings={
             "summary": [{"type": "Workshop", "count": 1}],
             "list": [{"id": 1, "type": "Workshop",
-                      "subtype": "Still"}]})
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         st["stocks"] = dict(st["stocks"])
         st["stocks"]["drink_units"] = 4
         out = suggest(st, items)
@@ -1068,7 +1081,9 @@ class TestSuggest(unittest.TestCase):
         st = _state(buildings={
             "summary": [{"type": "Workshop", "count": 1}],
             "list": [{"id": 1, "type": "Workshop",
-                      "subtype": "Still"}]})
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         st["stocks"] = dict(st["stocks"])
         st["stocks"]["drink_units"] = 120
         self.assertIsNone(suggest(st, []))
@@ -1232,7 +1247,9 @@ class TestSuggest(unittest.TestCase):
                   "unit_id": 1, "pos": None,
                   "at_baseline": False}]
         workshops = [{"id": 25, "type": "Workshop",
-                      "subtype": "Still"}]
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]
         if mason:
             workshops.append({"id": 26, "type": "Workshop",
                               "subtype": "Masons"})
@@ -1309,7 +1326,9 @@ class TestSuggest(unittest.TestCase):
                   "unit_id": 1, "pos": None,
                   "at_baseline": False}]
         workshops = [{"id": 25, "type": "Workshop",
-                      "subtype": "Still"}]
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]
         if mason:
             workshops.append({"id": 26, "type": "Workshop",
                               "subtype": "Masons"})
@@ -1534,7 +1553,9 @@ class TestSuggest(unittest.TestCase):
         # game-category count (it includes seeds still in the
         # wagon, unlike seeds_stacks).
         buildings = [{"id": 1, "type": "Workshop",
-                      "subtype": "Still"}]
+                      "subtype": "Still"},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]
         if with_plot:
             buildings.append({"id": 2, "type": "FarmPlot",
                               "x1": 82, "y1": 82, "x2": 84, "y2": 84,
@@ -1629,7 +1650,9 @@ class TestSuggestLive(unittest.TestCase):
             "summary": [{"type": "Workshop", "count": 1}],
             "list": [{"id": 9, "type": "Workshop",
                       "subtype": "Still",
-                      "construction_stage": 3}]})
+                      "construction_stage": 3},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         out = suggest(st, self._drink_item(), live=True)
         self.assertIn("queue_job brew at Still bldg_9", out)
         self.assertNotIn("task:", out)
@@ -1678,7 +1701,9 @@ class TestSuggestLive(unittest.TestCase):
             "summary": [{"type": "Workshop", "count": 1}],
             "list": [{"id": 9, "type": "Workshop",
                       "subtype": "Still",
-                      "construction_stage": 3}]})
+                      "construction_stage": 3},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         st["stocks"] = dict(st["stocks"])
         st["stocks"]["drink_units"] = 120
         st["stocks"]["category_stacks"] = {"SEEDS": 30}
@@ -2887,7 +2912,9 @@ class TestAssembleDigAndLive(unittest.TestCase):
             "summary": [{"type": "Workshop", "count": 1}],
             "list": [{"id": 9, "type": "Workshop",
                       "subtype": "Still",
-                      "construction_stage": 3}]})
+                      "construction_stage": 3},
+                     {"id": 50, "type": "Stockpile",
+                      "stockpile_categories": ["food"]}]})
         st["stocks"] = dict(st["stocks"])
         st["stocks"]["drink_units"] = 9
         st["stocks"]["empty_barrels"] = 2

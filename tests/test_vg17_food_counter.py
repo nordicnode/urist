@@ -257,7 +257,7 @@ class TestPlannerEatNow(unittest.TestCase):
         self.assertEqual(len(cooks), 1)
         self.assertEqual(cooks[0].action, "manager_order_create")
         self.assertEqual(cooks[0].kwargs,
-                         {"job_type": "PrepareMeal", "amount": 2})
+                         {"job_type": "PrepareMeal", "amount": 4})
         self.assertIn("edible food 2u", cooks[0].reason)
 
     def test_inedible_stock_no_kitchen_gathers(self):

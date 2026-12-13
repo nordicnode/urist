@@ -58,6 +58,8 @@ from .justice import (crime_discovered, crime_is_open,
                       occupied_from_punishments, parse_justice_probe,
                       punishment_readiness, staffing)
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR
+from .wood_supply import WOOD_FLOOR
+from .wood_supply import wood_stockpile_state as _wood_stockpile_state
 
 __all__ = [
     "Decision",
@@ -539,6 +541,11 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # buildings section present; absent section = unknown.
         "food_stockpile": (
             food_stockpile_state(_as_list(buildings.get("list")))
+            if "buildings" in state else None),
+        # Wood storage (wood-supply): same contract, wood
+        # category — see wood_supply.wood_stockpile_state.
+        "wood_stockpile": (
+            _wood_stockpile_state(_as_list(buildings.get("list")))
             if "buildings" in state else None),
         "jobs": _as_list(jobs.get("list")),
         "manager_orders": _as_list(jobs.get("manager_orders")),
@@ -2627,6 +2634,7 @@ def decide(state: dict[str, Any],
            dig_site: Optional[dict[str, Any]] = None,
            sites: Optional[dict[str, Any]] = None,
            gather_box: Optional[tuple[int, ...]] = None,
+           chop_box: Optional[tuple[int, ...]] = None,
            readiness: Optional[dict[str, Any]] = None,
            threat_sealed_doors: Optional[frozenset] = None,
            trends: Optional[dict[str, Any]] = None,
@@ -2682,7 +2690,10 @@ def decide(state: dict[str, Any],
     ``gather_box`` is the shrub-probed gather box (the daemon
     derives it, like the dig site); when None the planner does not
     gather — no fallback to a stale box (LP-4: the old GATHER_BOX
-    fallback designated the wrong fort at z42). ``readiness`` is the
+    fallback designated the wrong fort at z42). ``chop_box`` is
+    the tree-probed chop box (daemon _derive_chop_box, derived
+    only while wood is below WOOD_FLOOR); when None the wood
+    rule logs the held felling instead of guessing a box. ``readiness`` is the
     (military._readiness_block shape: squads, forge, sealable,
     traps, weapons/armor stocked); None means "unknown, never
     zero". The daemon derives the seal half from the buildings
@@ -2815,6 +2826,7 @@ def decide(state: dict[str, Any],
         pump_sites: list[dict[str, Any]] = []
         farm_site = None
         food_box = None
+        wood_box = None
     else:
         workshop_sites = sites.get("workshop_sites") or []
         bed_sites = _bed_sites(sites.get("bed_sites"))
@@ -2831,6 +2843,7 @@ def decide(state: dict[str, Any],
                       if v is not None]
         farm_site = sites.get("farm_site")
         food_box = sites.get("food_stockpile_box")
+        wood_box = sites.get("wood_stockpile_box")
     gather = gather_box
 
     def _blocked(key: str) -> bool:
@@ -3971,6 +3984,29 @@ def decide(state: dict[str, Any],
                 {"kind": "still",
                  "pos": list(_second_still_site)},
                 goal_key="drink:still2"))
+
+    # -- 2a2. Survival: wood supply (wood-supply) ----------------------
+    # Wood is the drink chain's other input (barrels) plus beds,
+    # doors and the shelter wall, and no rule ever felled a tree:
+    # designate_chop existed but only the model emitted it, so
+    # the brew-warn proof ended at 1u wood with barrel making
+    # stalled. Below WOOD_FLOOR the supply steps (CUTWOOD toggle,
+    # designate_chop on the daemon's tree box, wood stockpile,
+    # HAUL_WOOD recovery) run at needs P2 in parallel with the
+    # drink chain, and ride the safety net so a model tick
+    # cannot starve them. Gated like the drink rule on
+    # not-_last_dwarf_insane.
+    if not _last_dwarf_insane:
+        from .wood_supply import wood_supply_steps as _wood_steps
+        for _wstep in _wood_steps(s, chop_box, wood_box,
+                                  food_box=food_box):
+            if _wstep["goal_key"] in blocked:
+                continue
+            decisions.append(Decision(
+                _wstep["priority"], _wstep["domain"],
+                _wstep["decision"], _wstep["reason"],
+                _wstep["action"], dict(_wstep["kwargs"]),
+                goal_key=_wstep["goal_key"]))
 
     # -- 2b. Survival: food --------------------------------------------
     # VG-14: gated on not-_last_dwarf_insane (1d2 above), as rule 2.
@@ -5455,16 +5491,29 @@ def decide(state: dict[str, Any],
                     {"kind": "Bed", "pos": pos},
                     goal_key="production:bed"))
         elif has_s and has_j and s["wood"] is not None \
-                and s["wood"] >= 1 \
                 and _count_jobs(s, "CustomReaction") == 0:
-            decisions.append(Decision(
-                4, "production", "make beds at the carpenter",
-                f"{beds} beds for {s['citizens']} citizens and no bed "
-                f"items in stock; wood {s['wood']}u",
-                "queue_job",
-                {"building_id": carpenter["id"], "job": "make_bed",
-                 "count": min(3, s["wood"])},
-                goal_key="production:make_bed"))
+            # Wood reserve (wood-supply): a bed batch must not
+            # burn the logs the barrel floor needs — at wood 1
+            # with 0 empty barrels the old rule queued a bed
+            # against the last log while brewing waited on
+            # barrels. Beds draw only wood above the barrel
+            # reserve (waived once empty barrels meet the
+            # floor); the felling rule refills the rest.
+            _barrel_reserve = (0 if (s["barrels"] or 0)
+                               >= EMPTY_BARREL_FLOOR
+                               else EMPTY_BARREL_FLOOR)
+            _bed_wood = s["wood"] - _barrel_reserve
+            if _bed_wood >= 1:
+                decisions.append(Decision(
+                    4, "production", "make beds at the carpenter",
+                    f"{beds} beds for {s['citizens']} citizens and "
+                    f"no bed items in stock; wood {s['wood']}u "
+                    f"({_barrel_reserve}u held for barrels)",
+                    "queue_job",
+                    {"building_id": carpenter["id"],
+                     "job": "make_bed",
+                     "count": min(3, _bed_wood)},
+                    goal_key="production:make_bed"))
 
     # -- 4d. Industries (R2-20, docs/integrations/INTEGRATION-R2-20.md §4) ---------------
     # Rules 1-9, in order. Each fires only on the fresh
@@ -5549,9 +5598,12 @@ def decide(state: dict[str, Any],
             _wood = s["wood"] or 0
             # Rule 1: fuel first — make charcoal while the
             # furnace stands and fuel is at zero.
+            # Charcoal burns a log (wood-supply): only surplus
+            # above the reserve floor — fuel for the metal
+            # chain never outranks barrels/beds/doors.
             if (has_b and has_s and has_j and _woodfurnace is not None
                     and isinstance(_fuel_have, int) and _fuel_have == 0
-                    and _wood >= 1
+                    and _wood > WOOD_FLOOR
                     and _count_jobs(s, "MakeCharcoal") == 0):
                 decisions.append(Decision(
                     4, "production", "make charcoal at the wood furnace",
@@ -7516,7 +7568,8 @@ def _safety_net_decisions(state: dict[str, Any],
                           decisions: list[Decision],
                           manager: Optional[bool] = None,
                           broker: Optional[bool] = None,
-                          blocked: Optional[frozenset] = None
+                          blocked: Optional[frozenset] = None,
+                          chop_box: Optional[tuple[int, ...]] = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -7775,6 +7828,41 @@ def _safety_net_decisions(state: dict[str, Any],
                 net.append(_credit(_sp_step))
                 claimed.append(_sp_step)
         except Exception:  # noqa: BLE001 - storage stays out
+            pass
+    # Wood supply (wood-supply): same reasoning as the food
+    # stockpile — felling is the barrel/bed/door input and a
+    # model tick must not starve it. Held logs stay rule-tick
+    # only (well precedent): no chop box = no net log, but the
+    # labor/stockpile steps still ride. Claimed stockpile
+    # positions count the model's and the net's own.
+    if not last_dwarf_insane:
+        try:
+            from .wood_supply import wood_supply_steps as _wsteps
+            _claimed_pos = [
+                tuple(d.kwargs["pos"]) for d in claimed
+                if d.action == "create_stockpile"
+                and isinstance(d.kwargs, dict)
+                and isinstance(d.kwargs.get("pos"), (list, tuple))
+                and len(d.kwargs["pos"]) == 3]
+            for _wstep in _wsteps(
+                    s, chop_box,
+                    sites.get("wood_stockpile_box")
+                    if isinstance(sites, dict) else None,
+                    food_box=sites.get("food_stockpile_box")
+                    if isinstance(sites, dict) else None,
+                    claimed_stockpile_pos=_claimed_pos):
+                if _wstep["action"] == "log":
+                    continue
+                if _wstep["goal_key"] in _blocked:
+                    continue
+                _wd = Decision(
+                    _wstep["priority"], _wstep["domain"],
+                    _wstep["decision"], _wstep["reason"],
+                    _wstep["action"], dict(_wstep["kwargs"]),
+                    goal_key=_wstep["goal_key"])
+                net.append(_credit(_wd))
+                claimed.append(_wd)
+        except Exception:  # noqa: BLE001 - wood stays out
             pass
     # Manager appoint (rule 3): the net runs on model ticks, where
     # decide() never runs — without this a missing manager waits
@@ -8295,6 +8383,7 @@ class Planner:
             dig_site: Optional[dict[str, Any]] = None,
             sites: Optional[dict[str, Any]] = None,
             gather_box: Optional[tuple[int, ...]] = None,
+            chop_box: Optional[tuple[int, ...]] = None,
             trends: Optional[dict[str, Any]] = None,
             readiness: Optional[dict[str, Any]] = None,
             ghost_name: Optional[str] = None,
@@ -8362,7 +8451,7 @@ class Planner:
                 _net = _safety_net_decisions(
                     state, events, sites, attempt.decisions,
                     manager=manager, broker=broker,
-                    blocked=blocked)
+                    blocked=blocked, chop_box=chop_box)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)
@@ -8398,7 +8487,8 @@ class Planner:
             state, events, manager=manager, broker=broker,
             blocked=blocked,
             dig_site=dig_site, sites=sites,
-            gather_box=gather_box, trends=trends,
+            gather_box=gather_box, chop_box=chop_box,
+            trends=trends,
             readiness=readiness,
             threat_sealed_doors=frozenset(self._threat_sealed_doors),
             ghost_name=ghost_name,
@@ -8542,6 +8632,7 @@ class Planner:
             dig_site: Optional[dict[str, Any]] = None,
             sites: Optional[dict[str, Any]] = None,
             gather_box: Optional[tuple[int, ...]] = None,
+            chop_box: Optional[tuple[int, ...]] = None,
             trends: Optional[dict[str, Any]] = None,
             readiness: Optional[dict[str, Any]] = None,
             ghost_name: Optional[str] = None,
@@ -8680,7 +8771,8 @@ class Planner:
             _rule = decide(
                 state, events, manager=manager, blocked=blocked,
                 dig_site=dig_site, sites=sites,
-                gather_box=gather_box, trends=trends,
+                gather_box=gather_box, chop_box=chop_box,
+                trends=trends,
                 readiness=readiness,
                 threat_sealed_doors=frozenset(
                     self._threat_sealed_doors),
@@ -8836,6 +8928,7 @@ class Planner:
              dig_site: Optional[dict[str, Any]] = None,
              sites: Optional[dict[str, Any]] = None,
              gather_box: Optional[tuple[int, ...]] = None,
+             chop_box: Optional[tuple[int, ...]] = None,
              placement: Optional[dict[str, Any]] = None,
              from_pos: Optional[tuple[int, int, int]] = None,
              trends: Optional[dict[str, Any]] = None,
@@ -9107,6 +9200,7 @@ class Planner:
                 broker=broker,
                 blocked=blocked, dig_site=dig_site,
                 sites=sites, gather_box=gather_box,
+                chop_box=chop_box,
                 trends=trends, readiness=readiness,
                 ghost_name=ghost_name,
                 engraved_slabs=engraved_slabs,
@@ -9192,7 +9286,8 @@ class Planner:
                 state, decisions, events=events,
                 manager=manager, blocked=blocked,
                 dig_site=dig_site, sites=sites,
-                gather_box=gather_box, trends=trends,
+                gather_box=gather_box, chop_box=chop_box,
+                trends=trends,
                 readiness=readiness, ghost_name=ghost_name,
                 engraved_slabs=engraved_slabs, slab_site=slab_site,
                 depot_plan=depot_plan,

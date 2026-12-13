@@ -329,6 +329,31 @@ def _gather_jobbed(state: Any) -> Optional[frozenset]:
     return frozenset(jobbed)
 
 
+def _fell_jobbed(state: Any) -> Optional[frozenset]:
+    """Tiles with a queued FellTree job — the chop derivation's
+    "already designated" signal, the _gather_jobbed shape for
+    trees (wood-supply). None when the jobs section is missing
+    or malformed (read as no jobs, fail open toward felling)."""
+    if not isinstance(state, dict):
+        return None
+    section = state.get("jobs")
+    if not isinstance(section, dict):
+        return None
+    listed = section.get("list")
+    if not isinstance(listed, list):
+        return None
+    jobbed = set()
+    for job in listed:
+        if not isinstance(job, dict):
+            continue
+        if job.get("type") != "FellTree":
+            continue
+        pos = _cache_pos(job.get("pos"), 3)
+        if pos is not None:
+            jobbed.add(pos)
+    return frozenset(jobbed)
+
+
 # Shrub field flags (probe_shrubs.lua): marked / brewable /
 # edible / dead bits in the compact field string.
 _SHRUB_MARKED = 1
@@ -2765,6 +2790,12 @@ class Daemon:
         # set and centre on every call, so a cached field whose
         # shrubs are all jobbed correctly derives None.
         self._gather_box_cache_entry: Optional[dict[str, Any]] = None
+        # Wood supply (wood-supply): the derived chop box and
+        # its tree-field cache entry, the gather pair's shape.
+        # Derived only while wood is below WOOD_FLOOR; None
+        # otherwise (the planner's wood rule is silent then).
+        self._chop_box: Optional[tuple[int, ...]] = None
+        self._chop_box_cache_entry: Optional[dict[str, Any]] = None
         # R2-3: one suspended-job diagnoser per daemon run, fed once
         # per planner tick from the full paused collect. Pure state
         # (no I/O), so it lives in __init__ next to the other
@@ -6030,6 +6061,13 @@ class Daemon:
         # derived this tick: the warm-up IS the derivation.
         if not _gather_warmed_this_tick:
             self._gather_box = self._derive_gather_box(state)
+        # Wood supply: the chop box, derived only below the
+        # wood floor (the derivation itself gates on the stock
+        # read, so a wood-rich tick pays no probe).
+        try:
+            self._chop_box = self._derive_chop_box(state)
+        except Exception:  # noqa: BLE001 - held, never dead tick
+            self._chop_box = None
         # The same derivation's field count, stamped on this
         # tick's state so a brew failing later in the tick names
         # the real ungathered number in its fix (diagnose_failure
@@ -6177,6 +6215,7 @@ class Daemon:
                           else self._derive_dig_site(state)),
                 sites=sites,
                 gather_box=self._gather_box,
+                chop_box=self._chop_box,
                 placement=self._placement_cache,
                 from_pos=tuple(_from) if _from else None,
                 trends=_trends, readiness=_readiness,
@@ -10288,6 +10327,22 @@ class Daemon:
                 sx + stockpile_size - 1, sy + stockpile_size - 1, sz)
         else:
             out["food_stockpile_box"] = None
+        # Wood stockpile box (wood-supply): the second verified
+        # stockpile site when one exists, else the first — the
+        # planner never takes it while the food pile is missing
+        # and it equals the food box, so the two piles cannot
+        # claim one site on the same tick.
+        _wood_site = (stockpile_sites[1]
+                      if len(stockpile_sites) > 1
+                      else stockpile_sites[0]
+                      if stockpile_sites else None)
+        if _wood_site is not None:
+            sx, sy, sz = _wood_site
+            out["wood_stockpile_box"] = (
+                sx, sy, sz,
+                sx + stockpile_size - 1, sy + stockpile_size - 1, sz)
+        else:
+            out["wood_stockpile_box"] = None
         out["underground_farm_site"] = underground_farm_site
         out["pasture_site"] = pasture_site
         out["surface_z"] = surface_z
@@ -10713,6 +10768,118 @@ class Daemon:
                         f"derived_tick={_entry['planner_tick']}"] \
                 + outcomes
         self._log_gather_box_diag(levels, centre, outcomes, box)
+        return box
+
+
+    def _derive_chop_box(self, state: dict[str, Any]
+                         ) -> Optional[tuple[int, ...]]:
+        """The planner's chop box, derived from a tree probe
+        (wood-supply) — the gather box's shape for trees.
+
+        Derived ONLY while wood is known below WOOD_FLOOR: at
+        or above the floor (or wood unknown) no probe runs and
+        the box is None, so a wood-rich fort pays nothing. The
+        field (probe_trees.lua, one compact string — the
+        per-tree JSON probe cost 44.9 s wall on the live-save
+        scratch copy, 1,392 trees at z55) is cached cross-tick
+        on (levels, building count, season) with the gather
+        TTLs; the FellTree jobbed set, centre and deficit are
+        applied fresh in wood_supply.score_chop_field on every
+        call, so designating/felling rescores a cached field
+        in milliseconds. A failed probe is never cached and
+        derives None — the planner then logs the held felling
+        instead of guessing a box. One journal row per call
+        (kind ``chop_box_diag``), the gather diag's shape.
+        """
+        from .actions import _run_helper
+        from .wood_supply import WOOD_FLOOR, score_chop_field
+        stocks = state.get("stocks") if isinstance(state, dict) \
+            else None
+        wood = stocks.get("wood_units") \
+            if isinstance(stocks, dict) else None
+        if not _cache_int(wood) or wood >= WOOD_FLOOR:
+            return None
+        deficit = WOOD_FLOOR - wood
+        cache = getattr(self.server, "spatial_cache", None) \
+            if getattr(self, "server", None) is not None else None
+        areas = cache.get("areas") if cache else None
+        centre, levels = self._ground_levels(state, areas)
+        if not levels:
+            citizens = (state.get("units") or {}).get(
+                "citizens") or []
+            zs = [c["pos"][2] for c in citizens
+                  if isinstance(c, dict) and c.get("pos")]
+            if not zs:
+                return None
+            levels.append(min(zs))
+        if centre is None and isinstance(areas, dict):
+            centre = _fort_centre(areas)
+        _jobbed_key = _fell_jobbed(state)
+        jobbed: set[tuple[int, int, int]] = (
+            set(_jobbed_key) if _jobbed_key is not None else set())
+        _bldg_section = state.get("buildings") \
+            if isinstance(state, dict) else None
+        _bldg_list = (_bldg_section.get("list")
+                      if isinstance(_bldg_section, dict) else None)
+        _bldg_count = (len(_bldg_list)
+                       if isinstance(_bldg_list, list) else None)
+        _season = _season_key(state)
+        _cache_key = None
+        if _bldg_count is not None and _season is not None:
+            _cache_key = (tuple(levels), _bldg_count, _season)
+        _planner_tick = self._planner_tick_count()
+        _entry = getattr(self, "_chop_box_cache_entry", None)
+        field = None
+        cache_hit = False
+        if _derivation_cache_fresh(
+                _entry, _cache_key, _planner_tick, time.monotonic(),
+                GATHER_BOX_CACHE_TICKS, GATHER_BOX_CACHE_MAX_AGE_S):
+            field = _valid_shrub_field(_entry.get("field"), levels)
+            if field is not None:
+                cache_hit = True
+            else:
+                self._chop_box_cache_entry = None
+        if field is None:
+            try:
+                probe = _run_helper(
+                    self.client, "probe_trees.lua",
+                    {"levels": list(levels), "x0": 0, "y0": 0,
+                     "x1": 191, "y1": 191}, timeout=90.0)
+            except Exception:  # noqa: BLE001 - no box is held
+                self._chop_box_cache_entry = None
+                return None
+            if not isinstance(probe, dict) \
+                    or probe.get("ok") is not True:
+                self._chop_box_cache_entry = None
+                return None
+            field = _parse_shrub_field(probe.get("field"), levels)
+            if field is None:
+                self._chop_box_cache_entry = None
+                return None
+            if _cache_key is not None:
+                self._chop_box_cache_entry = {
+                    "key": _cache_key,
+                    "planner_tick": _planner_tick,
+                    "at": time.monotonic(),
+                    "field": field,
+                }
+            else:
+                self._chop_box_cache_entry = None
+        box, outcomes = score_chop_field(
+            field, levels, centre, jobbed, deficit)
+        try:
+            journal = getattr(self, "journal", None)
+            if journal is not None:
+                journal.log_event(
+                    "chop_box_diag",
+                    f"wood={wood} deficit={deficit} "
+                    f"levels={levels!r} centre={centre!r} "
+                    f"cache_hit={cache_hit}; "
+                    + "; ".join(outcomes)
+                    + f"; box={box!r}",
+                    tick=_planner_tick)
+        except Exception:  # noqa: BLE001 - diag never kills tick
+            pass
         return box
 
     def _measure_thread_reach_cached(

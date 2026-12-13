@@ -75,6 +75,29 @@ budget contention still defers chain steps some ticks; wood
 supply not addressed (1u left at proof end);
 `outcome:drink:gather` misclassifies as food gather.
 
+## 2026-12-13 — branch `track/wood-supply` (wood reserve/felling/hauling, UNMERGED; coordinator gates merge/deploy)
+
+Root cause measured on scratch copy of live save (tick
+364643, 17 citizens, wood 1u, empty barrels 0, no wood pile,
+1,392 trees z55): no planner rule ever emitted
+`designate_chop` — wood only arrived when the model thought
+of it, while craft relief (stone 0) and beds burned the last
+log and barrel making stalled. Fix: `wood_supply.py` reserve
+floor 10u; below it needs-P2 parallel steps (CUTWOOD toggle,
+designate_chop on daemon tree-probed box via compact
+`probe_trees.lua` field, standing wood stockpile, HAUL_WOOD
+recovery) riding the safety net; craft relief/charcoal burn
+only surplus above floor, beds draw only above the 3-log
+barrel reserve; model chop/wood-pile derive needs P2;
+forbidden logs no longer count as usable wood (stocks.lua).
+Live scratch final code (staged usable wood 1u): chop x3
+trees + wood pile #21 executed tick 368713, wood 9u then
+40u, 9 logs hauled into pile, make_barrel + brew x2 executed
+tick 373492. Suite 8863 passed, ruff clean; scratch DOWN
+verified (teardown+check rc=0, ports 5033/8822 free).
+Proof: `proof/wood-supply/PROOF.md`. Gap: stone_units has
+the same forbidden-count shape, noted not fixed.
+
 ## 2026-12-13 — branch `track/shelter-sealing` (sealable shelter audit/completion, UNMERGED; coordinator gates merge/deploy)
 
 Audit: live Zokunthob had no door/burrows/alert; journal decision

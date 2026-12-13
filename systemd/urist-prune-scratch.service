@@ -28,12 +28,12 @@
 # `systemctl daemon-reload`, run once with
 # `systemctl start urist-prune-scratch.service`.
 [Unit]
-Description=Urist scratch prune report (disk guard, dry-run only)
+Description=Urist scratch prune (disk guard, armed --delete 2026-12-13)
 
 [Service]
 Type=oneshot
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
-ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/prune_scratch.py --scratch-root /home/hatch/workspace/df-agent-harness/scratch --config-root /home/hatch/.config --live-state-dir /home/hatch/.config/df-agent-harness-scratch-s2
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/prune_scratch.py --scratch-root /home/hatch/workspace/df-agent-harness/scratch --config-root /home/hatch/.config --live-state-dir /home/hatch/.config/df-agent-harness-scratch-s2 --delete
 StandardOutput=journal
 StandardError=journal

@@ -24,6 +24,30 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/r2-28-remainder` (R2-28 deviation detection, UNMERGED; coordinator gates merge/deploy)
+
+Automatic deviation detection built + live-proved; R2-28 stays
+OPEN (remainder: automatic candidate capture from a detected
+deviation, model-written synthesis, folding pre-fetched
+skills/lessons into attention briefings). Planner journals
+`suggestion_offered` (suggestion + extracted job) before every
+model-decider tick; `deviation.detect` joins model rows to it
+(followed/deviated/worked/failed/pending + §8.2 rates; worked
+only on outcome-verified metric rise, first-verdict route
+attribution, hashed task goal_key bridged via
+outcome_expected); reflection distils `deviation_worked`
+lessons (reason verbatim + parsed metric evidence, no candidate
+minted — journal has no fort identity/absolute tick) and
+GET /v1/reflection carries deviation counts. Live VM scratch
+:98/5001/8770, external decider: suggestion build_still,
+deviated task:gather x2 ok, eat_now 32->33 verified, lesson
+count 2, tick 101323->108312. Two live finds fixed + pinned
+(earliest-mention job extraction; hashed goal_key bridge).
+Suite 9048 passed (2 skipped, 13 deselected), ruff clean. Proof:
+`proof/r2-28-remainder/PROOF.md`. Scratch torn down verified
+DOWN (teardown+check rc 0); main Zokunthob untouched
+(5000/8766 still listening).
+
 ## 2026-12-13 — branch `track/thr-b-aged-promotion` (THR-B bar 2 aged promotion, UNMERGED; coordinator gates merge/deploy)
 
 Root cause: aging saturates at effective P1 in one planner

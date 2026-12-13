@@ -6228,6 +6228,8 @@ class Daemon:
                 farm_plan=_farm_plan,
                 suspended_reachable=suspended_reachable,
                 snapshot_text=snapshot_text,
+                suggestion_text=getattr(
+                    self, "_tick_suggestion", None),
                 deaths=_deaths, refuted_deaths=_refuted_deaths,
                 hospital_step=_hospital_step,
                 hospital_zone_site=_hospital_zone_site,
@@ -8710,7 +8712,17 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
                                    f"assemble failed: {exc}")
+            self._tick_suggestion = None
             return None
+        # R2-28 deviation detection: the suggestion in force this
+        # tick, stashed for _planner_tick to pass to planner.tick,
+        # which journals it (suggestion_offered) before deciding
+        # so deviation is computable from the journal alone. The
+        # live=True wording is the one the model reads.
+        _suggestion = snap.get("suggestion")
+        self._tick_suggestion = (
+            _suggestion if isinstance(_suggestion, str)
+            and _suggestion.strip() else None)
         # Section guard (assemble-section-guard): a section whose
         # builder raised still assembled — as its unavailable
         # line — and the failure rides the snapshot's

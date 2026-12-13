@@ -5973,18 +5973,13 @@ def decide(state: dict[str, Any],
     # observed, not executed: NO planner step appoints, convicts,
     # interrogates, or sentences — rule 1 (new crime) and rule 6
     # (needs_trial) are attention-only by design, and the
-    # attention items carry them. What the planner does is surface
-    # the preparation gap as a log decision, so the model acts on
-    # it through normal play. The Chain route is proven
-    # (RESTRAINT_PROBE, 2026-12-04: Chain #10 built via
-    # build_furniture and read back), so rule 2's "may emit a
-    # build_furniture Chain step" is unblocked at the route
-    # level — but the step stays log-only until DUNGEON_PROBE
-    # lands: the game counts only restraints inside a dungeon,
-    # and a dungeon the harness built is not yet proven to
-    # count, so a Chain placed in an unverified spot may not
-    # prevent the downgrade at all. When the dungeon lands, the
-    # step becomes build_furniture Chain inside the dungeon.
+    # attention items carry them. What the planner does is close
+    # the preparation gap: an undesignated Chain/Cage is
+    # designated directly (designate_jail — 47.05 jail is a room
+    # from the restraint; the raw-96 civzone of r2-16-rest was
+    # never honoured), and a fort with no restraint to designate
+    # gets the log decision so the model builds one through
+    # normal play.
     # A mandate expiring gets a log decision naming the
     # fulfilment (a work order for the goods is the model's call —
     # no order is queued here: the mandate item -> manager-order
@@ -6024,9 +6019,8 @@ def decide(state: dict[str, Any],
                     f"{_row['criminal']} downgrades to a beating — "
                     f"{_row['reason']}. Build the missing piece "
                     f"({_row['missing']}) before the sentence "
-                    f"lands; no Chain/Cage build step exists yet "
-                    f"(DUNGEON_PROBE open — a Chain outside a dungeon "
-                    f"may not count).")
+                    f"lands: build a Chain/Cage and designate_jail "
+                    f"it (designation presumed necessary; sentencing honour unproven, R2-16).")
                 decisions.append(Decision(
                     1, "needs",
                     f"punishment for unit {_row['criminal']} "
@@ -6034,23 +6028,38 @@ def decide(state: dict[str, Any],
                     _detail, "log", {"message": _detail},
                     goal_key="justice:downgrade"))
             # Rule 5: jail below the ~pop/10 request while justice
-            # is active (P2).
+            # is active (P2). An undesignated restraint is the
+            # cheap fix and is designated directly; with none to
+            # designate, surface the build gap as a log decision.
             if _jail is not None \
                     and _jparsed.get("justice_active") \
                     and _jail.get("missing"):
-                _detail = (
-                    f"jail short {_jail['missing']} restraint(s) "
-                    f"({_jail['restraints']} of {_jail['requested']} "
-                    f"requested, about one tenth of the population, "
-                    f"wiki rule). Build restraints first — a "
-                    f"beating is what an unprepared fort gets; no "
-                    f"Chain/Cage build step exists yet "
-                    f"(DUNGEON_PROBE open — a Chain outside a dungeon "
-                    f"may not count).")
-                decisions.append(Decision(
-                    2, "needs", "jail short of restraints",
-                    _detail, "log", {"message": _detail},
-                    goal_key="justice:jail"))
+                _undesignated = _jail.get("undesignated") or []
+                if _undesignated:
+                    _bid = _undesignated[0]
+                    decisions.append(Decision(
+                        2, "needs",
+                        f"designate restraint #{_bid} as a jail cell",
+                        f"jail short {_jail['missing']} designated "
+                        f"cell(s) and restraint #{_bid} is built but "
+                        f"undesignated — it is not counted until "
+                        f"designated, and prison sentences downgrade "
+                        f"to beatings.",
+                        "designate_jail", {"building_id": _bid},
+                        goal_key="justice:jail"))
+                else:
+                    _detail = (
+                        f"jail short {_jail['missing']} designated "
+                        f"cell(s) ({_jail['designated_cells']} "
+                        f"designated of {_jail['requested']} "
+                        f"requested, about one tenth of the "
+                        f"population, wiki rule). Build a Chain/Cage "
+                        f"and designate_jail it — a beating is what "
+                        f"an unprepared fort gets.")
+                    decisions.append(Decision(
+                        2, "needs", "jail short of restraints",
+                        _detail, "log", {"message": _detail},
+                        goal_key="justice:jail"))
             # Rule 3: mandate expiring unfulfilled (P2).
             try:
                 _watched = mandate_watch(state.get("mandates") or [])

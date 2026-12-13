@@ -11772,8 +11772,8 @@ class TestSurvivalEscalationTick(unittest.TestCase):
 
 
 class DecideJusticeTests(unittest.TestCase):
-    """R2-16: the planner surfaces justice gaps as log decisions —
-    never a build step (RESTRAINT_PROBE / DUNGEON_PROBE open),
+    """R2-16: the planner surfaces justice gaps — designating an
+    undesignated restraint directly, log decisions otherwise —
     never an appointment, conviction, or sentence."""
 
     def _justice_state(self, crimes=(), punishments=(),
@@ -11840,10 +11840,18 @@ class DecideJusticeTests(unittest.TestCase):
         self.assertEqual(len(short), 1)
         self.assertEqual(short[0].priority, 2)
         self.assertEqual(short[0].action, "log")
-        # The Chain route is proven; the open item is the
-        # dungeon (live 2026-12-04: Chain #10 standing outside
-        # one did not prevent a beating downgrade).
-        self.assertIn("DUNGEON_PROBE", short[0].reason)
+        self.assertIn("designate_jail", short[0].reason)
+
+    def test_undesignated_restraint_designated_directly(self):
+        state = self._justice_state(justice_active=True)
+        _add_building(state, "Chain", bid=7)
+        state["buildings"]["list"][-1]["is_room"] = False
+        decisions = decide(state, sites=_sites())
+        short = [d for d in decisions
+                 if d.goal_key == "justice:jail"]
+        self.assertEqual(len(short), 1)
+        self.assertEqual(short[0].action, "designate_jail")
+        self.assertEqual(short[0].kwargs, {"building_id": 7})
 
     def test_jail_short_needs_active_justice(self):
         state = self._justice_state(justice_active=False)

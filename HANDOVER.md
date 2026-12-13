@@ -24,6 +24,34 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/r2-16-remainder` (R2-16 jail designation, UNMERGED; coordinator gates merge/deploy)
+
+Restart track (previous agent died on runtime restart; its
+uncommitted work audited and reused, its central claim
+corrected). Landed: `actions.designate_jail` (is_room + 3x3
+Interior extents on Chain/Cage, buildings re-read verified;
+non-restraint refused), `buildings.lua` is_room/room_desc
+emission, `jail_inventory` designated-cell counting
+(inside_dungeon = designated, None on old collect),
+planner rule 5 designates an undesignated restraint directly,
+catalog/briefings/postcondition/typed-ids wiring, catalog cap
+51,400. Live VM scratch :171/5071/8861: Cage #8 + Chain #9
+designated and re-proved after undesignating, jail_inventory
+designated 2 / missing 0, room_desc empty live (fixture
+pinned). DUNGEON POSITIVE STILL FAILS: every staged prison
+sentence downgraded to a beating across ten variants
+(is_room extents 1/3, allbits ActivityZone, guard squad +
+officer labors off, CaptiveRoom, DungeonCell, owner=captain,
+plain undesignated, officer forced to captain — captain never
+punishes; sheriff is the officer, officer -1 when sheriff is
+criminal). Designation presumed necessary, not proven
+sufficient; missing piece unidentified (candidates in proof).
+R2-16 stays OPEN: dungeon positive, justice_active flip,
+interrogation, guild/export modes, literal Zokunthob crime.
+Suite 9055 passed + 1 flaky dfh zombie-pid failure (passes isolated), ruff clean. Proof: `proof/r2-16-remainder/PROOF.md`. Scratch torn down
+verified DOWN (teardown+check rc 0, ports 5071/8861 free);
+main fort untouched.
+
 ## 2026-12-13 — branch `track/r2-28-remainder` (R2-28 deviation detection, UNMERGED; coordinator gates merge/deploy)
 
 Automatic deviation detection built + live-proved; R2-28 stays

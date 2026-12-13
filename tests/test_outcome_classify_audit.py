@@ -50,6 +50,7 @@ _NON_ROUTE_ACTIONS = frozenset({
     "build_furniture", "build_lever", "build_pump", "build_trap",
     "build_wall", "build_well", "create_burrow",
     "create_stockpile", "create_zone", "deconstruct_building",
+    "designate_jail",
     "designate_chop", "designate_dig", "designate_engrave",
     "designate_smooth", "dig_to_completion",
     "ensure_manager_office", "link_lever", "lock_door",

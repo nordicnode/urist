@@ -116,6 +116,7 @@ __all__ = [
     "unassign_pasture",
     "mark_slaughter",
     "set_coffin_burial",
+    "designate_jail",
     "build_well",
     "build_pump",
     "operate_pump",
@@ -8074,6 +8075,65 @@ def set_coffin_burial(client: DFHackClient, building_id: int,
                 "allow_pets": allow_pets})
 
 
+def designate_jail(client: DFHackClient, building_id: int,
+                   timeout: float = 30.0) -> ActionResult:
+    """Designate a built Chain/Cage as a jail cell (R2-16).
+
+    In 0.47.05 a jail is a ROOM designated from the restraint
+    building (q-menu make-room), NOT a civzone — the dungeon
+    zone is the 50.x form. A raw-96 civzone over Chain+Cage was
+    never honoured by sentencing (r2-16-rest: two prison
+    sentences downgraded to beatings, chain -1). The write is
+    is_room=true via designate_jail.lua (the assign_office
+    route), verified by re-reading the buildings section:
+    the restraint must read is_room true. Idempotent when
+    already designated. A non-restraint building is refused
+    by the helper before any write.
+    """
+    started = time.monotonic()
+    if (not isinstance(building_id, int)
+            or isinstance(building_id, bool)
+            or building_id < 0):
+        raise _Fail("precondition",
+                    f"bad building_id: {building_id!r} "
+                    f"(want a non-negative int)")
+    out = _helper_or_fail(
+        client, "designate_jail.lua",
+        {"building_id": building_id}, timeout=timeout)
+    after = _read_section(client, "buildings", timeout=timeout)
+    placed = next((b for b in after.get("list") or []
+                   if isinstance(b, dict)
+                   and b.get("id") == building_id), None)
+    took_ms = round((time.monotonic() - started) * 1000)
+    if placed is None or placed.get("type") not in ("Chain", "Cage") \
+            or placed.get("is_room") is not True:
+        return ActionResult(
+            ok=False, action="designate_jail",
+            before={}, after={"building": placed},
+            reason=(f"restraint #{building_id} jail designation "
+                    f"not verified on re-read: is_room="
+                    f"{(placed or {}).get('is_room')!r} "
+                    f"(want True)"),
+            error_kind="verification", took_ms=took_ms,
+            detail={"building_id": building_id, "helper": out})
+    desc = placed.get("room_desc") or out.get("room_desc") or ""
+    return ActionResult(
+        ok=True, action="designate_jail",
+        before={"is_room": out.get("was_room")},
+        after={"building": placed},
+        reason=(f"{placed.get('type')} #{building_id} designated "
+                f"as a jail cell"
+                + (f" ({desc})" if desc else "")
+                + "; whether sentencing honours the designation "
+                  "is still unproven (R2-16: every staged prison "
+                  "sentence downgraded, proof/r2-16-remainder)"),
+        took_ms=took_ms,
+        detail={"building_id": building_id,
+                "type": placed.get("type"),
+                "room_desc": desc or None,
+                "was_room": out.get("was_room")})
+
+
 #: Well components: item type -> how to make one (named in
 #: the precondition failure so the model/planner can act).
 WELL_COMPONENTS: dict[str, str] = {
@@ -8921,6 +8981,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "unassign_pasture": unassign_pasture,
     "mark_slaughter": mark_slaughter,
     "set_coffin_burial": set_coffin_burial,
+    "designate_jail": designate_jail,
     "build_well": build_well,
     "build_pump": build_pump,
     "operate_pump": operate_pump,

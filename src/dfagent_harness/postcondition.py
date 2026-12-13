@@ -1285,6 +1285,43 @@ def _check_set_coffin_burial(kwargs: dict[str, Any],
         f"want {want!r}")
 
 
+def _check_designate_jail(kwargs: dict[str, Any],
+                          before: dict[str, Any],
+                          after: dict[str, Any]) -> Verdict:
+    """designate_jail verified from the buildings section: the
+    restraint must exist after, be a Chain/Cage, and read
+    is_room True (the 47.05 jail designation). A state without
+    the field (old collect) is unverifiable, never a pass on
+    the action's word."""
+    building_id = _require_int(kwargs, "building_id")
+    after_list = _buildings(after)
+    if after_list is None:
+        return _cannot("state_after has no buildings section")
+    target = next((b for b in after_list
+                   if b.get("id") == building_id), None)
+    if target is None:
+        return _fail(
+            f"building bldg_{building_id} is absent after "
+            f"designate_jail")
+    if target.get("type") not in ("Chain", "Cage"):
+        return _fail(
+            f"building bldg_{building_id} is a "
+            f"{target.get('type')}, not a Chain/Cage restraint")
+    got = target.get("is_room")
+    if got is True:
+        return _pass(
+            f"{target.get('type')} bldg_{building_id} is_room=True "
+            f"after designate_jail (designated jail cell)")
+    if got is None:
+        return _cannot(
+            "the buildings section carries no is_room field for "
+            "this restraint (old collect), so the jail "
+            "designation cannot be re-verified")
+    return _fail(
+        f"restraint bldg_{building_id} is_room={got!r} after "
+        f"designate_jail, want True")
+
+
 def _burrows(state: dict[str, Any]) -> dict[str, Any] | None:
     return _section(state, "burrows")
 
@@ -3181,6 +3218,7 @@ _CHECKS: dict[str, Any] = {
     "create_stockpile": _check_create_stockpile,
     "create_zone": _check_create_zone,
     "set_coffin_burial": _check_set_coffin_burial,
+    "designate_jail": _check_designate_jail,
     # R2-21 animal handling: the observe state carries no
     # per-animal pasture/slaughter fields (GET /v1/animals is
     # the read route); each action's Lua read-back is the

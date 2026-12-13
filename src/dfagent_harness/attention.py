@@ -990,11 +990,12 @@ def build_attention(state: dict[str, Any],
                 items.append({
                     "priority": 2, "kind": "jail_short",
                     "text": (
-                        f"JAIL SHORT: {_jail['missing']} restraint(s) "
-                        f"short of the {_jail['requested']} requested "
-                        f"(about one tenth of the population, wiki "
-                        f"rule). Build restraints first — a beating "
-                        f"is what an unprepared fort gets."),
+                        f"JAIL SHORT: {_jail['missing']} designated "
+                        f"cell(s) short of the {_jail['requested']} "
+                        f"requested (about one tenth of the "
+                        f"population, wiki rule). Build a Chain/Cage "
+                        f"and designate_jail it — a beating is what "
+                        f"an unprepared fort gets."),
                     "unit_id": None, "pos": None,
                     "at_baseline": False,
                     "briefing": _briefing_for("jail_short"),

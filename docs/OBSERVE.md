@@ -132,12 +132,22 @@ Per citizen:
 Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 (items actually in play at the fort, not world-gen leftovers).
 `units` = sum of stack sizes; `stacks` = number of item stacks.
+Every headline (and every `by_material` row) counts **usable**
+stock only: not forbidden, not rotten (perishables), not
+construction material (`in_building` without a container — a
+planted seed, a placed bed), not inside a forbidden container
+(2026-12-13 audit; before that, drink/seeds/barrels/etc. counted
+forbidden and planted stock). `in_job` is excluded only on the
+loose/placeable headlines (bed, coffin, well/pump parts, empty
+barrels). `items.by_type` units/stacks and `category_stacks` stay
+raw inventory; `by_type` also carries `usable_units`/
+`usable_stacks` per type, which availability consumers read.
 
 | Field | Meaning |
 |---|---|
 | `drink_stacks`, `drink_units` | Drink items |
-| `food_stacks`, `food_units` | MEAT + FISH + FISH_RAW + PLANT + PLANT_GROWTH + CHEESE + EGG + FOOD, summed. Legacy total: it counts inedible stock (rotten / forbidden / process-only plants) as food, so it is NOT the "can eat now" number — see `edible_raw_units` below. |
-| `edible_raw_stacks`, `edible_raw_units` | IN_PLAY items in the game's own `ANY_EDIBLE_RAW` category, trader-filtered like the rest of the collect (VG-17). The "can eat now" number: raw edibles only (fruit, edible plants); rotten/forbidden items are excluded by the game's category. Prepared meals (FOOD) are NOT in the game's category (they sit under `ANY_GOOD_FOOD`), so they are counted in `food_*` but not here — the planner's eat-now signal adds them from `items.by_type`. |
+| `food_stacks`, `food_units` | Usable MEAT + FISH + FISH_RAW + PLANT + PLANT_GROWTH + CHEESE + EGG + FOOD, summed. Legacy total: it counts process-only plants as food (rotten/forbidden excluded), so it is NOT the "can eat now" number — see `edible_raw_units` below. |
+| `edible_raw_stacks`, `edible_raw_units` | IN_PLAY items in the game's own `ANY_EDIBLE_RAW` category, trader-filtered like the rest of the collect (VG-17). The "can eat now" number: raw edibles only (fruit, edible plants); rotten/forbidden items are excluded by the game's category. Prepared meals (FOOD) ARE in the game's category (live 2026-12-13); stocks.lua filters them out so this count is raw-only and the planner's eat-now signal adds usable meals from `items.by_type` exactly once. |
 | `seeds_stacks`, `seeds_units` | Seeds |
 | `wood_stacks`, `wood_units` | Wood logs a dwarf can pick up: logs built into a building (`in_building` construction material) are excluded. |
 | `stone_stacks`, `stone_units` | BOULDER + ROUGH + BLOCKS a dwarf can pick up: construction material (`in_building` — e.g. the boulder a workshop is built from) is excluded. |
@@ -160,7 +170,7 @@ Headline fortress stocks, counted over `world.items.other.IN_PLAY`
 | Field | Meaning |
 |---|---|
 | `total_stacks`, `total_units` | Totals over IN_PLAY |
-| `by_type` | `[{type, stacks, units}]` for every item type present, sorted by units desc |
+| `by_type` | `[{type, stacks, units, usable_stacks, usable_units}]` for every item type present, sorted by units desc. units/stacks are raw inventory; usable_* exclude forbidden/rotten/construction/container-forbidden. |
 
 ### `buildings`
 

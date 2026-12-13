@@ -177,7 +177,11 @@ def _items_by_type(state: dict[str, Any]) -> dict[str, int]:
     for entry in _as_list(items.get("by_type")):
         if not isinstance(entry, dict):
             continue
-        units = _int(entry.get("units"))
+        # Usable units when present: a forbidden garment on
+        # the ground is not stock a dwarf can be handed
+        # (stocks-forbidden-audit); old collects fall back raw.
+        units = _int(entry.get("usable_units",
+                               entry.get("units")))
         if isinstance(entry.get("type"), str) and units is not None:
             out[entry["type"]] = units
     return out
@@ -249,7 +253,12 @@ def compute_clothing(state: Any) -> dict[str, Any]:
             for entry in by_mat:
                 if isinstance(entry, dict) \
                         and entry.get("type") == mat_type:
-                    units = _int(entry.get("units"))
+                    # Usable units when present: forbidden stock
+                    # is not stock a dwarf can be handed
+                    # (stocks-forbidden-audit); old collects
+                    # fall back to the raw count.
+                    units = _int(entry.get(
+                        "usable_units", entry.get("units")))
                     if units is not None:
                         total += units
                         seen = True

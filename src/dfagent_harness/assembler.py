@@ -877,16 +877,17 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
     stone = stocks.get("stone_units")
     lines = []
     head = []
-    # Audit #13: the food number is the TOTAL (food_units counts
-    # inedible stock) and edible raw is the eat-now subset of it
+    # Audit #13: the food number is the usable TOTAL
+    # (process-only plants included; rotten/forbidden excluded
+    # by stocks.lua since 2026-12-13) and edible raw is the
+    # eat-now subset of it
     # — printed as ONE entry so the two numbers' relationship is
     # stated, not left for the model to guess. "food N total"
     # alone (old collect, no edible_raw key) is still the total.
     # VG-17: the eat-now number rides in the head line so it
-    # survives compaction — food_units counts inedible stock
-    # (rotten / forbidden / process-only plants) and is NOT what
-    # a dwarf can eat. Only present on collects new enough to
-    # carry it.
+    # survives compaction — food_units counts process-only
+    # plants and is NOT what a dwarf can eat. Only present on
+    # collects new enough to carry it.
     edible_raw = stocks.get("edible_raw_units")
     edible_raw = (edible_raw if isinstance(edible_raw, int)
                   and not isinstance(edible_raw, bool) else None)
@@ -3803,9 +3804,10 @@ def _cookable_stacks(state: dict[str, Any]) -> Optional[int]:
     A meal needs one cookable stack (materials, live 2026-12-04).
     The count is the game's own raw-edible stacks
     (``edible_raw_stacks`` — plants/fruit a dwarf can eat raw,
-    which a cook can also cook) PLUS the animal-product stacks
-    (MEAT/FISH/CHEESE/EGG from items.by_type — cookable but not
-    edible raw, so they never appear in ``edible_raw``).
+    which a cook can also cook; stocks.lua filters prepared
+    meals out of ANY_EDIBLE_RAW, which contains them) PLUS the
+    animal-product stacks (MEAT/FISH/CHEESE/EGG from
+    items.by_type — cookable but not edible raw).
 
     Deliberately NOT ``raw_food_stacks``: that counts every raw
     PLANT stack, including process-only plants the game refuses
@@ -3840,7 +3842,9 @@ def _cookable_stacks(state: dict[str, Any]) -> Optional[int]:
         if not isinstance(entry, dict):
             continue
         if entry.get("type") in ("MEAT", "FISH", "CHEESE", "EGG"):
-            n = entry.get("stacks")
+            # Usable stacks: rotten/forbidden meat is not a
+            # meal ingredient (stocks-forbidden-audit).
+            n = entry.get("usable_stacks", entry.get("stacks"))
             if isinstance(n, int) and not isinstance(n, bool):
                 total += n
     return total

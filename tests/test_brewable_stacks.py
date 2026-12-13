@@ -62,13 +62,15 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
         self.assertIn(
             "brewable_rotten_stacks = brewable_rotten_stacks + 1",
             block)
-        self.assertIn("elseif it.flags.forbid then", block)
+        # Container-forbidden plants branch here too since
+        # stocks-forbidden-audit.
+        self.assertIn("elseif it.flags.forbid or container_forbidden(it) then", block)
         self.assertIn(
             "brewable_forbidden_stacks = "
             "brewable_forbidden_stacks + 1",
             block)
         rotten_idx = LUA.index("if it.flags.rotten then")
-        forbid_idx = LUA.index("elseif it.flags.forbid then")
+        forbid_idx = LUA.index("elseif it.flags.forbid or container_forbidden(it) then")
         count_idx = LUA.index(
             "brewable_stacks = brewable_stacks + 1")
         self.assertLess(loop_idx, rotten_idx)
@@ -118,8 +120,9 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
         # The by_material brewable units are the same population
         # as the stacks: a rotten/forbidden PLANT never reaches
         # the breakdown, so the units can never contradict the
-        # stacks (0 stacks with N units). Other types keep
-        # their legacy totals — the skip is PLANT-only.
+        # stacks (0 stacks with N units). Since stocks-
+        # forbidden-audit the skip is the shared usable()
+        # definition for every type, not PLANT-only.
         fn_idx = LUA.index("local function add_mat(itype, it)")
         # Guard must precede the first material work in add_mat.
         # Do NOT pin the decode call text: tick-collect-latency
@@ -128,11 +131,11 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
         # add_mat's own body end instead.
         end_idx = LUA.index("\n  end\n", fn_idx)
         guard = LUA[fn_idx:end_idx]
-        self.assertIn("itype == df.item_type.PLANT", guard)
-        self.assertIn("it.flags.rotten", guard)
-        self.assertIn("it.flags.forbid", guard)
+        self.assertIn(
+            "if not usable(it, perishable_types[itype]) then",
+            guard)
         # And it returns before any material read.
-        self.assertLess(guard.index("it.flags.rotten"),
+        self.assertLess(guard.index("usable(it"),
                         guard.index("getMaterial"))
 
 

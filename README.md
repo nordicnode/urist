@@ -113,7 +113,8 @@ door still got built — decision 676.
 
 ## Quickstart
 
-Requirements: Linux (x86_64), Python 3.12 with `venv`, Xvfb, and the
+Requirements: Linux (x86_64), Python 3.12 with `venv`, Xvfb, `xdotool`
+(the embark driver sends its pre-game keystrokes with it), and the
 system libraries Dwarf Fortress needs (SDL 1.2, GTK 2, OpenGL — the
 exact apt list is in [docs/SETUP.md](docs/SETUP.md)). You do not need
 to download Dwarf Fortress or DFHack separately: the exact tarballs

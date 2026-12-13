@@ -1,10 +1,9 @@
 # DF Agent Harness — Environment Setup (DF 0.47.05 + DFHack)
 
 First verified end-to-end 2026-11-25. A clean-machine rehearsal
-(fresh clone, only these steps) was started 2026-12-08 and stopped
-mid-world-gen: clone/venv/checksums/install/apt-list are proven
-from these steps; the embark -> observe -> daemon leg is not yet
-re-proven end to end (see proof/clean-machine-rehearsal/PROOF.md). All paths
+(clean directory, only these steps: install from the bundled
+tarballs -> embark -> observe -> daemon -> first decisions) was
+run end to end 2026-12-13 (see proof/clean-machine-rehearsal/PROOF.md). All paths
 below are relative to the clone root (the directory containing
 `README.md`), wherever you cloned it. DF 0.47.05 is pinned — never
 upgrade to 50.x for this project.
@@ -53,12 +52,13 @@ sudo apt-get update
 # The harness itself: git, Python 3.12 with venv, and Xvfb for the
 # headless display. Without python3-venv, `python3 -m venv .venv`
 # fails; without xvfb there is no display for the game.
-sudo apt-get install -y git python3 python3-venv xvfb curl
+sudo apt-get install -y git python3 python3-venv xvfb curl xdotool
 # The libraries DF actually needs at launch:
 sudo apt-get install -y libsdl1.2debian libsdl-image1.2 libsdl-ttf2.0-0 libgtk2.0-0t64
 sudo apt-get install -y libglu1-mesa libgl1          # libGLU.so.1 missing without this
-# screenshot / input tools used for verification (optional):
-sudo apt-get install -y x11-apps imagemagick xdotool
+# xdotool above is required, not optional: the embark driver sends
+# its pre-game keystrokes with it. Screenshot tools (optional):
+sudo apt-get install -y x11-apps imagemagick
 ```
 
 Package names above are Ubuntu 24.04. On older Ubuntu/Debian the

@@ -59,6 +59,30 @@ verified
 (daemon 29354/DF 28696/Xvfb 28672 gone, ports 5053/8843 +
 :151 free, check rc=0). Proof at
 `proof/outcome-classify-audit/PROOF.md`.
+## 2026-12-13 — branch `track/clean-machine-rehearsal2` (clean-machine rehearsal end to end, UNMERGED; coordinator gates merge/deploy)
+
+Parked `track/clean-machine-rehearsal` (cac24b6 + prep
+23b93b2/c5575ee) audited and cherry-picked onto main 1d114f1
+(conflicts: embark launch-env refactor merged with the
+DFHACK_PORT fix; install-supervisor hermetic tests already on
+main). New gaps fixed generally: (1) documented first fort
+required a full-history gen (~86 min) — README/SETUP quickstart
+now uses `--preset "SMALL REGION 250Y"` and `generate_world`
+ensures that preset block itself (moved from screen_seeds,
+re-exported; other undefined presets still fail loud);
+(2) xdotool required by embark but listed optional — now
+required in SETUP apt list + README. Live proof from a clean
+directory (`git archive HEAD`, no network clone per the earlier
+security block; no .venv/DF tree/state, bundled tarballs,
+sha256s match): venv+pip, DF install, Xvfb :141, embark --full
+250Y rc=0 in 8m30s (-gen DF on RPC 5041 not 5000), fort
+Mersethnish year 250, 7 citizens, drink 60, paused, quicksaved;
+observe rc=0 tick 16801; daemon 8841 healthy, health/status/
+snapshot OK, rule-decider decisions landing (5 made, 2 ok),
+tick advanced to 19952. Teardown verified: stack.json
+(:141/5041/8841, df 29116, daemon 29682, xvfb 28469) teardown
+rc=0, check rc=0, ports/display free. Proof at
+`proof/clean-machine-rehearsal/PROOF.md`.
 
 ## 2026-12-13 — branch `track/stone-supply` (stone reserve chain, UNMERGED; coordinator gates merge/deploy)
 

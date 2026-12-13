@@ -1,4 +1,4 @@
-# Clean-machine rehearsal — proof (PARKED at wind-down, 2026-12-08)
+# Clean-machine rehearsal — proof (live leg proven 2026-12-13)
 
 State: docs/code fixes committed and suite-green; the after-rehearsal
 was stopped mid-world-gen by Mikey's wind-down order. The embark ->
@@ -285,3 +285,109 @@ curl -H "Authorization: Bearer $(cat <S>/token)" \
 
 Append timings/outputs here; drop PARKED only when steps 1-5
 pass as documented.
+
+## Live rehearsal end to end (2026-12-13, track/clean-machine-rehearsal2)
+
+Boundary: no clone from the network (a previous clone attempt was
+security-blocked awaiting Mikey's go-ahead). The clean directory is
+`git archive HEAD` of this branch extracted into
+`scratch/clean-machine2/urist` — tracked files only, no `.venv`,
+no DF tree, no state; the DF/DFHack tarballs are the tracked
+`third_party/downloads/` copies. Scratch stack: display :141,
+RPC 5041, HTTP 8841, state `scratch/clean-machine2/state`
+(all free before; live fort on :99/5000/8766 untouched).
+
+New gaps found and fixed generally before/during this run:
+
+- The documented first fort required a full-history SMALL REGION
+  gen (~86 min wall on this VM) — the slow step that left the
+  parked rehearsal unproven. README/SETUP quickstart now passes
+  `--preset "SMALL REGION 250Y"` (same 65x65 world, 250y history;
+  default seed 20261128 measured 44 profile matches at 250y live
+  2026-12-05). The stock `world_gen.txt` does not define 250Y, so
+  `generate_world` now ensures the preset block itself (moved
+  from `screen_seeds.py`, which re-exports it; one definition)
+  instead of failing loud or DF silently falling back to its
+  default parameter set. Other undefined presets still fail loud.
+  Tests: 250Y ensured idempotently on a stock world_gen (preset
+  defined before -gen starts, original bytes preserved),
+  malformed world_gen fails before -gen.
+- `xdotool` is required by the embark driver (pre-game
+  keystrokes) but SETUP listed it as an optional screenshot tool
+  and README never mentioned it. Now in the required apt list
+  and README requirements.
+- Hardcoded-path audit: `systemd/urist-*.service` and
+  `install-supervisor.sh` defaults are live-machine-specific by
+  design (supervisor is not part of the quickstart path);
+  wiki/FreeInference/Free Pi paths are `Path.home()`-relative
+  with documented overrides / honest 503. No quickstart-path
+  hardcoded paths found.
+
+Run, following README Quickstart literally (scratch display/port/
+state substituted for :99/5000/default state dir):
+
+- `git archive` export: CLEAN-OK (no .venv, no df_47_05);
+  tarball sha256s match the SETUP table exactly.
+- `python3 -m venv .venv` 6.3 s; `pip install -r requirements.txt`
+  42 s; protobuf import OK.
+- DF install from bundled tarballs exactly as documented: OK
+  (`[SOUND:NO]` applied, dfhack/dfhack-run present, stock
+  world_gen.txt has no 250Y preset — count 0 before embark).
+- `Xvfb :141` + `embark.py --df-dir third_party/df_47_05
+  --display :141 --port 5041 --region 1
+  --preset "SMALL REGION 250Y" --full`: rc=0, 8m30s total
+  (2026-12-13T13:40:41Z -> 13:49:11Z). During gen the -gen DF
+  (pid 28497) listened on 5041, NOT 5000 (parked DFHACK_PORT fix
+  proven live; live fort's 5000 untouched). World generated
+  region1 seed 20261128 preset SMALL REGION 250Y; embark screen
+  reached, match 1 at (38,50); FORT LOADED: Mersethnish, year
+  250, season 0, citizens 7, wagon 1, drink_units 60, paused,
+  matches 42; quicksaved.
+- Observe: `dfh-observe.py --port 5041 --format text` rc=0 —
+  "Mersethnish — 250-01-15 Spring, tick 16801, PAUSED, DF
+  0.47.05 / DFHack 0.47.05-r8", 7 citizens, wagon.
+- Daemon: `dfh.py start --display :141 --port 8841 --df-port
+  5041 --state-dir ../state` healthy in 28.8 s (pid 29682);
+  `/v1/health` ok, df_reachable true, ready; `dfh.py status`
+  loop_paused false, save_dir region1. First snapshot answered
+  COLLECT_IN_PROGRESS (cache warming, honest 503 shape); after
+  the first tick, authed `/v1/snapshot` returned the fort text
+  at tick 19952. Decisions landing: planner ticks 1,
+  decisions_made 5, actions_ok 2, journal {expansion 2, needs
+  10, nobles 1, threat 1}; game tick advanced 16801 -> 19952
+  (250-01-15 -> 250-01-17) under the default rule decider.
+  Observed, not a setup gap: snapshot stocks read drink/food 0u
+  at embark (wagon contents not yet hauled/counted) and the
+  survival section calls for a still first — the rule loop's
+  job from here.
+- Stop/teardown: `dfh.py stop` rc=0 (pid 29682 stopped). First
+  teardown attempt refused rc=3 (recorded Xvfb pid 28467 was
+  the shell wrapper, not Xvfb — nothing killed); re-recorded
+  with the real Xvfb pid 28469, teardown rc=0: daemon already
+  gone, DF pid 29116 SIGKILLed (cwd verified clean dir), Xvfb
+  28469 SIGTERM exited, stack DOWN. Verified: ports 5041/8841
+  free, :141 socket gone, pids gone, `teardown_scratch check`
+  rc=0. Stack file: `scratch/clean-machine2/stack.json`
+  (worktree scratch, gitignored).
+
+Suite/lint/self-review: see the track's final commit / HANDOVER
+entry (exact AGENTS offline invocation, ruff clean, pre-push
+self-review logged there).
+
+Final gates (2026-12-13): exact AGENTS.md offline invocation
+(`.venv/bin/python -m pytest tests/ -q --ignore-glob='tests/*_live.py'
+-k "not TestBriefingsLive and not TestCatalogLive and not
+TestDiagnoseLive and not TestSitesLive and not TestTasksLive and
+not TestWikiLive"`, run with the clean directory's own venv):
+**8959 passed, 2 skipped, 13 deselected, 1959 subtests, rc=0**
+(410 s). Ruff (CI scope `ruff check src scripts tests`): clean.
+Pre-push self-review done as critic over the full diff vs
+origin/main: untrusted-input paths validate (embark CLI
+port/region/gen-timeout, generate_world port type/range,
+malformed world_gen), error paths fail loud before -gen, no
+duplicated preset block (single definition in embark.py,
+screen_seeds re-exports), no stale docs (SETUP header updated
+to the proven rehearsal). One noted harmless ordering:
+ensure_preset_250y runs before the no-display check, so a
+display-less 250Y call appends the (idempotent) preset before
+failing loud — no gen runs, no state harmed.

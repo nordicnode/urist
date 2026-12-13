@@ -6419,13 +6419,18 @@ def set_farm_crop(client: DFHackClient, building_id: int, plant: str,
          for a subterranean crop — a mixed plot never fully plants
          (wiki "Farming") and an underground plot exposed to
          sunlight never grows underground plants again;
-      6. for above-ground crops, every tile's biome is one the crop
-         grows in (tile biome from the map-block designation,
-         matched against the raw's BIOME_* flags — verified live:
-         tile biome 4 = SWAMP_TEMPERATE_SALTWATER, rope reed
-         carries BIOME_SWAMP_TEMPERATE_SALTWATER). Subterranean
-         crops skip this: their biome is the underground, not the
-         tile's surface biome;
+      6. for above-ground crops, at least one tile's biome is one
+         the crop grows in (tile biome from the map-block
+         designation, matched against the raw's BIOME_* flags —
+         verified live: tile biome 4 =
+         SWAMP_TEMPERATE_SALTWATER, rope reed carries
+         BIOME_SWAMP_TEMPERATE_SALTWATER; and 2026-12-13 on
+         Zokunthob plot #5, 7 swamp + 2 glacier tiles, RYE
+         planted and grew on all 9 — DF does not require every
+         tile's biome, and no crop grows in GLACIER, so an
+         all-biomes gate kills any plot touching one).
+         Subterranean crops skip this: their biome is the
+         underground, not the tile's surface biome;
       7. seeds on hand (have/need: 1 seed per tile; a partial
          count plants that many tiles and says so — it does not
          refuse, planting 5 of 9 tiles is still progress).
@@ -6547,18 +6552,19 @@ def set_farm_crop(client: DFHackClient, building_id: int, plant: str,
             f"{plant} there.")
     if not underground:
         # Tile biome (designation.biome) matched against the raw's
-        # BIOME_* flags, name for name.
+        # BIOME_* flags, name for name. ANY tile biome suffices
+        # (see check 6 above): refuse only when the crop grows
+        # in none of the plot's biomes.
         wanted = {f"BIOME_{b}" for b in farm.get("biomes") or []}
         have = set(crop.get("biome_flags") or [])
-        missing = sorted(wanted - have)
-        if missing:
+        if wanted and not (wanted & have):
             raise _Fail(
                 "precondition",
-                f"{plant} does not grow in this plot's biome "
-                f"({', '.join(missing)}). It grows in: "
-                f"{', '.join(sorted(have)) or 'no biome'}. Fix: "
-                f"plant a crop for this biome, or build the plot "
-                f"in a biome {plant} grows in.")
+                f"{plant} does not grow in any of this plot's "
+                f"biomes ({', '.join(sorted(wanted))}). It grows "
+                f"in: {', '.join(sorted(have)) or 'no biome'}. "
+                f"Fix: plant a crop for this biome, or build the "
+                f"plot in a biome {plant} grows in.")
     seeds = _run_helper(client, "probe_seeds.lua", {},
                         timeout=timeout)
     if not seeds.get("ok", False):

@@ -294,8 +294,22 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
     empty. The fallow why names the biome only from this tuple,
     never by re-deriving the gate.
     """
-    cands = (UNDERGROUND_CANDIDATES if underground
-             else SURFACE_CANDIDATES)
+    # Candidate set: the role table's crops PLUS every other
+    # crop the caller probed facts for (the daemon probes every
+    # seeded raw). A fort's actual seed stock is mostly gathered
+    # surface crops (Zokunthob 1051-02-19: RYE 29, WHITE_MILLET
+    # 25, QUINOA 21 — none of them in SURFACE_CANDIDATES, so the
+    # plan declared the plot fallow while 75 plantable seeds sat
+    # in stock). An unlisted crop ranks as variety with no
+    # workshop gate; season/depth/biome/ripeness still come from
+    # its live facts, so trees and shrubs (no season flags) are
+    # excluded by the season check, never by a hardcoded list.
+    cands = list(UNDERGROUND_CANDIDATES if underground
+                 else SURFACE_CANDIDATES)
+    if isinstance(crops, dict):
+        for raw in crops:
+            if isinstance(raw, str) and raw not in cands:
+                cands.append(raw)
     want_biomes = None
     if not underground and isinstance(biomes, list):
         want_biomes = {f"BIOME_{b}" for b in biomes
@@ -310,9 +324,9 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
     seeded_in_season = False
     seeded_passes_biome = False
     for raw in cands:
-        role = CROP_ROLES.get(raw)
-        if role is None:
-            continue
+        role = CROP_ROLES.get(raw) or {
+            "role": ROLE_VARIETY, "workshops": (),
+            "product": "seeded crop on hand"}
         fact = _crop_fact(crops, raw)
         if fact is None:
             continue
@@ -331,8 +345,17 @@ def _ranked_candidates(underground: bool, crops: Any, seeds: Any,
         if have_seeds >= 1:
             seeded_in_season = True
         if want_biomes is not None:
+            # ANY tile biome, not ALL: DF gates the crop list on
+            # the biomes the plot touches, then plants per tile.
+            # Zokunthob plot #5 is 7 SWAMP_TEMPERATE_SALTWATER +
+            # 2 GLACIER tiles; no crop grows in GLACIER, so the
+            # old all-biomes gate declared the plot biome-dead
+            # forever (34 failed task:farm, 0 planted). Live
+            # scratch 2026-12-13: RYE set on that plot spawned
+            # PlantSeeds on all 9 tiles and every planted seed's
+            # grow_counter advanced, glacier tiles included.
             have_flags = set(fact.get("biome_flags") or [])
-            if not want_biomes <= have_flags:
+            if want_biomes and not (want_biomes & have_flags):
                 continue
         if have_seeds >= 1:
             seeded_passes_biome = True
@@ -374,7 +397,7 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
     season (None: the ripeness check is skipped here and left to
     set_farm_crop); ``workshops`` is the set of workshop subtypes
     present; ``plot_biomes`` maps plot id to the plot's biome
-    names (above-ground crops must grow in all of them).
+    names (above-ground crops must grow in at least one).
 
     Returns ``{plot_id: {"plant": raw | None, "why": str}}``. A
     plot with no plantable crop is fallow, with the why naming
@@ -405,6 +428,10 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
     # Seed stock left after earlier plots took theirs, seeded
     # from the fresh counts before the first plot is planned.
     remaining = {raw: _seed_units(seeds, raw) for raw in CROP_ROLES}
+    if isinstance(crops, dict):
+        for raw in crops:
+            if isinstance(raw, str) and raw not in remaining:
+                remaining[raw] = _seed_units(seeds, raw)
     for plot in plots:
         if not isinstance(plot, dict):
             continue
@@ -449,7 +476,8 @@ def compute_season_plan(plots: Any, crops: Any, seeds: Any,
             # Nothing unplanted left: repeat the staple rather
             # than leave the plot fallow — drink first.
             staple = next((r for r in ranked
-                           if CROP_ROLES[r[0]]["role"]
+                           if (CROP_ROLES.get(r[0]) or {})
+                           .get("role")
                            == ROLE_STAPLE), None)
             if staple is not None:
                 pick = (staple[0],

@@ -261,8 +261,27 @@ class TestSetFarmCrop(unittest.TestCase):
             site=_site(light="all", biomes=("MOUNTAIN",)),
             plant="REED_ROPE")
         self.assertIsInstance(exc, actions._Fail)
-        self.assertIn("does not grow in this plot's biome",
-                      exc.reason)
+        self.assertIn("does not grow in any of this plot's "
+                      "biomes", exc.reason)
+
+    def test_mixed_biome_plot_accepted(self):
+        # Live shape (Zokunthob plot #5): swamp + glacier tiles.
+        # No crop grows in GLACIER; DF plants per tile, so a crop
+        # growing in ANY tile biome is accepted (RYE planted and
+        # grew on all 9 tiles, glacier included, 2026-12-13).
+        res, _ = self._run(
+            crop=_crop(name="RYE", index=9, dmin=0, dmax=0,
+                       biomes=("BIOME_SWAMP_TEMPERATE_SALTWATER",)),
+            site=_site(light="all",
+                       biomes=("SWAMP_TEMPERATE_SALTWATER",
+                               "GLACIER")),
+            seeds={"ok": True,
+                   "by_plant": {"RYE": {
+                       "units": 29, "in_wagon_units": 0,
+                       "stacks": 29}},
+                   "total_stacks": 29},
+            plant="RYE")
+        self.assertTrue(res.ok, res.reason)
 
     def test_biome_match_accepted(self):
         res, _ = self._run(

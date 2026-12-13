@@ -24,6 +24,27 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/farm-planting` (farm planting never lands, UNMERGED; coordinator gates merge/deploy)
+
+Four stacked defects, all measured live on scratch copy of the
+live save (1051-02-19, plot #5 7 swamp + 2 glacier tiles):
+(1) all-biomes gate in farm_plan + set_farm_crop — no crop grows
+in GLACIER, so the plot was permanently biome-dead (34 failed
+task:farm, 0 ever planted); DF plants per tile, RYE grew on all
+9 tiles glacier included. (2) SURFACE_CANDIDATES excluded the
+actual seed stock (RYE 29 / WHITE_MILLET 25 / QUINOA 21); daemon
+now probes every seeded raw and the plan ranks unlisted crops
+as variety. (3) Farm-task success guard waited for a plant
+OBJECT; a planted crop is a SEEDS item in the plot with
+grow_counter, so the guard could never pass — probe now reports
+planted seeds and the guard counts those. (4) outcome.classify
+did not map task:farm, so repeats never met a route ban. Proof:
+harvest leg rye plant units 16 → 25; daemon leg task:farm ok,
+RYE 9/9 tiles, plants_found 9. Residual: safety net carries no
+farm step (underground build only via decide()/escalation).
+Proof at `proof/farm-planting/PROOF.md`; scratch stack torn
+down verified (check rc=0, ports 5041/8831 free).
+
 ## 2026-12-12 — branch `track/brew-warn-priority` (drink/brew warn priority + barrel supply, UNMERGED; coordinator gates merge/deploy)
 
 Root causes measured on scratch copy of live save (tick

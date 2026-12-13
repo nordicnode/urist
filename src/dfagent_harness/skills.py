@@ -46,9 +46,11 @@ improve on the before value in the verification's direction.
 What the store cannot do is check that the caller really read
 those values from the game -- that honesty is the capture
 caller's, the same trust boundary as every other journal write.
-Automatic deviation detection (noticing the tactic worked without
-being told) and folding pre-fetched skills into attention
-briefings are the remaining R2-28 halves and are NOT built here.
+Automatic deviation detection is built (deviation.py +
+reflection's deviation_worked lessons); automatic candidate
+capture from a detected deviation and folding pre-fetched
+skills into attention briefings are the remaining R2-28 halves
+and are NOT built here.
 Reflection/dreaming lives in reflection.py: it proposes repeated
 successes as lessons but cannot capture them, because the journal
 holds no before/after metric read to mint evidence from.

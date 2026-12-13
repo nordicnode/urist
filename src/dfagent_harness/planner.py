@@ -9983,6 +9983,7 @@ class Planner:
              # None means the model cannot decide (no observation)
              # and the tick falls back to the rule engine.
              snapshot_text: Optional[str] = None,
+             suggestion_text: Optional[str] = None,
              deaths: Optional[list[dict[str, Any]]] = None,
              refuted_deaths: Any = None,
              fort_save_dir: str = "",
@@ -10233,6 +10234,32 @@ class Planner:
                 "planner_error",
                 f"prune farm-fallow log failed: {exc}",
                 tick=tick)
+        # R2-28 deviation detection (HARNESS_ROLE 6.2 step 1):
+        # journal the suggestion in force BEFORE deciding, on
+        # every tick a model decider could decide from, so the
+        # audit record carries what the model was offered --
+        # including "no suggestion" (null), the denominator
+        # honesty deviation rates need. Rule-configured ticks
+        # journal nothing: the rule engine cannot deviate from
+        # its own suggestion. A journal failure never kills the
+        # tick; detection then reads the tick as unassigned.
+        if self._model_decider is not None \
+                and snapshot_text is not None:
+            try:
+                from .deviation import suggestion_job
+                _offered = (suggestion_text
+                            if isinstance(suggestion_text, str)
+                            and suggestion_text.strip() else None)
+                self.journal.log_event(
+                    "suggestion_offered",
+                    json.dumps(
+                        {"suggestion": _offered,
+                         "job": suggestion_job(_offered)}),
+                    tick=tick, year=year)
+            except Exception as exc:  # noqa: BLE001 - advisory
+                self.journal.log_event(
+                    "planner_error",
+                    f"suggestion journal failed: {exc}", tick=tick)
         try:
             decisions, _decider, _fallback = self._decide_tick(
                 state, events, tick=tick, manager=manager,

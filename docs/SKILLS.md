@@ -83,6 +83,18 @@ so re-runs are idempotent:
   library record; referenced by name, not duplicated.
 - `history_pattern` — a notable event kind (death/siege/mood/
   distress) recorded in >= 2 season records.
+- `deviation_worked` — automatic deviation detection
+  (`deviation.py`): the planner journals the suggestion in
+  force (`suggestion_offered`, with its extracted job) before
+  every model-decider tick; reflection joins model rows to it
+  and a tick that ignored the suggestion, acted otherwise, and
+  got an `outcome_verified` metric improvement for that route
+  becomes a lesson carrying the model's reason verbatim and
+  the parsed before/peak evidence. `GET /v1/reflection` also
+  carries the deviation counts/rates (followed / deviated /
+  worked / failed / pending). Detection does not mint a skill
+  candidate: the journal records no fort identity or absolute
+  tick, and inventing either would fabricate evidence.
 
 - `GET /v1/reflection` — assessment (due/importance/threshold),
   lessons, runs; `?threshold=<int>` overrides the assessment.
@@ -95,11 +107,10 @@ the snapshot or briefings.
 
 ## Not built (the R2-28 remainder)
 
-- Automatic detection: noticing a deviation that worked
-  (suggestion not followed + action ok + measurable improvement)
-  without the caller recording it. Today capture is explicit;
-  reflection proposes repeated successes but cannot capture
-  them without a metric read.
+- Automatic capture: turning a `deviation_worked` lesson into
+  a skill candidate without a caller. Blocked on the journal
+  recording fort identity + absolute tick for honest evidence;
+  capture stays explicit until then.
 - Model-written synthesis over the lessons (the dreaming half
   beyond deterministic distillation).
 - Folding pre-fetched skills (or lessons) into attention

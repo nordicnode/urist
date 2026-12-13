@@ -35,6 +35,12 @@ Lessons distilled (each carries its evidence pointers):
   references it by name instead of proposing a duplicate.
 - ``history_pattern``: one notable event kind (death, siege,
   mood, distress) recorded in >= 2 distinct season records.
+- ``deviation_worked``: the model ignored the suggestion in
+  force, acted otherwise, and the outcome tracker verified a
+  measurable improvement (deviation.py). The lesson carries the
+  model's reason verbatim + the parsed metric evidence; it does
+  not mint a skill candidate (the journal records no fort
+  identity or absolute tick to mint honest evidence from).
 
 The daemon runs ``reflect`` on its own thread
 (``reflection_interval_s`` / ``reflection_threshold`` config);
@@ -62,7 +68,7 @@ DEFAULT_THRESHOLD = 20
 _MAX_RUNS = 50
 _LESSON_KINDS = ("repeated_failure", "shared_cause",
                  "skill_proposal", "skill_reinforced",
-                 "history_pattern")
+                 "history_pattern", "deviation_worked")
 _HISTORY_KINDS = ("death", "siege", "mood", "distress")
 # Only named important kinds carry importance. Everything else
 # (daemon bookkeeping, timing/diag chatter, the startup
@@ -71,7 +77,8 @@ _HISTORY_KINDS = ("death", "siege", "mood", "distress")
 # chatter alone, with no decisions read.
 _EVENT_WEIGHTS = {"fort_ended": 10, "postcondition_failed": 5,
                   "model_failure": 5, "loop_detected": 5,
-                  "daemon_error": 5, "menu_stalled": 3,
+                  "daemon_error": 5, "outcome_failed": 5,
+                  "outcome_verified": 3, "menu_stalled": 3,
                   "dialog_blocked": 3, "model_action_rejected": 3}
 
 
@@ -179,8 +186,9 @@ def _read_journal(state_dir: Path) -> tuple[list[dict[str, Any]],
             if "decisions" in tables:
                 cols = {r[1] for r in db.execute(
                     "PRAGMA table_info(decisions)")}
-                want = ["id", "tick", "domain", "reason", "action",
-                        "goal_key", "ok", "result", "kwargs"]
+                want = ["id", "at", "tick", "domain", "reason",
+                        "action", "goal_key", "ok", "result",
+                        "kwargs", "decider"]
                 sel = ", ".join(
                     c if c in cols else f"NULL AS {c}"
                     for c in want)
@@ -189,10 +197,11 @@ def _read_journal(state_dir: Path) -> tuple[list[dict[str, Any]],
                                  f"SELECT {sel} FROM decisions "
                                  "ORDER BY id ASC")]
             if "daemon_events" in tables:
-                events = [{"id": r[0], "tick": r[1], "kind": r[2],
-                           "detail": r[3]} for r in db.execute(
-                               "SELECT id, tick, kind, detail "
-                               "FROM daemon_events ORDER BY id ASC")]
+                events = [{"id": r[0], "at": r[1], "tick": r[2],
+                           "kind": r[3], "detail": r[4]}
+                          for r in db.execute(
+                              "SELECT id, at, tick, kind, detail "
+                              "FROM daemon_events ORDER BY id ASC")]
             return decisions, events
         finally:
             db.close()
@@ -364,7 +373,67 @@ def _distil(state_dir: Path, decisions, events) -> list[dict]:
                        f"{len(seasons)} seasons",
             "evidence": {"event_kind": kind,
                          "seasons": [f"{s} {y}" for y, s in seasons]}})
+
+    # Deviations that worked (deviation.py): the capture raw
+    # material. One lesson per (action, goal_key, suggestion
+    # job) pattern, count = worked ticks. The evidence carries
+    # the model's stated reason verbatim and the outcome
+    # tracker's parsed metric read, so a candidate capture has
+    # everything except what the journal cannot give it: fort
+    # identity and an absolute tick. Reflection does NOT mint
+    # the candidate -- inventing a fort name to satisfy the
+    # evidence shape would be a fabricated success record.
+    from .deviation import detect as _detect_deviations
+    worked: dict[tuple, list] = defaultdict(list)
+    for record in _detect_deviations(
+            decisions, events)["deviations"]:
+        if record["verdict"] != "worked":
+            continue
+        seen = set()
+        for action in record["actions"]:
+            pattern = (action["action"], action["goal_key"],
+                       record["suggestion_job"])
+            if action["ok"] == 1 and pattern not in seen:
+                seen.add(pattern)
+                worked[pattern].append((record, action))
+    for (action, goal_key, suggestion_job), pairs in sorted(
+            worked.items()):
+        record, act = pairs[-1]
+        outcome = record["outcome"] or {}
+        lessons.append({
+            "key": _key("deviation_worked",
+                        [action, goal_key, suggestion_job]),
+            "kind": "deviation_worked", "count": len(pairs),
+            "summary": f"model deviated from the {suggestion_job} "
+                       f"suggestion with {action} ({goal_key}) "
+                       f"and it worked {len(pairs)} time(s): "
+                       f"{(outcome.get('detail') or '')[:200]}",
+            "evidence": {
+                "action": action, "goal_key": goal_key,
+                "suggestion_job": suggestion_job,
+                "suggestion": (record["suggestion"] or "")[:500],
+                "reason": (act["reason"][:500]
+                           if isinstance(act["reason"], str)
+                           else None),
+                "kwargs": act["kwargs"],
+                "outcome": outcome.get("detail"),
+                "metric": outcome.get("metric"),
+                "capture": "candidate-ready except fort identity "
+                           "and absolute tick, which the journal "
+                           "does not record",
+                "decision_ids": [a["id"] for _, a in pairs[:5]],
+                "first_tick": pairs[0][0]["tick"],
+                "last_tick": record["tick"]}})
     return lessons
+
+
+def deviation_summary(state_dir: Path) -> dict[str, Any]:
+    """Deviation counts/rates over the whole journal
+    (deviation.detect), read-only. Offered with the reflection
+    read so the 8.2 numbers sit beside the lessons."""
+    from .deviation import detect
+    decisions, events = _read_journal(Path(state_dir))
+    return detect(decisions, events)["counts"]
 
 
 def reflect(state_dir: Path, *, force: Any = False,
@@ -423,4 +492,5 @@ def read_reflection(state_dir: Path,
     store = _load(Path(state_dir))
     return {"assessment": assess(state_dir, threshold),
             "lessons": store["lessons"], "runs": store["runs"],
-            "watermark": store["watermark"]}
+            "watermark": store["watermark"],
+            "deviations": deviation_summary(state_dir)}

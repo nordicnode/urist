@@ -277,7 +277,10 @@ gain in the ablation or go.
   offering at GET /v1/skills, and event pre-fetch of promoted
   skills declared relevant to a briefing kind
   (GET /v1/skills?event=<kind>). Automatic deviation detection
-  and folding pre-fetched skills into briefings are not built.
+  is built (deviation.py: suggestion_offered journal record +
+  outcome-verified worked-deviation lessons in reflection);
+  automatic candidate capture from a detected deviation and
+  folding pre-fetched skills into briefings are not built.
 - **Reflection / dreaming** (GOAL.md step 6): first slice built
   (docs/SKILLS.md): deterministic, importance-triggered synthesis
   over the journal + history + skill library on the daemon's own
@@ -374,8 +377,9 @@ reasons that are the harness's fault, not the agent's.
 - The snapshot has no opportunities section (§2.3).
 - Briefing drift: the caravan briefing names trading the agent
   cannot do (§2.8).
-- Automatic deviation detection and briefing folding for the
-  skill library/reflection do not exist (§2.8).
+- Briefing folding for the skill library/reflection does not
+  exist (§2.8); deviation detection does, candidate capture
+  from it does not.
 - The suggestion covers survival only; the top bar is unmet
   outside survival (§2.2).
 

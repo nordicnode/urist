@@ -413,6 +413,46 @@ that could unblock it.
   `survival_escalation` journal event — never under the
   model's label.
 
+### Needs: outcome verification + route escalation (2026-12-12)
+- Live Zokunthob evidence (proof/food-chain/PROOF.md):
+  gather/cook/brew returned ok=1 for ~200k ticks while edible
+  stock never moved. ok meant jobs spawned, never that food
+  was yielded, and repetition produced journal rows, not
+  escalation. `outcome.py` is the deterministic fix, in the
+  planner (not the model prompt): every executed survival
+  action records an expected outcome — a named stock metric
+  that must rise above its tick-start baseline within a
+  window (gather 3600 ticks, cook 4800, brew 6000,
+  butcher/farm infrastructure 7200) — journaled as
+  `outcome_expected`. Later collects verify it by PEAK (a
+  working route's yield gets eaten/drunk, so the endpoint can
+  sit at baseline): peak above baseline is
+  `outcome_verified`; window expiry with no rise is
+  `outcome_failed`. An unknown metric never fails a route
+  (a bad collect must not invent a failure; twice-window
+  unknown drops as unverifiable), a clock rewind drops
+  expectations from the rewound future, and a repeat ok does
+  not extend a pending deadline.
+- Escalation (`Planner._outcome_escalate`, every tick, rule
+  and model alike): while the need is still at/below warn, a
+  failed route is banned for two windows — repeat decisions
+  for it are dropped whichever decider proposed them — and
+  the next available route is injected at priority 1
+  (`outcome_escalated`): food gather -> cook -> butcher ->
+  fish -> farm, drink brew -> gather -> farm. Availability
+  reads the same summary/sites as the survival rules (kitchen
+  + cookable stock + manager for cook; still + brewable +
+  barrels for brew; livestock + shop/site for butcher;
+  verified farm site + seeds for farm). Fish is always
+  unavailable today (no fishery kind / fishing action) and a
+  built butcher shop still lacks a slaughter action — both
+  are named as missing routes, never silently skipped. When
+  no route is available, one `outcome_blocked` diagnosis per
+  failed-set episode names every missing route and why,
+  instead of a journal row every tick. A recovered need
+  clears its bans; `status()` carries `outcome_pending` /
+  `outcome_failed_routes`.
+
 ### Needs: idle hands (rule 1i) and meeting area (rule 1h)
 - Mass idleness (S2 live 2026-12-03: 22 of 25 dwarves idle
   while the fort stays alive): the snapshot carries a

@@ -1,0 +1,13 @@
+{
+  "track": "outcome-verify",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/m2-embark/df",
+  "state_dir": "/home/hatch/.config/df-agent-harness-scratch-outcome-verify",
+  "display": ":117",
+  "http_port": 8802,
+  "df_port": 5017,
+  "pids": {
+    "daemon": null,
+    "df": 45531,
+    "xvfb": 12633
+  }
+}

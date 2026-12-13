@@ -7359,11 +7359,17 @@ class Journal:
         year-local tick columns, or None when either half is
         missing/malformed (a ban verdict without one is skipped
         by the rebuild, never guessed). The newest ``limit``
-        events are read, then reversed to oldest-first for
-        replay, like ``loop_block_history``: a still-open ban
-        older than the whole window is lost (the route gets one
-        fresh chance — the pre-persistence cost, never a wrong
-        ban). ``limit`` is validated like
+        events are returned PLUS every older row that still
+        determines the rebuilt state — the opener of a
+        still-pending expectation and the verdict that engaged
+        a still-open ban, per (need, route), however old
+        (outcome.open_state_row_ids, RR3-10: a newest-1000
+        window alone lost a still-open ban older than the
+        window on restart). The scan reads every outcome row
+        (141 on the live journal, 2026-12-13; one row per
+        survival-action verdict, so it grows with planner
+        ticks, not game ticks) and returns at most ``limit``
+        + 2 rows per route. ``limit`` is validated like
         ``loop_block_history``'s.
         """
         if (not isinstance(limit, int) or isinstance(limit, bool)
@@ -7377,11 +7383,10 @@ class Journal:
             "WHERE kind IN ('outcome_expected', 'outcome_verified',"
             " 'outcome_failed', 'outcome_dropped',"
             " 'outcome_cleared') "
-            "ORDER BY id DESC LIMIT ?",
-            (limit,)).fetchall()
+            "ORDER BY id ASC").fetchall()
         keys = ("id", "at", "tick", "year", "kind", "detail")
         out = []
-        for r in reversed(rows):
+        for r in rows:
             row = dict(zip(keys, r))
             tick, year = row["tick"], row["year"]
             row["abs_tick"] = (
@@ -7390,7 +7395,12 @@ class Journal:
                 and year >= 1 and 0 <= tick < TICKS_PER_YEAR
                 else None)
             out.append(row)
-        return out
+        if len(out) <= limit:
+            return out
+        from .outcome import open_state_row_ids
+        keep = open_state_row_ids(out)
+        keep.update(row["id"] for row in out[-limit:])
+        return [row for row in out if row["id"] in keep]
 
     @_locked
     def decisions_in_range(self, tick_start: int,

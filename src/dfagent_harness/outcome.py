@@ -50,6 +50,7 @@ __all__ = [
     "goal_need",
     "metric_for",
     "metric_values",
+    "open_state_row_ids",
     "rebuild_outcome",
     "records_expectation",
 ]
@@ -671,6 +672,93 @@ _CLEARED_DETAIL = re.compile(
     r"(?P<reason>.*)$", re.DOTALL)
 
 
+def _classify_row(row: Any):
+    """(kind, route_id, match) for a state-carrying journal
+    row, else None. The single parse both the rebuild replay
+    and the open-state relevance scan use, so the two can
+    never disagree about which rows carry state: an expected
+    row whose metric disagrees with its route, a verdict for
+    an unknown route, and any malformed detail carry none."""
+    if not isinstance(row, dict):
+        return None
+    kind = row.get("kind")
+    detail = row.get("detail")
+    if not isinstance(detail, str):
+        return None
+    detail = detail.strip()
+    if kind == "outcome_expected":
+        m = _EXPECTED_DETAIL.match(detail)
+        if m is None:
+            return None
+        route_id = (m.group("need"), m.group("route"))
+        if m.group("metric") not in ROUTE_METRICS.get(
+                route_id, frozenset()):
+            return None
+        return kind, route_id, m
+    if kind == "outcome_cleared":
+        m = _CLEARED_DETAIL.match(detail)
+        if m is None:
+            return None
+        return kind, (m.group("need"), m.group("route")), m
+    if kind not in ("outcome_verified", "outcome_failed",
+                    "outcome_dropped"):
+        return None
+    m = _VERDICT_DETAIL.match(detail)
+    if m is None:
+        return None
+    route_id = (m.group("need"), m.group("route"))
+    if route_id not in _ROUTE_METRIC:
+        return None
+    return kind, route_id, m
+
+
+def _sorted_rows(events: Any) -> list:
+    if not isinstance(events, list):
+        return []
+    rows = [r for r in events if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("id")
+              if type(r.get("id")) is int else 0)
+    return rows
+
+
+def open_state_row_ids(events: Any) -> set:
+    """Ids of the rows that determine the rebuilt state.
+
+    Replays the same transitions as :func:`rebuild_outcome`
+    tracking, per (need, route), the row that opened the
+    still-pending expectation and the row that engaged the
+    still-open ban. At most two rows per route survive, so a
+    journal read can keep every still-open ban/pending row
+    however old it is, instead of losing it outside a
+    newest-N window (RR3-10). A failed row without an int
+    ``abs_tick`` closes the pending expectation but engages
+    no ban — exactly the rebuild's reading — so an earlier
+    ban row stays determining. Malformed input yields the
+    ids that do parse, never raises."""
+    pending_id: dict = {}
+    ban_id: dict = {}
+    for row in _sorted_rows(events):
+        parsed = _classify_row(row)
+        if parsed is None:
+            continue
+        kind, route_id, _m = parsed
+        if kind == "outcome_expected":
+            if route_id not in pending_id:
+                pending_id[route_id] = row.get("id")
+        elif kind == "outcome_cleared":
+            pending_id.pop(route_id, None)
+            ban_id.pop(route_id, None)
+        else:
+            pending_id.pop(route_id, None)
+            if kind == "outcome_verified":
+                ban_id.pop(route_id, None)
+            elif kind == "outcome_failed" \
+                    and type(row.get("abs_tick")) is int:
+                ban_id[route_id] = row.get("id")
+    return {i for i in (*pending_id.values(), *ban_id.values())
+            if type(i) is int}
+
+
 def rebuild_outcome(events: Any) -> OutcomeTracker:
     """Rebuild bans + pending expectations from journal rows.
 
@@ -707,25 +795,12 @@ def rebuild_outcome(events: Any) -> OutcomeTracker:
     first live clock.
     """
     tracker = OutcomeTracker()
-    if not isinstance(events, list):
-        return tracker
-    rows = [r for r in events if isinstance(r, dict)]
-    rows.sort(key=lambda r: r.get("id")
-              if type(r.get("id")) is int else 0)
-    for row in rows:
-        kind = row.get("kind")
-        detail = row.get("detail")
-        if not isinstance(detail, str):
+    for row in _sorted_rows(events):
+        parsed = _classify_row(row)
+        if parsed is None:
             continue
-        detail = detail.strip()
+        kind, route_id, m = parsed
         if kind == "outcome_expected":
-            m = _EXPECTED_DETAIL.match(detail)
-            if m is None:
-                continue
-            route_id = (m.group("need"), m.group("route"))
-            if m.group("metric") not in ROUTE_METRICS.get(
-                    route_id, frozenset()):
-                continue
             if route_id in tracker._pending:
                 continue
             deadline = int(m.group("deadline"))
@@ -740,21 +815,8 @@ def rebuild_outcome(events: Any) -> OutcomeTracker:
                 action=m.group("action"), rebuilt=True)
             continue
         if kind == "outcome_cleared":
-            m = _CLEARED_DETAIL.match(detail)
-            if m is None:
-                continue
-            route_id = (m.group("need"), m.group("route"))
             tracker._pending.pop(route_id, None)
             tracker._failed.pop(route_id, None)
-            continue
-        if kind not in ("outcome_verified", "outcome_failed",
-                        "outcome_dropped"):
-            continue
-        m = _VERDICT_DETAIL.match(detail)
-        if m is None:
-            continue
-        route_id = (m.group("need"), m.group("route"))
-        if route_id not in _ROUTE_METRIC:
             continue
         tracker._pending.pop(route_id, None)
         if kind == "outcome_verified":

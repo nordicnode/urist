@@ -24,6 +24,24 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/cheap-closures` (RR3-10 outcome window fix; THR-B bars 3+5 and LP-14 boundary checked live, UNMERGED; coordinator gates merge/deploy)
+
+RR3-10: `Journal.outcome_history` returns the newest 1000
+outcome rows PLUS every still-open ban/pending opener row
+however old (`outcome.open_state_row_ids`, sharing the
+rebuild parse; ≤2 extra rows/route) — a still-open ban can
+no longer age out of the window and vanish on restart.
+Journal-fixture proof (live S2 detail shapes, ban+pending
+under 1500 filler verdicts, fresh-Planner restart leg) +
+live-journal copy rebuilds identically. THR-B bar 3 closed
+live (both P1-threat ticks executed threat first) and bar 5
+(deferred ages 3215→13712→26544); bar 2 (aged row promoted
+into execution) remains — THR-B stays OPEN on that alone.
+LP-14 CLOSED: live 1050→1051 boundary check, trends/
+unit_history/deaths rows both sides, sampler continuous,
+no clear. No scratch stack started (read-only live DB +
+journal fixture). Proof at `proof/cheap-closures/PROOF.md`.
+
 ## 2026-12-13 — branch `track/safety-net-drink` (drink/food chains + survival labors in safety net, RR3-5 head, UNMERGED; coordinator gates merge/deploy)
 
 Rules 2/2b (brew/cook/gather/barrels/Still critical P1 +

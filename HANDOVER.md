@@ -24,6 +24,25 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/thr-b-aged-promotion` (THR-B bar 2 aged promotion, UNMERGED; coordinator gates merge/deploy)
+
+Root cause: aging saturates at effective P1 in one planner
+tick, so the R2-5 static tiebreak let each tick's fresh P1
+production beat an aged P4 forever in the one non-survival
+slot (live needs:craft ages 3215→13712→26544). Fix:
+`_decision_sort_key` tiers — survival first (existing order),
+then starved non-survival rows (deferred ≥10,000 game ticks,
+oldest first), then the R2-5 order. Budgets/journal shape
+unchanged. Live scratch (:163/5063, brew-warn-base, torn down
+rc=0, check rc=0): age 3215 craft deferred behind fresh P1;
+age 13712 craft executed ahead of fresh P1 with threat P1
+shelter alert first (MakeCrafts job 1438, alert idx 2
+verified in game). Age seeded to live-journal values
+(disclosed); merge/sort/budgets/act/journal production path.
+Proof: `proof/thr-b-aged-promotion/PROOF.md`. THR-B bar 2
+closed on scratch; post-deploy live observation owed to
+coordinator deploy verification.
+
 ## 2026-12-13 — branch `track/seal-hardening` (RR3-6/7/9 straggler/destroyer/migrant seal, UNMERGED; coordinator gates merge/deploy)
 
 Wall-seal no longer waits for every citizen: hostiles ≤8

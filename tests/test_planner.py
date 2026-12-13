@@ -889,8 +889,11 @@ class DecideBrewScaleTests(unittest.TestCase):
     def test_brewer_want_one_with_one_still(self):
         # Control: the same fort with one Still wants one brewer,
         # and the one holder already meets it — no toggle.
+        # Stone above its floor isolates the brewer want from
+        # the stone-supply HAUL_STONE toggle (stone-supply).
         state = load_state()
-        _set_stock(state, drink_units=0, food_units=0)
+        _set_stock(state, drink_units=0, food_units=0,
+                   stone_units=20)
         self._add_still(state, 10, 88, 85, 90, 87, 175)
         self._set_citizens(state, [
             (1, "Mestthos", "Herbalist", False,
@@ -2577,9 +2580,10 @@ class DecideLaborTests(unittest.TestCase):
 
     def _set_citizens(self, state, specs):
         """specs: (id, name, profession, idle, labors or None)."""
-        # Wood above the reserve floor (wood-supply): isolate
-        # rules 1b/1c from the wood rule's labor toggles.
-        _set_stock(state, wood_units=20)
+        # Wood/stone above their reserve floors (wood-supply,
+        # stone-supply): isolate rules 1b/1c from the supply
+        # rules' labor toggles.
+        _set_stock(state, wood_units=20, stone_units=20)
         state["units"]["citizens"] = [
             {"id": i, "name": n, "profession": p, "idle": idle,
              # LP-stress: the real snapshot always carries a
@@ -7781,8 +7785,10 @@ class DecideStressReliefTests(unittest.TestCase):
                          "labor:WOOD_CRAFT:15196")
 
     def test_queues_craft_when_workshop_and_labor(self):
+        # Stone above the reserve floor (stone-supply): craft
+        # relief burns only surplus stone.
         state = self._relief_state(
-            stone=3, labors=["BREWER", "STONE_CRAFT"])
+            stone=20, labors=["BREWER", "STONE_CRAFT"])
         _add_building(state, "Workshop", "Craftsdwarfs", bid=21)
         got = self._relief(state)
         # The craft queues; the meal rule, with no kitchen,
@@ -9874,9 +9880,11 @@ class DecideSlabStoneZeroTests(unittest.TestCase):
         return site
 
     def test_ghost_stone_zero_digs_for_slab(self):
-        # Mason missing, stone 0, site on hand: exactly one dig,
-        # named for the slab — rule 5's generic dig is deduped
-        # away (identical action + kwargs), not doubled.
+        # Mason missing, stone 0, site on hand: exactly one dig.
+        # Stone-supply: the reserve dig (needs P2) and the slab
+        # dig (production P4) are identical action + kwargs, so
+        # dedup keeps the P2 copy — the dig runs in the survival
+        # budget and the slab chain retries on the stone.
         state = load_state()
         site = self._site()
         decisions = decide(state, dig_site=site, sites=_sites(),
@@ -9885,16 +9893,16 @@ class DecideSlabStoneZeroTests(unittest.TestCase):
                 if d.action == "dig_to_completion"]
         self.assertEqual(len(digs), 1)
         dig = digs[0]
-        self.assertEqual(dig.goal_key, "slab:dig")
-        self.assertIn("Litast", dig.decision)
-        self.assertIn("stone is 0u", dig.reason)
+        self.assertEqual(dig.goal_key, "expansion:dig")
+        self.assertEqual((dig.priority, dig.domain), (2, "needs"))
+        self.assertIn("stone 0u", dig.reason)
         plan = next_dig_plan(site)
         self.assertEqual(dig.kwargs["box"], plan["box"])
         self.assertEqual(dig.kwargs["mode"], plan["mode"])
         self.assertEqual(dig.kwargs["surface_z"], plan["surface_z"])
         self.assertEqual(dig.kwargs["entrance"], plan["entrance"])
         self.assertFalse([d for d in decisions
-                          if d.goal_key == "expansion:dig"])
+                          if d.goal_key == "slab:dig"])
 
     def test_ghost_stone_zero_mason_present_digs(self):
         state = load_state()
@@ -9904,7 +9912,7 @@ class DecideSlabStoneZeroTests(unittest.TestCase):
         digs = [d for d in decisions
                 if d.action == "dig_to_completion"]
         self.assertEqual(len(digs), 1)
-        self.assertEqual(digs[0].goal_key, "slab:dig")
+        self.assertEqual(digs[0].goal_key, "expansion:dig")
 
     def test_ghost_stone_zero_no_site_logs_diagnosis(self):
         state = load_state()
@@ -9960,13 +9968,10 @@ class DecideSlabStoneZeroTests(unittest.TestCase):
                           if d.goal_key.startswith("slab:")])
 
     def test_drink_crisis_does_not_yield_slab_dig(self):
-        # Deliberately NO drink yield on the slab dig (unlike
-        # §5's): the budgets are separate (survival 2, other
-        # 1), so the dig cannot displace a drink action — and
-        # live decision 1504 shows the slab-chain dig
-        # proceeding with drink 19 < 20. Drink 0 + an idle
-        # still queues drink:brew, and the slab dig still
-        # fires alongside it.
+        # Deliberately NO drink yield on the dig: stone-supply
+        # runs it at needs P2 in parallel with the drink chain
+        # (the wood-supply shape), so drink 0 + an idle still
+        # queues drink:brew and the dig fires alongside it.
         state = load_state()
         _set_stock(state, drink_stacks=0, drink_units=0)
         _add_building(state, "Workshop", subtype="Still")
@@ -9977,7 +9982,7 @@ class DecideSlabStoneZeroTests(unittest.TestCase):
         digs = [d for d in decisions
                 if d.action == "dig_to_completion"]
         self.assertEqual(len(digs), 1)
-        self.assertEqual(digs[0].goal_key, "slab:dig")
+        self.assertEqual(digs[0].goal_key, "expansion:dig")
 
 
 class DecideLastDwarfSlabStoneZeroTests(unittest.TestCase):
@@ -11278,7 +11283,7 @@ class TestSurvivalEscalationTick(unittest.TestCase):
 
         def _net(state, events, sites, model_decisions,
                  manager=None, broker=None, blocked=None,
-                 chop_box=None, farm_plan=None):
+                 chop_box=None, farm_plan=None, dig_site=None):
             return [net_cook]
 
         with tempfile.TemporaryDirectory() as tmp:

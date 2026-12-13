@@ -5713,8 +5713,32 @@ class DigSiteTests(unittest.TestCase):
             self._close(daemon)
 
     def test_deep_room_exhausted_when_centre_open(self):
-        # Both stairs dug and the deep room centre reads open: the
-        # deep site is exhausted for real.
+        # Both stairs dug and the whole deep room box reads
+        # open: the deep site is exhausted for real.
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._daemon(tmp)
+            site = self._s1_deep_site()
+            site["deep_stage"] = "deep_room"
+            site["deep_room"] = (90, 92, 53, 92, 98, 53)
+
+            def _all_open(client, x, y, zs):
+                if (x, y) == (92, 95):
+                    return {54: "passage", 53: "passage"}
+                return {53: "floor"}
+
+            with mock.patch(
+                    "dfagent_harness.digging.column_classes_at",
+                    side_effect=_all_open):
+                self.assertTrue(daemon._deep_advance(
+                    site, {"jobs": {"list": []}}))
+            self._close(daemon)
+
+    def test_deep_room_centre_open_but_solid_tiles_remain(self):
+        # Live scratch 2026-12-13: the derived room box
+        # overlapped the already-dug room, so its centre read
+        # open while solid stone remained in the box; reading
+        # that as exhausted marched columns across the floor
+        # and stone never rose. Solid tiles remain: dig them.
         with tempfile.TemporaryDirectory() as tmp:
             daemon = self._daemon(tmp)
             site = self._s1_deep_site()
@@ -5723,9 +5747,10 @@ class DigSiteTests(unittest.TestCase):
             with mock.patch(
                     "dfagent_harness.digging.column_classes_at",
                     side_effect=self._s1_classes(
-                        "passage", "passage", centre="open space")):
-                self.assertTrue(daemon._deep_advance(
+                        "passage", "passage", centre="floor")):
+                self.assertFalse(daemon._deep_advance(
                     site, {"jobs": {"list": []}}))
+                self.assertEqual(site["deep_stage"], "deep_room")
             self._close(daemon)
 
     def test_deep_room_no_box_is_exhausted(self):

@@ -248,7 +248,9 @@ class TestBlockedReliefNotReemitted(unittest.TestCase):
         # (decisions 532-575) while food was critical.
         state = _food_state()
         _add_building(state, "Workshop", "Craftsdwarfs", bid=12)
-        _set_stock(state, wood_units=10, stone_units=10)
+        # Surplus both materials (above the wood/stone reserve
+        # floors) so craft relief queues — stone-supply.
+        _set_stock(state, wood_units=85, stone_units=20)
         citizens = state["units"]["citizens"]
         for c in citizens:
             c.setdefault("needs", []).append(

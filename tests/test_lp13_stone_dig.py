@@ -144,6 +144,51 @@ class TestDeepColumnTile(unittest.TestCase):
             lambda x, y, z: classes.get((x, y, z), "stone"))
         self.assertEqual(tile, (95, 96))
 
+    def test_fresh_column_prefers_solid_below(self):
+        # Live scratch 2026-12-13: nearest floor sat over the
+        # dug deep room; its room box overlapped dug space and
+        # yielded ~1 boulder. A floor over undug stone wins
+        # even when farther from the stair.
+        classes = {(95, 96, 174): "floor",
+                   (95, 96, 173): "floor",
+                   (94, 94, 174): "floor",
+                   (94, 94, 173): "stone",
+                   (93, 94, 173): "stone",
+                   (95, 94, 173): "stone",
+                   (94, 93, 173): "stone",
+                   (94, 95, 173): "stone"}
+        tile = deep_column_tile(
+            DIG_SITE["room"], DIG_SITE["stairs"],
+            lambda x, y, z: classes.get((x, y, z), "soil"))
+        self.assertEqual(tile, (94, 94))
+
+    def test_fresh_floor_outside_room_box_selected(self):
+        # Live scratch 2026-12-13: every room-floor tile was a
+        # column/farm/stockpile and the site read exhausted at
+        # stone 5u. Dug floor beside the room columns too.
+        classes = {(99, 95, 174): "floor",
+                   (99, 95, 173): "stone",
+                   (98, 95, 173): "stone",
+                   (100, 95, 173): "stone",
+                   (99, 94, 173): "stone",
+                   (99, 96, 173): "stone"}
+        tile = deep_column_tile(
+            DIG_SITE["room"], DIG_SITE["stairs"],
+            lambda x, y, z: classes.get((x, y, z), "soil"))
+        self.assertEqual(tile, (99, 95))
+
+    def test_building_occupied_floor_never_selected(self):
+        # Live scratch 2026-12-13: the underground farm plot's
+        # floor reads "floor"; the nearest such tile (96,94,54)
+        # under FarmPlot #17 was picked as the deep column and
+        # the dig designation was refused every tick.
+        classes = {(95, 96): "floor", (96, 96): "floor"}
+        tile = deep_column_tile(
+            DIG_SITE["room"], DIG_SITE["stairs"],
+            lambda x, y, z: classes.get((x, y)),
+            occupied={(95, 96), ("bad",), None})
+        self.assertEqual(tile, (96, 96))
+
     def test_malformed_inputs(self):
         for room, stairs, fn in [
                 (None, DIG_SITE["stairs"], lambda x, y, z: "floor"),

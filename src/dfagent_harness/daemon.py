@@ -9451,6 +9451,34 @@ class Daemon:
                 # (nearest floor tile in the room box) and keep
                 # it for the whole deep dig. No floor tile means
                 # the deep dig cannot start — exhausted, not blind.
+                # Building-occupied room tiles (the underground
+                # farm plot above all) are not diggable floor:
+                # their tiles read "floor" and the game cancels
+                # the designation (live scratch 2026-12-13,
+                # FarmPlot #17 over the deep column). A cached
+                # deep_xy that a building now stands on is
+                # re-derived, never retried.
+                _room_z = site["room"][2]
+                _occupied = set()
+                _bld = state.get("buildings")
+                _bld = (_bld.get("list")
+                        if isinstance(_bld, dict) else _bld)
+                for _b in (_bld or []):
+                    if not isinstance(_b, dict) \
+                            or _b.get("z") != _room_z:
+                        continue
+                    try:
+                        for _x in range(int(_b["x1"]),
+                                        int(_b["x2"]) + 1):
+                            for _y in range(int(_b["y1"]),
+                                            int(_b["y2"]) + 1):
+                                _occupied.add((_x, _y))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                if site.get("deep_xy") is not None and tuple(
+                        site["deep_xy"]) in _occupied:
+                    site["deep_xy"] = None
+                    site["deep_stage"] = None
                 if site.get("deep_xy") is None:
                     from .stone_dig import deep_column_tile
 
@@ -9462,7 +9490,8 @@ class Daemon:
                             return None
 
                     site["deep_xy"] = deep_column_tile(
-                        site["room"], site["stairs"], _class_at)
+                        site["room"], site["stairs"], _class_at,
+                        occupied=_occupied)
                     if site["deep_xy"] is None:
                         self._dig_site = None
                         return None
@@ -9713,7 +9742,29 @@ class Daemon:
             except Exception:  # noqa: BLE001 - unknown is "not done"
                 centre = None
             site["deep_room_centre_class"] = centre
-            return centre in _open
+            if centre not in _open:
+                return False
+            # Centre open is not exhausted when the box still
+            # holds solid tiles: derive_room_box's rectangle
+            # can overlap an already-dug room (live scratch
+            # 2026-12-13: each new deep column's room box
+            # centred on the dug z53 room, so the site read
+            # exhausted after down+up stairs, columns marched
+            # across the room floor, and stone stayed at 3u).
+            # Probe the box; any solid tile means dig the
+            # remainder. Unreadable tiles prove nothing.
+            for _x in range(room[0], room[3] + 1):
+                for _y in range(room[1], room[4] + 1):
+                    try:
+                        _cls = digging.column_classes_at(
+                            self.client, _x, _y,
+                            [room[2]]).get(room[2])
+                    except Exception:  # noqa: BLE001 - skip tile
+                        continue
+                    if _cls is not None and _cls not in _open:
+                        site["deep_room_centre_class"] = _cls
+                        return False
+            return True
         if top == "passage":
             site["deep_stage"] = "deep_upstairs"
             return False
@@ -10343,6 +10394,34 @@ class Daemon:
                 sx + stockpile_size - 1, sy + stockpile_size - 1, sz)
         else:
             out["wood_stockpile_box"] = None
+        # Stone stockpile box (stone-supply): the third verified
+        # stockpile site when one exists, else the next free
+        # candidate — the planner never takes it while the food
+        # or wood pile is missing and it equals that pile's box,
+        # and claimed positions are honoured, so the three piles
+        # cannot claim one site on the same tick.
+        _stone_site = (stockpile_sites[2]
+                       if len(stockpile_sites) > 2
+                       else stockpile_sites[1]
+                       if len(stockpile_sites) > 1
+                       else stockpile_sites[0]
+                       if stockpile_sites else None)
+        if _stone_site is not None:
+            sx, sy, sz = _stone_site
+            out["stone_stockpile_box"] = (
+                sx, sy, sz,
+                sx + stockpile_size - 1, sy + stockpile_size - 1, sz)
+        else:
+            out["stone_stockpile_box"] = None
+        # Candidate boxes best-first (stone-supply live fix):
+        # the planner takes the first that is not a missing
+        # food/wood pile's box — pinning stone to the third
+        # site put it on the occupied fort centre while the
+        # first verified site stood free.
+        out["stone_stockpile_boxes"] = [
+            (sx, sy, sz, sx + stockpile_size - 1,
+             sy + stockpile_size - 1, sz)
+            for sx, sy, sz in stockpile_sites]
         out["underground_farm_site"] = underground_farm_site
         out["pasture_site"] = pasture_site
         out["surface_z"] = surface_z

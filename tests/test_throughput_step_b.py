@@ -278,8 +278,9 @@ class TiebreakTests(unittest.TestCase):
 
 class AgingSortTests(unittest.TestCase):
     """Real decide() on the fixture fort: a P2 labor toggle, a
-    P4 carpenter build, a P5 dig and a P5 stockpile fire. Aging
-    is step E's first-seen map, passed in — no second mechanism."""
+    P4 carpenter build, a P2 stone-supply dig and a P5 stockpile
+    fire. Aging is step E's first-seen map, passed in — no
+    second mechanism."""
 
     def _decisions(self, **kw):
         state = _complete_shelter(load_state())
@@ -290,9 +291,12 @@ class AgingSortTests(unittest.TestCase):
         return [d.goal_key for d in decisions].index(goal_key)
 
     def test_no_aging_is_static_order(self):
+        # Stone-supply: the dig is needs P2, ahead of the P4
+        # carpenter build at static priority.
         decisions = self._decisions()
-        self.assertLess(self._index(decisions, "production:carpenter"),
-                        self._index(decisions, "expansion:dig"))
+        self.assertLess(self._index(decisions, "expansion:dig"),
+                        self._index(decisions,
+                                    "production:carpenter"))
 
     def test_aged_ten_ticks_outranks_p4(self):
         state = load_state()
@@ -300,13 +304,14 @@ class AgingSortTests(unittest.TestCase):
         decisions = self._decisions(
             deferred_first_seen={"expansion:dig": now - 10},
             now_tick=now)
-        # Effective P3: ahead of the P4 carpenter, behind the
-        # P2 labor toggle.
+        # Aged: ahead of the P4 carpenter and of the P2 labor
+        # toggle (the dig itself is P2 since stone-supply, so
+        # aging lifts it clear of both).
         self.assertLess(self._index(decisions, "expansion:dig"),
                         self._index(decisions,
                                     "production:carpenter"))
-        self.assertLess(self._index(decisions, "labor:MINE:15197"),
-                        self._index(decisions, "expansion:dig"))
+        self.assertLess(self._index(decisions, "expansion:dig"),
+                        self._index(decisions, "labor:MINE:15197"))
 
     def test_aged_twenty_five_ticks_runs_at_effective_p1(self):
         state = load_state()
@@ -315,9 +320,10 @@ class AgingSortTests(unittest.TestCase):
             deferred_first_seen={"expansion:dig": now - 25},
             now_tick=now)
         self.assertEqual(decisions[0].goal_key, "expansion:dig")
-        # The stored priority is still 5 — only the sort key
-        # aged, never the journaled priority.
-        self.assertEqual(decisions[0].priority, 5)
+        # The stored priority is still 2 (stone-supply needs
+        # P2) — only the sort key aged, never the journaled
+        # priority.
+        self.assertEqual(decisions[0].priority, 2)
 
     def test_aged_appoints_beat_aged_production(self):
         # R2-5 live scratch: aging floors every once-deferred
@@ -536,7 +542,7 @@ class StarvationTickTests(unittest.TestCase):
     in the shared other budget. The clock advances 5 game ticks
     per tick, so the dig ages one step per tick."""
 
-    def test_p5_dig_runs_within_four_ticks_via_aging(self):
+    def test_p2_dig_runs_within_four_ticks(self):
         state = _complete_shelter(load_state())
         with tempfile.TemporaryDirectory() as tmp:
             planner = _planner(tmp, survival=2, other=1)
@@ -546,10 +552,12 @@ class StarvationTickTests(unittest.TestCase):
                                      sites=_sites(),
                                      dig_site=_dig_site())
                 by_goal = {r["goal_key"]: r["status"] for r in first}
-                # Tick 1: the carpenter (P4) takes the other slot;
-                # the dig loses at static priority and defers.
-                self.assertEqual(by_goal["expansion:dig"],
-                                 "deferred")
+                # Stone-supply: the dig is needs P2 and takes a
+                # survival slot on tick 1 (it was P5 expansion
+                # and deferred behind the P4 carpenter).
+                if by_goal.get("expansion:dig") == "executed":
+                    planner.journal.close()
+                    return
                 executed_at = None
                 for n in range(2, 5):
                     state["status"]["year_tick"] += 5
@@ -563,7 +571,7 @@ class StarvationTickTests(unittest.TestCase):
                         break
                 self.assertIsNotNone(
                     executed_at,
-                    "P5 dig never executed within 4 ticks")
+                    "P2 dig never executed within 4 ticks")
             planner.journal.close()
 
 

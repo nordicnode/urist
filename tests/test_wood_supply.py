@@ -332,10 +332,12 @@ class ModelDerivationTests(unittest.TestCase):
             _derive_priority_domain(
                 "create_stockpile", {"category": "wood"}),
             ("needs", 2))
+        # Stone-supply: a stone pile is needs P2 like wood
+        # (mined boulders hauled to one pile feed the mason).
         self.assertEqual(
             _derive_priority_domain(
                 "create_stockpile", {"category": "stone"}),
-            ("expansion", 5))
+            ("needs", 2))
 
 
 class StocksLuaTests(unittest.TestCase):

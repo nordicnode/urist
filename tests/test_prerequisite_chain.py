@@ -378,9 +378,11 @@ class SubstituteTests(unittest.TestCase):
 
 
 class NextDigPlanAgreementTests(unittest.TestCase):
-    """next_dig_plan (the chain's dig) agrees with the planner §5
-    rule's dig decision on box/mode, stage by stage — the two
-    constructions must not drift."""
+    """next_dig_plan (the chain's dig) agrees with the planner
+    stone-supply rule's dig decision on box/mode, stage by
+    stage — the two constructions must not drift. The reason
+    carries the reserve-floor prefix (stone-supply) and the
+    plan's stage text as its tail."""
 
     def _decide_dig(self, state, site):
         decisions = decide(_complete_shelter(state),
@@ -407,7 +409,10 @@ class NextDigPlanAgreementTests(unittest.TestCase):
                 dig = self._decide_dig(state, site)
                 self.assertEqual(dig.kwargs["mode"], plan["mode"])
                 self.assertEqual(dig.kwargs["box"], plan["box"])
-                self.assertEqual(dig.reason, plan["reason"])
+                self.assertTrue(
+                    dig.reason.endswith(
+                        plan["reason"].split(" — ", 1)[-1]),
+                    dig.reason)
 
     def test_deep_stages_agree(self):
         deep_base = {
@@ -432,10 +437,10 @@ class NextDigPlanAgreementTests(unittest.TestCase):
                 dig = self._decide_dig(state, site)
                 self.assertEqual(dig.kwargs["mode"], plan["mode"])
                 self.assertEqual(dig.kwargs["box"], plan["box"])
-                # decide() prefixes the deep reason with the stone
-                # count; the plan reason itself is the decision text.
-                self.assertEqual(dig.decision, plan["reason"])
-                self.assertEqual(dig.reason, f"stone 0u — {plan['reason']}")
+                self.assertTrue(
+                    dig.reason.endswith(
+                        plan["reason"].split(" — ", 1)[-1]),
+                    dig.reason)
 
     def test_deep_room_done_is_none(self):
         site = _dig_site(

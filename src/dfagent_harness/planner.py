@@ -59,6 +59,8 @@ from .justice import (crime_discovered, crime_is_open,
                       punishment_readiness, staffing)
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR
 from .wood_supply import WOOD_FLOOR
+from .stone_supply import STONE_FLOOR
+from .stone_supply import stone_stockpile_state as _stone_stockpile_state
 from .wood_supply import wood_stockpile_state as _wood_stockpile_state
 
 __all__ = [
@@ -548,6 +550,11 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # category — see wood_supply.wood_stockpile_state.
         "wood_stockpile": (
             _wood_stockpile_state(_as_list(buildings.get("list")))
+            if "buildings" in state else None),
+        # Stone storage (stone-supply): same contract, stone
+        # category — see stone_supply.stone_stockpile_state.
+        "stone_stockpile": (
+            _stone_stockpile_state(_as_list(buildings.get("list")))
             if "buildings" in state else None),
         "jobs": _as_list(jobs.get("list")),
         "manager_orders": _as_list(jobs.get("manager_orders")),
@@ -3180,6 +3187,7 @@ def decide(state: dict[str, Any],
         farm_site = None
         food_box = None
         wood_box = None
+        stone_box = None
     else:
         workshop_sites = sites.get("workshop_sites") or []
         bed_sites = _bed_sites(sites.get("bed_sites"))
@@ -3197,6 +3205,8 @@ def decide(state: dict[str, Any],
         farm_site = sites.get("farm_site")
         food_box = sites.get("food_stockpile_box")
         wood_box = sites.get("wood_stockpile_box")
+        stone_box = (sites.get("stone_stockpile_boxes")
+                     or sites.get("stone_stockpile_box"))
     gather = gather_box
 
     def _blocked(key: str) -> bool:
@@ -3511,7 +3521,13 @@ def decide(state: dict[str, Any],
     # single point of failure. One toggle per tick; the goal_key
     # carries the unit id so a failed toggle backs off only that
     # dwarf. The labor token is MINE (unit_labors[1]), not MINER.
-    if has_u and dig_site is not None:
+    if has_u and dig_site is not None and not (
+            isinstance(s["stone"], int)
+            and s["stone"] < STONE_FLOOR):
+        # Below STONE_FLOOR the stone-supply rule (2a3) owns the
+        # MINE toggle (same want, same goal key) and rides the
+        # safety net; 1c covers the at/above-floor dig (shelter
+        # route, stairwell) so the two never toggle twice.
         # LP-21: an insane MINE holder counts as no holder —
         # he takes no orders, so the want of two is not met
         # by him.
@@ -4360,6 +4376,46 @@ def decide(state: dict[str, Any],
                 _wstep["decision"], _wstep["reason"],
                 _wstep["action"], dict(_wstep["kwargs"]),
                 goal_key=_wstep["goal_key"]))
+
+    # -- 2a3. Survival: stone supply (stone-supply) -------------------
+    # Stone is the mason/smelter/forge/wood-furnace/slab input,
+    # and the old §5 dig fired only at stone exactly 0, at
+    # expansion P5, suppressed by any drink decision, on rule
+    # ticks only — live decisions 900/901 stone 0 blocking those
+    # builds while the model improvised a dig. Below
+    # STONE_FLOOR the supply steps (MINE toggle, the §5 dig plan
+    # at needs P2, stone stockpile, HAUL_STONE recovery) run in
+    # parallel with the drink/wood chains and ride the safety
+    # net so a model tick cannot starve them. The dig stands
+    # down while the shelter route digs. Last-dwarf-insane: only
+    # the held log survives (LP-21 — the hold is the signal; no
+    # dig or toggle for a dwarf who takes no orders).
+    from .stone_supply import stone_supply_steps as _stone_steps
+    _claimed_pile_pos = [
+        tuple(d.kwargs["pos"]) for d in decisions
+        if d.action == "create_stockpile"
+        and isinstance(d.kwargs, dict)
+        and isinstance(d.kwargs.get("pos"), (list, tuple))
+        and len(d.kwargs["pos"]) == 3]
+    for _sstep in _stone_steps(
+            s, dig_site, stone_box, food_box=food_box,
+            wood_box=wood_box,
+            claimed_stockpile_pos=_claimed_pile_pos,
+            shelter_digging=_shelter_route_digging):
+        if _sstep["goal_key"] in blocked:
+            continue
+        if _last_dwarf_insane and _sstep["action"] != "log":
+            continue
+        # One labor toggle per tick: rules 1b/1c already
+        # toggled — the stone toggle waits a tick.
+        if _sstep["action"] == "labor_toggle" and any(
+                d.action == "labor_toggle" for d in decisions):
+            continue
+        decisions.append(Decision(
+            _sstep["priority"], _sstep["domain"],
+            _sstep["decision"], _sstep["reason"],
+            _sstep["action"], dict(_sstep["kwargs"]),
+            goal_key=_sstep["goal_key"]))
 
     # -- 2b. Survival: food --------------------------------------------
     # VG-14: gated on not-_last_dwarf_insane (1d2 above), as rule 2.
@@ -6174,76 +6230,11 @@ def decide(state: dict[str, Any],
             # Soap stays P2, never P1; no potash job fires.
 
 
-    # -- 5. Expansion: digging for stone + farm space -------------------
-    # The dig site is area-derived (digging.derive_dig_site), never
-    # hardcoded: a down-stair on the Surface near the fort centre,
-    # then a room one z-level below. The action is dig_to_completion
-    # (check -> designate -> job -> terrain change), not a bare
-    # designation. No site, no dig. The site carries a "stage"
-    # (LP-10, FARMING.md sequence): "stairs" digs the down-stair;
-    # "upstairs" carves the up-stair on the tile directly below it
-    # (a down-stair does NOT open the tile below); "room" digs the
-    # room out in a strip flanking the stair column once the landing
-    # is open — the room is the stone source and the underground
-    # farm room, and re-digging the already-dug stair is what the
-    # gate refused every tick before staging.
-    # LP-stress: the dig is gated on having a miner ABLE to dig
-    # (stress category >= 2). A breaking miner cancels every dig
-    # within ~100 ticks with an empty reason, so proposing the
-    # dig wastes the tick and re-arms the loop detector; the
-    # held-dig log names the reason instead, and gather/brew
-    # continue. Both dig blocks (shallow + deep) share the gate.
-    # LP-21: the hold is about the miner, not the site — log it
-    # whenever stone is 0 and no miner can dig, even when the dig
-    # site is None (fresh daemon, areas warm lost: the hold was
-    # the only surviving signal, and it died with the site). The
-    # DIG itself still needs a site (below); only the log is
-    # decoupled. The able-miner check runs whenever stone is 0 —
-    # with or without a site — so the dig action below can never
-    # fire on a fort with no able miner (a dead fort must not dig
-    # itself). A dead fort (no citizens at all) stays silent for
-    # the LOG: there is nobody to wait for, and decide() must
-    # still return [] for it. A malformed miner record never
-    # raises out of decide() — the dig is held and the reason says
-    # so (the old code let dig_allowed raise TypeError here; GLM
-    # T3b-2).
-    _dig_would_fire = (has_s and s["stone"] == 0
-                       and _citizens_present
-                       and not _dig_allowed
-                       and not any(
-                           d.goal_key.startswith("drink:")
-                           and not _blocked(d.goal_key)
-                           for d in decisions))
-    if _dig_would_fire:
-        decisions.append(Decision(
-            1, "needs", "dig held: no miner able to dig",
-            _dig_hold_reason,
-            "log", {"message": _dig_hold_reason},
-            goal_key="expansion:dig:held"))
-    # 2026-12-02 (Udibendok): the dig is also held when the fort
-    # has no pick at all — a posted dig job no miner claims, and
-    # the action would burn its claim timeout every tick. The hold
-    # fires only when the items collect actually reports picks (a
-    # missing picks key is "unknown", never "none" — an old collect
-    # must not hold the dig). The action-level claim watch is the
-    # backstop when picks exist but no miner holds one.
-    _pick_hold_reason = (
-        "no pick in the fort — no miner can dig until the fort "
-        "has one: forge a pick at a metalsmith's forge (needs "
-        "metal bars and an anvil) or trade for one at the depot")
-    _pick_hold_fires = (has_s and s["stone"] == 0
-                        and _citizens_present
-                        and _dig_allowed and _no_pick_at_all
-                        and not any(
-                            d.goal_key.startswith("drink:")
-                            and not _blocked(d.goal_key)
-                            for d in decisions))
-    if _pick_hold_fires:
-        decisions.append(Decision(
-            1, "needs", "dig held: no pick in the fort",
-            _pick_hold_reason,
-            "log", {"message": _pick_hold_reason},
-            goal_key="expansion:dig:held"))
+    # -- 5. Expansion: stairwell + storage + farm ---------------------
+    # The stone dig itself moved to rule 2a3 (stone-supply): below
+    # STONE_FLOOR at needs P2, in the safety net, with a held log
+    # naming any block. Section 5 keeps the stairwell extension, the
+    # food stockpile and the farm rule.
     # Stairwell extension (clothing-weave-reachability): when
     # the thread is stranded (reachable 0, total > 0) and the
     # fort still needs clothes, extend the entrance stairwell
@@ -6294,118 +6285,6 @@ def decide(state: dict[str, Any],
              "buildings": s["buildings"],
              "entrance": [_sx, _sy]},
             goal_key="expansion:stairwell"))
-    if has_s and s["stone"] == 0 and dig_site is not None \
-            and _pos3_or_none(dig_site.get("stairs")) is not None \
-            and not _shelter_route_digging \
-            and _dig_allowed and not _no_pick_at_all \
-            and dig_site.get("deep") is not True and not any(
-            d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
-            for d in decisions):
-        stairs = dig_site["stairs"]
-        if dig_site.get("stage") == "upstairs":
-            decisions.append(Decision(
-                5, "expansion", "carve the up-stair below the down-stair",
-                "stone 0u — the down-stair is dug, so carve the "
-                "up-stair on the tile directly below it (a down-stair "
-                "does not open the tile below)",
-                "dig_to_completion",
-                {"box": [stairs[0], stairs[1], stairs[2] - 1,
-                         stairs[0], stairs[1], stairs[2] - 1],
-                 "mode": "up-stair",
-                 # The embark level rides with the site so the dig
-                 # action's site check can tell surface from
-                 # cavern/dug space (2026-11-27, external review
-                 # Table 5 row 6).
-                 "surface_z": dig_site.get("surface_z"),
-                 # G3: the buildings list rides with the site so
-                 # the dig action's site check can refuse a tile a
-                 # building stands on (the wagon on the derived
-                 # stair tile).
-                 "buildings": s["buildings"],
-                 # The planned entrance is the stair (x, y): the
-                 # up-stair joins it from below, never a new hole
-                 # to open sky (§7.2).
-                 "entrance": [stairs[0], stairs[1]]},
-                goal_key="expansion:dig"))
-        elif dig_site.get("stage") == "room":
-            room = dig_site["room"]
-            decisions.append(Decision(
-                5, "expansion", "dig out the underground room",
-                "stone 0u — the down-stair is dug, so dig the 7x7 "
-                "room out below it for stone and farm space",
-                "dig_to_completion",
-                {"box": list(room),
-                 "mode": "dig",
-                 # The embark level rides with the site so the dig
-                 # action's site check can tell surface from
-                 # cavern/dug space (2026-11-27, external review
-                 # Table 5 row 6).
-                 "surface_z": dig_site.get("surface_z"),
-                 # G3: the buildings list rides with the site (see
-                 # the up-stair branch above).
-                 "buildings": s["buildings"],
-                 # The planned entrance is the stair (x, y): the
-                 # room is dug space reached through it, never a
-                 # new hole to open sky (§7.2).
-                 "entrance": [stairs[0], stairs[1]]},
-                goal_key="expansion:dig"))
-        else:
-            decisions.append(Decision(
-                5, "expansion", "dig down for stone",
-                "stone 0u — no mason/kitchen/still-from-stone until the "
-                "fort digs below the surface",
-                "dig_to_completion",
-                {"box": [stairs[0], stairs[1], stairs[2],
-                         stairs[0], stairs[1], stairs[2]],
-                 "mode": "down-stair",
-                 # The embark level rides with the site so the dig
-                 # action's site check can tell surface from cavern/dug
-                 # space (2026-11-27, external review Table 5 row 6).
-                 "surface_z": dig_site.get("surface_z"),
-                 # G3: the buildings list rides with the site (see
-                 # the up-stair branch above).
-                 "buildings": s["buildings"],
-                 # LP-1 (2026-11-29): the planned entrance rides with
-                 # the dig, or the §7.2 gate fails closed every tick
-                 # ("no planned entrance is known") — the dig IS the
-                 # entrance, so the gate passes on (x, y). The
-                 # entrance is the daemon-derived site, never
-                 # model-supplied (act() still overrides any model
-                 # value at the route).
-                 "entrance": [stairs[0], stairs[1]]},
-                goal_key="expansion:dig"))
-    # Deep-stone dig (LP-13): once the room is dug out the
-    # site is exhausted for the shallow stages — the daemon marks
-    # it deep=True and the stage machine (stone_dig.deep_dig_plan)
-    # carries the stair column one level down for stone. Same guard
-    # shape as the shallow dig, plus the deep flag. The shallow
-    # block above and this one are mutually exclusive (a site is
-    # either shallow-staged or deep).
-    if has_s and s["stone"] == 0 and dig_site is not None \
-            and _pos3_or_none(dig_site.get("stairs")) is not None \
-            and not _shelter_route_digging \
-            and _dig_allowed and not _no_pick_at_all \
-            and dig_site.get("deep") is True and not any(
-            d.goal_key.startswith("drink:") and not _blocked(d.goal_key)
-            for d in decisions):
-        from .stone_dig import deep_dig_plan
-        _deep = deep_dig_plan(
-            dig_site, dig_site.get("deep_stage"),
-            deep_room=dig_site.get("deep_room"),
-            deep_room_centre_class=dig_site.get(
-                "deep_room_centre_class"))
-        if _deep is not None:
-            decisions.append(Decision(
-                5, "expansion", _deep["reason"],
-                f"stone {s['stone']}u — {_deep['reason']}",
-                "dig_to_completion",
-                {"box": _deep["box"], "mode": _deep["mode"],
-                 "surface_z": _deep["surface_z"],
-                 # G3: the buildings list rides with the site (see
-                 # the up-stair branch above).
-                 "buildings": s["buildings"],
-                 "entrance": _deep["entrance"]},
-                goal_key="expansion:dig"))
     # Food storage (food-buffer-rot): survival needs P2 via the
     # shared step (see food_stockpile_decision for the live
     # evidence — the expansion-P5 shape deferred 6/6 proposals
@@ -7716,7 +7595,8 @@ def _safety_net_decisions(state: dict[str, Any],
                           broker: Optional[bool] = None,
                           blocked: Optional[frozenset] = None,
                           chop_box: Optional[tuple[int, ...]] = None,
-                          farm_plan: Optional[dict[Any, Any]] = None
+                          farm_plan: Optional[dict[Any, Any]] = None,
+                          dig_site: Optional[dict[str, Any]] = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -8060,6 +7940,56 @@ def _safety_net_decisions(state: dict[str, Any],
                 net.append(_credit(_wd))
                 claimed.append(_wd)
         except Exception:  # noqa: BLE001 - wood stays out
+            pass
+    # Stone supply (stone-supply): same reasoning as wood —
+    # digging is the mason/smelter/forge/wood-furnace/slab
+    # input and a model tick must not starve it (live decisions
+    # 900/901 stone 0, model improvising the dig). Held logs
+    # stay rule-tick only. No double-fire: a model dig this
+    # tick suppresses the net dig, a model MINE/HAUL_STONE
+    # enable suppresses that toggle; claimed stockpile
+    # positions count the model's and the net's own.
+    if not last_dwarf_insane:
+        try:
+            from .stone_supply import stone_supply_steps as _ssteps
+            _claimed_pos = [
+                tuple(d.kwargs["pos"]) for d in claimed
+                if d.action == "create_stockpile"
+                and isinstance(d.kwargs, dict)
+                and isinstance(d.kwargs.get("pos"), (list, tuple))
+                and len(d.kwargs["pos"]) == 3]
+            for _sstep in _ssteps(
+                    s, dig_site,
+                    (sites.get("stone_stockpile_boxes")
+                     or sites.get("stone_stockpile_box"))
+                    if isinstance(sites, dict) else None,
+                    food_box=sites.get("food_stockpile_box")
+                    if isinstance(sites, dict) else None,
+                    wood_box=sites.get("wood_stockpile_box")
+                    if isinstance(sites, dict) else None,
+                    claimed_stockpile_pos=_claimed_pos):
+                if _sstep["action"] == "log":
+                    continue
+                if _sstep["goal_key"] in _blocked:
+                    continue
+                if _sstep["action"] == "dig_to_completion" and any(
+                        d.action in ("dig_to_completion",
+                                     "designate_dig")
+                        for d in claimed):
+                    continue
+                # One labor toggle per tick, model's included.
+                if _sstep["action"] == "labor_toggle" and any(
+                        d.action == "labor_toggle"
+                        for d in claimed):
+                    continue
+                _sd = Decision(
+                    _sstep["priority"], _sstep["domain"],
+                    _sstep["decision"], _sstep["reason"],
+                    _sstep["action"], dict(_sstep["kwargs"]),
+                    goal_key=_sstep["goal_key"])
+                net.append(_credit(_sd))
+                claimed.append(_sd)
+        except Exception:  # noqa: BLE001 - stone stays out
             pass
     # Manager appoint (rule 3): the net runs on model ticks, where
     # decide() never runs — without this a missing manager waits
@@ -8649,7 +8579,7 @@ class Planner:
                     state, events, sites, attempt.decisions,
                     manager=manager, broker=broker,
                     blocked=blocked, chop_box=chop_box,
-                    farm_plan=farm_plan)
+                    farm_plan=farm_plan, dig_site=dig_site)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)

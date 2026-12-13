@@ -105,7 +105,8 @@ def _holders(citizens: Any, labor: str) -> int:
 
 
 def _labor_step(summary: dict[str, Any], labor: str, want: int,
-                why: str) -> Optional[dict[str, Any]]:
+                why: str, supply: str = "wood supply"
+                ) -> Optional[dict[str, Any]]:
     """One labor_toggle step toward ``want`` holders, or None.
 
     Candidate order is the planner's labor rules': stress-aware
@@ -136,7 +137,7 @@ def _labor_step(summary: dict[str, Any], labor: str, want: int,
     name = chosen.get("name") or f"#{chosen['id']}"
     return {
         "priority": 2, "domain": "needs",
-        "decision": f"enable {labor} on {name} (wood supply)",
+        "decision": f"enable {labor} on {name} ({supply})",
         "reason": (f"{why} and only "
                    f"{_holders(citizens, labor)} citizen(s) hold "
                    f"{labor} (want {want}) — {name} lacks it"),

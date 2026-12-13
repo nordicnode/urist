@@ -242,9 +242,11 @@ class TestCraftStep(unittest.TestCase):
         self.assertEqual(step["goal_key"], "needs:craft:workshop")
 
     def test_enables_mason_before_stone_build(self):
-        # Stone-first, like the catalog: stone on hand means the
-        # build uses stone, so the construction labor is MASON.
-        step = craft_step(_summary([_citizen()], stone=3),
+        # Stone-first, like the catalog: surplus stone on hand
+        # (20u, above the 12u reserve floor — stone-supply)
+        # means the build uses stone, so the construction
+        # labor is MASON.
+        step = craft_step(_summary([_citizen()], stone=20),
                           [(97, 96, 175)])
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "labor_toggle")
@@ -255,7 +257,7 @@ class TestCraftStep(unittest.TestCase):
 
     def test_builds_workshop_from_stone_when_mason_held(self):
         mason = _citizen(labors=["BREWER", "MASON"])
-        step = craft_step(_summary([mason], stone=3),
+        step = craft_step(_summary([mason], stone=20),
                           [(97, 96, 175)])
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "build_workshop")
@@ -306,7 +308,7 @@ class TestCraftStep(unittest.TestCase):
     def test_queues_craft_when_workshop_and_labor(self):
         crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
         step = craft_step(
-            _summary([crafter], stone=3,
+            _summary([crafter], stone=20,
                      buildings=[_workshop(21, "Craftsdwarfs")]),
             [(97, 96, 175)])
         self.assertIsNotNone(step)
@@ -321,7 +323,7 @@ class TestCraftStep(unittest.TestCase):
         jobs = [{"id": 99, "type": "MakeCrafts",
                  "job_type": 83, "pos": [91, 91, 174]}]
         self.assertIsNone(craft_step(
-            _summary([crafter], stone=3,
+            _summary([crafter], stone=20,
                      buildings=[_workshop(21, "Craftsdwarfs")],
                      jobs=jobs),
             [(97, 96, 175)]))
@@ -359,12 +361,12 @@ class TestCraftStep(unittest.TestCase):
     def test_queues_craft_on_stone_names_stone(self):
         crafter = _citizen(labors=["BREWER", "STONE_CRAFT"])
         step = craft_step(
-            _summary([crafter], stone=3, wood=85,
+            _summary([crafter], stone=20, wood=85,
                      buildings=[_workshop(21, "Craftsdwarfs")]),
             [(97, 96, 175)])
         self.assertIsNotNone(step)
         self.assertIn("stone", step["decision"])
-        self.assertIn("stone 3u", step["reason"])
+        self.assertIn("stone 20u", step["reason"])
 
     def test_no_queue_on_unbuilt_workshop(self):
         # VG-34: the workshop stands (stage 0 — its
@@ -376,7 +378,7 @@ class TestCraftStep(unittest.TestCase):
         unbuilt = _workshop(22, "Craftsdwarfs")
         unbuilt["construction_stage"] = 0
         self.assertIsNone(craft_step(
-            _summary([crafter], stone=3, buildings=[unbuilt]),
+            _summary([crafter], stone=20, buildings=[unbuilt]),
             [(97, 96, 175)]))
 
     def test_queues_craft_when_workshop_built(self):
@@ -388,7 +390,7 @@ class TestCraftStep(unittest.TestCase):
         built = _workshop(21, "Craftsdwarfs")
         built["construction_stage"] = 3
         step = craft_step(
-            _summary([crafter], stone=3, buildings=[built]),
+            _summary([crafter], stone=20, buildings=[built]),
             [(97, 96, 175)])
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "queue_job")
@@ -446,7 +448,7 @@ class TestCraftStep(unittest.TestCase):
         holder = _citizen(id=3, labors=["STONE_CRAFT"], needs=[
             {"need": "CraftObject", "level": 1, "focus": -90000}])
         step = craft_step(
-            _summary([holder], stone=3,
+            _summary([holder], stone=20,
                      buildings=[_workshop(21, "Craftsdwarfs")]),
             [(97, 96, 175)])
         # The holder exists, so no toggle: the queue step fires.
@@ -464,7 +466,7 @@ class TestCraftStep(unittest.TestCase):
         holder = _citizen(id=2, labors=["STONE_CRAFT"], needs=[
             {"need": "CraftObject", "level": 5, "focus": -1000}])
         step = craft_step(
-            _summary([needy, holder], stone=3,
+            _summary([needy, holder], stone=20,
                      buildings=[_workshop(21, "Craftsdwarfs")]),
             [(97, 96, 175)])
         self.assertIsNotNone(step)
@@ -483,7 +485,7 @@ class TestCraftStep(unittest.TestCase):
         other = _citizen(id=2, labors=["BREWER"], needs=[
             {"need": "CraftObject", "level": 5, "focus": -25000}])
         step = craft_step(
-            _summary([needy, other], stone=3,
+            _summary([needy, other], stone=20,
                      buildings=[_workshop(21, "Craftsdwarfs")]),
             [(97, 96, 175)])
         self.assertIsNotNone(step)
@@ -934,7 +936,7 @@ class TestHasLaborInsane(unittest.TestCase):
         # toggle fires on the sane dwarf lacking MASON.
         citizens = [self._raving_logem("MASON"), self._sane()]
         step = craft_step(
-            _summary(citizens, stone=3, wood=0, buildings=[]),
+            _summary(citizens, stone=20, wood=0, buildings=[]),
             [(97, 96, 175)])
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "labor_toggle")
@@ -1002,7 +1004,7 @@ class TestHasLaborInsane(unittest.TestCase):
         # Same, craft-build path: no sane candidate, no build
         # toggle, no build step — the rule stays silent.
         step = craft_step(
-            _summary([self._raving_logem("MASON")], stone=3,
+            _summary([self._raving_logem("MASON")], stone=20,
                      wood=0, buildings=[]),
             [(97, 96, 175)])
         self.assertIsNone(step)

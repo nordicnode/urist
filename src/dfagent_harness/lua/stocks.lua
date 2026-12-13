@@ -530,7 +530,13 @@ local ok, err = pcall(function()
         blocks_units = blocks_units + qty
         blocks_stacks = blocks_stacks + 1
       end
-      if t == df.item_type.WOOD then
+      -- Wood-supply: forbidden logs are not usable stock —
+      -- the carpenter cannot fetch them (probe_material
+      -- "accessible" excludes forbid), so counting them read
+      -- the reserve floor as met while barrel making stalled
+      -- (live scratch 2026-12-13: 11 of 12 logs forbidden,
+      -- wood_units read 12).
+      if t == df.item_type.WOOD and not it.flags.forbid then
         wood_units = wood_units + qty
         wood_stacks = wood_stacks + 1
       elseif t == df.item_type.BED and not it.flags.in_job then

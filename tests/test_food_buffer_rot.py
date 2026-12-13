@@ -231,7 +231,10 @@ class ModelDerivationTests(unittest.TestCase):
             ("needs", 2))
 
     def test_other_categories_stay_expansion(self):
-        for cat in ("wood", "refuse", None):
+        # Wood is needs P2 since wood-supply (felled logs hauled
+        # to one pile feed the barrel chain; pinned in
+        # tests/test_wood_supply.py) — refuse/None stay expansion.
+        for cat in ("refuse", None):
             with self.subTest(category=cat):
                 self.assertEqual(
                     _derive_priority_domain(

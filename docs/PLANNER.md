@@ -59,6 +59,28 @@ that could unblock it.
   (trader-held goods are filtered out of stocks — caravan merchants
   hold most of the fort's apparent drink/food; see OBSERVE.md).
 
+### Needs: wood (wood-supply)
+- Wood below the 10u reserve floor (`wood_supply.WOOD_FLOOR`:
+  one barrel batch 3 + one bed batch 3 + shelter door 1 +
+  wall-seal 1 + bucket/bin 2): the supply steps at priority 2
+  in parallel with the drink chain, riding the safety net on
+  model ticks — `designate_chop` on the daemon's tree-probed
+  chop box (`wood:chop`; in-flight FellTree jobs count 3 logs
+  each toward the deficit, backlog cap 10), a CUTWOOD toggle
+  when no woodcutter (second at a 3+ felling backlog), a wood
+  stockpile when none exists (`wood:stockpile`, second verified
+  stockpile site; never the food pile's box while that pile is
+  missing), and a HAUL_WOOD toggle only when nobody holds it.
+  No chop box at wood <3 is a held log (`wood:chop:held`),
+  never a guessed box. The daemon derives the box only below
+  the floor (`probe_trees.lua` compact field, cached like the
+  shrub field; tight bbox of the nearest tree cluster covering
+  the deficit).
+- Reserve consumers: craft relief and charcoal burn only wood
+  above the floor; beds draw only wood above the 3-log barrel
+  reserve (waived once empty barrels meet their floor).
+  Model `designate_chop` and wood stockpiles derive needs P2.
+
 ### Needs: food
 - Food ≤5 (critical) with a kitchen and no PrepareMeal queued:
   cook, capped at what the fail-fast will accept

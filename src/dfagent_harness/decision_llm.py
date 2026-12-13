@@ -554,7 +554,11 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # _derive_priority_domain below.
     "queue_job": ("production", 3),
     "designate_gather": ("needs", 2),
-    "designate_chop": ("production", 4),
+    # Wood supply (wood-supply): felling is the barrel/bed/
+    # door input, needs P2 like designate_gather — at
+    # production P4 a model chop deferred behind aged
+    # production while barrel making stalled on wood.
+    "designate_chop": ("needs", 2),
     "designate_dig": ("expansion", 5),
     "designate_smooth": ("expansion", 5),
     "designate_engrave": ("expansion", 5),
@@ -793,11 +797,13 @@ def _derive_priority_domain(name: str, kwargs: dict[str, Any]
             and kwargs.get("kind") in _SURVIVAL_WORKSHOPS):
         return "needs", 2
     if (name == "create_stockpile"
-            and kwargs.get("category") == "food"):
+            and kwargs.get("category") in ("food", "wood")):
         # Food storage is survival (food-buffer-rot): food
         # rots outside a stockpile and never inside one; the
         # expansion-P5 derivation deferred every proposal on
-        # the live fort. Other categories stay expansion.
+        # the live fort. Wood storage is the same shape
+        # (wood-supply): felled logs hauled to one pile feed
+        # the barrel chain. Other categories stay expansion.
         return "needs", 2
     return domain, priority
 

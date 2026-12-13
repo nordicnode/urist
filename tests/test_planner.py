@@ -636,6 +636,10 @@ class DecideBrewScaleTests(unittest.TestCase):
 
     def _set_citizens(self, state, specs):
         """specs: (id, name, profession, idle, labors)."""
+        # Wood above the reserve floor (wood-supply): these
+        # tests isolate the brew/labor rules; the wood rule's
+        # CUTWOOD/HAUL_WOOD toggles have their own tests.
+        _set_stock(state, wood_units=20)
         state["units"]["citizens"] = [
             {"id": i, "name": n, "profession": p, "idle": idle,
              "labors": labors,
@@ -2573,6 +2577,9 @@ class DecideLaborTests(unittest.TestCase):
 
     def _set_citizens(self, state, specs):
         """specs: (id, name, profession, idle, labors or None)."""
+        # Wood above the reserve floor (wood-supply): isolate
+        # rules 1b/1c from the wood rule's labor toggles.
+        _set_stock(state, wood_units=20)
         state["units"]["citizens"] = [
             {"id": i, "name": n, "profession": p, "idle": idle,
              # LP-stress: the real snapshot always carries a
@@ -6474,6 +6481,9 @@ class StressWiringTests(unittest.TestCase):
 
     def _set_citizens(self, state, specs):
         """specs: (id, name, profession, idle, labors, category)."""
+        # Wood above the reserve floor (wood-supply): isolate
+        # the stress ranking from the wood rule's toggles.
+        _set_stock(state, wood_units=20)
         state["units"]["citizens"] = [
             {"id": i, "name": n, "profession": p, "idle": idle,
              "labors": labors,
@@ -7685,7 +7695,11 @@ class DecideStressReliefTests(unittest.TestCase):
                 need["focus"] = craft_focus
             elif need["need"] == "EatGoodMeal":
                 need["focus"] = meal_focus
-        _set_stock(state, stone_units=stone)
+        # Surplus wood (wood-supply): craft relief may burn
+        # wood only above the reserve floor, so the wood-craft
+        # shape needs wood past it (the reserve shape itself
+        # is pinned in tests/test_wood_supply.py).
+        _set_stock(state, stone_units=stone, wood_units=85)
         return state
 
     def _relief(self, state, **kw):
@@ -7706,7 +7720,7 @@ class DecideStressReliefTests(unittest.TestCase):
 
     def test_enables_carpenter_before_wood_workshop_build(self):
         # VG-33, retained under VG-55: live fort shape — stone 0,
-        # wood 3 (fixture), Logem holding neither CARPENTER nor
+        # surplus wood, Logem holding neither CARPENTER nor
         # MASON. The craft rule's first step is the
         # construction-labor toggle, not the build (the toggle is
         # a sequencing step, not a requirement — no labor gates
@@ -11263,7 +11277,8 @@ class TestSurvivalEscalationTick(unittest.TestCase):
         net_cook.fallback_reason = "safety_net"
 
         def _net(state, events, sites, model_decisions,
-                 manager=None, broker=None, blocked=None):
+                 manager=None, broker=None, blocked=None,
+                 chop_box=None):
             return [net_cook]
 
         with tempfile.TemporaryDirectory() as tmp:

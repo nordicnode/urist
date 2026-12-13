@@ -310,16 +310,48 @@ def test_run_df_main_refuses_missing_pointer_save(layout):
 # -- daemon + fort_watch writers --------------------------------
 
 def test_daemon_pointer_writer(layout):
-    from dfagent_harness.daemon import Daemon
+    from dfagent_harness.daemon import Daemon, DaemonConfig
     _sd, state, pointer = layout
     d = object.__new__(Daemon)
     d.state_dir = state
+    d.df_dir = state / "df"
+    d.config = DaemonConfig(live_checkpoint_keep=0)
     events = []
     d.journal = type("J", (), {
         "log_event": lambda self, k, m="": events.append(k)})()
     d._write_live_save_pointer(BACKUP_341, "daemon-quicksave")
     assert sp.read_pointer(pointer)["save"] == BACKUP_341
     assert events == []
+
+
+def test_daemon_pointer_writer_checkpoints_outside_df_tree(layout):
+    """2026-12-13: the pointer write (verified quicksave) also
+    schedules a live checkpoint in the state dir; a second
+    write of the same save dedupes instead of copying again."""
+    from dfagent_harness import checkpoints as cp
+    from dfagent_harness.daemon import Daemon, DaemonConfig
+    _sd, state, pointer = layout
+    df_dir = state.parent / "df"
+    _save(df_dir / "data" / "save", BACKUP_341, size=4096)
+    d = object.__new__(Daemon)
+    d.state_dir = state
+    d.df_dir = df_dir
+    d.config = DaemonConfig(min_free_disk_bytes=0)
+    import threading
+    d._live_checkpoint_lock = threading.Lock()
+    events = []
+    d.journal = type("J", (), {
+        "log_event": lambda self, k, m="": events.append((k, m))})()
+    d._write_live_save_pointer(BACKUP_341, "daemon-quicksave")
+    latest = cp.latest_live_checkpoint(state / "checkpoints")
+    assert latest is not None
+    path, manifest = latest
+    assert manifest["source_save"] == BACKUP_341
+    assert cp.verify_checkpoint(path)["name"] == manifest["name"]
+    assert [k for k, _m in events] == ["live_checkpoint"]
+    d._write_live_save_pointer(BACKUP_341, "daemon-quicksave")
+    assert len(cp.list_checkpoints(state / "checkpoints")) == 1
+    assert [k for k, _m in events] == ["live_checkpoint"]
 
 
 def test_fort_watch_effective_save_and_restore(layout):
@@ -506,3 +538,21 @@ def test_install_preflight_skips_partial_save_dir(tmp_path):
     (save_dir / "region5").mkdir()
     r = _run_install(script, env, "--install-only")
     assert r.returncode == 0, r.stderr
+
+
+def test_daemon_checkpoint_refuses_traversal_save_name(layout):
+    from dfagent_harness.daemon import Daemon, DaemonConfig
+    _sd, state, _pointer = layout
+    d = object.__new__(Daemon)
+    d.state_dir = state
+    d.df_dir = state.parent / "df"
+    d.config = DaemonConfig(min_free_disk_bytes=0)
+    d._live_checkpoint_lock = __import__("threading").Lock()
+    events = []
+    d.journal = type("J", (), {
+        "log_event": lambda self, k, m="": events.append((k, m))})()
+    for bad in ("../escape", "a/b", "..", ""):
+        d._checkpoint_live_save(bad, "test")
+    assert len(events) == 4
+    assert all(k == "daemon_error" for k, _m in events)
+    assert not (state / "checkpoints").exists()

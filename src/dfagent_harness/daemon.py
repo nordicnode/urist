@@ -44,7 +44,7 @@ from typing import Any, Optional
 
 from dfhack_rpc import DFHackClient
 
-from . import farm_plan, observe, save_pointer
+from . import checkpoints, farm_plan, observe, save_pointer
 from .actions import (act, get_paused, pause_owner, pause_rpc_lock,
                      popup_resolver, repair_itemdef_jobs,
                      repair_workshop_jobs, set_paused,
@@ -869,6 +869,20 @@ class DaemonConfig:
                     or not isinstance(_val, (int, float)) \
                     or not _lo <= _val <= _hi:
                 raise ValueError(f"bad {_name}: {_val!r}")
+        if isinstance(self.live_checkpoint_keep, bool) \
+                or not isinstance(self.live_checkpoint_keep, int) \
+                or not 0 <= self.live_checkpoint_keep <= 100:
+            raise ValueError(
+                f"bad live_checkpoint_keep: "
+                f"{self.live_checkpoint_keep!r}")
+        if isinstance(self.live_checkpoint_interval, bool) \
+                or not isinstance(
+                    self.live_checkpoint_interval, (int, float)) \
+                or not 60.0 <= self.live_checkpoint_interval \
+                <= 86400.0:
+            raise ValueError(
+                f"bad live_checkpoint_interval: "
+                f"{self.live_checkpoint_interval!r}")
     backoff_s: float = 180.0
     quicksave_interval: float = 1800.0
     #: Poll budget for one quicksave, from the unpause. A
@@ -911,6 +925,20 @@ class DaemonConfig:
     #: today. Settable via config.json (from_dict passes known
     #: fields).
     min_free_disk_bytes: int = 10 * 1024 ** 3
+    #: Scheduled live checkpoints (2026-12-13): after every
+    #: verified quicksave (and on a periodic pointer check, so
+    #: a fresh embark / a quicksave-failure stretch is covered
+    #: too) the daemon copies the on-disk save OUTSIDE the DF
+    #: tree to <state-dir>/checkpoints, verified against a
+    #: sha256 manifest, deduped by world.sav hash, pruned to
+    #: the newest live_checkpoint_keep. The live Zokunthob
+    #: save was lost when third_party/df_47_05 vanished (VM
+    #: replacement / disk-quota churn) because R2-29
+    #: checkpoints existed but nothing scheduled one for live.
+    #: keep=0 disables scheduling entirely. Settable via
+    #: config.json.
+    live_checkpoint_keep: int = checkpoints.DEFAULT_LIVE_KEEP
+    live_checkpoint_interval: float = 1800.0
     drink_warn: int = 20
     drink_critical: int = 5
     food_warn: int = 15
@@ -2378,6 +2406,10 @@ class Daemon:
         self._workshop_repair_pending = False
         self.started_at = time.time()
         self._last_quicksave = time.time()
+        self._last_live_checkpoint_check = 0.0
+        self._live_checkpoint_lock = threading.Lock()
+        self._live_checkpoint_thread: Optional[threading.Thread] \
+            = None
         # Async quicksave (2026-12-05): the HTTP route used to call
         # _quicksave_if_due under rpc_lock in the request thread, so
         # a save (30-200 s) made every sane client time out with no
@@ -3082,6 +3114,15 @@ class Daemon:
         Display/faulthandler/d_init/bus/bind happened in start()."""
         self._set_startup_phase("connecting")
         self._check_startup_abort()
+        # Scheduled live checkpoints start before any seeding:
+        # the fort's only copy may be inside the DF tree right
+        # now (fresh embark / post-recovery), and startup +
+        # first tick can take many minutes under load.
+        if self.config.live_checkpoint_keep > 0:
+            self._live_checkpoint_thread = threading.Thread(
+                target=self._live_checkpoint_loop, daemon=True,
+                name="dfh-live-checkpoint")
+            self._live_checkpoint_thread.start()
         self.client = DFHackClient(self.config.df_host,
                                    self.config.df_port, timeout=30.0)
         self.client.connect()
@@ -5937,6 +5978,7 @@ class Daemon:
         _stamp("planner_ms")
         self._check_goals(state)
         self._quicksave_if_due()
+        self._checkpoint_pointer_if_due()
         # R2-8 tick timing: the "tick done" line carries the
         # end-to-end tick time (collect through quicksave check)
         # and the daemon's current RSS. The print sits after
@@ -11154,6 +11196,123 @@ class Daemon:
                 f"live-save pointer write failed for {save}: "
                 f"{exc} — supervisor resolution will advance "
                 "to the newest dated backup instead")
+        # Scheduled live checkpoint (2026-12-13): the pointer
+        # only ever names a verified save, so this is the safe
+        # moment to copy it outside the DF tree.
+        self._checkpoint_live_save(save, source)
+        self._last_live_checkpoint_check = time.time()
+
+    def _checkpoint_live_save(self, save: str,
+                              source: str) -> None:
+        """Copy the on-disk save outside the DF tree (scheduled
+        live checkpoint, 2026-12-13). Best effort but loud,
+        exactly like the pointer write: a failed checkpoint is
+        journaled, never a dead quicksave/tick — the next
+        verified quicksave or periodic check retries. Deduped
+        by world.sav hash inside create_live_checkpoint, so
+        calling this on every pointer write costs one hash of
+        world.sav when nothing changed."""
+        keep = self.config.live_checkpoint_keep
+        if keep <= 0:
+            return
+        # The save name comes from the pointer file / quicksave
+        # resolution: it must be one path component, never a
+        # traversal out of the save root.
+        if not save or "/" in save or "\\" in save \
+                or save in (".", ".."):
+            self.journal.log_event(
+                "daemon_error",
+                f"live checkpoint refused: bad save name "
+                f"{save!r}")
+            return
+        save_dir = self.df_dir / "data" / "save" / save
+        if not (save_dir / "world.sav").is_file():
+            return
+        disk_ok, free_bytes = disk_space_ok(
+            self.state_dir, self.config.min_free_disk_bytes)
+        if not disk_ok:
+            self.journal.log_event(
+                "daemon_error",
+                "DISK SPACE LOW: live checkpoint skipped — "
+                f"{free_bytes} bytes free, below the "
+                f"{self.config.min_free_disk_bytes}-byte "
+                "threshold; the fort's only copy is inside the "
+                "DF tree until disk is freed")
+            return
+        try:
+            with self._live_checkpoint_lock:
+                result = checkpoints.create_live_checkpoint(
+                    save_dir, self.state_dir / "checkpoints",
+                    keep=keep,
+                    note=f"live checkpoint ({source})")
+        except Exception as exc:  # noqa: BLE001 - journal, continue
+            self.journal.log_event(
+                "daemon_error",
+                f"live checkpoint failed for {save}: {exc} — "
+                "the fort's only copy is inside the DF tree "
+                "until the next checkpoint lands")
+            return
+        if result.get("created"):
+            self.journal.log_event(
+                "live_checkpoint",
+                f"checkpoint {result['name']} of {save} stored "
+                f"outside the DF tree at "
+                f"{self.state_dir / 'checkpoints'} "
+                f"({result['total_bytes']} bytes, verified; "
+                f"pruned {result['pruned'] or 'none'})")
+        if result.get("kept_corrupt"):
+            self.journal.log_event(
+                "daemon_error",
+                "live checkpoint retention kept corrupt "
+                f"checkpoint(s) {result['kept_corrupt']} — "
+                "inspect them; they are not counted as "
+                "restore points")
+
+    def _live_checkpoint_loop(self) -> None:
+        """Scheduled live checkpoints on their own thread.
+
+        The tick tail alone is not a schedule: a planner tick
+        body runs 200-700 s on the live fort (and far longer
+        under load — scratch proof 2026-12-13: no tick tail
+        in ~6 min), so a fresh embark could sit uncheckpointed
+        for the whole first tick. This thread checks
+        immediately at startup (before seeding/planner) and
+        then every live_checkpoint_interval; it touches only
+        files (pointer + on-disk save), never RPC, so it
+        cannot race the game. The quicksave hook remains the
+        primary path; dedupe makes overlap one hash."""
+        while not self._stop.is_set():
+            try:
+                self._checkpoint_pointer_if_due(force=True)
+            except Exception as exc:  # noqa: BLE001 - keep going
+                self.journal.log_event(
+                    "daemon_error",
+                    f"live checkpoint loop failed: {exc}")
+            self._stop.wait(
+                self.config.live_checkpoint_interval)
+
+    def _checkpoint_pointer_if_due(self,
+                                   force: bool = False) -> None:
+        """Periodic live-checkpoint check: covers
+        the stretches the quicksave hook cannot — a fresh
+        embark before its first quicksave is due, and a run of
+        quicksave failures where the on-disk save is stale but
+        still the only copy. Throttled to
+        live_checkpoint_interval; dedupe makes a no-change
+        check one world.sav hash."""
+        if self.config.live_checkpoint_keep <= 0:
+            return
+        now = time.time()
+        if not force and now - self._last_live_checkpoint_check \
+                < self.config.live_checkpoint_interval:
+            return
+        self._last_live_checkpoint_check = now
+        pointer = save_pointer.read_pointer(
+            self.state_dir / save_pointer.POINTER_FILENAME)
+        save = pointer.get("save") if isinstance(pointer, dict) \
+            else None
+        if isinstance(save, str) and save:
+            self._checkpoint_live_save(save, "periodic-check")
 
     def _quicksave_if_due(self, force: bool = False,
                            budget_s: Optional[float] = None) -> None:

@@ -1,0 +1,19 @@
+# urist-prune-scratch.timer — weekly scratch disk-guard
+# report (2026-12-13). Fires Sundays 05:00 (after the
+# prune-backups report; Persistent: a missed run fires on the
+# next boot). The service is DRY-RUN ONLY (no --delete): it
+# reports reclaimable scratch, it deletes nothing. See the
+# service file for the arming procedure (coordinator-owned).
+# install-supervisor.sh copies both units and enables this
+# timer; enabling a dry-run report is safe, arming deletion
+# is the separate reviewed step.
+[Unit]
+Description=Weekly Urist scratch prune report (disk guard, dry-run only)
+
+[Timer]
+OnCalendar=Sun 05:00
+Persistent=true
+Unit=urist-prune-scratch.service
+
+[Install]
+WantedBy=timers.target

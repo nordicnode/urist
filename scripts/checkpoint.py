@@ -25,8 +25,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.checkpoints import (  # noqa: E402
-    CheckpointError, create_checkpoint, list_checkpoints,
-    restore_checkpoint, verify_checkpoint)
+    DEFAULT_LIVE_KEEP, CheckpointError, create_checkpoint,
+    create_live_checkpoint, list_checkpoints,
+    prune_live_checkpoints, restore_checkpoint,
+    restore_latest_live_checkpoint, verify_checkpoint)
 
 
 def _summary(manifest: dict) -> dict:
@@ -51,6 +53,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--dest", required=True)
     p.add_argument("--overwrite", action="store_true")
+    # Scheduled live checkpoints (2026-12-13): the daemon runs
+    # create-live itself after verified quicksaves; these are
+    # the operator/recovery handles on the same mechanism.
+    p = sub.add_parser("create-live")
+    p.add_argument("--save-dir", required=True)
+    p.add_argument("--root", required=True)
+    p.add_argument("--keep", type=int, default=DEFAULT_LIVE_KEEP)
+    p.add_argument("--note")
+    p = sub.add_parser("restore-latest")
+    p.add_argument("--root", required=True)
+    p.add_argument("--dest", required=True)
+    p.add_argument("--overwrite", action="store_true")
+    p = sub.add_parser("prune-live")
+    p.add_argument("--root", required=True)
+    p.add_argument("--keep", type=int, default=DEFAULT_LIVE_KEEP)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "create":
@@ -62,6 +79,18 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "verify":
             out = {"ok": True, **_summary(
                 verify_checkpoint(Path(args.checkpoint)))}
+        elif args.cmd == "create-live":
+            out = create_live_checkpoint(
+                Path(args.save_dir), Path(args.root),
+                keep=args.keep, note=args.note)
+        elif args.cmd == "restore-latest":
+            out = {"restored": True, **_summary(
+                restore_latest_live_checkpoint(
+                    Path(args.root), Path(args.dest),
+                    overwrite=args.overwrite))}
+        elif args.cmd == "prune-live":
+            out = prune_live_checkpoints(
+                Path(args.root), keep=args.keep)
         else:
             out = {"restored": True, **_summary(restore_checkpoint(
                 Path(args.checkpoint), Path(args.dest),

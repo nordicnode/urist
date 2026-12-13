@@ -2140,7 +2140,8 @@ def decide(state: dict[str, Any],
            refuted_deaths: Any = None,
            hospital_step: Optional[dict[str, Any]] = None,
            hospital_zone_site: Optional[tuple[int, ...]] = None,
-           fort_save_dir: str = ""
+           fort_save_dir: str = "",
+           animals: Optional[dict[str, Any]] = None
            ) -> list[Decision]:
     """Decide what to do next from one snapshot (+ recent events).
 
@@ -2230,7 +2231,11 @@ def decide(state: dict[str, Any],
     ranking of its own). A plan entry with no plant is a named
     fallow: the rule logs it (action "log", goal_key
     "needs:farm-fallow") with the plan's reason instead of
-    guessing a crop. ``logged_farm_fallow`` is the Planner's set
+    guessing a crop. ``animals`` is the daemon's normalised
+    probe_animals payload (animals.normalize_probe output) for
+    rule 2b3 (animal_planner.animal_decisions: pasture / milk /
+    slaughter routes); None or malformed is silence, never a
+    guessed herd. ``logged_farm_fallow`` is the Planner's set
     of (plot_id, why) pairs already journaled (rule 1e3's shape):
     a fallow already logged stays silent until its reason
     changes. None for either means no plan on hand — the rule
@@ -2563,7 +2568,12 @@ def decide(state: dict[str, Any],
         _labor_wants = (("HERBALIST", _herbalist_want, None),
                         ("PLANT", 2, None),
                         ("BREWER", min(2, _still_count), "Still"),
-                        ("COOK", 1, "Kitchen"))
+                        ("COOK", 1, "Kitchen"),
+                        # Animal routes (2b3): a milk/slaughter
+                        # job nobody holds the labor for sits
+                        # unclaimed while the fort starves.
+                        ("MILK", 1, "Farmers"),
+                        ("BUTCHER", 1, "Butchers"))
         for _labor, _want, _shop in _labor_wants:
             if _shop is not None and _workshop(s, _shop) is None:
                 continue
@@ -3502,6 +3512,31 @@ def decide(state: dict[str, Any],
                 f"to cook, gather surface shrubs for raw food now",
                 "designate_gather", {"box": list(gather)},
                 goal_key="food:gather"))
+
+    # -- 2b3. Survival: animal routes (animal-planner) -----------------
+    # Pasture / milk / slaughter (animal_planner.animal_decisions):
+    # a starving fort uses its livestock instead of repeating
+    # gather/cook while yak/sheep stand unused. Gated like rules
+    # 2/2b on the last-dwarf-insane read; the module validates
+    # the animals payload itself (None/malformed is silence).
+    if has_b and not _last_dwarf_insane and animals is not None:
+        from .animal_planner import animal_decisions as _animal_dec
+        _claimed = {tuple(d.kwargs["pos"]) for d in decisions
+                    if d.action in ("build_workshop",
+                                    "create_zone")
+                    and isinstance(d.kwargs.get("pos"),
+                                   (list, tuple))
+                    and len(d.kwargs["pos"]) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in d.kwargs["pos"])}
+        for _ad in _animal_dec(
+                s, animals, sites, workshop_sites, _claimed,
+                _eat_crit, eat_warn_hit, _eat_txt):
+            decisions.append(Decision(
+                _ad["priority"], _ad["domain"], _ad["decision"],
+                _ad["reason"], _ad["action"], _ad["kwargs"],
+                goal_key=_ad["goal_key"]))
 
     # -- 2b1. Survival: kitchen exclusions (VG-52) ---------------------
     # The loop's kitchen lever: forbid cooking a brewable plant to
@@ -5361,11 +5396,52 @@ def decide(state: dict[str, Any],
     # z is below the surface farm site's z. One build per tick.
     farm_plots = s["building_summary"].get("FarmPlot", 0)
     farm_target = max(2, -(-s["citizens"] // 5))
-    if (has_b and has_s and s["seeds"] is not None
-            and s["seeds"] >= 5 and still is not None):
+    # Underground staple urgency (animal-planner): the staple
+    # plot is P5 expansion in peacetime, but a fort whose only
+    # plot is biome-dead (the season plan's fallow carries
+    # biome_biomes — Zokunthob plot #5, BIOME_GLACIER /
+    # BIOME_SWAMP_TEMPERATE_SALTWATER grows none of the seeds on
+    # hand) or whose food/drink is critical has NO working farm
+    # route: the underground plot is survival (P2, needs), the
+    # seeds>=5 + still gate relaxes to any seeds (the staple is
+    # food as well as drink), a second surface plot in the dead
+    # biome is not built, and a missing dug-room site is a held
+    # log naming the soil/mud room it needs instead of silence.
+    _biome_dead: tuple = ()
+    if isinstance(farm_plan, dict):
+        for _entry in farm_plan.values():
+            if isinstance(_entry, dict):
+                _bb = _entry.get("biome_biomes")
+                if isinstance(_bb, (tuple, list)) and _bb and all(
+                        isinstance(b, str) and b for b in _bb):
+                    _biome_dead = tuple(_bb)
+                    break
+    _staple_urgent = bool(_biome_dead) or _eat_crit or _drink_crit
+    _farm_gate = (has_b and has_s and s["seeds"] is not None
+                  and (s["seeds"] >= 1 if _staple_urgent
+                       else s["seeds"] >= 5 and still is not None))
+    if _farm_gate:
         underground_farm_site = sites.get("underground_farm_site") \
-            if sites is not None else None
-        surface_z = farm_site[2] if farm_site is not None else None
+            if isinstance(sites, dict) else None
+        if not (isinstance(underground_farm_site, (list, tuple))
+                and len(underground_farm_site) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool)
+                        for v in underground_farm_site)):
+            underground_farm_site = None
+        # Surface z: the daemon's sites carry it now; the surface
+        # farm site's z is the fallback. Without either, an
+        # existing plot cannot be told underground from surface
+        # — underground_plots stays 0 and the build below may
+        # duplicate a plot the fort already has underground;
+        # that is the pre-existing fail-open, kept: a duplicate
+        # staple plot is harmless, a missing one starves.
+        surface_z = sites.get("surface_z") \
+            if isinstance(sites, dict) else None
+        if not (isinstance(surface_z, int)
+                and not isinstance(surface_z, bool)):
+            surface_z = farm_site[2] \
+                if farm_site is not None else None
         underground_plots = 0
         if surface_z is not None:
             for plot in s["buildings"]:
@@ -5377,18 +5453,48 @@ def decide(state: dict[str, Any],
                 if isinstance(z, int) and not isinstance(z, bool) \
                         and z < surface_z:
                     underground_plots += 1
-        if underground_plots == 0 and underground_farm_site is not None:
+        if underground_plots == 0 \
+                and underground_farm_site is not None:
+            _why = (
+                f"surface plot biome ({', '.join(_biome_dead)}) "
+                f"grows none of the seeds on hand — the "
+                f"underground plump-helmet staple is the only "
+                f"farm route" if _biome_dead else
+                f"edible food {_eat_txt} / drink {_drink_txt} "
+                f"critical and no underground plot — the "
+                f"plump-helmet staple (all seasons, food and "
+                f"drink) goes in the dug room"
+                if _staple_urgent else
+                f"{s['seeds']} seeds in stock and no "
+                f"underground plot — the plump-helmet staple "
+                f"goes in the dug room")
             decisions.append(Decision(
-                5, "expansion", "build an underground farm plot",
-                f"{s['seeds']} seeds in stock and no underground plot "
-                f"— the plump-helmet staple goes in the dug room",
+                2 if _staple_urgent else 5,
+                "needs" if _staple_urgent else "expansion",
+                "build an underground farm plot", _why,
                 "build_farm_plot",
                 {"x": underground_farm_site[0],
                  "y": underground_farm_site[1],
                  "z": underground_farm_site[2],
                  "width": 3, "height": 3},
                 goal_key="expansion:farm-underground"))
-        elif farm_plots < farm_target and farm_site is not None:
+        elif underground_plots == 0 and _staple_urgent:
+            _held = (
+                f"no underground farm plot and no verified "
+                f"dug-room farm site on hand "
+                f"({'biome-dead surface plot ' + ', '.join(_biome_dead) if _biome_dead else 'food/drink critical'}; "
+                f"edible food {_eat_txt}, drink {_drink_txt}) "
+                f"— the plump-helmet staple needs a dug room "
+                f"on soil (or muddied stone) below the surface; "
+                f"dig the room / derive the site, gather "
+                f"surface shrubs meanwhile")
+            decisions.append(Decision(
+                2, "needs",
+                "underground staple held: no dug-room site",
+                _held, "log", {"message": _held},
+                goal_key="expansion:farm-underground:held"))
+        elif farm_plots < farm_target and farm_site is not None \
+                and not _biome_dead:
             decisions.append(Decision(
                 5, "expansion", "build a farm plot",
                 f"{s['seeds']} seeds in stock and {farm_plots} farm "
@@ -7424,7 +7530,8 @@ class Planner:
             refuted_deaths: Any = None,
             hospital_step: Optional[dict[str, Any]] = None,
             hospital_zone_site: Optional[tuple[int, ...]] = None,
-            fort_save_dir: str = ""
+            fort_save_dir: str = "",
+            animals: Optional[dict[str, Any]] = None
             ) -> tuple[list[Decision], str, Optional[str]]:
         """Decide one tick: the model when a decider is attached
         and it returns decisions, else the rule engine. A model
@@ -7529,7 +7636,7 @@ class Planner:
             deaths=deaths, refuted_deaths=refuted_deaths,
             hospital_step=hospital_step,
             hospital_zone_site=hospital_zone_site,
-            fort_save_dir=fort_save_dir)
+            fort_save_dir=fort_save_dir, animals=animals)
         if self._model_decider is not None:
             # A decider that returns a fallback with no reason is
             # itself a decider error — a rule row with a NULL
@@ -7662,7 +7769,8 @@ class Planner:
             now_tick: Any = None,
             deaths: Optional[list[dict[str, Any]]] = None,
             refuted_deaths: Any = None,
-            fort_save_dir: str = "") -> None:
+            fort_save_dir: str = "",
+            animals: Optional[dict[str, Any]] = None) -> None:
         """The survival escalation ladder (2026-12-04): the
         backstop for a model that keeps ignoring a survival
         need. Only ever called on a tick the model decided
@@ -7807,7 +7915,7 @@ class Planner:
                 deferred_first_seen=self._deferred_first_seen,
                 now_tick=now_tick,
                 deaths=deaths, refuted_deaths=refuted_deaths,
-                fort_save_dir=fort_save_dir)
+                fort_save_dir=fort_save_dir, animals=animals)
         except Exception as exc:  # noqa: BLE001 - ladder is advisory
             self.journal.log_event(
                 "planner_error",
@@ -7933,7 +8041,8 @@ class Planner:
              blocked: Optional[Any] = None,
              picked_out: Optional[Any] = None,
              hospital_step: Optional[dict[str, Any]] = None,
-             hospital_zone_site: Optional[tuple[int, ...]] = None
+             hospital_zone_site: Optional[tuple[int, ...]] = None,
+             animals: Optional[dict[str, Any]] = None
              ) -> list[dict[str, Any]]:
         """Decide + execute. Returns one journal-ready record per
         decision considered (executed, logged, or skipped).
@@ -8184,7 +8293,7 @@ class Planner:
                 deaths=deaths, refuted_deaths=refuted_deaths,
                 hospital_step=hospital_step,
                 hospital_zone_site=hospital_zone_site,
-                fort_save_dir=fort_save_dir)
+                fort_save_dir=fort_save_dir, animals=animals)
             # The decider for THIS tick, for every journal row
             # the execute loop writes below.
             self._tick_decider = _decider
@@ -8254,7 +8363,7 @@ class Planner:
                 suspended_reachable=suspended_reachable,
                 now_tick=now_tick,
                 deaths=deaths, refuted_deaths=refuted_deaths,
-                fort_save_dir=fort_save_dir)
+                fort_save_dir=fort_save_dir, animals=animals)
         else:
             self._survival_ignored.clear()
             self._survival_escalated = set()

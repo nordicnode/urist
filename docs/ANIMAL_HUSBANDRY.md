@@ -92,8 +92,15 @@ the unit's BuildingCivzoneAssigned ref, both read back),
 `mark_slaughter` (flags2.slaughter; pets refused), and
 `queue_job` milk_creature / shear_creature at a farmer's
 workshop. Still open: gelding marks, training assignment,
-cage state, per-animal history, planner/snapshot task wiring,
-egg/nest-box handling. The pre-slice record follows.
+cage state, per-animal history, egg/nest-box handling.
+Planner/snapshot wiring landed 2026-12-12 (animal-planner,
+`proof/animal-planner/PROOF.md`): the daemon probes the herd
+per tick, the snapshot carries an Animals section with the
+guidance above, and planner rule 2b3 automatically pastures
+starving grazers, milks milk-ready animals at food
+warn/critical, and slaughters surplus non-pets (breeding
+core kept) at food critical, building the farmer's/butcher's
+shop when missing. The pre-slice record follows.
 
 Almost nothing useful about individual animals. That is the first gap,
 and it blocks everything else.

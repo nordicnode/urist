@@ -1104,6 +1104,41 @@ def _gather(gather_box: Any,
     return f"Gather: {body}", body
 
 
+def _animals_section(animals: Any) -> tuple[str, str]:
+    """The Animals section: herd + the food routes it offers.
+
+    ``animals`` is the daemon's normalised probe_animals
+    payload (previous tick's, the dig_site convention), or
+    None before the first probe — None/malformed renders
+    nothing, never "no animals, all fine". The lines are
+    animals.summarize's guidance (grazers unpastured,
+    milk/shear-ready, marked, over-capacity, surplus
+    slaughter candidates), so the snapshot, GET /v1/animals
+    and planner rule 2b3 all name the same routes. A herd
+    with nothing actionable renders one count line.
+    """
+    from . import animals as _animals
+    if not isinstance(animals, dict) or "animals" not in animals:
+        return "", ""
+    try:
+        summary = _animals.summarize(animals)
+    except Exception:  # noqa: BLE001 - malformed cache, no section
+        return "", ""
+    by_race = summary.get("by_race") or {}
+    herd = ", ".join(f"{race.lower()} x{n}"
+                     for race, n in sorted(by_race.items()))
+    head = (f"Animals: {summary['count']} tame"
+            + (f" ({herd})" if herd else "")
+            + f", {summary['pasture_count']} pasture(s).")
+    lines = [head] + [f"  {g}" for g in summary["guidance"]]
+    short = (f"{summary['count']} tame, "
+             f"{len(summary['grazers_unpastured'])} grazer(s) "
+             f"unpastured, {len(summary['milk_ready'])} "
+             f"milk-ready, "
+             f"{len(summary['slaughter_candidates'])} surplus")
+    return "\n".join(lines), short
+
+
 def _ghost_line(ghosts: Any) -> str:
     """The snapshot's ghost line: count + names (VG-14).
 
@@ -4615,7 +4650,8 @@ def assemble(state: dict[str, Any],
              diff_only: bool = False,
              record_baselines: bool = True,
              farm_plan: Optional[dict[Any, Any]] = None,
-             manager_present: Optional[bool] = None
+             manager_present: Optional[bool] = None,
+             animals: Optional[dict[str, Any]] = None
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
 
@@ -4935,6 +4971,8 @@ def assemble(state: dict[str, Any],
             gather_brewable_unmarked=gather_brewable_unmarked))
     kitchen_text, kitchen_short = _guard("kitchen",
                                          lambda: _kitchen(state))
+    animals_text, animals_short = _guard(
+        "animals", lambda: _animals_section(animals))
     clothing_text, clothing_short = _guard(
         "clothing", lambda: _clothing(state))
     materials_text, materials_short = _guard(
@@ -5193,6 +5231,8 @@ def assemble(state: dict[str, Any],
                  cut=lambda: gather_text.split("\n")[0]),
         _section("kitchen", kitchen_text, kitchen_short, 65,
                  cut=lambda: kitchen_text.split("\n")[0]),
+        _section("animals", animals_text, animals_short, 70,
+                 cut=lambda: animals_text.split("\n")[0]),
         _section("clothing", clothing_text, clothing_short, 65,
                  cut=lambda: clothing_text.split("\n")[0]),
         _section("materials", materials_text, materials_short, 65,

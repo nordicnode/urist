@@ -1,0 +1,18 @@
+{
+  "leg_a": {
+    "drained": true,
+    "phantom_journal_rows": 1,
+    "job_completed_rows": 1200,
+    "job_completed_distinct": 1200,
+    "snapshot_shows_phantom": false,
+    "events_section": "Events (most urgent first):\n  [P1] new_arrival: unit_id=5497, name=, race=DEMON_14, kind=visitor, role=visitor, at_baseline=True\n  [P1] new_arrival: unit_id=5498, name=, race=DEMON_14, kind=visitor, role=visitor, at_baseline=True\n  [P1] new_arrival: unit_id=5499, name=, race=DEMON_14, kind=visitor, role=visitor, at_baseline=True\n  [P1] new_arrival: unit_id=5500, name=, race=DEMON_14, kind=visitor,"
+  },
+  "leg_b": {
+    "phantom_journal_rows": 1,
+    "job_completed_rows": 1200,
+    "job_completed_distinct": 1200,
+    "snapshot_shows_phantom": false,
+    "events_section": "Events (most urgent first):\n  [P3] daemon_started: version=phase4, pid=70427"
+  },
+  "passed": true
+}

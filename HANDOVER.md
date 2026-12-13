@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/event-replay-contamination` (phantom deaths from watch-log replay, UNMERGED; coordinator gates merge/deploy)
+
+Root cause: offset-lost/truncated drains replay the whole
+shared watch log from byte 0 (M7 recovery); the poller
+republished every historical record as a fresh bus event —
+ring dedup (1000) cannot hold a tens-of-thousands burst and
+LP-25 voiding only removes future-dated rows, so past-dated
+phantom deaths (live: unit 10280 year-243 death republished
+4x on 2026-12-12, read as current on Zokunthob; embark
+decision 649 "three deaths") rendered in the snapshot Events
+section with no date filter. Fix: durable watcher identity
+(type/dedup_key/year/tick) remembered for the whole journal,
+rebuilt at load and after LP-25 voids (rewound timelines can
+re-reach events; M7 corroboration unchanged; old
+`unit_death:{uid}` keys canonicalized), occurrence-carrying
+unit_death dedup keys, and a 14-day snapshot Events recency
+window vs the fort clock. Live scratch proof (:127/5026/
+8810, clean base): phantom + 1200-job burst journaled once,
+offset-deleted restart replay republished nothing (phantom
+1, jobs 1200/1200 distinct), snapshot clean; genuine watcher
+death (citizen 5413, blood_count=0 staging) journaled once
+and rendered P1. Suite 8701 passed, ruff clean, teardown
+verified rc=0 (second stack killed by VM restart, check
+rc=0). Proof: `proof/event-replay-contamination/PROOF.md`.
+
 ## 2026-12-13 — branch `track/live-checkpoint` (scheduled live checkpoints + scratch disk guard, UNMERGED; coordinator gates merge/deploy)
 
 Live Zokunthob save LOST 2026-12-13 when `third_party/df_47_05`

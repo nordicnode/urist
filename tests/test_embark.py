@@ -439,6 +439,59 @@ def test_generate_world_no_reuse_deletes_partial_and_runs(monkeypatch,
     assert not (partial / "stray").exists()
 
 
+def test_generate_world_250y_preset_ensured_on_stock_world_gen(
+        monkeypatch, tmp_path):
+    # Clean-machine quickstart: the stock world_gen.txt defines
+    # SMALL REGION but not SMALL REGION 250Y. Asking generate_world
+    # for 250Y must append the preset block (idempotently) instead
+    # of failing loud or letting DF fall back to its default set.
+    wg = _world_gen_with_preset(tmp_path, preset="SMALL REGION")
+    before = wg.read_bytes()
+    region = tmp_path / "data" / "save" / "region1"
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        assert cmd[-1] == "SMALL REGION 250Y"
+        # The preset must already be defined when -gen starts.
+        assert "[TITLE:SMALL REGION 250Y]" in wg.read_text(
+            encoding="utf-8")
+        region.mkdir(parents=True, exist_ok=True)
+        (region / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+    res = embark.generate_world(tmp_path, 1, 20261128,
+                                preset=embark.PRESET_250Y,
+                                display=":134")
+    assert res["ok"] is True and res["preset"] == "SMALL REGION 250Y"
+    after = wg.read_bytes()
+    assert after.startswith(before)
+    assert after.count(b"[TITLE:SMALL REGION 250Y]") == 1
+    # Second ensure is a no-op: never duplicates the block.
+    assert embark.ensure_preset_250y(tmp_path) is False
+    assert wg.read_bytes() == after
+
+
+def test_generate_world_250y_malformed_world_gen_fails_loud(
+        monkeypatch, tmp_path):
+    # A world_gen.txt that is not a world_gen file at all must
+    # raise before -gen runs, never append blindly.
+    path = tmp_path / "data" / "init" / "world_gen.txt"
+    path.parent.mkdir(parents=True)
+    path.write_text("not a world gen file\n", encoding="utf-8")
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    with pytest.raises(embark.EmbarkError, match="no \\[WORLD_GEN\\]"):
+        embark.generate_world(tmp_path, 1, 20261128,
+                              preset=embark.PRESET_250Y,
+                              display=":134")
+
+
 def _make_region(tmp_path, name="world.dat", extra=2):
     """A fake region dir with a world file and a few extra files."""
     region = tmp_path / "data" / "save" / "region6"
@@ -951,14 +1004,16 @@ def test_generate_world_fails_loud_on_missing_preset(monkeypatch, tmp_path):
     # DF silently falls back to the default parameter set for an
     # undefined preset name (SMALL REGION 250Y screens generated
     # MEDIUM ISLAND 1050y worlds, 2026-12-05) -- generate_world must
-    # refuse before -gen runs, not after a wasted gen.
+    # refuse before -gen runs, not after a wasted gen. (250Y itself
+    # is now ensured by generate_world; any other undefined preset
+    # still fails loud.)
     _world_gen_with_preset(tmp_path, preset="SMALL REGION")
     monkeypatch.setattr(embark.subprocess, "run",
                         lambda *a, **k: (_ for _ in ()).throw(
                             AssertionError("must not run -gen")))
     with pytest.raises(embark.EmbarkError, match="not defined"):
         embark.generate_world(tmp_path, 6, 20261127,
-                              preset="SMALL REGION 250Y")
+                              preset="SMALL REGION 999Y")
 
 
 def test_generate_world_no_display_fails_loud(monkeypatch, tmp_path):
@@ -1014,14 +1069,14 @@ def _load_embark_script():
 def test_embark_script_launch_env_pins_x11_despite_wayland(monkeypatch):
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
     monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
-    env = _load_embark_script()._launch_env(":123")
+    env = _load_embark_script()._launch_env(":123", 5033)
     assert env["DISPLAY"] == ":123"
     assert env["SDL_VIDEODRIVER"] == "x11"
 
 
 def test_embark_script_launch_env_respects_explicit_driver(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
-    env = _load_embark_script()._launch_env(":123")
+    env = _load_embark_script()._launch_env(":123", 5033)
     assert env["SDL_VIDEODRIVER"] == "dummy"
 
 
@@ -1065,3 +1120,109 @@ def test_move_rect_to_converges_after_flaky_keys(monkeypatch):
     res = embark.move_rect_to(object(), "1", ":133", 12, 11)
     assert res["ok"] is True
     assert res["rect_min"] == {"x": 12, "y": 11}
+def test_embark_script_launch_sets_rpc_port_env(monkeypatch, tmp_path):
+    # Clean-machine rehearsal: a fresh DF install listens on RPC
+    # 5000, so scripts/embark.py --full --port N must launch DF with
+    # DFHACK_PORT=N or it waits forever on a port nothing answers.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "embark_script",
+        Path(__file__).resolve().parent.parent / "scripts" / "embark.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            captured["argv"] = argv
+            captured.update(kwargs)
+
+    monkeypatch.setattr(script.subprocess, "Popen", FakePopen)
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+    script._launch_df(tmp_path, ":134", 5033)
+    assert captured["argv"] == ["./dfhack"]
+    assert captured["cwd"] == tmp_path
+    assert captured["env"]["DISPLAY"] == ":134"
+    assert captured["env"]["DFHACK_PORT"] == "5033"
+    assert captured["env"]["SDL_VIDEODRIVER"] == "x11"
+
+
+def _fake_gen_run(monkeypatch, tmp_path, calls):
+    partial = tmp_path / "data" / "save" / "region6"
+
+    class FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls["env"] = kwargs.get("env", {})
+        partial.mkdir(parents=True, exist_ok=True)
+        (partial / "world.dat").write_bytes(b"WORLD")
+        return FakeProc()
+
+    monkeypatch.setattr(embark.subprocess, "run", fake_run)
+
+
+def test_generate_world_port_sets_dfhack_port_env(monkeypatch, tmp_path):
+    # The -gen DF binds an RPC port even though nobody uses it:
+    # without DFHACK_PORT it binds the install's remote-server.json
+    # port (5000 fresh), colliding with a live fort while the
+    # caller's stack is on --port (rehearsal 2026-12-08). An
+    # explicit port must also override an inherited DFHACK_PORT.
+    _world_gen_with_preset(tmp_path)
+    calls = {}
+    _fake_gen_run(monkeypatch, tmp_path, calls)
+    monkeypatch.setenv("DFHACK_PORT", "5000")
+    res = embark.generate_world(tmp_path, 6, 20261128,
+                                display=":98", port=5033)
+    assert res["ok"] is True
+    assert calls["env"]["DFHACK_PORT"] == "5033"
+
+
+def test_generate_world_no_port_respects_inherited_env(monkeypatch,
+                                                       tmp_path):
+    _world_gen_with_preset(tmp_path)
+    calls = {}
+    _fake_gen_run(monkeypatch, tmp_path, calls)
+    monkeypatch.setenv("DFHACK_PORT", "5017")
+    res = embark.generate_world(tmp_path, 6, 20261128, display=":98")
+    assert res["ok"] is True
+    assert calls["env"]["DFHACK_PORT"] == "5017"
+
+
+@pytest.mark.parametrize("bad_port", [0, -1, 65536, "5033", 50.5, True])
+def test_generate_world_malformed_port_fails_loud(monkeypatch, tmp_path,
+                                                  bad_port):
+    _world_gen_with_preset(tmp_path)
+    monkeypatch.setattr(embark.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not run -gen")))
+    with pytest.raises(embark.EmbarkError, match="port must be"):
+        embark.generate_world(tmp_path, 6, 20261128,
+                              display=":98", port=bad_port)
+
+
+def _load_embark_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "embark_script",
+        Path(__file__).resolve().parent.parent / "scripts" / "embark.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+@pytest.mark.parametrize("argv", [
+    ["--port", "0"], ["--port", "65536"], ["--port", "-5"],
+    ["--region", "0"], ["--region", "-1"],
+    ["--gen-timeout", "0"], ["--gen-timeout", "-10"],
+    ["--gen-timeout", "nan"],
+])
+def test_embark_script_rejects_malformed_args(tmp_path, argv):
+    script = _load_embark_script()
+    with pytest.raises(SystemExit) as excinfo:
+        script.main(["--df-dir", str(tmp_path), "--full", *argv])
+    assert excinfo.value.code == 2

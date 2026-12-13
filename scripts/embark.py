@@ -55,17 +55,25 @@ def _wait_rpc(host: str, port: int, timeout: float = 120.0) -> None:
     raise SystemExit(f"embark: RPC port {port} never came up")
 
 
-def _launch_env(display: str) -> dict[str, str]:
-    """Environment for the launched DF: DISPLAY, the x11 SDL pin,
-    and the deblibs LD_LIBRARY_PATH."""
+def _launch_env(display: str, port: int) -> dict[str, str]:
+    """Environment for the launched DF: DISPLAY, DFHACK_PORT, the
+    x11 SDL pin, and the deblibs LD_LIBRARY_PATH.
+
+    DFHACK_PORT must match the RPC port this driver waits on: a
+    fresh DF install listens on 5000 (DFHack's built-in default),
+    so without it --full with any other --port waits on a port
+    nothing will ever answer (clean-machine rehearsal finding).
+    """
     env = dict(os.environ)
     env["DISPLAY"] = display
+    env["DFHACK_PORT"] = str(port)
     # Wayland (2026-12-06, reload_fort.launch_env): SDL2 via
     # sdl12-compat picks the Wayland driver whenever WAYLAND_DISPLAY
     # is set, ignoring DISPLAY — DF never maps an X window on the
     # Xvfb display and df_window_id() returns None. Pin x11
     # (setdefault: an explicitly chosen driver is respected).
     env.setdefault("SDL_VIDEODRIVER", "x11")
+    env.setdefault("TERM", "xterm")
     # Deblibs path built from the package list in
     # dfagent_harness.deblibs (single source of truth) — never from
     # a hand-written ldpath file, which went stale (2026-12-04).
@@ -75,10 +83,10 @@ def _launch_env(display: str) -> dict[str, str]:
     return env
 
 
-def _launch_df(df_dir: Path, display: str) -> subprocess.Popen:
+def _launch_df(df_dir: Path, display: str, port: int) -> subprocess.Popen:
     """Launch ./dfhack on the display (see _launch_env)."""
     proc = subprocess.Popen(["./dfhack"], cwd=df_dir,
-                            env=_launch_env(display),
+                            env=_launch_env(display, port),
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
     return proc
@@ -102,10 +110,23 @@ def main(argv: list[str] | None = None) -> int:
                         help="profile + fileresult only, print the count")
     parser.add_argument("--full", action="store_true",
                         help="gen + launch + navigate + embark")
+    parser.add_argument("--gen-timeout", type=float, default=7200.0,
+                        help="world-gen timeout in seconds (default "
+                             "7200; a full-history SMALL REGION gen "
+                             "can take over an hour on a slow CPU)")
     parser.add_argument("--profile", default="m2",
                         choices=["m2"],
                         help="finder profile to use (m2 only for now)")
     args = parser.parse_args(argv)
+    # Reject nonsense before it costs a world gen or a 180 s RPC
+    # wait on a port nothing can listen on.
+    if not 1 <= args.port <= 65535:
+        parser.error(f"--port must be in 1..65535, got {args.port}")
+    if args.region < 1:
+        parser.error(f"--region must be >= 1, got {args.region}")
+    if not args.gen_timeout > 0:  # also rejects NaN
+        parser.error(
+            f"--gen-timeout must be > 0, got {args.gen_timeout}")
 
     df_dir = Path(args.df_dir)
     if not df_dir.is_dir():
@@ -119,7 +140,9 @@ def main(argv: list[str] | None = None) -> int:
               flush=True)
         res = embark.generate_world(df_dir, args.region, args.seed,
                                     args.preset,
-                                    display=args.display)
+                                    timeout=args.gen_timeout,
+                                    display=args.display,
+                                    port=args.port)
         print(f"embark: world generated: {res}", flush=True)
         if args.gen and not args.full:
             return 0
@@ -128,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.full:
         print(f"embark: launching ./dfhack on {args.display} ...",
               flush=True)
-        proc = _launch_df(df_dir, args.display)
+        proc = _launch_df(df_dir, args.display, args.port)
         _wait_rpc(args.host, args.port, timeout=180.0)
         print("embark: RPC up, waiting for the title screen ...",
               flush=True)

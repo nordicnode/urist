@@ -153,6 +153,49 @@ def history_read(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dic
         summary = query.get("summary", [None])[0]
         question = query.get("q", [None])[0]
         causal = query.get("causal", [None])[0]
+        battle = query.get("battle", [None])[0]
+        if battle is not None:
+            # Battle play-by-play (R2-30): the siege replay from
+            # persisted records -- battle events + shelter
+            # decisions + Store deaths, chronological. year
+            # narrows to one year, limit keeps the last N;
+            # season/kind/dwarf/q/summary/causal are a second,
+            # ambiguous view, so they are a 400 with battle.
+            if battle != "1":
+                raise ValueError(
+                    f"bad battle: {battle!r} (want '1')")
+            if season is not None or kind is not None \
+                    or dwarf_raw is not None \
+                    or question is not None \
+                    or summary is not None or causal is not None:
+                raise ValueError(
+                    "battle=1 takes only year/limit filters")
+            if ctx.daemon is None:
+                _error(handler, 503, "GAME_NOT_RUNNING",
+                       "daemon journal is not available "
+                       "in this mode")
+                return
+            deaths = []
+            try:
+                for death in ctx.daemon.store.deaths():
+                    row = dict(death)
+                    uid = row.get("unit_id")
+                    if isinstance(uid, int):
+                        name = ctx.daemon._season_dwarf_name(uid)
+                        if name:
+                            row["name"] = name
+                    deaths.append(row)
+            except Exception:  # noqa: BLE001 - replay w/o deaths
+                deaths = []
+            since = (year, 0) if year is not None else None
+            until = (year, 403199) if year is not None else \
+                getattr(ctx.daemon, "_battle_last_clock", None)
+            replay = ctx.daemon.journal.battle_play_by_play(
+                deaths, since=since, until=until, limit=limit)
+            _json(handler, 200, {"entries": replay["entries"],
+                                 "count": replay["count"],
+                                 "skipped": replay["skipped"]})
+            return
         if causal is not None:
             # Causal links (R2-27): derived across season records
             # at query time. year/season/kind/dwarf narrow the

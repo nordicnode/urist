@@ -56,6 +56,11 @@ EVENT_KINDS = frozenset({
     "birth", "death", "arrival", "departure", "mood", "siege",
     "trade", "caravan", "liaison", "completion", "cancellation",
     "distress",
+    # R2-30 battle play-by-play: hostile spawn/tier/gone/clear/
+    # fall (detail carries the battle kind + tier/count) and
+    # shelter decision steps, so a season record replays a
+    # siege without opening the journal.
+    "battle", "shelter",
 })
 
 #: Stock fields a season record tracks. The same fields the diary

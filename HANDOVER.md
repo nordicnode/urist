@@ -24,6 +24,32 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/stocks-forbidden-audit` (usable-stock definition, UNMERGED; coordinator gates merge/deploy)
+
+Audit of every planner-trusted stock count on scratch copy
+of the live save (tick 373492): only wood/blocks/well-parts/
+brewable-plants excluded forbidden — drink 20u incl. 3u
+forbidden (17u in_job with no referencing job, so in_job is
+NOT a general exclusion), seeds 142 incl. 9 planted in farm
+plot #17, barrels 41 incl. 29 forbidden, stone/bed/coffin/
+cloth/metal/fuel/anvil/quern/garments/by_material all raw.
+ANY_EDIBLE_RAW contains prepared meals (meal 10529):
+edible_raw included it and eat_now added it again (102 for
+99). Fix: one usable() in stocks.lua (not forbidden, not
+rotten if perishable, not construction, not in a forbidden
+container) feeds every headline, by_material, garments and
+by_type usable_*; edible set filters FOOD; planner
+items_by_type / item_count / clothing / cookable fallbacks
+read usable with old-collect raw fallback. Live staged:
+forbidden barrel (9u drink) drink 17→8, forbidden meal+cloth
+food 230→227 cloth 5→0, 5 forbidden boulders+bed stone/bed
+0 (old-count shape fires STONE_CRAFT craft-relief on phantom
+stone). Gaps: thread headline still counts cavern webs
+(weave gated on reachable probe); category_stacks raw by
+design. Proof: `proof/stocks-forbidden-audit/PROOF.md`;
+scratch stack DOWN verified (check rc=0, ports 5043/8833
+free).
+
 ## 2026-12-13 — branch `track/farm-planting` (farm planting never lands, UNMERGED; coordinator gates merge/deploy)
 
 Four stacked defects, all measured live on scratch copy of the

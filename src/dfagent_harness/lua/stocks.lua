@@ -45,8 +45,33 @@
 -- in_building there is incidental, not construction.
 -- (probe_material.lua already uses this rule for "accessible":
 -- in_building items cannot be used by jobs.)
+--
+-- USABLE STOCK (stocks-forbidden-audit, 2026-12-13): every
+-- headline below, every by_material row, and by_type's
+-- usable_units/usable_stacks use ONE definition — an item a
+-- dwarf can actually take and use: not forbidden, not rotten
+-- (perishables), not construction material (in_building
+-- without a container — a planted seed in a farm plot and a
+-- placed bed share that signature; seeds in a box inside a
+-- building are in_inventory and stay usable), and not inside
+-- a forbidden container. Before this, only wood/blocks/well
+-- parts/brewable plants excluded forbidden: live scratch
+-- census (tick 373492) read drink 20u with 3u forbidden,
+-- seeds 142 with 9 planted in the farm plot, barrels 41 with
+-- 29 forbidden. in_job is NOT part of the general definition
+-- (17 of those 20 drink units read in_job with no job in the
+-- world referencing them — excluding in_job would zero the
+-- drink stock); it stays only on the loose/placeable
+-- headlines where live proof established it (bed, coffin,
+-- well/pump parts, empty barrels). Stockpile residence is
+-- likewise only an empty-barrel exclusion (the pile claim);
+-- stock in a pile is normal usable stock for everything else.
+-- by_type units/stacks and category_stacks stay RAW inventory
+-- (postcondition deltas, wagon-seed suggestion); consumers
+-- that gate on availability read usable_* / the headlines.
 local ok, err = pcall(function()
   local by_type = {}
+  local usable_by_type = {}
   local total_stacks, total_units = 0, 0
   local mat_breakdown = {}
   local empty_barrels = 0
@@ -97,6 +122,48 @@ local ok, err = pcall(function()
       end
     end
     return false
+  end
+  -- Container-forbidden cache: contents of a forbidden barrel/
+  -- bag cannot be taken even though the contents' own forbid
+  -- flag is clear (live census: forbidden drink sat in an
+  -- unforbidden barrel and vice versa is the same shape).
+  -- Only in_inventory items can have a container, so the walk
+  -- never touches the on-ground majority; verdict cached per
+  -- container id like the trader walk's.
+  local container_forbid_cache = {}
+  local function container_forbidden(it)
+    if not it.flags.in_inventory then return false end
+    local cont = dfhack.items.getContainer(it)
+    if cont == nil then return false end
+    local cached = container_forbid_cache[cont.id]
+    if cached == nil then
+      cached = cont.flags.forbid and true or false
+      container_forbid_cache[cont.id] = cached
+    end
+    return cached
+  end
+  -- The one usable definition (see header). perishable adds
+  -- the rotten exclusion; corpses/garments call without it (a
+  -- rotten corpse still needs burial, a worn rotten shirt
+  -- still covers).
+  local function usable(it, perishable)
+    if it.flags.forbid then return false end
+    if perishable and it.flags.rotten then return false end
+    if it.flags.in_building and not it.flags.in_inventory then
+      return false
+    end
+    if container_forbidden(it) then return false end
+    return true
+  end
+  local perishable_types = {}
+  for _, gated in ipairs({
+    df.item_type.DRINK, df.item_type.FOOD, df.item_type.MEAT,
+    df.item_type.FISH, df.item_type.FISH_RAW,
+    df.item_type.PLANT, df.item_type.PLANT_GROWTH,
+    df.item_type.CHEESE, df.item_type.EGG,
+    df.item_type.SEEDS,
+  }) do
+    perishable_types[gated] = true
   end
   -- Justice-probe-timeout memoisation (stocks.lua 23 s on the
   -- year-341 fort): isCitizen is a pure function of the holder
@@ -298,7 +365,15 @@ local ok, err = pcall(function()
   -- (brewable_excluded_stacks), never silently dropped.
   local edible_raw_set = {}
   for _, it in ipairs(df.global.world.items.other[df.items_other_id.ANY_EDIBLE_RAW]) do
-    edible_raw_set[it.id] = true
+    -- Prepared meals (FOOD) ARE in ANY_EDIBLE_RAW (live
+    -- 2026-12-13: meal 10529, 3u, in the category) despite
+    -- the name — counting them here double-counted eat-now
+    -- (materials.eat_now_units adds meals separately) and
+    -- read a cooked meal as a cookable raw stack. Raw means
+    -- raw: FOOD never enters this set.
+    if it:getType() ~= df.item_type.FOOD then
+      edible_raw_set[it.id] = true
+    end
   end
   local brew_excluded_plants = {}
   local cook_excluded_plants = {}
@@ -321,15 +396,15 @@ local ok, err = pcall(function()
   end
   local mat_token_cache = {}
   local function add_mat(itype, it)
-    -- A rotten/forbidden PLANT is not brewable stock (the game
+    -- by_material rows are usable stock (header definition):
+    -- a rotten/forbidden PLANT is not brewable stock (the game
     -- cancels its brew with "Needs unrotten DRINK_MAT-producing
-    -- plants"), so it never reaches the by_material units the
-    -- brewable-plants count sums — the same population as
-    -- brewable_stacks below, so units and stacks can never
-    -- contradict each other. Other types keep their legacy
-    -- totals (food_units is a total by design, VG-17).
-    if itype == df.item_type.PLANT
-      and (it.flags.rotten or it.flags.forbid) then
+    -- plants"), a forbidden BOULDER is not smeltable ore, a
+    -- planted SEED is not plantable seed, forbidden charcoal
+    -- is not fuel. Every by_material consumer gates a job or
+    -- a shortage on these rows, so unusable units never reach
+    -- them — the same population as the headlines below.
+    if not usable(it, perishable_types[itype]) then
       return
     end
     -- Guarded like the decode below: a material read that
@@ -394,16 +469,16 @@ local ok, err = pcall(function()
     end
   end
   -- VG-17: the game's ANY_EDIBLE_RAW category is the ground truth
-  -- for "can eat now" — it holds raw edibles only (fruit, edible
-  -- plants) and excludes rotten/forbidden items (live 2026-11-30:
-  -- all 177 stacks unforbidden/unrotten; the old food counter
-  -- read 19u of which only 2 were edible raw). Build the set
-  -- BEFORE the IN_PLAY loop so the trader filter below applies
-  -- to edible_raw exactly as to food. Prepared meals (FOOD) are
-  -- NOT in ANY_EDIBLE_RAW — the game classifies cooked food
-  -- under ANY_GOOD_FOOD — so they are counted in food below but
-  -- not here; the Python eat-now helper adds them from
-  -- items.by_type instead (see materials.eat_now_units).
+  -- for "can eat now" — it holds raw edibles (fruit, edible
+  -- plants) AND prepared meals (live 2026-12-13, see the set
+  -- build above; FOOD is filtered out there so this count is
+  -- raw-only) and excludes rotten/forbidden items (live
+  -- 2026-11-30: all 177 stacks unforbidden/unrotten; the old
+  -- food counter read 19u of which only 2 were edible raw).
+  -- Build the set BEFORE the IN_PLAY loop so the trader filter
+  -- below applies to edible_raw exactly as to food. The Python
+  -- eat-now helper adds usable meals from items.by_type
+  -- instead (see materials.eat_now_units) — exactly once.
   local edible_raw_units, edible_raw_stacks = 0, 0
   -- Brewable stacks (2026-12-03): one brew job consumes one whole
   -- plant STACK (DF wiki, Still page: "A single stack of plants
@@ -514,19 +589,29 @@ local ok, err = pcall(function()
     end
     local t = it:getType()
     local qty = it:getStackSize()
-    if not it.flags.in_building then
+    -- Usable-stock accumulators (header definition). The
+    -- placeable headlines (bed/coffin) add not-in_job on top:
+    -- a bed reserved by a job cannot be placed right now.
+    local is_usable = usable(it, perishable_types[t])
+    if is_usable then
+      local ue = usable_by_type[t]
+      if not ue then
+        ue = {stacks = 0, units = 0}; usable_by_type[t] = ue
+      end
+      ue.stacks = ue.stacks + 1
+      ue.units = ue.units + qty
       if t == df.item_type.BOULDER or t == df.item_type.ROUGH
         or t == df.item_type.BLOCKS then
         stone_units = stone_units + qty
         stone_stacks = stone_stacks + 1
       end
       -- R2-20 industries: blocks separately (the ashery's build
-      -- material) — same usable rule as stone above, plus not
-      -- forbidden: blocks_units is also the well route's block
-      -- count, and a forbidden block cannot be fetched by the
+      -- material) — the same usable rule as stone above:
+      -- blocks_units is also the well route's block count, and
+      -- a forbidden block cannot be fetched by the
       -- ConstructBuilding job (wells live proof 2026-12-12;
       -- probe_material.lua applies the same forbid rule).
-      if t == df.item_type.BLOCKS and not it.flags.forbid then
+      if t == df.item_type.BLOCKS then
         blocks_units = blocks_units + qty
         blocks_stacks = blocks_stacks + 1
       end
@@ -535,8 +620,8 @@ local ok, err = pcall(function()
       -- "accessible" excludes forbid), so counting them read
       -- the reserve floor as met while barrel making stalled
       -- (live scratch 2026-12-13: 11 of 12 logs forbidden,
-      -- wood_units read 12).
-      if t == df.item_type.WOOD and not it.flags.forbid then
+      -- wood_units read 12). Stone had the identical shape.
+      if t == df.item_type.WOOD then
         wood_units = wood_units + qty
         wood_stacks = wood_stacks + 1
       elseif t == df.item_type.BED and not it.flags.in_job then
@@ -546,15 +631,18 @@ local ok, err = pcall(function()
       if t == df.item_type.COFFIN and not it.flags.in_job then
         coffin_units = coffin_units + qty
       end
+      -- A forbidden corpse will not be hauled to a coffin, so
+      -- it is not burial-ready stock; a rotten one still is
+      -- (usable() without the perishable flag, by design).
       if t == df.item_type.CORPSE
         and dfhack.items.getContainer(it) == nil then
         corpse_units = corpse_units + qty
       end
-      -- Well components: not in_job and not forbidden (a
-      -- forbidden chain/bucket/mechanism cannot be fetched by
-      -- the well's ConstructBuilding job; wells live proof
-      -- 2026-12-12 — probe_material.lua agrees).
-      if not it.flags.in_job and not it.flags.forbid then
+      -- Well components: usable (above) and not in_job (a
+      -- forbidden/reserved chain/bucket/mechanism cannot be
+      -- fetched by the well's ConstructBuilding job; wells
+      -- live proof 2026-12-12 — probe_material.lua agrees).
+      if not it.flags.in_job then
         if t == df.item_type.CHAIN then
           chain_units = chain_units + qty
         elseif t == df.item_type.TRAPPARTS then
@@ -571,7 +659,10 @@ local ok, err = pcall(function()
         end
       end
     end
-    if edible_raw_set[it.id] then
+    -- ANY_EDIBLE_RAW already excludes rotten/forbidden; the
+    -- usable check adds construction/container-forbidden so
+    -- eat-now never counts food a dwarf cannot take.
+    if edible_raw_set[it.id] and is_usable then
       edible_raw_units = edible_raw_units + qty
       edible_raw_stacks = edible_raw_stacks + 1
     end
@@ -590,7 +681,7 @@ local ok, err = pcall(function()
     if t == df.item_type.PLANT and plant_is_brewable(it) then
       if it.flags.rotten then
         brewable_rotten_stacks = brewable_rotten_stacks + 1
-      elseif it.flags.forbid then
+      elseif it.flags.forbid or container_forbidden(it) then
         brewable_forbidden_stacks = brewable_forbidden_stacks + 1
       elseif brew_excluded_plants[plant_mat_index(it)] then
         brewable_excluded_stacks = brewable_excluded_stacks + 1
@@ -598,14 +689,14 @@ local ok, err = pcall(function()
         brewable_stacks = brewable_stacks + 1
       end
     end
-    if edible_raw_set[it.id] then
+    if edible_raw_set[it.id] and is_usable then
       if not (t == df.item_type.PLANT
           and cook_excluded_plants[plant_mat_index(it)]) then
         cookable_stacks = cookable_stacks + 1
       end
     elseif (t == df.item_type.MEAT or t == df.item_type.FISH
         or t == df.item_type.CHEESE or t == df.item_type.EGG)
-        and not it.flags.rotten and not it.flags.forbid then
+        and is_usable then
       cookable_stacks = cookable_stacks + 1
     end
     local e = by_type[t]
@@ -659,7 +750,7 @@ local ok, err = pcall(function()
     -- hand. A lookup failure counts as armor, never as
     -- clothing: an unknown ARMOR item must not read as a
     -- shirt the fort can hand out.
-    if t == df.item_type.ARMOR then
+    if t == df.item_type.ARMOR and is_usable then
       -- Armor level is a pure function of the subtype (raws
       -- do not change mid-collect); memoise instead of a
       -- dfh_try closure + raw walk per armor item. false =
@@ -682,13 +773,13 @@ local ok, err = pcall(function()
       else
         garments_upper_armor = garments_upper_armor + qty
       end
-    elseif t == df.item_type.PANTS then
+    elseif t == df.item_type.PANTS and is_usable then
       garments_lower = garments_lower + qty
-    elseif t == df.item_type.SHOES then
+    elseif t == df.item_type.SHOES and is_usable then
       garments_footwear = garments_footwear + qty
-    elseif t == df.item_type.GLOVES then
+    elseif t == df.item_type.GLOVES and is_usable then
       garments_hand = garments_hand + qty
-    elseif t == df.item_type.HELM then
+    elseif t == df.item_type.HELM and is_usable then
       garments_head = garments_head + qty
     end
     ::continue::
@@ -698,39 +789,51 @@ local ok, err = pcall(function()
     if e then return e end
     return {stacks = 0, units = 0}
   end
-  local drink = get(df.item_type.DRINK)
+  -- Headlines read usable stock, never the raw by_type sums:
+  -- a forbidden/rotten/planted/built-in item is inventory,
+  -- not stock a job can take (see header).
+  local function getu(t)
+    local e = usable_by_type[t]
+    if e then return e end
+    return {stacks = 0, units = 0}
+  end
+  local drink = getu(df.item_type.DRINK)
   -- VG-17: PLANT_GROWTH (fruit) and FOOD (prepared meals) are
   -- food — the old sum missed 327 fruit units on the live fort
   -- (04-22, tick 126939) while counting 17 inedible units as
-  -- food. PLANT stays in the sum (legacy: rotten/forbidden/
-  -- process-only plants still count as food_units; only
-  -- edible_raw tells the truth about what a dwarf can eat now).
-  local food_units = get(df.item_type.MEAT).units
-    + get(df.item_type.FISH).units + get(df.item_type.FISH_RAW).units
-    + get(df.item_type.PLANT).units + get(df.item_type.PLANT_GROWTH).units
-    + get(df.item_type.CHEESE).units
-    + get(df.item_type.EGG).units + get(df.item_type.FOOD).units
-  local food_stacks = get(df.item_type.MEAT).stacks
-    + get(df.item_type.FISH).stacks + get(df.item_type.FISH_RAW).stacks
-    + get(df.item_type.PLANT).stacks + get(df.item_type.PLANT_GROWTH).stacks
-    + get(df.item_type.CHEESE).stacks
-    + get(df.item_type.EGG).stacks + get(df.item_type.FOOD).stacks
+  -- food. PLANT stays in the sum (process-only plants count
+  -- as food stock; only edible_raw tells the truth about what
+  -- a dwarf can eat now), but rotten/forbidden units no
+  -- longer do — usable stock only (see header).
+  local food_units = getu(df.item_type.MEAT).units
+    + getu(df.item_type.FISH).units + getu(df.item_type.FISH_RAW).units
+    + getu(df.item_type.PLANT).units + getu(df.item_type.PLANT_GROWTH).units
+    + getu(df.item_type.CHEESE).units
+    + getu(df.item_type.EGG).units + getu(df.item_type.FOOD).units
+  local food_stacks = getu(df.item_type.MEAT).stacks
+    + getu(df.item_type.FISH).stacks + getu(df.item_type.FISH_RAW).stacks
+    + getu(df.item_type.PLANT).stacks + getu(df.item_type.PLANT_GROWTH).stacks
+    + getu(df.item_type.CHEESE).stacks
+    + getu(df.item_type.EGG).stacks + getu(df.item_type.FOOD).stacks
   -- Raw food stacks: food_stacks minus prepared meals (FOOD).
   -- A manager-order meal consumes one RAW stack (live
   -- 2026-12-04: six meals, one raw stack each), and food_stacks
   -- counts meals too — a fort on 6 meals and 1 raw stack reads
   -- as 7 cookable and over-orders. The cook rules read this
   -- number, falling back to food_stacks on old collects.
-  local raw_food_stacks = food_stacks - get(df.item_type.FOOD).stacks
+  local raw_food_stacks = food_stacks - getu(df.item_type.FOOD).stacks
   -- stone_units / stone_stacks / wood_units / wood_stacks /
   -- bed_units / bed_stacks are the usable-stock accumulators
   -- from the loop above (NOT the raw by_type sums: those still
   -- count construction material and placed furniture).
   local items = dfh_arr()
   for t, e in pairs(by_type) do
+    local ue = usable_by_type[t]
     items[#items+1] = {
       type = tostring(df.item_type[t]),
       stacks = e.stacks, units = e.units,
+      usable_stacks = ue and ue.stacks or 0,
+      usable_units = ue and ue.units or 0,
     }
   end
   table.sort(items, function(a, b) return a.units > b.units end)
@@ -792,8 +895,8 @@ local ok, err = pcall(function()
       brewable_forbidden_stacks = brewable_forbidden_stacks,
       brewable_excluded_stacks = brewable_excluded_stacks,
       cookable_stacks = cookable_stacks,
-      seeds_stacks = get(df.item_type.SEEDS).stacks,
-      seeds_units = get(df.item_type.SEEDS).units,
+      seeds_stacks = getu(df.item_type.SEEDS).stacks,
+      seeds_units = getu(df.item_type.SEEDS).units,
       wood_stacks = wood_stacks,
       wood_units = wood_units,
       stone_units = stone_units,
@@ -802,19 +905,19 @@ local ok, err = pcall(function()
       bed_stacks = bed_stacks,
       coffin_units = coffin_units,
       corpse_units = corpse_units,
-      cloth_units = get(df.item_type.CLOTH).units,
-      thread_units = get(df.item_type.THREAD).units,
+      cloth_units = getu(df.item_type.CLOTH).units,
+      thread_units = getu(df.item_type.THREAD).units,
       -- R2-19 clothing headlines (docs/CLOTHING.md §6.1/§8.3):
       -- leather (tanned skin) and dye powder, plus garment
       -- counts by slot (IN_PLAY totals, worn included — see
       -- the ARMOR-split comment in the loop).
-      leather_units = get(df.item_type.SKIN_TANNED).units,
-      dye_units = get(df.item_type.POWDER_MISC).units,
+      leather_units = getu(df.item_type.SKIN_TANNED).units,
+      dye_units = getu(df.item_type.POWDER_MISC).units,
       -- R2-19 milling furniture (2026-12-04): a quern/millstone
       -- workshop build consumes one furniture item of that type,
       -- so the count belongs in the headlines next to leather/dye.
-      quern_units = get(df.item_type.QUERN).units,
-      millstone_units = get(df.item_type.MILLSTONE).units,
+      quern_units = getu(df.item_type.QUERN).units,
+      millstone_units = getu(df.item_type.MILLSTONE).units,
       garments = {
         upper_clothes = garments_upper_clothes,
         upper_armor = garments_upper_armor,
@@ -823,8 +926,8 @@ local ok, err = pcall(function()
         hand = garments_hand,
         head = garments_head,
       },
-      metal_bar_units = get(df.item_type.BAR).units,
-      metal_bar_stacks = get(df.item_type.BAR).stacks,
+      metal_bar_units = getu(df.item_type.BAR).units,
+      metal_bar_stacks = getu(df.item_type.BAR).stacks,
       -- R2-20 industries (see the fuel comment above):
       -- charcoal + coke on hand against smelt/forge/glass/kiln
       -- jobs (1 fuel per job), split by kind; ash bars (soap
@@ -833,11 +936,11 @@ local ok, err = pcall(function()
       fuel_units = charcoal_units + coke_units,
       fuel_by_kind = {charcoal = charcoal_units, coke = coke_units},
       ash_units = ash_units,
-      anvil_units = get(df.item_type.ANVIL).units,
-      barrels = get(df.item_type.BARREL).stacks,
+      anvil_units = getu(df.item_type.ANVIL).units,
+      barrels = getu(df.item_type.BARREL).stacks,
       empty_barrels = empty_barrels,
-      bins = get(df.item_type.BIN).stacks,
-      buckets = get(df.item_type.BUCKET).stacks,
+      bins = getu(df.item_type.BIN).stacks,
+      buckets = getu(df.item_type.BUCKET).stacks,
       -- R2-20 industries: blocks are the ashery's build
       -- material (not logs/boulders) — the count the ashery
       -- fail-fast reads. (stone_units above counts BOULDER +

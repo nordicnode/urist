@@ -485,10 +485,12 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # abstain from the level comparisons.
         "drink": _stock_int(stocks.get("drink_units")),
         "food": _stock_int(stocks.get("food_units")),
-        # VG-17: "food" is the legacy total — it counts inedible
-        # stock (rotten/forbidden/process-only plants) and, before
-        # the fix, missed fruit and meals entirely. No "will the
-        # dwarves go hungry" rule may key on it. "edible_raw" is
+        # VG-17: "food" is the legacy total — it counts
+        # process-only plants (rotten/forbidden units are
+        # excluded by stocks.lua's usable definition since
+        # 2026-12-13) and, before the fix, missed fruit and
+        # meals entirely. No "will the dwarves go hungry" rule
+        # may key on it. "edible_raw" is
         # stocks.lua's IN_PLAY ∩ ANY_EDIBLE_RAW count and
         # "eat_now" is that plus prepared meals (see
         # materials.eat_now_units); the survival rules below read
@@ -549,8 +551,15 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
             if "buildings" in state else None),
         "jobs": _as_list(jobs.get("list")),
         "manager_orders": _as_list(jobs.get("manager_orders")),
+        # Usable units, not raw inventory (stocks-forbidden-
+        # audit): by_type units count forbidden/rotten/placed
+        # items — a placed slab/door or forbidden meal read as
+        # stock the slab/door/food rules could take. stocks.lua
+        # emits usable_units per type; an old collect without
+        # it falls back to the raw count (old behaviour).
         "items_by_type": {
-            e.get("type"): _stock_int(e.get("units", 0)) or 0
+            e.get("type"): _stock_int(
+                e.get("usable_units", e.get("units", 0))) or 0
             for e in _as_list(items.get("by_type"))
             if isinstance(e, dict)},
         # Picks (stocks.lua, 2026-12-02): WEAPON subtype-7 counts in

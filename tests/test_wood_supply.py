@@ -346,9 +346,10 @@ class StocksLuaTests(unittest.TestCase):
         lua = (Path(__file__).resolve().parent.parent / "src"
                / "dfagent_harness" / "lua" / "stocks.lua"
                ).read_text()
-        self.assertIn(
-            "if t == df.item_type.WOOD and not it.flags.forbid",
-            lua)
+        # Since stocks-forbidden-audit the forbid exclusion is
+        # the shared usable() definition, not a wood-only guard.
+        self.assertIn("local function usable(it, perishable)", lua)
+        self.assertIn("if t == df.item_type.WOOD then", lua)
 
 
 class StepsDirectTests(unittest.TestCase):

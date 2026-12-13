@@ -123,7 +123,7 @@ class TestStocksLua(unittest.TestCase):
         cont_idx = LUA.index("::continue::")
         self.assertLess(trader_idx, inc_idx)
         self.assertLess(inc_idx, cont_idx)
-        self.assertIn("if edible_raw_set[it.id] then", LUA)
+        self.assertIn("if edible_raw_set[it.id] and is_usable then", LUA)
         self.assertIn("edible_raw_stacks = edible_raw_stacks + 1", LUA)
 
     def test_edible_raw_emitted_in_stocks_section(self):
@@ -137,15 +137,19 @@ class TestStocksLua(unittest.TestCase):
         # a fort on meals does not over-order.
         self.assertIn("raw_food_stacks = raw_food_stacks", LUA)
         self.assertIn(
+            # Usable FOOD stacks since stocks-forbidden-audit.
             "local raw_food_stacks = food_stacks - "
-            "get(df.item_type.FOOD).stacks", LUA)
+            "getu(df.item_type.FOOD).stacks", LUA)
 
     def test_food_never_gates_edible_raw(self):
-        # The edible_raw count is gated ONLY on the game's
-        # category set — no item-type check (FOOD is not in
-        # ANY_EDIBLE_RAW: cooked meals sit under ANY_GOOD_FOOD,
-        # so they are food but not edible_raw).
-        gate = LUA[LUA.index("if edible_raw_set[it.id] then"):
+        # Corrected 2026-12-13 (stocks-forbidden-audit): FOOD
+        # IS in ANY_EDIBLE_RAW (live meal 10529) — stocks.lua
+        # filters it out when building the set, so the count
+        # gate itself stays category+usable only and eat-now
+        # adds meals exactly once.
+        self.assertIn(
+            "if it:getType() ~= df.item_type.FOOD then", LUA)
+        gate = LUA[LUA.index("if edible_raw_set[it.id] and is_usable then"):
                    LUA.index("edible_raw_stacks = edible_raw_stacks + 1")]
         self.assertNotIn("FOOD", gate)
 
@@ -376,8 +380,8 @@ class TestSnapshotRendering(unittest.TestCase):
                 if ln.startswith("Stocks:")][0]
         self.assertIn(
             "food 346u total in 187 stacks "
-            "(incl. rotten/forbidden/process-only plants "
-            "+ prepared meals), "
+            "(usable stock: incl. process-only plants "
+            "+ prepared meals, excl. rotten/forbidden), "
             "edible raw 329u (eat-now subset: raw edibles "
             "only, excl. rotten/forbidden/meals)",
             line,

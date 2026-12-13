@@ -326,12 +326,11 @@ class TestWellLuaLiveFixes(unittest.TestCase):
 
     def test_stocks_well_counts_exclude_forbidden(self):
         lua = self._lua("stocks.lua")
-        self.assertIn(
-            "if t == df.item_type.BLOCKS "
-            "and not it.flags.forbid then", lua)
-        self.assertIn(
-            "if not it.flags.in_job "
-            "and not it.flags.forbid then", lua)
+        # Since stocks-forbidden-audit the forbid exclusion
+        # is the shared usable() guard around both counts.
+        self.assertIn("local function usable(it, perishable)", lua)
+        self.assertIn("if t == df.item_type.BLOCKS then", lua)
+        self.assertIn("if not it.flags.in_job then", lua)
 
     def test_probe_well_site_names_shallow_water(self):
         lua = self._lua("probe_well_site.lua")

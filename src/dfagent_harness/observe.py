@@ -947,8 +947,9 @@ def render_text(state: dict[str, Any]) -> str:
 
     stocks = state.get("stocks")
     if stocks:
-        # VG-17 / audit #13: the food number is the TOTAL
-        # (food_units counts inedible stock) and edible raw is
+        # VG-17 / audit #13: the food number is the usable
+        # TOTAL (process-only plants included, rotten/
+        # forbidden excluded since 2026-12-13) and edible raw is
         # its eat-now subset — the same gloss as the assembler
         # head ("food N total (edible raw M)"), so the two
         # renderings agree on what each number means. "u" is
@@ -965,8 +966,8 @@ def render_text(state: dict[str, Any]) -> str:
             food_txt = (
                 f"food {stocks.get('food_units')}u total "
                 f"in {stocks.get('food_stacks')} stacks "
-                f"(incl. rotten/forbidden/process-only plants "
-                f"+ prepared meals), "
+                f"(usable stock: incl. process-only plants "
+                f"+ prepared meals, excl. rotten/forbidden), "
                 f"edible raw {edible_raw}u (eat-now subset: "
                 f"raw edibles only, excl. rotten/forbidden/"
                 f"meals)"

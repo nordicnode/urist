@@ -54,9 +54,11 @@ DIG_SITE = {"stairs": (97, 97, 175),
 
 class TestStocksLuaStone(unittest.TestCase):
     def _guarded_block(self):
-        # The in_building-guarded accumulation: everything from
-        # the guard to the loop's continue label.
-        guard_idx = LUA.index("if not it.flags.in_building then")
+        # The usable-guarded accumulation (stocks-forbidden-
+        # audit: usable() carries the in_building construction
+        # exclusion plus forbid/rotten/container-forbidden):
+        # everything from the guard to the continue label.
+        guard_idx = LUA.index("if is_usable then")
         cont_idx = LUA.index("::continue::")
         return LUA[guard_idx:cont_idx]
 
@@ -68,7 +70,7 @@ class TestStocksLuaStone(unittest.TestCase):
         # stone is excluded by both rules) and before the loop's
         # continue label.
         trader_idx = LUA.index("if is_trader_held(it) then")
-        guard_idx = LUA.index("if not it.flags.in_building then")
+        guard_idx = LUA.index("if is_usable then")
         cont_idx = LUA.index("::continue::")
         self.assertLess(trader_idx, guard_idx)
         self.assertLess(guard_idx, cont_idx)

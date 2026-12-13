@@ -688,13 +688,27 @@ def stock_count(stocks: dict[str, Any], key: str) -> Optional[int]:
 
 
 def item_count(items: dict[str, Any], item_type: str) -> Optional[int]:
-    """Units of one item type from the items section's by_type table,
-    or None when the section is missing."""
+    """Usable units of one item type from the items section's
+    by_type table, or None when the section is missing.
+
+    Usable, not raw inventory (stocks-forbidden-audit):
+    stocks.lua emits usable_units per type (not forbidden/
+    rotten/built-in/container-forbidden); the raw units count
+    placed beds and forbidden meals as stock. An old collect
+    without usable_units falls back to the raw count. Both
+    callers gate on availability (eat-now meals, placeable
+    beds), never on inventory deltas."""
     if not isinstance(items, dict):
         return None
     for e in items.get("by_type") or []:
-        if e.get("type") == item_type:
-            return int(e.get("units") or 0)
+        if isinstance(e, dict) and e.get("type") == item_type:
+            value = e.get("usable_units", e.get("units"))
+            if isinstance(value, bool):
+                return 0
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
     return 0
 
 
@@ -708,10 +722,12 @@ def eat_now_units(stocks: Any, items: Any = None) -> Optional[int]:
     fruit sat uncounted), so no "will the dwarves go hungry"
     decision may key on it. The eat-now number is
     ``edible_raw_units`` — IN_PLAY items in the game's own
-    ANY_EDIBLE_RAW category, trader-filtered by stocks.lua —
-    PLUS prepared meals (FOOD items from the items section):
-    the game's category holds raw edibles only, never cooked
-    meals, but a dwarf with a meal in stock can eat now.
+    ANY_EDIBLE_RAW category minus prepared meals (the category
+    DOES contain FOOD, live 2026-12-13; stocks.lua filters it
+    so meals are added here exactly once), trader-filtered —
+    PLUS usable prepared meals (FOOD usable_units from the
+    items section — a forbidden/rotten meal is not eat-now):
+    a dwarf with a usable meal in stock can eat now.
     A collect predating ``edible_raw_units`` falls back to the
     legacy ``food_units`` total (the best old data has — it
     overcounts inedibles, but inventing a shortage from a

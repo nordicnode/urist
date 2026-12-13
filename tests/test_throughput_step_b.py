@@ -32,10 +32,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dfagent_harness.clock import absolute_tick_from_state  # noqa: E402
 from dfagent_harness.daemon import DaemonConfig  # noqa: E402
 from dfagent_harness.planner import (  # noqa: E402
+    STARVED_AGE_TICKS,
     Decision,
     Journal,
     Planner,
     _coerce_budget,
+    _decision_sort_key,
     _is_survival_decision,
     decide,
     domain_rank,
@@ -380,6 +382,165 @@ class AgingSortTests(unittest.TestCase):
             with self.subTest(name=name):
                 aged = [d.goal_key for d in self._decisions(**kw)]
                 self.assertEqual(aged, base)
+
+
+def _craft():
+    # Live shape (THR-B bar 2): craft relief is needs P4,
+    # queue_job on the craftsdwarf's workshop (stress_relief).
+    return Decision(priority=4, domain="needs",
+                    decision="make a wood craft (craft relief)",
+                    reason="a citizen's CraftObject need is "
+                           "deeply unmet",
+                    action="queue_job",
+                    kwargs={"building_id": 12,
+                            "job": "make_craft", "count": 1},
+                    goal_key="needs:craft")
+
+
+def _fresh_production(goal_key="production:fresh"):
+    return Decision(priority=1, domain="production",
+                    decision="queue production", reason="want",
+                    action="queue_job",
+                    kwargs={"building_id": 8, "job": "make_barrel",
+                            "count": 1},
+                    goal_key=goal_key)
+
+
+def _threat_hold():
+    return Decision(priority=1, domain="threat",
+                    decision="shelter: hold inside",
+                    reason="hostile near the doorway",
+                    action="queue_job",
+                    kwargs={"building_id": 8, "job": "brew"},
+                    goal_key="threat:shelter")
+
+
+class StarvedPromotionTests(unittest.TestCase):
+    """THR-B bar 2: an aged row promoted INTO execution.
+
+    Live 2026-12-13: needs:craft P4 (effective P1) deferred at
+    ages 3215 -> 13712 -> 26544 behind each tick's fresh P1
+    production — aging saturates at the effective floor, the
+    R2-5 static tiebreak then always favours the fresh P1, and
+    the non-survival budget is one slot. Past
+    STARVED_AGE_TICKS the aged row queues oldest-first ahead of
+    fresh non-survival work, still behind survival."""
+
+    def _order(self, decisions, ages):
+        return [d.goal_key for d in sorted(
+            decisions,
+            key=lambda d: _decision_sort_key(d, ages))]
+
+    def test_below_threshold_fresh_p1_still_wins(self):
+        # Age 3215 (first live deferral): aged to effective P1,
+        # but not starved — normal order, fresh P1 first.
+        self.assertLess(3215, STARVED_AGE_TICKS)
+        self.assertEqual(
+            self._order([_craft(), _fresh_production()],
+                        {"needs:craft": 3215}),
+            ["production:fresh", "needs:craft"])
+
+    def test_starved_craft_beats_fresh_p1_production(self):
+        # Age 13712 (second live deferral): starved — the aged
+        # P4 takes the slot ahead of fresh P1 production.
+        self.assertGreaterEqual(13712, STARVED_AGE_TICKS)
+        self.assertEqual(
+            self._order([_fresh_production(), _craft()],
+                        {"needs:craft": 13712}),
+            ["needs:craft", "production:fresh"])
+
+    def test_threat_p1_still_first_over_starved(self):
+        self.assertEqual(
+            self._order(
+                [_craft(), _fresh_production(), _threat_hold()],
+                {"needs:craft": 26544}),
+            ["threat:shelter", "needs:craft",
+             "production:fresh"])
+
+    def test_survival_p2_still_ahead_of_starved(self):
+        # The seal route (threat P2) and needs P2 never queue
+        # behind a starved craft.
+        seal = Decision(priority=2, domain="threat",
+                        decision="build shelter door", reason="seal",
+                        action="queue_job",
+                        kwargs={"building_id": 8, "job": "brew"},
+                        goal_key="threat:seal-door")
+        self.assertEqual(
+            self._order([_craft(), seal, _gather()],
+                        {"needs:craft": 26544}),
+            ["threat:seal-door", "needs:gather", "needs:craft"])
+
+    def test_starved_queue_is_oldest_first(self):
+        # A newly-starved P2 cannot jump an older starved P4:
+        # oldest-first is what bounds every wait.
+        appoint = Decision(priority=2, domain="nobles",
+                           decision="appoint a manager",
+                           reason="no manager",
+                           action="queue_job",
+                           kwargs={"building_id": 8, "job": "brew"},
+                           goal_key="nobles:manager")
+        ages = {"needs:craft": 26544,
+                "nobles:manager": STARVED_AGE_TICKS}
+        self.assertEqual(
+            self._order([appoint, _craft()], ages),
+            ["needs:craft", "nobles:manager"])
+        # Equal starved ages: static priority decides (the
+        # R2-5 appoints-over-production order, preserved).
+        ages["needs:craft"] = STARVED_AGE_TICKS
+        self.assertEqual(
+            self._order([_craft(), appoint], ages),
+            ["nobles:manager", "needs:craft"])
+
+    def test_starved_executes_in_tick_under_fresh_pressure(self):
+        # Sort composed with the budgets through Planner.tick
+        # (act mocked, as in BudgetTickTests): threat P1
+        # executes first on the survival budget, the starved
+        # craft takes the one non-survival slot, fresh P1
+        # production defers with its age journaled.
+        state = load_state()
+        now = absolute_tick_from_state(state)
+        decisions = [_fresh_production(), _craft(),
+                     _threat_hold()]
+        decisions.sort(key=lambda d: _decision_sort_key(
+            d, {"needs:craft": 13712}))
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=1)
+            planner._deferred_first_seen["needs:craft"] = \
+                now - 13712
+            records = _tick(planner, state, decisions)
+            self.assertEqual(
+                [(r["goal_key"], r["status"]) for r in records],
+                [("threat:shelter", "executed"),
+                 ("needs:craft", "executed"),
+                 ("production:fresh", "deferred")])
+            planner.journal.close()
+
+    def test_fresh_stream_cannot_starve_past_threshold(self):
+        # Tick after tick of fresh P1 production: the craft
+        # defers while young, executes once starved — the wait
+        # is bounded by the threshold, not by the stream.
+        state = load_state()
+        now = absolute_tick_from_state(state)
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = _planner(tmp, survival=2, other=1)
+            planner._deferred_first_seen["needs:craft"] = \
+                now - 3215
+            for age in (3215, 13712):
+                decisions = [_craft(),
+                             _fresh_production(
+                                 f"production:fresh-{age}")]
+                decisions.sort(key=lambda d: _decision_sort_key(
+                    d, {"needs:craft": age}))
+                records = _tick(planner, state, decisions)
+                by_goal = {r["goal_key"]: r["status"]
+                           for r in records}
+                if age < STARVED_AGE_TICKS:
+                    self.assertEqual(by_goal["needs:craft"],
+                                     "deferred")
+                else:
+                    self.assertEqual(by_goal["needs:craft"],
+                                     "executed")
+            planner.journal.close()
 
 
 class BudgetTickTests(unittest.TestCase):

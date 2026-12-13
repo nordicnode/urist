@@ -2564,6 +2564,18 @@ DOMAIN_RANK = {"threat": 0, "needs": 1, "production": 2,
 #: deferred 5 ticks runs one priority step hotter, floored at 1.
 AGING_STEP_TICKS = 5
 
+#: Deferral age (game ticks) at which a non-survival decision is
+#: starved: it leaves the effective-priority order and queues
+#: oldest-first ahead of every non-survival decision that is not
+#: starved (see _decision_sort_key). ~8 game days — several
+#: planner ticks at the observed 3k-13k tick advance, so normal
+#: priority order gets its chance first, but the wait is bounded.
+#: Live shape (THR-B bar 2): needs:craft P4 deferred at ages
+#: 3215 -> 13712 -> 26544 behind fresh P1 production; at this
+#: threshold it executes on the 13712 tick instead of deferring
+#: a third time.
+STARVED_AGE_TICKS = 10_000
+
 
 def domain_rank(domain: Any) -> int:
     """Rank of a decision domain for the decide() tiebreak (lower
@@ -2614,26 +2626,52 @@ def _deferred_ages(deferred_first_seen: Any,
     return ages
 
 
-def _decision_sort_key(d: "Decision",
-                       ages: dict[str, int]) -> tuple[int, int, int]:
-    """Sort key: (effective priority, static priority, domain).
+def _decision_sort_key(
+        d: "Decision",
+        ages: dict[str, int]) -> tuple[int, int, int, int, int]:
+    """Sort key: (tier, effective priority / age, static
+    priority, domain, age).
 
-    The static-priority middle term is the R2-5 fix. Aging is
-    5 game ticks per step, but one planner tick advances the
-    game thousands of ticks, so EVERY decision deferred once
-    floors at effective priority 1 — and with domain rank as
-    the only tiebreak, aged production (rank 2) then preempts
-    the nobles appoints (rank 3) forever while any aged
-    production want exists (live scratch 2026-12-08: manager
-    P2 and broker P3 deferred 8 straight ticks behind aged
-    P4 clothing/bed wants, journal ids 16-66). Static priority
-    between effective and domain restores the intended order
-    among floored decisions — an aged P4 still outranks a
-    fresh P5 (effective 1 < 5), it just no longer outranks an
-    aged P2/P3 appoint."""
-    return (effective_priority(d.priority,
-                               ages.get(d.goal_key, 0)),
-            d.priority, domain_rank(d.domain))
+    Tier 0 is survival (threat/needs P1/P2): it always runs
+    first, in (effective, static, domain) order, so a P1 threat
+    hold precedes everything and aging never promotes a
+    non-survival decision ahead of survival work. Tier 2 is
+    everything else in that same order. Tier 1, between them,
+    is the starved queue: non-survival decisions deferred at
+    least STARVED_AGE_TICKS, oldest first.
+
+    The static-priority term is the R2-5 fix. Aging is 5 game
+    ticks per step, but one planner tick advances the game
+    thousands of ticks, so EVERY decision deferred once floors
+    at effective priority 1 — and with domain rank as the only
+    tiebreak, aged production (rank 2) then preempts the nobles
+    appoints (rank 3) forever while any aged production want
+    exists (live scratch 2026-12-08: manager P2 and broker P3
+    deferred 8 straight ticks behind aged P4 clothing/bed
+    wants, journal ids 16-66). Static priority restores the
+    intended order among floored decisions.
+
+    But static priority alone starves the aged row against a
+    FRESH stream (THR-B bar 2, live 2026-12-13): an aged P4
+    (effective P1) deferred at ages 3215 -> 13712 -> 26544
+    because each tick's fresh P1 production also reads
+    effective P1 and wins the static tiebreak 1 < 4, and the
+    non-survival budget is one slot — promotion into execution
+    never happened. Aging saturates at the floor, so no age
+    ever outranks a fresh P1 in tier 2. The starved tier is
+    the bound: past STARVED_AGE_TICKS the oldest starved
+    decision takes the non-survival slot ahead of any fresh
+    non-survival work, and oldest-first means a stream of
+    newly-starved higher-priority rows queues BEHIND it, so
+    every starved decision eventually executes. Survival is
+    untouched: separate budget, tier 0 order."""
+    age = ages.get(d.goal_key, 0)
+    eff = effective_priority(d.priority, age)
+    if _is_survival_decision(d):
+        return (0, eff, d.priority, domain_rank(d.domain), -age)
+    if age >= STARVED_AGE_TICKS:
+        return (1, -age, d.priority, domain_rank(d.domain), 0)
+    return (2, eff, d.priority, domain_rank(d.domain), -age)
 
 
 def _is_survival_decision(d: "Decision") -> bool:
@@ -7047,14 +7085,17 @@ def decide(state: dict[str, Any],
         decisions = [d for d in decisions
                      if d.action != "designate_gather"]
 
-    # Throughput step B: sort by (effective priority, static
-    # priority, domain rank) — see _decision_sort_key. Aging reads the Planner's first-seen map (step E's
+    # Throughput step B: sort by tier, then (effective
+    # priority, static priority, domain rank) — see
+    # _decision_sort_key. Aging reads the Planner's first-seen map (step E's
     # _deferred_first_seen, keyed by goal_key): a decision
     # deferred N game ticks runs N // 5 priority steps hotter,
     # floored at 1 — but only inside its own domain budget
     # (tick() spends survival and non-survival slots
     # separately), so a stale farm plot can outrank a fresh
-    # bed, never a burning fort. The domain rank is explicit
+    # bed, never a burning fort; past STARVED_AGE_TICKS it
+    # queues oldest-first ahead of fresh non-survival work
+    # (THR-B bar 2), still behind survival. The domain rank is explicit
     # (threat first), replacing the alphabetical tiebreak that
     # ranked expansion above threat. Malformed aging input
     # degrades to no aging: a non-dict map, a non-int clock, or

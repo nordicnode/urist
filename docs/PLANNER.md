@@ -638,9 +638,13 @@ that could unblock it.
   / `_merge_safety_net`): same conditions, same site
   discipline (the model's decisions count as claimed), a net
   copy dropped when the model already ordered the same goal /
-  action / build kind, the merged list sorted by (effective
-  priority with aging, domain rank) like decide() sorts, the
-  tick's budget caps still applying. Net rows journal as
+  action / build kind, the merged list sorted like decide()
+  sorts (survival tier first; then starved non-survival rows
+  deferred ≥10,000 game ticks, oldest first — THR-B bar 2, so
+  an aged row eventually executes ahead of a fresh P1 stream
+  instead of losing the static tiebreak forever; then
+  effective priority with aging, static priority, domain
+  rank), the tick's budget caps still applying. Net rows journal as
   decider `rule`, fallback_reason `safety_net` — never as the
   model's — and `safety_net` is not a model failure (no
   "last tick fell back" notice). When the model fails, the

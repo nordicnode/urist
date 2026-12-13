@@ -693,9 +693,12 @@ def supply_status(stocks: Any, items: Any = None, *,
         value = stocks.get(key)
         return value if isinstance(value, int) else None
 
+    # Suture/bandage stock is REACHABLE stock when known
+    # (RR3-1): cavern webs cannot dress a wound.
+    from .thread_reach import reachable_stock
     have: dict[str, int | None] = {
-        "thread": _stock_int("thread_units"),
-        "cloth": _stock_int("cloth_units"),
+        "thread": reachable_stock(stocks, "thread_units"),
+        "cloth": reachable_stock(stocks, "cloth_units"),
         "soap": _soap_units(stocks),
         "splint": _by_type_units(items, "SPLINT"),
         "crutch": _by_type_units(items, "CRUTCH"),

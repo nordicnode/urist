@@ -1640,9 +1640,9 @@ ITEM_VALUES_MAX_INTERVAL_S = 3600.0
 ITEM_VALUES_SLOW_FACTOR = 6.0
 
 #: Thread-reach cache (pre-snapshot-latency): probe_thread_reach
-#: walks items.all + up to 4 canWalkBetween per z-level and ran
-#: every planner tick. Reachability only changes when thread
-#: stock, the loom, or the building layout changes (all in the
+#: walks IN_PLAY + up to 4 canWalkBetween per type/z-level and
+#: ran every planner tick. Reachability only changes when
+#: textile stock, the anchor, or the layout changes (all in the
 #: key) or when digging opens a path (not in the collect -- the
 #: tick TTL bounds that staleness; the stairwell rule still
 #: carves from the cached levels, and a newly-opened path reads
@@ -2906,7 +2906,7 @@ class Daemon:
         # renders as current.
         self._thread_reach_cache: Optional[dict[str, Any]] = None
         # Cross-tick thread-reach entry {key, planner_tick, at,
-        # probe}: key = (loom, thread_units, buildings
+        # probe}: key = (anchor, thread_units, cloth_units,
         # fingerprint); see THREAD_REACH_CACHE_*.
         self._thread_reach_entry: Optional[dict[str, Any]] = None
         # Per-probe timing sink for the running planner tick
@@ -5749,44 +5749,44 @@ class Daemon:
             self._moods_cache = None
             self.journal.log_event(
                 "mood_probe_error", f"mood probe raised: {exc}")
-        # Thread reachability (clothing-weave-reachability):
-        # how much of the stocks thread headline the weaver can
-        # actually walk to, from the loom (probe_thread_reach.lua,
-        # ~0.45 s live, so every planner tick). Runs BEFORE the
-        # snapshot so the Clothing section and the planner both
-        # read this tick's reach, and the result rides on
-        # state["stocks"] (the same dict compute_clothing reads)
-        # + self._thread_reach_cache (the snapshot route merges
-        # it into its fresh collect, the moods-cache pattern).
-        # A failed probe leaves the stocks keys absent (unknown,
-        # never a guessed count) and clears the cache; the tick
-        # never dies on it.
+        # Textile reachability (RR3-1): how much of the stocks
+        # thread/cloth headlines a dwarf can actually walk to
+        # (probe_thread_reach.lua, ~0.45 s live, so every
+        # planner tick). The anchor is the loom when one
+        # stands, else a fort building/citizen — the reach is
+        # known before a loom exists, so the loom-build rule
+        # and the snapshot never read cavern webs as stock.
+        # Runs BEFORE the snapshot so the Clothing section and
+        # the planner both read this tick's reach, and the
+        # result rides on state["stocks"] (the same dict
+        # compute_clothing reads) + self._thread_reach_cache
+        # (the snapshot route merges it into its fresh collect,
+        # the moods-cache pattern). A failed probe leaves the
+        # stocks keys absent (unknown, never a guessed count)
+        # and clears the cache; the tick never dies on it.
         try:
             from . import thread_reach as _thread_reach
-            _loom = _thread_reach.loom_position(state)
+            _anchor = _thread_reach.anchor_position(state)
             _probe = (self._probe_timed(
                 "thread_reach",
                 lambda: self._measure_thread_reach_cached(
-                    state, _loom))
-                if _loom is not None else None)
+                    state, _anchor))
+                if _anchor is not None else None)
             if _probe is not None:
-                _stocks = state.get("stocks")
-                if isinstance(_stocks, dict):
-                    _stocks["thread_reachable_units"] = \
-                        _probe["reachable_units"]
-                    _stocks["thread_reachable_known"] = True
-                    _stocks["thread_reach_levels"] = \
-                        _probe.get("levels") or []
+                _thread_reach.apply_to_stocks(
+                    state.get("stocks"), _probe)
                 self._thread_reach_cache = _probe
             else:
                 _stocks = state.get("stocks")
                 if isinstance(_stocks, dict):
                     _stocks["thread_reachable_known"] = False
+                    _stocks["cloth_reachable_known"] = False
                 self._thread_reach_cache = None
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             _stocks = state.get("stocks")
             if isinstance(_stocks, dict):
                 _stocks["thread_reachable_known"] = False
+                _stocks["cloth_reachable_known"] = False
             self._thread_reach_cache = None
             self.journal.log_event(
                 "thread_reach_error", f"thread reach probe raised: {exc}")
@@ -10963,37 +10963,53 @@ class Daemon:
 
     def _measure_thread_reach_cached(
             self, state: dict[str, Any],
-            loom: tuple[int, int, int]
+            anchor: tuple[int, int, int]
             ) -> Optional[dict[str, Any]]:
-        """Thread reach from the loom, cached across ticks
+        """Textile reach from the anchor, cached across ticks
         (pre-snapshot-latency; see THREAD_REACH_CACHE_*).
 
-        Key: (loom, stocks thread_units, buildings
-        fingerprint) -- thread stock, loom position, or layout
-        changing misses at once; digging a new path is bounded
-        by the tick/wall TTL. Zero thread in stocks needs no
-        probe at all: reachable is 0 with no levels, exactly
-        what the Lua returns for an empty thread set. A failed
-        probe is never cached (unknown stays unknown and the
-        next tick retries -- one probe per tick, not per
-        reader). A malformed key (no thread_units, malformed
-        buildings) derives fresh and does not store, the
-        fail-open shape of the sites/gather caches. Returns a
-        copy so callers cannot mutate the cached entry."""
+        Key: (anchor, stocks thread_units, cloth_units,
+        buildings fingerprint) -- textile stock, anchor
+        position, or layout changing misses at once; digging a
+        new path is bounded by the tick/wall TTL. Zero thread
+        AND zero cloth in stocks needs no probe at all:
+        reachable is 0 with no levels, exactly what the Lua
+        returns for an empty set (an absent cloth headline
+        leaves the cloth half unknown, never a guessed zero).
+        A failed probe is never cached (unknown stays unknown
+        and the next tick retries -- one probe per tick, not
+        per reader). A malformed key (no thread_units,
+        malformed buildings) derives fresh and does not store,
+        the fail-open shape of the sites/gather caches. Returns
+        a copy so callers cannot mutate the cached entry."""
         from . import thread_reach as _thread_reach
         stocks = state.get("stocks") if isinstance(state, dict) \
             else None
         thread_units = stocks.get("thread_units") \
             if isinstance(stocks, dict) else None
-        if _cache_int(thread_units) and thread_units == 0:
-            return {"ok": True, "probe": "thread_reach",
-                    "loom": list(loom), "total_units": 0,
-                    "reachable_units": 0, "levels": []}
+        cloth_units = stocks.get("cloth_units") \
+            if isinstance(stocks, dict) else None
+        if _cache_int(thread_units) and thread_units == 0 \
+                and (_cache_int(cloth_units) and cloth_units == 0
+                     or cloth_units is None):
+            probe = {"ok": True, "probe": "thread_reach",
+                     "loom": list(anchor), "anchor": list(anchor),
+                     "total_units": 0, "reachable_units": 0,
+                     "levels": []}
+            if _cache_int(cloth_units):
+                probe["cloth_total_units"] = 0
+                probe["cloth_reachable_units"] = 0
+                probe["cloth_levels"] = []
+            return probe
         key = None
         buildings_fp = _buildings_fingerprint(state)
-        if _cache_int(thread_units) and thread_units > 0 \
-                and buildings_fp is not None:
-            key = (tuple(loom), thread_units, buildings_fp)
+        if buildings_fp is not None and (
+                (_cache_int(thread_units) and thread_units > 0)
+                or (_cache_int(cloth_units) and cloth_units > 0)):
+            key = (tuple(anchor),
+                   thread_units if _cache_int(thread_units) else None,
+                   cloth_units if _cache_int(cloth_units) else None,
+                   buildings_fp)
         planner_tick = self._planner_tick_count()
         entry = getattr(self, "_thread_reach_entry", None)
         if _derivation_cache_fresh(
@@ -11006,7 +11022,7 @@ class Daemon:
                 return copy.deepcopy(probe)
             self._thread_reach_entry = None
         probe = _thread_reach.measure_thread_reach(
-            self.client, loom)
+            self.client, anchor)
         if probe is not None and key is not None:
             self._thread_reach_entry = {
                 "key": key, "planner_tick": planner_tick,

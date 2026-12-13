@@ -705,9 +705,21 @@ def first_demand_hint(mood: Any) -> dict[str, Any] | None:
 
 def _stock_have(stocks: dict[str, Any], items: dict[str, Any] | None,
                 demand: dict[str, Any]) -> tuple[int | None, str | None]:
-    """Have-count for one demand, or (None, reason) when unknowable."""
+    """Have-count for one demand, or (None, reason) when unknowable.
+
+    THREAD/CLOTH have is REACHABLE stock when the probe has
+    run (RR3-1): a moody weaver cannot fetch cavern webs, so
+    the headline must not read as a satisfied demand. A
+    material-specific row is capped at the reachable total
+    (an upper bound, noted as such).
+    """
     item_type = demand["item_type"]
     material = demand.get("material")
+    _reach_cap = None
+    if item_type in ("THREAD", "CLOTH"):
+        from .thread_reach import reachable_stock
+        _reach_cap = reachable_stock(
+            stocks, DEMAND_STOCK_KEY[item_type])
     if material is not None:
         by_material = stocks.get("by_material")
         if isinstance(by_material, list):
@@ -719,11 +731,17 @@ def _stock_have(stocks: dict[str, Any], items: dict[str, Any] | None,
                         and entry["material"].lower()
                         == material.lower()
                         and isinstance(entry.get("units"), int)):
+                    if _reach_cap is not None \
+                            and entry["units"] > _reach_cap:
+                        return _reach_cap, (
+                            "capped at reachable stock; the "
+                            "material row may sit out of reach")
                     return entry["units"], None
     key = DEMAND_STOCK_KEY.get(item_type)
     if key is not None:
-        val = stocks.get(key)
-        if isinstance(val, int):
+        val = _reach_cap if _reach_cap is not None \
+            else stocks.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
             note = None
             if key == "stone_units":
                 note = ("stone_units counts boulders, rough gems "
@@ -737,6 +755,8 @@ def _stock_have(stocks: dict[str, Any], items: dict[str, Any] | None,
                 if (isinstance(entry, dict)
                         and entry.get("type") == item_type
                         and isinstance(entry.get("units"), int)):
+                    if _reach_cap is not None:
+                        return min(entry["units"], _reach_cap), None
                     return entry["units"], None
     return None, (f"no stock count for item type {item_type}; the "
                   "harness does not track it")

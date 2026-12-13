@@ -977,6 +977,24 @@ def render_text(state: dict[str, Any]) -> str:
                 f"food {stocks.get('food_units')}u total "
                 f"in {stocks.get('food_stacks')} stacks"
             )
+        # Textile headlines name unreachable stock separately
+        # when the reach probe has run (RR3-1): "thread 1164
+        # (0 reachable, 1164 unreachable)" — the bare headline
+        # read as weaveable stock.
+        def _textile_txt(label: str, key: str) -> str:
+            total = stocks.get(key)
+            from .thread_reach import REACH_KEYS
+            reach_key, known_key = REACH_KEYS[key]
+            reach = stocks.get(reach_key)
+            if stocks.get(known_key) is True \
+                    and isinstance(total, int) \
+                    and not isinstance(total, bool) \
+                    and isinstance(reach, int) \
+                    and not isinstance(reach, bool) \
+                    and reach < total:
+                return (f"{label} {total} ({reach} reachable, "
+                        f"{total - reach} unreachable)")
+            return f"{label} {total}"
         lines.append(
             f"Stocks: drink {stocks.get('drink_units')}u "
             f"in {stocks.get('drink_stacks')} stacks, "
@@ -984,8 +1002,8 @@ def render_text(state: dict[str, Any]) -> str:
             f"seeds {stocks.get('seeds_units')}, "
             f"wood {stocks.get('wood_units')}, "
             f"stone {stocks.get('stone_units')}u, "
-            f"cloth {stocks.get('cloth_units')}, "
-            f"thread {stocks.get('thread_units')}, "
+            f"{_textile_txt('cloth', 'cloth_units')}, "
+            f"{_textile_txt('thread', 'thread_units')}, "
             f"metal bars {stocks.get('metal_bar_units')}, "
             f"barrels {stocks.get('barrels')}, bins {stocks.get('bins')}")
         mats = stocks.get("by_material") or []

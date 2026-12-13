@@ -152,7 +152,7 @@ raw inventory; `by_type` also carries `usable_units`/
 | `wood_stacks`, `wood_units` | Wood logs a dwarf can pick up: logs built into a building (`in_building` construction material) are excluded. |
 | `stone_stacks`, `stone_units` | BOULDER + ROUGH + BLOCKS a dwarf can pick up: construction material (`in_building` — e.g. the boulder a workshop is built from) is excluded. |
 | `bed_stacks`, `bed_units` | BED items a dwarf can actually place: placed beds (`in_building` — the Bed building's own item) and beds reserved by a job (`in_job` — being hauled, or taken by a Construct job) are excluded. The bed rule reads this, not `items.by_type` BED. |
-| `cloth_units`, `thread_units` | Cloth / thread |
+| `cloth_units`, `thread_units` | Cloth / thread headlines (usable stock, cavern stock included); `*_reachable_units` + `*_reachable_known` ride alongside from the reach probe — usable textile stock is reachable stock when known, unreachable named separately (RR3-1) |
 | `leather_units`, `dye_units` | Tanned skin (SKIN_TANNED) / dye powder (POWDER_MISC). R2-19. |
 | `quern_units`, `millstone_units` | Quern / millstone furniture items in play — what a quern/millstone workshop build consumes (R2-19). |
 | `garments` | `{upper_clothes, upper_armor, lower, footwear, hand, head}` — IN_PLAY garment totals by slot, worn included. ARMOR splits by `armorlevel` (0 = clothes, ≥1 = armor). R2-19. |

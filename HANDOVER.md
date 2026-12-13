@@ -42,6 +42,27 @@ verified in game). Age seeded to live-journal values
 Proof: `proof/thr-b-aged-promotion/PROOF.md`. THR-B bar 2
 closed on scratch; post-deploy live observation owed to
 coordinator deploy verification.
+## 2026-12-13 — branch `track/thread-reachability` (RR3-1 usable textile = reachable, UNMERGED; coordinator gates merge/deploy)
+
+Probe generalised: THREAD+CLOTH over the stocks usable
+population (IN_PLAY, not forbidden/container-forbidden/
+trader-held — the old probe counted raw items.all), anchored
+on loom else clothier/building/citizen so reach is known
+before a loom stands. Every consumer now reads reachable
+stock when known: clothing weaveable/makeable + bottleneck,
+planner loom/clothier builds + labor wants, materials
+preconditions (weave/garment), affordances, attention
+empty-stock, hospital, mood demands, trading cloth floor,
+suspended-job diagnosis, industries adamantine cap,
+snapshot/observe gloss naming unreachable separately.
+Live scratch (:167/5063, torn down rc=0, check rc=0):
+1182 cavern webs 0 reachable → weave blocked everywhere;
++15 staged reachable → weave decision, live weave cloth
+5→6 reachable 15→14; staged forbidden → reachable 0;
++3 cavern cloth → cloth 9 (6 reachable, 3 unreachable).
+Proof: `proof/thread-reachability/PROOF.md`. Limit: other
+cavern stock (wood/stone/gems) still headline-only; probe
+mechanism is per-type general, wiring is textile-only.
 
 ## 2026-12-13 — branch `track/seal-hardening` (RR3-6/7/9 straggler/destroyer/migrant seal, UNMERGED; coordinator gates merge/deploy)
 

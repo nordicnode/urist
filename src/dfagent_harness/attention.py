@@ -1265,14 +1265,24 @@ def build_attention(state: dict[str, Any],
         # (no headlines, no by_material, no items section) must
         # not fire — it would put a P2 + a never-cut briefing on
         # every minimal or old state.
+        _cloth_usable = (_cloth.get("cloth_reachable")
+                         if _cloth.get("cloth_reachable_known")
+                         else _cloth.get("cloth"))
+        _thread_usable = (_cloth.get("thread_reachable")
+                          if _cloth.get("thread_reachable_known")
+                          else _cloth.get("thread"))
         if _cloth.get("cloth_known") and _cloth.get("thread_known") \
-                and _cloth.get("cloth") == 0 \
-                and _cloth.get("thread") == 0:
+                and _cloth_usable == 0 and _thread_usable == 0:
+            _stranded = ((_cloth.get("thread") or 0)
+                         + (_cloth.get("cloth") or 0))
             items.append({
                 "priority": 2, "kind": "empty_cloth_stock",
-                "text": ("No cloth and no thread — the clothing "
-                         "chain has nothing to make clothes from. "
-                         "Gather webs, shear, or grow fiber."),
+                "text": ("No reachable cloth and no reachable "
+                         "thread — the clothing chain has nothing "
+                         "to make clothes from"
+                         + (f" ({_stranded} stranded out of reach)"
+                            if _stranded else "")
+                         + ". Gather webs, shear, or grow fiber."),
                 "unit_id": None, "pos": None,
                 "at_baseline": False,
                 "briefing": _briefing_for("clothing"),

@@ -1567,6 +1567,7 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
     # with its fix), so a wood-only fort is never told its craft
     # "needs 1 stone" while stone 0 / wood 85 would run it.
     stocks = _stocks(state)
+    from . import materials as _materials_mod
     _alt = _JOB_MATERIAL_ALTERNATIVES.get(job_type)
     _sets = _alt if _alt is not None else [_materials_for(job)]
     _covered_any = False
@@ -1581,7 +1582,17 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                 checks.append(f"material {stock_key}: not in stocks")
                 _set_covered = False
                 continue
-            have = stocks.get(stock_key)
+            # Textile rows read REACHABLE stock when known
+            # (RR3-1, materials.stock_count), so a weave
+            # suspended for cavern thread diagnoses
+            # no_material instead of queue_wait. Other rows
+            # keep the raw headline: stock_count derives
+            # brewable/cookable from by_material and would
+            # read a directly-carried headline as unknown.
+            if stock_key in ("thread_units", "cloth_units"):
+                have = _materials_mod.stock_count(stocks, stock_key)
+            else:
+                have = stocks.get(stock_key)
             if have is None and stock_key == "cookable_stacks":
                 # Collect predating cookable_stacks: raw is the
                 # old number (over-approves, never invents a

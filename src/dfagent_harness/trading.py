@@ -675,7 +675,14 @@ def _survival_needs(stocks: dict[str, Any],
             ("food", "food_units", FOOD_PER_DWARF),
             ("wood", "wood_units", WOOD_PER_DWARF),
             ("cloth", "cloth_units", CLOTH_PER_DWARF)):
-        have = _stock_count(stocks, key)
+        # Cloth survival floor reads REACHABLE cloth when
+        # known (RR3-1): cavern cloth does not clothe anyone,
+        # so the caravan need must not be suppressed by it.
+        if key == "cloth_units":
+            from .thread_reach import reachable_stock
+            have = reachable_stock(stocks, key)
+        else:
+            have = _stock_count(stocks, key)
         if have is None:
             continue
         want = per_dwarf * citizens

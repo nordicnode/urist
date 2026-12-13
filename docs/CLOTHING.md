@@ -645,14 +645,21 @@ code or probed live, not remembered.
   the fort at z=175 — counted by `stocks.lua`, unreachable by
   any dwarf. The game's own weave jobs cancel with "Needs 1
   unused thread" once the 5 pig-tail thread is spent. A
-  reachability-aware thread count now exists:
-  `probe_thread_reach.lua` walks from the loom (up to 4
-  `canWalkBetween` samples per z-level) and reports
-  `thread_reachable_units`; `compute_clothing` gates the weave
-  (`weaveable`) and the bottleneck line on it, the planner gates
-  the loom build and the weaver want on it, and the stairwell
-  rule extends the entrance stairwell toward the cavern floor
-  while the thread is stranded.
+  reachability-aware textile count now exists (RR3-1):
+  `probe_thread_reach.lua` walks from the loom — or, before a
+  loom stands, a fort building/citizen anchor — (up to 4
+  `canWalkBetween` samples per type and z-level, over the
+  stocks.lua usable population) and reports
+  `thread_reachable_units` / `cloth_reachable_units`. Usable
+  thread/cloth is reachable thread/cloth wherever the probe
+  has run: `compute_clothing` gates `weaveable`/`makeable`
+  and the bottleneck on it, the planner gates the loom and
+  clothier builds and the textile labor wants, and the
+  snapshot, attention, hospital, mood, trading, materials
+  precondition, affordance and suspended-job consumers all
+  read reachable stock, with unreachable stock named
+  separately. The stairwell rule extends the entrance
+  stairwell toward the cavern floor while thread is stranded.
 * **The material probe picked the scarcest wood.** `probe_material`
   returned the FIRST accessible item's material (IN_PLAY order,
   which shifts as items move); it landed on ash (2 logs) and the

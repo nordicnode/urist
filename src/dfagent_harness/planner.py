@@ -6230,7 +6230,12 @@ def decide(state: dict[str, Any],
         _loom = _workshop(s, "Loom")
         _clothier = _workshop(s, "Clothiers")
         _thread = _clothing.get("thread") or 0
-        _cloth_n = _clothing.get("cloth") or 0
+        # Cloth decisions read REACHABLE cloth when known
+        # (RR3-1): building a clothier for cavern cloth is a
+        # workshop with no input, the loom rule's mirror.
+        _cloth_n = (_clothing.get("cloth_reachable") or 0
+                    if _clothing.get("cloth_reachable_known")
+                    else _clothing.get("cloth") or 0)
         _need = _clothing.get("need") or {}
         # One workshop build per tick from this section: the
         # other budget is 1 slot, so a second build only joins
@@ -6244,13 +6249,13 @@ def decide(state: dict[str, Any],
         # section, so the same gate sequences them).
         _build_pending = any(
             d.action == "build_workshop" for d in decisions)
-        # Reachable thread (clothing-weave-reachability): the
-        # loom build and the weaver want gate on thread the
-        # weaver can walk to, never on the stocks headline —
-        # building a loom for cavern thread is a workshop with
-        # no input. Unknown reach (no loom yet to measure from)
-        # falls back to the total: the build is genuinely the
-        # next step then, and the probe measures once it stands.
+        # Reachable thread (RR3-1): the loom build and the
+        # weaver want gate on thread the weaver can walk to,
+        # never on the stocks headline — building a loom for
+        # cavern thread is a workshop with no input. The probe
+        # anchors on a fort building/citizen before a loom
+        # stands, so unknown reach is only a failed/absent
+        # probe; it falls back to the total (transient).
         _reach_known = bool(_clothing.get("thread_reachable_known"))
         _thread_reach = (_clothing.get("thread_reachable") or 0
                          if _reach_known else _thread)

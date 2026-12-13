@@ -507,13 +507,8 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
         if ctx.daemon is not None:
             _reach = getattr(ctx.daemon, "_thread_reach_cache", None)
             if isinstance(_reach, dict):
-                _stocks = state.get("stocks")
-                if isinstance(_stocks, dict):
-                    _stocks["thread_reachable_units"] = \
-                        _reach.get("reachable_units")
-                    _stocks["thread_reachable_known"] = True
-                    _stocks["thread_reach_levels"] = \
-                        _reach.get("levels") or []
+                from ..thread_reach import apply_to_stocks
+                apply_to_stocks(state.get("stocks"), _reach)
         # Flood (R2-14): the daemon's latest flood detection +
         # response plan ride the snapshot the same way the
         # trading cache does — the daemon's _record_snapshot
@@ -813,13 +808,8 @@ def clothing(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
     if ctx.daemon is not None:
         _reach = getattr(ctx.daemon, "_thread_reach_cache", None)
         if isinstance(_reach, dict):
-            _stocks = state.get("stocks")
-            if isinstance(_stocks, dict):
-                _stocks["thread_reachable_units"] = \
-                    _reach.get("reachable_units")
-                _stocks["thread_reachable_known"] = True
-                _stocks["thread_reach_levels"] = \
-                    _reach.get("levels") or []
+            from ..thread_reach import apply_to_stocks
+            apply_to_stocks(state.get("stocks"), _reach)
     summary = compute_clothing(state)
     if not summary.get("available"):
         _error(handler, 503, "CLOTHING_UNAVAILABLE",

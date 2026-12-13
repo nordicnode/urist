@@ -142,7 +142,8 @@ def _dig_site(dig_site: Any) -> Optional[dict[str, Any]]:
             "deep_xy": deep_xy}
 
 
-def deep_column_tile(room: Any, stairs: Any, class_at: Any
+def deep_column_tile(room: Any, stairs: Any, class_at: Any,
+                     occupied: Any = None
                      ) -> Optional[tuple[int, int]]:
     """The deep down-stair tile: the room-floor tile nearest the
     stair column, excluding the stair tile itself.
@@ -186,10 +187,33 @@ def deep_column_tile(room: Any, stairs: Any, class_at: Any
         return None
     x0, y0, z, x1, y1, _z1 = room_box
     sx, sy, _sz = stair
+    # Tiles a building stands on at the room level are never
+    # candidates: a farm plot's floor reads "floor", and the
+    # game cancels a dig designation on a building tile (live
+    # scratch 2026-12-13: deep column (96,94,54) under FarmPlot
+    # #17 refused every tick, stone stuck at 0). Malformed
+    # occupied entries are ignored, never fatal.
+    blocked: set[tuple[int, int]] = set()
+    if isinstance(occupied, (list, tuple, set, frozenset)):
+        for entry in occupied:
+            pair = _ints(entry, 2)
+            if pair is not None:
+                blocked.add((pair[0], pair[1]))
+    # Fresh-floor candidates reach past the room box: once
+    # every room-floor tile is a column, a farm plot, or a
+    # stockpile, the site read exhausted with stone still
+    # below the reserve floor (live scratch 2026-12-13:
+    # stone 5u, "no derived dig site"). Dug floor beside the
+    # room (shelter room, corridors) columns just as well;
+    # only "floor" tiles qualify, so solid ground outside
+    # the room never matches. Passage-resume tiers stay
+    # inside the room box, where a passage is a deep column
+    # and not some other stair.
+    margin = 4
     candidates = [(x, y)
-                  for x in range(x0, x1 + 1)
-                  for y in range(y0, y1 + 1)
-                  if (x, y) != (sx, sy)]
+                  for x in range(x0 - margin, x1 + margin + 1)
+                  for y in range(y0 - margin, y1 + margin + 1)
+                  if (x, y) != (sx, sy) and (x, y) not in blocked]
     candidates.sort(key=lambda p: (abs(p[0] - sx) + abs(p[1] - sy),
                                    p[0], p[1]))
     def _cls(x: int, y: int, zz: int) -> Any:
@@ -201,14 +225,28 @@ def deep_column_tile(room: Any, stairs: Any, class_at: Any
     def _solid(cls: Any) -> bool:
         return isinstance(cls, str) and not is_open(cls)
 
-    tiers: list[Optional[tuple[int, int]]] = [None, None, None]
+    tiers: list[Optional[tuple[int, int]]] = [None, None, None,
+                                              None]
     for x, y in candidates:
         cls = _cls(x, y, z)
         if cls == "floor":
-            if tiers[2] is None:
+            # Prefer a fresh column over undug stone: floor
+            # whose tile below and its neighbours are solid.
+            # Floor over the already-dug deep room yields a
+            # room box overlapping dug space and ~1 boulder
+            # per column (live scratch 2026-12-13: stone
+            # 3u -> 6u across five columns).
+            if tiers[2] is None and _solid(_cls(x, y, z - 1)) \
+                    and all(_solid(_cls(x + dx, y + dy, z - 1))
+                            for dx, dy in ((1, 0), (-1, 0),
+                                           (0, 1), (0, -1))):
                 tiers[2] = (x, y)
+            elif tiers[3] is None:
+                tiers[3] = (x, y)
             continue
         if cls != "passage":
+            continue
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
             continue
         below = _cls(x, y, z - 1)
         if _solid(below):

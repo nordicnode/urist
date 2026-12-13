@@ -76,6 +76,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from .moods import is_insane as _is_insane
+from .stone_supply import STONE_FLOOR
 from .wood_supply import WOOD_FLOOR
 
 __all__ = [
@@ -422,8 +423,23 @@ def craft_step(summary: Any, workshop_sites: Any
     # above the floor is a craft material; with stone 0 and
     # wood reserved there is no craft material and the rule
     # waits for the felling rule to refill past the floor.
-    craft_material = ("stone" if stone >= 1 else "wood"
+    # Stone reserve (stone-supply): the same shape — stone at
+    # or below STONE_FLOOR is mason/smelter/forge/slab stock
+    # (live decisions 900/901 stone 0 blocking those builds),
+    # so only surplus stone above the floor is a craft
+    # material; the dig rule refills the reserve first.
+    craft_material = ("stone" if stone > STONE_FLOOR else "wood"
                       if wood > WOOD_FLOOR else None)
+    # The bare make_craft job carries no material: the dwarf
+    # takes what is nearest, so queueing on surplus wood while
+    # reserve stone sits in stock burns the reserve (live
+    # scratch 2026-12-13: stone 1u -> 0u across two craft
+    # queues while wood was surplus). The craft waits until
+    # the other material is surplus too, or gone.
+    if craft_material == "wood" and 0 < stone <= STONE_FLOOR:
+        craft_material = None
+    elif craft_material == "stone" and 0 < wood <= WOOD_FLOOR:
+        craft_material = None
     craft_labor = (CRAFT_LABOR_BY_MATERIAL.get(craft_material)
                    if craft_material is not None else CRAFT_LABOR)
     workshop = _workshop(summary, CRAFT_WORKSHOP_SUBTYPE)
@@ -439,11 +455,12 @@ def craft_step(summary: Any, workshop_sites: Any
         # behaviour.
         if summary.get("has_buildings") is False:
             return None
-        if stone < 1 and wood <= WOOD_FLOOR:
+        if stone <= STONE_FLOOR and wood <= WOOD_FLOOR:
             return None
         if not sites:
             return None
-        material, amount = ("stone", stone) if stone >= 1 \
+        material, amount = ("stone", stone) \
+            if stone > STONE_FLOOR \
             else ("wood", wood)
         construction_labor = CONSTRUCTION_LABOR_BY_MATERIAL.get(
             material)
@@ -495,9 +512,9 @@ def craft_step(summary: Any, workshop_sites: Any
             "kwargs": {"kind": "craftsdwarf", "pos": list(sites[0])},
             "goal_key": "needs:craft:workshop"}
     if craft_material is None:
-        # No craft material that may be burned (stone 0, wood
-        # at/below the reserve floor): no toggle, no queue —
-        # the felling rule refills wood past the floor first.
+        # No craft material that may be burned (stone and wood
+        # at/below their reserve floors): no toggle, no queue —
+        # the dig/felling rules refill past the floors first.
         return None
     # Audit #12: the relief labor belongs to the NEEDIEST dwarf,
     # not to whoever already holds it — and it must be the labor

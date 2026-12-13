@@ -81,6 +81,39 @@ that could unblock it.
   reserve (waived once empty barrels meet their floor).
   Model `designate_chop` and wood stockpiles derive needs P2.
 
+### Needs: stone (stone-supply)
+- Stone below the 12u reserve floor (`stone_supply.STONE_FLOOR`:
+  mason workshop 1 + kitchen 1 + wood furnace 1 + smelter 1 +
+  forge 1 + slab 1 + mechanisms 2 + shelter wall-seal 1 + 3
+  spare): the supply steps at priority 2 in parallel with the
+  drink/wood chains, riding the safety net on model ticks —
+  the §5 dig plan (`expansion:dig`, shallow stairs/room then
+  the deep column via `stone_dig.next_dig_plan`; in-flight dig
+  jobs count ~1 boulder per 4 tiles toward the deficit; gated
+  on an able miner and a pick in play; stands down while the
+  shelter route digs), a MINE toggle toward two holders, a
+  stone stockpile when none exists (`stone:stockpile`, first
+  verified stockpile site that is not the food/wood pile's box
+  while that pile is missing; standing infrastructure, retries
+  at/above the floor), and a HAUL_STONE toggle only when
+  nobody holds it. A dig that cannot run below the floor is a
+  held log (`expansion:dig:held`) naming the block. Deep
+  columns never stand on building-occupied floor (the farm
+  plot), prefer floor over undug stone, and may column dug
+  floor beside the room box once the room floor is used up; a
+  deep room box whose centre is open but which still holds
+  solid tiles is dug, not read as exhausted. Usable stone is
+  stocks.lua's `stone_units` (usable BOULDER+ROUGH+BLOCKS —
+  forbidden/construction stone never reads as reserve).
+- Reserve consumers: craft relief burns only stone above the
+  floor, and waits entirely while the other material sits in
+  its reserve band (the bare make_craft job carries no
+  material and burns what is nearest). The
+  mason/smelter/forge/wood-furnace/slab builds are what the
+  reserve is for and draw it directly. Model digs
+  (`designate_dig`/`dig_to_completion`) and stone stockpiles
+  derive needs P2.
+
 ### Needs: food
 - Food ≤5 (critical) with a kitchen and no PrepareMeal queued:
   cook, capped at what the fail-fast will accept
@@ -773,10 +806,11 @@ that could unblock it.
   dyeing, milling, processing, shearing, or tanning.
 
 ### Expansion
-- **Dig:** stone 0 → dig the daemon-derived dig site: the
-  down-stair first, then the 7×7 room one level below once the
-  stair is dug (the room is the stone source and the underground
-  farm room). The site is area-derived, never hardcoded (LP-10).
+- **Dig:** the stone-supply needs rule above (below the 12u
+  floor, not only at stone 0) digs the daemon-derived dig
+  site: the down-stair first, then the room one level below,
+  then deep columns. The site is area-derived, never
+  hardcoded (LP-10).
 - **Prerequisite chain:** a build or queue that cannot run for
   want of stone (stone known 0 — the mason's workshop for the
   ghost's memorial slab is the live case: the model retried the

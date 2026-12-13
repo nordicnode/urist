@@ -768,12 +768,14 @@ class TestDerivationTable(unittest.TestCase):
         self.assertEqual(_derive_priority_domain(
             "build_workshop", {"kind": "Carpenter"}),
             ("production", 4))
-        # Digging and farm plots are expansion; the farm crop
-        # rule is needs (LP-2); gather and labor are needs.
+        # Digging is needs (stone-supply: the mason/smelter/
+        # forge input, live decisions 900/901 stone 0); farm
+        # plots stay expansion; the farm crop rule is needs
+        # (LP-2); gather and labor are needs.
         self.assertEqual(_derive_priority_domain(
-            "designate_dig", {}), ("expansion", 5))
+            "designate_dig", {}), ("needs", 2))
         self.assertEqual(_derive_priority_domain(
-            "dig_to_completion", {}), ("expansion", 5))
+            "dig_to_completion", {}), ("needs", 2))
         self.assertEqual(_derive_priority_domain(
             "build_farm_plot", {}), ("expansion", 5))
         self.assertEqual(_derive_priority_domain(

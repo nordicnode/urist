@@ -534,7 +534,8 @@ _DOMAIN_RANK = {"threat": 0, "needs": 1, "production": 2,
 #: (1, needs) x5 / (3, needs) x2 for brew/cook and (4,
 #: production) for the rest; build_workshop is (1, needs) x2 /
 #: (2, needs) for a Still and (4, production) for the rest;
-#: build_farm_plot and dig_to_completion are (5, expansion) x3;
+#: build_farm_plot is (5, expansion); dig_to_completion is
+#: (2, needs) since stone-supply;
 #: set_farm_crop is (2, needs) (LP-2); designate_gather is
 #: (1, needs) x3 / (2, needs) / (3, needs) x2; labor_toggle is
 #: (2, needs) x2; set_kitchen_exclusion is (2, needs) /
@@ -559,10 +560,15 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # production P4 a model chop deferred behind aged
     # production while barrel making stalled on wood.
     "designate_chop": ("needs", 2),
-    "designate_dig": ("expansion", 5),
+    # Stone supply (stone-supply): digging is the mason/
+    # smelter/forge/wood-furnace/slab input, needs P2 like
+    # designate_chop — at expansion P5 a model dig deferred
+    # behind aged production while those builds stalled at
+    # stone 0 (live decisions 900/901).
+    "designate_dig": ("needs", 2),
     "designate_smooth": ("expansion", 5),
     "designate_engrave": ("expansion", 5),
-    "dig_to_completion": ("expansion", 5),
+    "dig_to_completion": ("needs", 2),
     "build_workshop": ("production", 4),
     "build_farm_plot": ("expansion", 5),
     "set_farm_crop": ("needs", 2),
@@ -797,13 +803,16 @@ def _derive_priority_domain(name: str, kwargs: dict[str, Any]
             and kwargs.get("kind") in _SURVIVAL_WORKSHOPS):
         return "needs", 2
     if (name == "create_stockpile"
-            and kwargs.get("category") in ("food", "wood")):
+            and kwargs.get("category")
+            in ("food", "wood", "stone")):
         # Food storage is survival (food-buffer-rot): food
         # rots outside a stockpile and never inside one; the
         # expansion-P5 derivation deferred every proposal on
         # the live fort. Wood storage is the same shape
         # (wood-supply): felled logs hauled to one pile feed
-        # the barrel chain. Other categories stay expansion.
+        # the barrel chain. Stone storage is the same shape
+        # (stone-supply): mined boulders hauled to one pile
+        # feed the mason. Other categories stay expansion.
         return "needs", 2
     return domain, priority
 

@@ -125,13 +125,16 @@ class TestFixedCollectShape(unittest.TestCase):
         return [d for d in decide(state, dig_site=dict(DIG_SITE))
                 if d.goal_key == "expansion:dig"]
 
-    def test_phantom_stone_suppresses_dig_fixed_stone_fires_it(self):
+    def test_phantom_stone_no_longer_suppresses_dig(self):
         # The live fort's two shapes: the old collect read stone
         # 1 (the phantom boulder) and the dig goal never fired;
         # the fixed collect reads stone 0 and the dig fires.
+        # Stone-supply: the dig now fires below the 12u reserve
+        # floor, so even the phantom 1u reading digs — a phantom
+        # boulder can no longer stall the stone chain.
         phantom = load_state()
         _set_stock(phantom, stone_units=1, stone_stacks=1)
-        self.assertEqual(self._digs(phantom), [])
+        self.assertEqual(len(self._digs(phantom)), 1)
         fixed = load_state()
         _set_stock(fixed, stone_units=0, stone_stacks=0)
         digs = self._digs(fixed)

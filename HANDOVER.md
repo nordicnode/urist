@@ -24,6 +24,34 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/stone-supply` (stone reserve chain, UNMERGED; coordinator gates merge/deploy)
+
+Root cause (decisions 900/901 stone 0 blocking mason/smelter/
+forge/wood furnace, model improvising dig): planner dug only
+at stone exactly 0, expansion P5, decide()-only — safety net
+carried no dig on model ticks; no reserve floor (mason/
+kitchen/wood furnace/smelter/forge/slab/mechanisms/shelter
+wall/craft relief drew to zero); no stone stockpile; nobody
+ensured HAUL_STONE. Fix mirrors wood-supply:
+`stone_supply.STONE_FLOOR=12`, below-floor needs-P2 dig
+(`expansion:dig`)/MINE toggle/stone stockpile/HAUL_STONE in
+rule 2a3 + safety net, held log naming any dig block, craft
+relief burns only surplus and waits while the other material
+is in its reserve band, model digs/stone piles derive P2.
+Live-found dig-chain fixes: pile candidate boxes best-first
+(third site was the occupied fort centre), deep column never
+on building-occupied floor (FarmPlot #17), deep room box
+centre-open-but-solid is dug not exhausted, fresh columns
+prefer floor over undug stone and may column dug floor beside
+the room box. Proof (scratch live-save copy, empty model
+actions, safety-net rows): stone 0 -> 12 floor at tick 73139,
+stone stockpile #22 created, wood furnace #25 and mason #28
+built from reserve, dig resumed below floor after mason
+build; mason job queue + pile census lost to a VM restart
+(13:13 UTC) that wiped the recorded stack — teardown check
+rc=0, stack DOWN. Suite 8924 passed, ruff clean. Proof at
+`proof/stone-supply/PROOF.md`.
+
 ## 2026-12-13 — branch `track/suspended-job-churn` (ancient suspended-job janitor, UNMERGED; coordinator gates merge/deploy)
 
 Root cause: GatherPlants #625/#847/#872 eat-suspended,

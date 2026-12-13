@@ -4508,8 +4508,17 @@ class PlannerCraftFutilityTests(unittest.TestCase):
                     state["units"]["citizens"] = citizens
                     records = planner.tick(
                         state, manager=True, sites=_sites())
-                    self.assertEqual(records[0]["status"],
-                                     "executed")
+                    if isinstance(citizens, list):
+                        self.assertEqual(records[0]["status"],
+                                         "executed")
+                    else:
+                        # Collect-blindness gate: a collect
+                        # whose citizens is not a list is blind
+                        # on units — the non-survival craft
+                        # queue is held blocked, never executed
+                        # (and still never raises/wedges).
+                        self.assertEqual(records[0]["status"],
+                                         "blocked")
             self.assertEqual(self._blocked_events(journal), [])
             journal.close()
 

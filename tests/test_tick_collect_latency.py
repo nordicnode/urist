@@ -86,7 +86,9 @@ class TestCollectSectionTiming(unittest.TestCase):
                         sections=("units", "status"))
         self.assertIn("units.lua", state["meta"]["section_ms"])
         self.assertEqual(state["errors"],
-                         [{"section": "units", "error": "kaboom"}])
+                         [{"section": "units", "error": "kaboom "
+                          "(survival retry at 90s also "
+                          "failed: kaboom)"}])
 
 
 class TestLuaSourceCache(unittest.TestCase):

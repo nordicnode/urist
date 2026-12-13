@@ -1886,6 +1886,128 @@ def _is_survival_decision(d: "Decision") -> bool:
                 and d.priority in (1, 2)))
 
 
+#: Collect sections the survival rules cannot decide without:
+#: stocks (drink/food levels) and units (citizens + hostiles —
+#: the threat read rides units.hostiles). A collect that
+#: attempted either and failed (section timeout under CPU
+#: contention: stocks.lua/units.lua measured ~30 s each on the
+#: live fort, food-chain audit 2026-12-12) leaves the planner
+#: blind on survival while buildings/jobs still read fine — the
+#: old shape abstained on brew/gather and still emitted
+#: expansion/production, spending the tick (and the dwarves)
+#: on non-survival work over a possibly-starving fort.
+SURVIVAL_SECTIONS = ("stocks", "units")
+
+#: goal_key of the hold log the blindness gate emits.
+COLLECT_BLIND_GOAL = "collect:blind-hold"
+
+
+def survival_blind_sections(state: Any) -> list[str]:
+    """Survival sections a collect attempted but did not deliver.
+
+    A section is blind when the collect's ``errors`` names it
+    (or, for stocks, its stocks.lua sibling ``items``), or when
+    the state is a collect document (carries ``meta``/``errors``)
+    and the section is missing or malformed in the fields the
+    survival rules read (stocks drink/food ints; units
+    citizens/hostiles lists). A partial hand-built state with no
+    collect markers and no error entry is NOT blind — absence
+    there means "not part of this state", the long-standing
+    decide() contract the offline tests rely on; only a collect
+    that tried and failed (the live path always collects the
+    full fast set) triggers the gate. Malformed input never
+    raises: a non-dict state is blind on both."""
+    if not isinstance(state, dict):
+        return list(SURVIVAL_SECTIONS)
+    errors = state.get("errors")
+    failed = {e.get("section") for e in errors
+              if isinstance(e, dict)} \
+        if isinstance(errors, list) else set()
+    is_collect = "errors" in state or "meta" in state
+    # A partial collect records the sections it attempted
+    # (observe.collect meta.sections): absence of a section it
+    # never asked for is not blindness. A collect document
+    # without that record is a full collect (the tick path and
+    # every pre-existing snapshot), so missing = failed there.
+    meta = state.get("meta")
+    attempted = meta.get("sections") \
+        if isinstance(meta, dict) else None
+    if isinstance(attempted, list):
+        attempted = {s for s in attempted
+                     if isinstance(s, str)}
+    else:
+        attempted = None
+
+    def _attempted(section: str) -> bool:
+        return is_collect and (attempted is None
+                               or section in attempted)
+
+    blind: list[str] = []
+    stocks = state.get("stocks")
+    if "stocks" in failed or "items" in failed or (
+            _attempted("stocks") and not (
+                isinstance(stocks, dict)
+                and _stock_int(stocks.get("drink_units"))
+                is not None
+                and _stock_int(stocks.get("food_units"))
+                is not None)):
+        blind.append("stocks")
+    units = state.get("units")
+    if "units" in failed or (_attempted("units") and not (
+            isinstance(units, dict)
+            and isinstance(units.get("citizens"), list)
+            and isinstance(units.get("hostiles"), list))):
+        blind.append("units")
+    return blind
+
+
+def _blind_gate(decisions: list[Decision],
+                state: Any) -> tuple[list[Decision],
+                                     list[Decision]]:
+    """(kept, held) under collect blindness.
+
+    When no survival section is blind, everything is kept.
+    When blind, only survival decisions (threat P1, needs
+    P1/P2 — the set whose own rule guards had enough data to
+    fire) and log decisions (no game effect, honest
+    journaling) survive; every expansion/production/nobles/
+    lower-needs decision is held. The gate is idempotent and
+    order-preserving, so decide(), the model-tick merge, and
+    tick()'s post-injection pass can all apply it."""
+    if not survival_blind_sections(state):
+        return list(decisions), []
+    kept: list[Decision] = []
+    held: list[Decision] = []
+    for d in decisions:
+        if _is_survival_decision(d) or d.action == "log":
+            kept.append(d)
+        else:
+            held.append(d)
+    return kept, held
+
+
+def _blind_hold_log(state: Any,
+                    held: list[Decision]) -> Decision:
+    """The honest hold row for a blind tick: names the blind
+    sections and what was held, so the journal never reads as
+    a quiet tick over a starving fort."""
+    blind = survival_blind_sections(state)
+    held_txt = ", ".join(
+        f"{d.goal_key or d.action} ({d.domain} P{d.priority})"
+        for d in held[:8])
+    if len(held) > 8:
+        held_txt += f", +{len(held) - 8} more"
+    return Decision(
+        1, "needs", "hold non-survival work: survival collect "
+        "blind",
+        f"collect failed/degraded on {', '.join(blind)} — "
+        f"drink/food/citizen/threat state unknown, so only "
+        f"survival decisions may fire this tick; held "
+        f"{len(held)} non-survival decision(s)"
+        + (f": {held_txt}" if held_txt else ""),
+        "log", {}, goal_key=COLLECT_BLIND_GOAL)
+
+
 def _coerce_budget(value: Any, name: str) -> int:
     """A per-tick slot budget from config: an int (or an integral
     float, e.g. ``2.0`` from JSON), clamped at 0. Anything else —
@@ -5502,7 +5624,20 @@ def decide(state: dict[str, Any],
             continue
         seen.add(key)
         deduped.append(d)
-    return [d for d in deduped if d.goal_key not in blocked]
+    deduped = [d for d in deduped if d.goal_key not in blocked]
+    # Collect-blindness gate (food-chain audit #2): when the
+    # collect failed/degraded on stocks or units, survival
+    # rules abstain on unknown levels — non-survival work must
+    # not spend the tick instead. Survival decisions that did
+    # fire (their own guards had data) and logs pass; the rest
+    # are held and named in one hold log, never silently
+    # dropped and never emitted.
+    deduped, _held = _blind_gate(deduped, state)
+    if _held or survival_blind_sections(state):
+        if not any(d.goal_key == COLLECT_BLIND_GOAL
+                   for d in deduped):
+            deduped.insert(0, _blind_hold_log(state, _held))
+    return deduped
 
 
 # ----------------------------------------------------------------------
@@ -7253,6 +7388,21 @@ class Planner:
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)
+                # Collect-blindness, model half: the model
+                # decided from a snapshot whose survival
+                # sections failed. Name the hold here; tick()'s
+                # gate (after its injections) is the single
+                # place that drops + journals held rows blocked,
+                # so model rows get the same blocked journaling
+                # as injected ones instead of vanishing here.
+                if survival_blind_sections(state) and not any(
+                        d.goal_key == COLLECT_BLIND_GOAL
+                        for d in _merged):
+                    _held = _blind_gate(_merged, state)[1]
+                    _hold = _blind_hold_log(state, _held)
+                    _hold.decider = "rule"
+                    _hold.fallback_reason = SAFETY_NET_REASON
+                    _merged.insert(0, _hold)
                 return (_merged, attempt.decider, None)
             if fallback is None and attempt is not None:
                 fallback = attempt.fallback_reason
@@ -8023,6 +8173,43 @@ class Planner:
             self._survival_pending_families.clear()
             self._survival_pending_tick = 0
             self._survival_exact_target = None
+        # Collect-blindness gate, tick half (food-chain audit
+        # #2): the final guarantee, after every injection above
+        # (manager-office, prerequisite dig substitution,
+        # survival escalation) — no non-survival decision
+        # reaches the execute loop on a tick whose collect
+        # failed/degraded on stocks/units, whoever proposed it.
+        # Held rows are journaled blocked with the reason, not
+        # silently dropped; the hold log (decide()/model merge
+        # already added one on their paths) is added here when
+        # an injection was the only thing held.
+        decisions, _blind_held = _blind_gate(decisions, state)
+        if _blind_held:
+            _blind = survival_blind_sections(state)
+            for _d in _blind_held:
+                self._log_decision(
+                    _d, tick, year, ok=None, status="blocked",
+                    result=(
+                        "blocked: collect blind on "
+                        f"{', '.join(_blind)} — non-survival "
+                        "work held until stocks/units collect "
+                        "cleanly"))
+                records.append({**_d.to_dict(),
+                                "status": "blocked", "ok": None})
+            self.journal.log_event(
+                "collect_blind_hold",
+                (f"blind on {', '.join(_blind)}; held "
+                 f"{len(_blind_held)} non-survival "
+                 "decision(s): "
+                 + ", ".join(d.goal_key or d.action
+                             for d in _blind_held))[:300],
+                tick=tick)
+            if not any(d.goal_key == COLLECT_BLIND_GOAL
+                       for d in decisions):
+                _hold = _blind_hold_log(state, _blind_held)
+                _hold.decider = "rule"
+                _hold.fallback_reason = SAFETY_NET_REASON
+                decisions.insert(0, _hold)
         # VG-35b: a blocked-log decision decide() emitted this
         # tick counts as logged — the execution loop below
         # journals it (status logged, or deferred when the action

@@ -135,6 +135,21 @@ _LUA_DIR = Path(__file__).resolve().parent / "lua"
 
 SCHEMA_VERSION = 1
 
+#: Lua helpers backing the survival sections (stocks/items and
+#: units — planner.SURVIVAL_SECTIONS). Under CPU contention
+#: these measured ~30 s each on the live fort (food-chain
+#: audit 2026-12-12: stocks.lua 29.6 s, units.lua 27.5 s), so
+#: the flat 30 s section timeout is a cliff exactly where
+#: blindness hurts most. A failed survival helper on a
+#: full-budget collect retries ONCE at this budget (the gather
+#: probe's 90 s precedent); the retry cost is only paid when
+#: the first attempt already failed, and the game is paused
+#: for tick collects, so it costs wall time, never game time.
+#: The planner's blindness gate is the backstop when even the
+#: retry fails.
+SURVIVAL_LUA = ("stocks.lua", "units.lua")
+SURVIVAL_RETRY_TIMEOUT = 90.0
+
 
 def _load_lua(name: str) -> str:
     """Shared JSON prelude + one helper, as a single Lua chunk.
@@ -685,6 +700,12 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
         "collected_at": int(time.time()),
         "fps": None,
         "fps_measured": False,
+        # Which sections this collect attempted: a partial
+        # collect (jobs-only poll) must not read as blind on
+        # sections it never asked for (planner
+        # .survival_blind_sections scopes to this list; older
+        # collects without it are full-collect documents).
+        "sections": list(wanted),
     }
     try:
         meta["version"] = client.get_version()
@@ -755,6 +776,36 @@ def collect(client: DFHackClient, sections: tuple[str, ...] = FAST_SECTIONS,
             _t0 = time.monotonic()
             out = run_section(client, section, timeout=timeout,
                               lite_units=lite_units)
+            if (not out.get("ok", False)
+                    and lua_file in SURVIVAL_LUA
+                    and timeout >= 30.0):
+                # Survival-section retry (see SURVIVAL_LUA):
+                # one longer attempt after a reset, so a stale
+                # stream from the timed-out call cannot poison
+                # it (run_section's stale-reply guard is the
+                # second line). Fast polls (timeout < 30) never
+                # pay this. section_ms covers both attempts;
+                # meta.section_retries names the retry.
+                try:
+                    client.reset()
+                except Exception:  # noqa: BLE001 - retry anyway
+                    pass
+                meta.setdefault("section_retries", {})[
+                    lua_file] = 1
+                _retry = run_section(
+                    client, section,
+                    timeout=SURVIVAL_RETRY_TIMEOUT,
+                    lite_units=lite_units)
+                if _retry.get("ok", False):
+                    out = _retry
+                else:
+                    out = {"ok": False, "section": section,
+                           "error": (
+                               f"{out.get('error', 'failed')} "
+                               f"(survival retry at "
+                               f"{SURVIVAL_RETRY_TIMEOUT:.0f}s "
+                               f"also failed: "
+                               f"{_retry.get('error', 'failed')})")}
             section_ms[lua_file] = round(
                 (time.monotonic() - _t0) * 1000)
             ran[lua_file] = out

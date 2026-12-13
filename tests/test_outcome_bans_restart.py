@@ -340,5 +340,108 @@ class TestPlannerRestart(unittest.TestCase):
             journal.close()
 
 
+class TestOutcomeHistoryWindow(unittest.TestCase):
+    """RR3-10: a still-open ban/pending older than the
+    newest-1000 outcome window survives a restart. Detail
+    shapes are the live S2 rows above; filler rows are
+    drink:brew verdicts in the same live shape, which carry
+    no food:gather state."""
+
+    _BREW_VERIFIED = (
+        "drink:brew via task:brew: drink 40 -> peak 45 "
+        "within window (deadline 423590000)")
+
+    def _journal_with_old_ban(self, tmp):
+        journal = Journal(Path(tmp) / "journal.db")
+        journal.log_event(
+            "outcome_expected", LIVE_EXPECTED["detail"],
+            tick=LIVE_EXPECTED["tick"], year=LIVE_EXPECTED["year"])
+        failed_id = journal.log_event(
+            "outcome_failed", LIVE_FAILED["detail"],
+            tick=LIVE_FAILED["tick"], year=LIVE_FAILED["year"])
+        # A superseded ban: failed then cleared, both old.
+        journal.log_event(
+            "outcome_failed",
+            "food:cook via manager_order_create: meals never "
+            "rose above 3 in 4800 ticks (peak 3, now 3) — ok "
+            "meant jobs spawned, not yield",
+            tick=226000, year=1050)
+        journal.log_event(
+            "outcome_cleared",
+            "food:cook cleared: need recovered "
+            "(eat_now 40 recovered)",
+            tick=226100, year=1050)
+        # A still-pending expectation, also old.
+        pending_id = journal.log_event(
+            "outcome_expected",
+            "drink:gather via designate_gather "
+            "(drink:gather_plants): expect brewable_units > 2 "
+            "by tick 423600000",
+            tick=230000, year=1050)
+        for i in range(1500):
+            journal.log_event(
+                "outcome_verified", self._BREW_VERIFIED,
+                tick=231000 + i, year=1050)
+        return journal, failed_id, pending_id
+
+    def test_open_ban_and_pending_survive_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, failed_id, pending_id = \
+                self._journal_with_old_ban(tmp)
+            rows = journal.outcome_history()
+            ids = [r["id"] for r in rows]
+            self.assertIn(failed_id, ids)
+            self.assertIn(pending_id, ids)
+            # Bounded: newest 1000 + at most 2/route open rows.
+            self.assertLessEqual(len(rows), 1000 + 18)
+            self.assertEqual(ids, sorted(ids))
+            tr = rebuild_outcome(rows)
+            self.assertTrue(tr.is_failed(
+                "food", "gather", LIVE_FAILED["abs_tick"]))
+            # The cleared cook ban does not resurrect.
+            self.assertFalse(tr.is_failed(
+                "food", "cook", LIVE_FAILED["abs_tick"]))
+            self.assertEqual(
+                [(e.need, e.route) for e in tr.pending()],
+                [("drink", "gather")])
+            journal.close()
+            # Restart leg: a fresh Planner on the same journal
+            # resumes with the old ban in force.
+            journal = Journal(Path(tmp) / "journal.db")
+            planner = Planner(client=object(), journal=journal,
+                              backoff_s=0.0)
+            self.assertTrue(planner._outcome.is_failed(
+                "food", "gather", LIVE_FAILED["abs_tick"]))
+            journal.close()
+
+    def test_small_limit_still_keeps_open_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal, failed_id, _ = \
+                self._journal_with_old_ban(tmp)
+            rows = journal.outcome_history(limit=5)
+            self.assertIn(failed_id, [r["id"] for r in rows])
+            for bad in (True, "10", 0, -1):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        journal.outcome_history(limit=bad)
+            journal.close()
+
+    def test_open_state_ids_malformed_failed_keeps_earlier_ban(
+            self):
+        # A failed row with no abs_tick closes pending but
+        # engages no ban (rebuild reading), so the earlier
+        # ban row remains state-determining.
+        rows = [dict(LIVE_EXPECTED), dict(LIVE_FAILED),
+                {"id": 9000, "kind": "outcome_failed",
+                 "abs_tick": None, "detail": LIVE_FAILED["detail"]}]
+        self.assertEqual(
+            outcome.open_state_row_ids(rows), {LIVE_FAILED["id"]})
+        self.assertEqual(outcome.open_state_row_ids(None), set())
+        self.assertEqual(
+            outcome.open_state_row_ids("junk"), set())
+        self.assertEqual(
+            outcome.open_state_row_ids([None, 42, {}]), set())
+
+
 if __name__ == "__main__":
     unittest.main()

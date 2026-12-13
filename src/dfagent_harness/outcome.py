@@ -183,6 +183,14 @@ def classify(action: Any, kwargs: Any,
         return ("drink", "brew")
     if action == "build_workshop" and kw.get("kind") == "butcher":
         return ("food", "butcher")
+    if action == "build_workshop" and kw.get("kind") == "fishery":
+        return ("food", "fish")
+    if action == "queue_job" \
+            and kw.get("job") == "prepare_raw_fish":
+        return ("food", "fish")
+    if action == "labor_toggle" and kw.get("on") is True \
+            and kw.get("labor") in ("FISH", "CLEAN_FISH"):
+        return ("food", "fish")
     if action in ("build_farm_plot", "set_farm_crop"):
         # A crop set is the farm route's second half; its metric
         # (plot count) will not rise, so only the plot build

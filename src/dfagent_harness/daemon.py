@@ -1302,6 +1302,10 @@ DEPOT_PLAN_RADIUS = 20
 #: covers exactly the current built plots (see
 #: _derive_farm_plan).
 FARM_PLAN_REPROBE_S = 120.0
+#: Fishing viability reprobe interval (fishery-route): the
+#: probe_fishing map scan measured ~16 s under live-fort
+#: contention; water/shore/species change on season timescales.
+FISHING_REPROBE_S = 600.0
 
 #: Farm finish-wait stall window (farm-plant-guard, 2026-12-05):
 #: the wall seconds with NO change in the in-rect PlantSeeds job
@@ -2736,6 +2740,16 @@ class Daemon:
         # derivation; a failed probe clears it — a stale herd
         # must never mark a dead animal for slaughter.
         self._animals: Optional[dict[str, Any]] = None
+        # The normalised probe_fishing payload (fishing-route):
+        # water/shore/species viability for planner rule 2b4 and
+        # the outcome fish route. Probed only when food is low
+        # (or raw fish sits uncleaned) and cached
+        # FISHING_REPROBE_S — the map scan is seconds under
+        # contention and shorelines do not move. A failed probe
+        # clears it: stale viability must never send a fisher to
+        # water that has frozen or fished out.
+        self._fishing: Optional[dict[str, Any]] = None
+        self._fishing_at: float = float('-inf')
         # The per-item value goods _compute_trading derived
         # (valuation.to_sell_list_goods output) + when they were
         # probed (monotonic). Cached goods are reused until
@@ -5699,6 +5713,7 @@ class Daemon:
         # fresh herd) and before planner.tick. A failure is
         # journaled inside and reads as no animal route.
         _animals = self._derive_animals(state)
+        _fishing = self._derive_fishing(state, summary)
         sites = self._derive_sites(state)
         # Cache the derived sites for the snapshot route: the
         # snapshot (server._snapshot) cannot trigger a scan, but the
@@ -5961,7 +5976,7 @@ class Daemon:
                 hospital_step=_hospital_step,
                 hospital_zone_site=_hospital_zone_site,
                 fort_save_dir=self._vg36c_save_dir or "",
-                animals=_animals)
+                animals=_animals, fishing=_fishing)
         # R2-14: a dig warning named water this tick ("aquifer rock
         # at z{z} — digging here floods the fort" / "water at z{z}
         # — digging here floods the fort") — force the water scan
@@ -11902,6 +11917,85 @@ class Daemon:
                 "animals_error", f"animals probe failed: {exc}")
             self._animals = None
         return self._animals
+
+    def _derive_fishing(
+            self, state: dict[str, Any],
+            summary: dict[str, Any]
+            ) -> Optional[dict[str, Any]]:
+        """Fishing viability for planner rule 2b4 + outcome fish.
+
+        Probed only when the route could fire: edible food at or
+        below warn (max(FOOD_WARN, citizens), the planner's own
+        threshold) or raw fish in stock awaiting cleaning. In
+        peacetime the cached payload is returned untouched and no
+        scan runs. Cached FISHING_REPROBE_S between probes. The
+        scan centre is the fort centre (Surface bbox) with the
+        modal citizen z; without a centre the first citizen's
+        position stands in, and with no citizens there is no
+        route to staff anyway (None). Failure journals
+        fishing_error, clears the cache, returns None — the rule
+        stays silent rather than fishing blind.
+        """
+        from .planner import FOOD_WARN
+        eat_now = summary.get("eat_now") \
+            if isinstance(summary, dict) else None
+        citizens = summary.get("citizens") \
+            if isinstance(summary, dict) else None
+        by_type = summary.get("items_by_type") \
+            if isinstance(summary, dict) else None
+        raw_fish = by_type.get("FISH_RAW") \
+            if isinstance(by_type, dict) else None
+        warn = max(FOOD_WARN, citizens) \
+            if isinstance(citizens, int) \
+            and not isinstance(citizens, bool) else FOOD_WARN
+        low = isinstance(eat_now, int) \
+            and not isinstance(eat_now, bool) and eat_now <= warn
+        raw = isinstance(raw_fish, int) \
+            and not isinstance(raw_fish, bool) and raw_fish > 0
+        if not (low or raw):
+            return self._fishing
+        now = time.monotonic()
+        if self._fishing is not None \
+                and now - self._fishing_at < FISHING_REPROBE_S:
+            return self._fishing
+        citizen_list = summary.get("citizen_list") \
+            if isinstance(summary, dict) else None
+        positions = [c["pos"] for c in citizen_list
+                     if isinstance(c, dict)
+                     and isinstance(c.get("pos"), list)
+                     and len(c["pos"]) == 3
+                     and all(isinstance(v, int)
+                             and not isinstance(v, bool)
+                             for v in c["pos"])] \
+            if isinstance(citizen_list, list) else []
+        if not positions:
+            return None
+        cache = getattr(self.server, "spatial_cache", None) \
+            if self.server is not None else None
+        areas = cache.get("areas") if cache else None
+        centre = _fort_centre(areas) \
+            if isinstance(areas, dict) else None
+        if centre is None:
+            cx, cy = positions[0][0], positions[0][1]
+        else:
+            cx, cy = centre
+        zs = [pos[2] for pos in positions]
+        cz = max(set(zs), key=zs.count)
+        try:
+            from . import fishing as fishing_mod
+            from .actions import _run_helper
+            out = _run_helper(
+                self.client, "probe_fishing.lua",
+                {"cx": cx, "cy": cy, "cz": cz, "radius": 60},
+                timeout=90.0)
+            self._fishing = fishing_mod.normalize_probe(out)
+            self._fishing_at = now
+        except Exception as exc:  # noqa: BLE001 - advisory
+            self.journal.log_event(
+                "fishing_error", f"fishing probe failed: {exc}")
+            self._fishing = None
+            self._fishing_at = now
+        return self._fishing
 
     def _derive_farm_plan(
             self, state: dict[str, Any]

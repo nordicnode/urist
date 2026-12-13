@@ -322,6 +322,10 @@ ESCALATION_CANDIDATE_GOAL_KEYS = frozenset({
     # prefixes below; the held logs are not candidates.
     "food:milk", "food:slaughter", "food:butcher",
     "food:farmers", "food:pasture-zone",
+    # Fishing route (rule 2b4): the fishery build and the
+    # prepare-raw-fish queue; the per-unit labor enables ride
+    # the prefixes below; the held logs are not candidates.
+    "food:fishery", "food:fish-prepare",
 })
 
 #: Goal-key prefixes that are candidates with a per-unit suffix
@@ -332,6 +336,7 @@ ESCALATION_CANDIDATE_PREFIXES = (
     "labor:COOK:", "needs:eat-suspend:", "needs:eat-resume:",
     "labor:MILK:", "labor:BUTCHER:",
     "food:pasture:", "food:slaughter-mark:",
+    "food:fish-labor:", "food:fish-clean-labor:",
 )
 
 #: Distress names shown per attention item before collapsing.
@@ -2328,7 +2333,8 @@ def model_survival_families(decisions: Any) -> set[str]:
             job = kwargs.get("job")
             if job == "brew":
                 families.add("drink")
-            elif job in ("milk_creature", "slaughter_animal"):
+            elif job in ("milk_creature", "slaughter_animal",
+                         "prepare_raw_fish"):
                 families.add("food")
             # queue_job cook is NOT credited: a direct PrepareMeal
             # job runs its timer and vanishes producing nothing
@@ -2353,13 +2359,15 @@ def model_survival_families(decisions: Any) -> set[str]:
             kind = kind.lower() if isinstance(kind, str) else ""
             if kind == "still":
                 families.add("drink")
-            elif kind in ("kitchen", "butcher", "farmers"):
+            elif kind in ("kitchen", "butcher", "farmers",
+                          "fishery"):
                 families.add("food")
         elif action == "labor_toggle":
             labor = kwargs.get("labor")
             if labor == "BREWER":
                 families.add("drink")
-            elif labor in ("COOK", "MILK", "BUTCHER"):
+            elif labor in ("COOK", "MILK", "BUTCHER", "FISH",
+                           "CLEAN_FISH"):
                 families.add("food")
             elif labor in ("HERBALIST", "PLANT"):
                 families.add("both")

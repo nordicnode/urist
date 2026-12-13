@@ -1957,6 +1957,10 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "milk_creature": (),
     "shear_creature": (),
     "slaughter_animal": (),
+    # Fishery (fishery-route): raw fish has no stocks key (see
+    # materials.JOB_MATERIALS); the outcome tracker verifies the
+    # eat_now rise instead.
+    "prepare_raw_fish": (),
     # R2-19 clothing: one thread per weave, one cloth per
     # garment (materials.JOB_MATERIALS).
     "weave_cloth": ((("thread_units", 1, "thread"),),),

@@ -24,6 +24,29 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/fishery-route` (fishing food route, UNMERGED; coordinator gates merge/deploy)
+
+The outcome ladder's fish route was a stub ("no fishery workshop
+kind or fishing action in the harness"). Now built end to end:
+probe_fishing.lua viability (revealed surface water by kind +
+dry shore + local VERMIN_FISH population matching the kind —
+the embark fort's murky pools are fishless, "nothing to catch
+in the central swamps", and the probe says so with the missing
+population named), planner rule 2b4 (next missing link: prepare
+raw fish / build fishery / FISH + CLEAN_FISH labors; water
+chain at food warn/critical, raw-fish cleaning at any level),
+fishery workshop kind + prepare_raw_fish job (PrepareRawFish
+106), outcome fish route + classify, daemon _derive_fishing
+(food-low gated, 600 s cache), GET /v1/fishing wired. Live
+proof on S2 embark scratch (pool + POND_TURTLE 2017): fishery
+#1 built stage 3, raw 3→1, prepared 15→18, eat_now 45→48;
+direct queue_job leg prepared 18→19, eat_now 49; route leg
+200 viable / 400 bad query. Proof: `proof/fishery-route/PROOF.md`.
+River/ocean kinds and cavern fishing not live-proved (no river
+save; cavern explicitly not claimed). Suite 8718 passed,
+2 skipped; ruff clean; scratch stack DOWN verified
+(teardown rc 0, ports free), DF tree removed.
+
 ## 2026-12-13 — branch `track/event-replay-contamination` (phantom deaths from watch-log replay, UNMERGED; coordinator gates merge/deploy)
 
 Root cause: offset-lost/truncated drains replay the whole

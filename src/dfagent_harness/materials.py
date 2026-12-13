@@ -347,6 +347,11 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "milk_creature": [],
     "shear_creature": [],
     "slaughter_animal": [],
+    # Fishery (fishery-route): consumes a raw fish, which has no
+    # stocks-section key (it lives in items_by_type FISH_RAW);
+    # the planner only queues it with raw fish in stock and the
+    # game cancels naming the fish when none is free.
+    "prepare_raw_fish": [],
 }
 
 #: Jobs whose material is an either/or, one alternative set per

@@ -232,7 +232,7 @@ NOTES: dict[str, dict[str, Any]] = {
     "build_workshop": {
         "params": {
             "kind": "The workshop type, e.g. Still, Carpenter, "
-                    "Mason, Kitchen, Craftsdwarf, FarmPlot (use build_farm_plot "
+                    "Mason, Kitchen, Craftsdwarf, Fishery, FarmPlot (use build_farm_plot "
                     "for farm plots).",
             "pos": "A 3-element (x, y, z) position on the ground — "
                    "use a VERIFIED site from the snapshot's placement "
@@ -410,10 +410,9 @@ NOTES: dict[str, dict[str, Any]] = {
             "job": f"One of: {', '.join(sorted(JOB_SPECS))}.",
         },
         "constraints": [
-            "cook is NOT a queue_job job: a direct PrepareMeal "
-            "job runs its timer and vanishes producing nothing "
-            "(live 2026-12-04) — cook ONLY through "
-            "manager_order_create with job_type PrepareMeal.",
+            "cook is NOT a queue_job job: direct PrepareMeal "
+            "vanishes producing nothing (live 2026-12-04) — "
+            "cook ONLY via manager_order_create PrepareMeal.",
         ],
         "example": {"building_id": "bldg_12", "job": "make_barrel"},
     },

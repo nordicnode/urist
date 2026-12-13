@@ -447,6 +447,12 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "picks": _picks_summary(items.get("picks")),
         "by_material": _as_list(stocks.get("by_material")),
         "citizen_list": citizens,
+        # Livestock count (units.lua partitions tame animals):
+        # the outcome-escalation butcher route reads it. Missing
+        # units section / list reads None (unknown), never 0.
+        "livestock": (len(units["livestock"])
+                      if isinstance(units.get("livestock"), list)
+                      else None),
         # VG-14 (LP-23): ghosts are NOT citizens. The collect
         # partitions them into units.ghosts (isGhost) — the
         # citizen list is living-only, and every rule below reads
@@ -7498,6 +7504,25 @@ class Planner:
         # it is cleared at the end of the tick so it can never
         # leak into another tick's credit.
         self._survival_exact_target: Any = None
+        # Outcome verification (2026-12-12, outcome.py): pending
+        # expected outcomes of executed survival actions + failed
+        # -route bans. ok=1 meant jobs spawned, never yield — a
+        # route whose metric does not move inside its window is
+        # banned for a bounded span and the planner escalates to
+        # the next route (gather->cook->butcher/fish/farm,
+        # brew->gather->farm) instead of repeating it. Per daemon
+        # run; the journal's outcome_* events are the record.
+        # _outcome_baseline/_outcome_tick carry this tick's
+        # metrics + absolute tick to _finish_action, which records
+        # the expectation when an action lands ok.
+        # _outcome_diagnosed dedups the blocked-route diagnosis
+        # log per (need, failed-set) signature — one row per
+        # episode, not one per tick (the disease being fixed).
+        from .outcome import OutcomeTracker
+        self._outcome = OutcomeTracker()
+        self._outcome_baseline: dict[str, Any] = {}
+        self._outcome_tick: Optional[int] = None
+        self._outcome_diagnosed: set[tuple] = set()
         self.ticks = 0
         self.decisions_made = 0
         self.actions_ok = 0
@@ -8119,8 +8144,28 @@ class Planner:
         # first-seen tick forward instead of reporting a negative
         # age (the max(0, ...) in the sort's age map).
         now_tick = absolute_tick_from_state(state)
-        if not isinstance(now_tick, int):
+        _outcome_clock_ok = isinstance(now_tick, int)
+        if not _outcome_clock_ok:
             now_tick = self.ticks
+        # Outcome verification: judge pending expectations
+        # against this collect BEFORE deciding, so a route that
+        # just failed is banned + escalated this same tick, and
+        # a verified route clears its ban. Only on a real game
+        # clock — the planner-tick fallback above is a different
+        # clock and must never judge game-tick deadlines.
+        self._outcome_tick = now_tick if _outcome_clock_ok else None
+        self._outcome_baseline = {}
+        if _outcome_clock_ok:
+            try:
+                self._outcome_observe(s, now_tick, tick, year)
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    self.journal.log_event(
+                        "planner_error",
+                        f"outcome observe failed: {exc}",
+                        tick=tick)
+                except Exception:  # noqa: BLE001
+                    pass
         # Craft-futility rebuild (audit #12 follow-up): a block
         # rebuilt from the journal is unconfirmed until the live
         # clock reaches its engagement tick — a restart onto a
@@ -8371,6 +8416,26 @@ class Planner:
             self._survival_pending_families.clear()
             self._survival_pending_tick = 0
             self._survival_exact_target = None
+        # Outcome escalation: drop repeat decisions for routes
+        # whose expected outcome just failed (or is still banned)
+        # and inject the next available route — or one honest
+        # blocked diagnosis naming every missing route. Runs on
+        # rule and model ticks alike: the failure evidence is
+        # deterministic, whichever decider proposed the repeat.
+        if self._outcome_tick is not None:
+            try:
+                decisions = self._outcome_escalate(
+                    decisions, s, sites=sites,
+                    gather_box=gather_box, manager=manager,
+                    now_tick=self._outcome_tick)
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    self.journal.log_event(
+                        "planner_error",
+                        f"outcome escalate failed: {exc}",
+                        tick=tick)
+                except Exception:  # noqa: BLE001
+                    pass
         # Collect-blindness gate, tick half (food-chain audit
         # #2): the final guarantee, after every injection above
         # (manager-office, prerequisite dig substitution,
@@ -8797,6 +8862,21 @@ class Planner:
             detail=(result.detail
                     if isinstance(getattr(result, "detail", None),
                                   dict) else None))
+        # Outcome verification: an ok survival action records
+        # its expected outcome against this tick's baseline
+        # metrics. A repeat ok while one is pending does not
+        # extend the deadline (outcome.OutcomeTracker.record).
+        if effective_ok and self._outcome_tick is not None:
+            try:
+                _exp = self._outcome.record(
+                    d.action, d.kwargs, d.goal_key,
+                    self._outcome_baseline, self._outcome_tick)
+                if _exp is not None:
+                    self.journal.log_event(
+                        "outcome_expected", _exp.describe(),
+                        tick=tick, year=year)
+            except Exception:  # noqa: BLE001 - never kill a tick
+                pass
         # Survival escalation, landed counting (2026-12-05):
         # a model survival action counts as "addressed" only
         # when its effect positively landed - a postcondition
@@ -10095,6 +10175,277 @@ class Planner:
             record["reason"] = fail_reason.strip()
         self._last_failure[goal_key] = record
 
+
+    # -- outcome verification + route escalation -------------------
+    def _outcome_observe(self, s: dict[str, Any], now_tick: int,
+                         tick: Optional[int],
+                         year: Optional[int]) -> None:
+        """Judge pending survival expectations on this collect
+        and stash the baseline metrics _finish_action records
+        against. Verdicts are journaled as outcome_* events —
+        the durable evidence a route yielded or did not."""
+        from .outcome import metric_values
+        metrics = metric_values(s)
+        self._outcome_baseline = metrics
+        for verdict in self._outcome.observe(metrics, now_tick):
+            exp = verdict.expectation
+            self.journal.log_event(
+                f"outcome_{verdict.outcome}",
+                f"{exp.need}:{exp.route} via {exp.action}: "
+                f"{verdict.reason}",
+                tick=tick, year=year)
+        # A recovered need clears its bans/expectations: the
+        # next shortage starts the ladder fresh instead of
+        # inheriting a stale ban from the last crisis.
+        citizens = s.get("citizens") or 0
+        eat_now = s.get("eat_now")
+        if isinstance(eat_now, int) and eat_now > max(
+                FOOD_WARN, citizens):
+            self._outcome.clear_need("food")
+            self._outcome_diagnosed = {
+                sig for sig in self._outcome_diagnosed
+                if sig[0] != "food"}
+        drink = s.get("drink")
+        if isinstance(drink, int) and drink > max(
+                DRINK_WARN, citizens):
+            self._outcome.clear_need("drink")
+            self._outcome_diagnosed = {
+                sig for sig in self._outcome_diagnosed
+                if sig[0] != "drink"}
+
+    def _outcome_route_decision(
+            self, need: str, route: str, s: dict[str, Any],
+            sites: Optional[dict[str, Any]],
+            gather_box: Optional[tuple[int, ...]],
+            manager: Optional[bool],
+            decisions: list[Decision],
+            why: str) -> tuple[Optional[Decision], str]:
+        """Build the escalation decision for one route, or
+        (None, reason it is unavailable). Availability is read
+        from the same summary/sites the survival rules use —
+        never a guessed site, building or stock."""
+        goal = f"outcome:{need}:{route}"
+        if route == "gather":
+            if gather_box is None:
+                return None, ("gather: no gather box (shrub "
+                              "probe found no useful shrubs)")
+            return Decision(
+                1, "needs",
+                f"escalate {need} route to gather",
+                f"{why} — gathering instead of repeating the "
+                f"failed route", "designate_gather",
+                {"box": list(gather_box)}, goal_key=goal,
+                decider="rule",
+                fallback_reason=SAFETY_NET_REASON), ""
+        if route == "cook":
+            kitchen = _workshop(s, "Kitchen")
+            if kitchen is None:
+                return None, "cook: no kitchen built"
+            if manager is False:
+                return None, "cook: no manager appointed"
+            if _meal_in_flight(s):
+                return None, "cook: a meal is already in flight"
+            cookable = _cook_affordable(s)
+            if cookable <= 0:
+                return None, ("cook: nothing cookable in stock "
+                              f"(cookable stacks "
+                              f"{s.get('cookable_stacks')})")
+            d = _cook_decision(
+                1, "escalate food route to cook",
+                f"{why} — cooking what is in stock instead of "
+                f"repeating the failed route",
+                min(2, cookable), goal)
+            d.decider = "rule"
+            d.fallback_reason = SAFETY_NET_REASON
+            return d, ""
+        if route == "brew":
+            stills = _workshops(s, "Still")
+            if not stills:
+                return None, "brew: no still built"
+            if _brewable_plants(s) <= 0:
+                return None, "brew: no brewable plants in stock"
+            if not s.get("barrels"):
+                return None, "brew: no empty barrels"
+            affordable = _brew_affordable(s)
+            if affordable <= 0:
+                return None, ("brew: no brew can land "
+                              f"({_brew_short_why(s)})")
+            idle = [b for b in stills
+                    if _queued_at(s, b, "CustomReaction") == 0]
+            if not idle:
+                return None, "brew: every still already brewing"
+            return Decision(
+                1, "needs", "escalate drink route to brew",
+                f"{why} — brewing instead of repeating the "
+                f"failed route", "queue_job",
+                {"building_id": idle[0]["id"], "job": "brew",
+                 "count": min(5, affordable)}, goal_key=goal,
+                decider="rule",
+                fallback_reason=SAFETY_NET_REASON), ""
+        if route == "butcher":
+            livestock = s.get("livestock")
+            if livestock is None:
+                return None, ("butcher: livestock count unknown "
+                              "(units collect missing)")
+            if livestock <= 0:
+                return None, "butcher: no livestock to slaughter"
+            if _workshop(s, "Butchers") is not None:
+                return None, (
+                    "butcher: shop built and "
+                    f"{livestock} livestock present, but the "
+                    "harness has no slaughter action — missing "
+                    "route")
+            workshop_sites = (sites.get("workshop_sites")
+                              if isinstance(sites, dict) else None)
+            site = _first_free_site(workshop_sites, decisions)
+            if site is None:
+                return None, ("butcher: no shop and no verified "
+                              "workshop site to build one")
+            return Decision(
+                1, "needs",
+                "escalate food route to butcher (build shop)",
+                f"{why} — {livestock} livestock present and no "
+                f"butcher shop; building one instead of "
+                f"repeating the failed route",
+                "build_workshop",
+                {"kind": "butcher", "pos": list(site)},
+                goal_key=goal, decider="rule",
+                fallback_reason=SAFETY_NET_REASON), ""
+        if route == "fish":
+            return None, ("fish: no fishery workshop kind or "
+                          "fishing action in the harness — "
+                          "missing route")
+        if route == "farm":
+            seeds = s.get("seeds")
+            if seeds == 0:
+                return None, "farm: no seeds in stock"
+            underground = (sites.get("underground_farm_site")
+                           if isinstance(sites, dict) else None)
+            farm_site = (sites.get("farm_site")
+                         if isinstance(sites, dict) else None)
+            site = underground or farm_site
+            if site is None:
+                plots = s.get("building_summary", {}).get(
+                    "FarmPlot", 0)
+                if plots:
+                    return None, (
+                        f"farm: {plots} plot(s) exist but no "
+                        "verified site for another; crop choice "
+                        "is the farm rule's, yield is weeks out")
+                return None, ("farm: no verified underground/"
+                              "surface farm site")
+            kind = "underground " if underground else ""
+            return Decision(
+                1, "needs",
+                f"escalate {need} route to {kind}farm",
+                f"{why} — building a {kind}farm plot (the slow "
+                f"staple) instead of repeating the failed route",
+                "build_farm_plot",
+                {"x": site[0], "y": site[1], "z": site[2],
+                 "width": 3, "height": 3},
+                goal_key=goal, decider="rule",
+                fallback_reason=SAFETY_NET_REASON), ""
+        return None, f"{route}: unknown route"
+
+    def _outcome_escalate(
+            self, decisions: list[Decision], s: dict[str, Any],
+            sites: Optional[dict[str, Any]] = None,
+            gather_box: Optional[tuple[int, ...]] = None,
+            manager: Optional[bool] = None,
+            now_tick: int = 0) -> list[Decision]:
+        """Drop repeats of outcome-failed routes; inject the
+        next available route per need, or one blocked diagnosis
+        naming every missing route. Deterministic: runs on rule
+        and model ticks alike."""
+        from .outcome import ROUTE_LADDERS, classify
+        citizens = s.get("citizens") or 0
+        levels = {"food": (s.get("eat_now"),
+                           max(FOOD_WARN, citizens)),
+                  "drink": (s.get("drink"),
+                            max(DRINK_WARN, citizens))}
+        for need, ladder in ROUTE_LADDERS.items():
+            failed = self._outcome.failed_routes(need, now_tick)
+            if not failed:
+                continue
+            level, warn = levels[need]
+            if not isinstance(level, int) or level > warn:
+                continue  # unknown or recovered: no escalation
+            # Never repeat a route that just proved it does not
+            # yield — whichever decider proposed the repeat.
+            kept: list[Decision] = []
+            dropped: list[str] = []
+            for d in decisions:
+                route_id = classify(d.action, d.kwargs, d.goal_key)
+                if route_id is not None \
+                        and route_id[0] == need \
+                        and route_id[1] in failed \
+                        and not d.goal_key.startswith("outcome:"):
+                    dropped.append(
+                        f"{d.action} ({d.goal_key or 'no goal'})")
+                    continue
+                kept.append(d)
+            decisions = kept
+            why = (f"outcome failed for {need}: "
+                   + "; ".join(f"{r} ({failed[r]})"
+                               for r in ladder if r in failed)
+                   + f"; {need} still at {level}u (warn {warn})"
+                   + (f"; dropped repeat(s): {', '.join(dropped)}"
+                      if dropped else ""))
+            unavailable: list[str] = []
+            injected = False
+            for route in ladder:
+                if route in failed:
+                    continue
+                # The tick already carries this route: let it
+                # run; its outcome is already (or will be)
+                # recorded. Injecting a twin would double-spend.
+                if any(classify(d.action, d.kwargs, d.goal_key)
+                       == (need, route) for d in decisions):
+                    injected = True
+                    break
+                decision, reason = self._outcome_route_decision(
+                    need, route, s, sites, gather_box, manager,
+                    decisions, why)
+                if decision is None:
+                    unavailable.append(reason)
+                    continue
+                decisions.insert(0, decision)
+                injected = True
+                self.journal.log_event(
+                    "outcome_escalated",
+                    f"{need}: {'/'.join(sorted(failed))} failed "
+                    f"-> {route}; {why}",
+                    tick=s.get("tick"))
+                break
+            if injected:
+                self._outcome_diagnosed = {
+                    sig for sig in self._outcome_diagnosed
+                    if sig[0] != need}
+                continue
+            # No route available: honest blocked diagnosis,
+            # once per failed-set episode — not a journal row
+            # every tick while the fort starves.
+            signature = (need, frozenset(failed))
+            if signature in self._outcome_diagnosed:
+                continue
+            self._outcome_diagnosed.add(signature)
+            diagnosis = (
+                f"{why} — no escalation route available: "
+                + "; ".join(unavailable)
+                + ". The fort cannot fix this need with the "
+                  "routes the harness has; naming the missing "
+                  "routes instead of repeating the failed one.")
+            decisions.insert(0, Decision(
+                1, "needs",
+                f"{need} route blocked: no working route",
+                diagnosis, "log", {"message": diagnosis},
+                goal_key=f"outcome:{need}:blocked",
+                decider="rule",
+                fallback_reason=SAFETY_NET_REASON))
+            self.journal.log_event(
+                "outcome_blocked", diagnosis, tick=s.get("tick"))
+        return decisions
+
     def blocked_goals(self, now: Optional[float] = None
                       ) -> list[dict[str, Any]]:
         """Goal keys currently in backoff, for the snapshot
@@ -10311,4 +10662,15 @@ class Planner:
                 "survival_pending_families": sorted(
                     self._survival_pending_families),
                 "survival_landed_last_tick": sorted(
-                    self._survival_landed_last_tick)}
+                    self._survival_landed_last_tick),
+                # Outcome verification: expectations awaiting
+                # their window and routes currently banned for
+                # not yielding.
+                "outcome_pending": [
+                    f"{e.need}:{e.route}" for e in
+                    self._outcome.pending()],
+                "outcome_failed_routes": sorted(
+                    f"{need}:{route}"
+                    for need in ("food", "drink")
+                    for route in self._outcome.failed_routes(
+                        need, self._outcome_tick or 0))}

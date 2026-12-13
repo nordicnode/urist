@@ -11278,7 +11278,7 @@ class TestSurvivalEscalationTick(unittest.TestCase):
 
         def _net(state, events, sites, model_decisions,
                  manager=None, broker=None, blocked=None,
-                 chop_box=None, farm_plan=None):
+                 chop_box=None, farm_plan=None, **_kw):
             return [net_cook]
 
         with tempfile.TemporaryDirectory() as tmp:

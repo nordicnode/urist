@@ -102,6 +102,19 @@ DEATH_RECENT_TICKS = 14 * TICKS_PER_DAY
 #: ~2 days of brewing. Zero is rule 2's gather, not this rule's.
 KITCHEN_BUFFER = 5
 
+#: Empty-barrel floor for the drink chain (brew-warn-priority,
+#: live scratch 2026-12-12): one warn brew batch is x3 at a
+#: Still and each brew holds one empty barrel, so fewer than 3
+#: empty barrels means the next warn batch cannot fully land.
+#: The barrel step tops empty + already-queued MakeBarrel jobs
+#: up to this floor in PARALLEL with the brew, instead of the
+#: old shape where barrels were only made at drink critical
+#: with exactly 0 empty — at warn with 0 barrels the planner
+#: emitted no drink decision at all (scratch tick 1: drink 18u,
+#: 0 empty barrels, 9 brewable stacks, second-Still build
+#: executed, no brew and no barrel step proposed).
+EMPTY_BARREL_FLOOR = 3
+
 #: LP-26 Run B: the GatherPlants backlog caps. One designate_gather
 #: box marks ~15 shrubs; the gate (below) drops every new
 #: designate_gather while GATHER_BACKLOG_CAP or more GatherPlants
@@ -677,6 +690,64 @@ def _queued_at(summary: dict[str, Any], building: dict[str, Any],
 def _count_jobs(summary: dict[str, Any], job_type: str) -> int:
     return sum(1 for j in summary["jobs"]
                if isinstance(j, dict) and j.get("type") == job_type)
+
+
+def _barrel_step(summary: dict[str, Any],
+                 decisions: list["Decision"],
+                 workshop_sites: Any, priority: int, why: str,
+                 goal_key: str = "drink:barrels"
+                 ) -> Optional["Decision"]:
+    """The barrel-supply step shared by the drink rules.
+
+    Tops empty barrels + already-queued MakeBarrel jobs up to
+    EMPTY_BARREL_FLOOR at the carpenter (one warn brew batch),
+    or builds the carpenter when none exists. Returns None when
+    the floor is already met counting queued jobs — the old
+    critical branch queued x3 every tick with no queued guard,
+    so a slow carpenter accumulated duplicate barrel orders —
+    and when no carpenter and no verified site exist (never a
+    guessed site). ``why`` is the caller's drink-level clause;
+    the reason names the empty/queued counts so the journal
+    shows the binding constraint."""
+    empty = summary.get("barrels")
+    if not isinstance(empty, int) or isinstance(empty, bool):
+        return None
+    # Live job shape (scratch 2026-12-12, jobs 893-895): a
+    # queued barrel is a CustomReaction with reaction
+    # "MAKE WOODEN BARREL", not a "MakeBarrel" job type — the
+    # type name only appears in dwarves.py's display map.
+    queued = sum(
+        1 for j in summary["jobs"]
+        if isinstance(j, dict)
+        and (j.get("type") == "MakeBarrel"
+             or j.get("reaction") == "MAKE WOODEN BARREL"))
+    want = EMPTY_BARREL_FLOOR - empty - queued
+    if want <= 0:
+        return None
+    carpenter = _workshop(summary, "Carpenters")
+    if carpenter is not None:
+        return Decision(
+            priority, "needs", "make barrels for brewing",
+            f"{why} — {empty} empty barrel"
+            f"{'s' if empty != 1 else ''} and {queued} barrel "
+            f"job{'s' if queued != 1 else ''} queued, below the "
+            f"{EMPTY_BARREL_FLOOR}-barrel floor one brew batch "
+            f"needs; make {want} at carpenter "
+            f"#{carpenter['id']}",
+            "queue_job",
+            {"building_id": carpenter["id"],
+             "job": "make_barrel", "count": want},
+            goal_key=goal_key)
+    site = _first_free_site(workshop_sites, decisions)
+    if site is None:
+        return None
+    return Decision(
+        priority, "needs", "build a carpenter (no barrels)",
+        f"{why} — {empty} empty barrels and no carpenter to "
+        f"make them; build one at {list(site)}",
+        "build_workshop",
+        {"kind": "carpenter", "pos": list(site)},
+        goal_key=goal_key)
 
 
 def _first_free_site(workshop_sites: Any,
@@ -3455,35 +3526,15 @@ def decide(state: dict[str, Any],
                 # Barrels only matter when there is something to
                 # brew; with no brewable plants and no gather box
                 # the tick goes to the next-best goal instead.
-                carpenter0 = _workshop(s, "Carpenters")
-                if carpenter0 is not None:
-                    decisions.append(Decision(
-                        1, "needs", "make barrels for brewing",
-                        f"drink {drink}u (critical), brewable plants "
-                        f"available, but 0 empty barrels",
-                        "queue_job",
-                        {"building_id": carpenter0["id"],
-                         "job": "make_barrel", "count": 3},
-                        goal_key="drink:barrels"))
-                else:
-                    # No verified workshop site, no build: the
-                    # action would have nowhere to place it. The
-                    # site is the first free one (LP-26 stress
-                    # fix: the relief builds run first and may
-                    # already hold workshop_sites[1]).
-                    _site = _first_free_site(workshop_sites,
-                                             decisions)
-                    if _site is not None:
-                        decisions.append(Decision(
-                            1, "needs",
-                            "build a carpenter (no barrels)",
-                            f"drink {drink}u (critical), brewable "
-                            f"plants available, but 0 barrels and no "
-                            f"carpenter to make them",
-                            "build_workshop",
-                            {"kind": "carpenter",
-                             "pos": list(_site)},
-                            goal_key="drink:barrels"))
+                # Shared step: tops up to the barrel floor
+                # counting queued MakeBarrel jobs (no duplicate
+                # x3 every tick behind a slow carpenter).
+                _barrels = _barrel_step(
+                    s, decisions, workshop_sites, 1,
+                    f"drink {drink}u (critical), brewable plants "
+                    f"available")
+                if _barrels is not None:
+                    decisions.append(_barrels)
         else:
             # No verified workshop site, no build: the site is
             # the first free one (LP-26 stress fix — see above).
@@ -3499,7 +3550,24 @@ def decide(state: dict[str, Any],
                     goal_key="drink:still"))
     elif has_s and has_b and drink_warn_hit \
             and not _last_dwarf_insane:
-        if has_j and still is not None and _brewable_plants(s) > 0 \
+        # Brew-warn-priority (live scratch 2026-12-12): warn is
+        # ~one drink per citizen (max(DRINK_WARN, citizens)),
+        # not a top-up — the old shape brewed at P3 on the
+        # non-survival budget (deferred behind aged production,
+        # the food-buffer-rot cook shape) and had NO step at
+        # all for the chain's other links: 0 empty barrels, 0
+        # brewable plants, or no Still at warn emitted no drink
+        # decision, so the fort rode warn down to critical
+        # before barrels/plants/still were addressed (scratch
+        # tick 1: drink 18u, 0 empty barrels, 9 brewable stacks
+        # — no brew, no barrel step; the second-Still build
+        # executed instead). Warn now runs the whole chain at
+        # P2 (survival budget) in PARALLEL, mirroring warn
+        # cook/gather: brew what can land, gather when plants
+        # are the binding constraint, top barrels up to the
+        # floor while brewing, build the Still when missing.
+        _brewable_warn = _brewable_plants(s)
+        if has_j and still is not None and _brewable_warn > 0 \
                 and s["barrels"] is not None and s["barrels"] > 0:
             # LP-11: per-Still — top up every idle Still.
             # VG-47: capped at _brew_affordable (see rule 2
@@ -3512,7 +3580,7 @@ def decide(state: dict[str, Any],
                         and _remaining > 0:
                     _take = min(3, _remaining)
                     decisions.append(Decision(
-                        3, "needs", "brew drink (stock low)",
+                        2, "needs", "brew drink (stock low)",
                         f"drink {drink}u (warn <= {drink_warn}) — top up "
                         f"at still #{b['id']}",
                         "queue_job",
@@ -3520,25 +3588,53 @@ def decide(state: dict[str, Any],
                          "count": _take},
                         goal_key="drink:brew"))
                     _remaining -= _take
-            # Brew-short (2026-12-05): drink at warn with no brew
-            # able to land for lack of plants gathers now, before
-            # the stock hits critical — the same step as rule 2's
-            # critical branch, at the warn brew's priority (3).
-            # _brew_short_on_plants implies _brew_affordable is
-            # 0, so the loop above appended nothing; the K4
-            # buffer gather (2b1) dedups against this one on the
-            # same box (decide()'s sort-then-dedup keeps the
-            # first copy), so no double designation goes out.
-            if _brew_short_on_plants(s) and gather is not None:
+        # Plants binding: brew-short (stacks spent/held) or no
+        # brewable plants at all gathers now, before critical —
+        # in parallel with any brew/barrel step, not instead of
+        # it. The K4 buffer gather (2b1) dedups against this
+        # one on the same box (decide()'s sort-then-dedup keeps
+        # the first copy), so no double designation goes out.
+        if gather is not None and (_brewable_warn == 0
+                                   or _brew_short_on_plants(s)):
+            if _brewable_warn == 0:
+                _gather_why = ("no brewable plants in stock — "
+                               "gather surface shrubs")
+                _gather_decision = "gather plants for brewing"
+            else:
+                _gather_why = ("brewable plants short: 0 brews "
+                               f"affordable {_brew_short_why(s)}; "
+                               "gather surface shrubs for more")
+                _gather_decision = ("gather plants for brewing "
+                                    "(brew short on plants)")
+            decisions.append(Decision(
+                2, "needs", _gather_decision,
+                f"drink {drink}u (warn <= {drink_warn}) — "
+                f"{_gather_why}",
+                "designate_gather", {"box": list(gather)},
+                goal_key="drink:gather"))
+        # Barrels binding or about to bind: top empty barrels
+        # up to the floor in parallel with the brew, so the
+        # next batch is not gated on carpenter throughput.
+        # Only when there is something to brew (plants in stock
+        # or a gather just designated for them).
+        if _brewable_warn > 0 or gather is not None:
+            _barrels = _barrel_step(
+                s, decisions, workshop_sites, 2,
+                f"drink {drink}u (warn <= {drink_warn})")
+            if _barrels is not None:
+                decisions.append(_barrels)
+        # No Still at warn builds one now (P2), not at critical.
+        if still is None:
+            _site = _first_free_site(workshop_sites, decisions)
+            if _site is not None:
                 decisions.append(Decision(
-                    3, "needs",
-                    "gather plants for brewing (brew short on plants)",
-                    f"drink {drink}u (warn <= {drink_warn}) — "
-                    f"brewable plants short: 0 brews affordable "
-                    f"{_brew_short_why(s)}; gather "
-                    f"surface shrubs for more",
-                    "designate_gather", {"box": list(gather)},
-                    goal_key="drink:gather"))
+                    2, "needs", "build a still (drink low)",
+                    f"drink {drink}u (warn <= {drink_warn}) "
+                    f"and no still exists — wood {_wood_txt}, "
+                    f"stone {_stone_txt}",
+                    "build_workshop",
+                    {"kind": "still", "pos": list(_site)},
+                    goal_key="drink:still"))
     # LP-11: brew scale — one Still brews ~2.5 drink/day against
     # ~3/day at 13 citizens, so a single Still cannot hold the
     # line even when the chain works. With exactly one Still and
@@ -3760,13 +3856,15 @@ def decide(state: dict[str, Any],
         # above critical (see the guard above). With no Kitchen
         # nothing can cook the plants, so there is nothing to
         # protect — the exclusion would spend a slot for no effect.
-        # Priority 2 when drink is critical (with the brew itself),
-        # 3 at warn.
+        # Priority 2 at critical and warn alike (brew-warn-
+        # priority: the warn chain runs on the survival budget;
+        # a P3 forbid deferred behind aged production while the
+        # cook ate the brew stock).
         if (drink_warn_hit and _brewable_total > 0
                 and kitchen is not None
                 and eat_now is not None
                 and eat_now - _brewable_total > FOOD_CRITICAL):
-            _k1_priority = 2 if _drink_crit else 3
+            _k1_priority = 2
             for _plant in sorted(_brewable_units):
                 if (_plant, "cook") in _excluded:
                     continue
@@ -3913,7 +4011,7 @@ def decide(state: dict[str, Any],
                 and 0 < _brewable_total <= KITCHEN_BUFFER
                 and drink_warn_hit):
             decisions.append(Decision(
-                3, "needs",
+                2, "needs",
                 "gather plants to top up the brew buffer",
                 f"brewable plants {_brewable_total}u (buffer <= "
                 f"{KITCHEN_BUFFER}) with a still standing and drink "
@@ -3995,6 +4093,26 @@ def decide(state: dict[str, Any],
                                   _action, _kwargs,
                                   goal_key=_td["goal_key"]))
 
+    # Trend-warn barrel top-up (brew-warn-priority): drink
+    # falling through the trend warn line with barrels below
+    # the floor gets the barrel step at P2 even while the level
+    # is still above warn — otherwise the trend brew the rule
+    # above queues has no barrel to land in and the chain waits
+    # for the level warn. Level warn/critical already ran the
+    # step in rule 2; the goal-key dedup keeps one copy.
+    from .survival import DRINK_DAYS_WARN as _DRINK_DAYS_WARN
+    if (has_s and has_b and not _last_dwarf_insane
+            and not drink_warn_hit and not _drink_crit
+            and _drink_days is not None
+            and _drink_days <= _DRINK_DAYS_WARN
+            and _brewable_plants(s) > 0):
+        _barrels = _barrel_step(
+            s, decisions, workshop_sites, 2,
+            f"drink {_drink_txt}, {_drink_days:.1f} days left "
+            f"(trend warn <= {_DRINK_DAYS_WARN:g})")
+        if _barrels is not None:
+            decisions.append(_barrels)
+
     # -- 2d. Survival: death diagnoses (R3-P2-2) ---------------------
     # The planner was blind to why dwarves die: the Store
     # carries diagnosed deaths (death_backfill / refutation)
@@ -4049,7 +4167,8 @@ def decide(state: dict[str, Any],
                 f"{'s' if _days != 1 else ''} ago")
             if not _death_escalate(
                     frozenset({"drink:brew", "drink:gather",
-                               "drink:still"}), _thirst_clause):
+                               "drink:still", "drink:barrels"}),
+                    _thirst_clause):
                 _brew_in_flight = any(
                     _queued_at(s, b, "CustomReaction") > 0
                     for b in stills)
@@ -4114,6 +4233,20 @@ def decide(state: dict[str, Any],
                         f"gather surface shrubs for more",
                         "designate_gather", {"box": list(gather)},
                         goal_key="drink:gather:death"))
+                elif (s["barrels"] or 0) == 0 \
+                        and _brewable_plants(s) > 0 \
+                        and (_death_barrels := _barrel_step(
+                            s, decisions, workshop_sites, 1,
+                            f"drink {_drink_txt} — "
+                            f"{_thirst_clause}",
+                            goal_key="drink:barrels:death")) \
+                        is not None:
+                    # Barrels are the binding constraint after a
+                    # thirst death: make them at P1 instead of
+                    # only logging the block (brew-warn-priority;
+                    # the old branch named "cannot brew until
+                    # barrels are made" and made none).
+                    decisions.append(_death_barrels)
                 else:
                     if _brewable_plants(s) == 0:
                         _block = ("no brewable plants in stock "
@@ -10793,6 +10926,22 @@ class Planner:
                  "count": min(5, affordable)}, goal_key=goal,
                 decider="rule",
                 fallback_reason=SAFETY_NET_REASON), ""
+        if route == "barrels":
+            # The brew's binding container (brew-warn-priority):
+            # same shared step as rule 2, at escalation P1.
+            workshop_sites = (sites.get("workshop_sites")
+                              if isinstance(sites, dict) else None)
+            step = _barrel_step(
+                s, decisions, workshop_sites, 1, why,
+                goal_key=goal)
+            if step is None:
+                return None, (
+                    "barrels: empty-barrel floor already met "
+                    f"({s.get('barrels')} available) or no "
+                    "carpenter and no verified workshop site")
+            step.decider = "rule"
+            step.fallback_reason = SAFETY_NET_REASON
+            return step, ""
         if route == "butcher":
             livestock = s.get("livestock")
             if livestock is None:

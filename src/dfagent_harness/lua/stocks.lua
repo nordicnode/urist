@@ -70,6 +70,34 @@ local ok, err = pcall(function()
     local ok, cont = pcall(dfhack.items.getContainedItems, it)
     return ok and cont ~= nil and #cont == 0
   end
+  -- Stockpile rects (brew-warn-priority, live scratch
+  -- 2026-12-12): an empty barrel sitting in a stockpile is
+  -- claimed by that pile — the food pile (max_barrels 9)
+  -- hauls every new empty barrel in, and brews queued against
+  -- the count cancelled with "Needs empty food storage item"
+  -- while the only empty barrel (10387) sat idle inside pile
+  -- #15. empty_barrels therefore means BREW-AVAILABLE: not
+  -- forbidden, not in_job (claimed by a haul/store job), and
+  -- not resident in any stockpile. The pile claim is bounded
+  -- by max_barrels, so the planner's barrel floor saturates
+  -- it and available empties then accumulate.
+  local stockpile_rects = {}
+  for _, b in ipairs(df.global.world.buildings.all) do
+    if b:getType() == df.building_type.Stockpile then
+      stockpile_rects[#stockpile_rects + 1] =
+        {b.x1, b.y1, b.x2, b.y2, b.z}
+    end
+  end
+  local function in_stockpile(it)
+    for _, r in ipairs(stockpile_rects) do
+      if it.pos.z == r[5] and it.pos.x >= r[1]
+          and it.pos.x <= r[3] and it.pos.y >= r[2]
+          and it.pos.y <= r[4] then
+        return true
+      end
+    end
+    return false
+  end
   -- Justice-probe-timeout memoisation (stocks.lua 23 s on the
   -- year-341 fort): isCitizen is a pure function of the holder
   -- unit and the wagon verdict a pure function of the holder
@@ -549,7 +577,8 @@ local ok, err = pcall(function()
     -- queued and cancelled). Same rule as brewable plants and
     -- the well components above.
     if t == df.item_type.BARREL and is_empty_barrel(it)
-        and not it.flags.forbid then
+        and not it.flags.forbid and not it.flags.in_job
+        and not in_stockpile(it) then
       empty_barrels = empty_barrels + 1
     end
     if t == df.item_type.PLANT and plant_is_brewable(it) then

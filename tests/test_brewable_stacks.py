@@ -92,9 +92,13 @@ class TestStocksLuaBrewableStacks(unittest.TestCase):
         # of failing fast naming have/need. Forbidden barrels
         # are not brewable capacity — same rule as forbidden
         # brewable plants and the well components.
+        # brew-warn-priority widened the same rule: in_job and
+        # stockpile-resident empties are also not brew-available
+        # (food pile claimed them; brews cancelled live).
         self.assertIn(
             "if t == df.item_type.BARREL and is_empty_barrel(it)\n"
-            "        and not it.flags.forbid then",
+            "        and not it.flags.forbid and not it.flags.in_job\n"
+            "        and not in_stockpile(it) then",
             LUA)
         self.assertIn("empty_barrels = empty_barrels + 1", LUA)
 

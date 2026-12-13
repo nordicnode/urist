@@ -374,7 +374,9 @@ class DecideBrewShortGatherTests(unittest.TestCase):
         gathers = [d for d in decisions
                    if d.goal_key == "drink:gather"]
         self.assertEqual(len(gathers), 1)
-        self.assertEqual(gathers[0].priority, 3)
+        # P2 since brew-warn-priority (warn chain on the
+        # survival budget, was P3 non-survival).
+        self.assertEqual(gathers[0].priority, 2)
         self.assertEqual(
             gathers[0].reason,
             "drink 20u (warn <= 20) — brewable plants short: "
@@ -558,7 +560,7 @@ class DecideBrewShortGatherTests(unittest.TestCase):
                    if d.goal_key == "drink:gather"]
         self.assertEqual(len(gathers), 1)
         self.assertEqual(gathers[0].action, "designate_gather")
-        self.assertEqual(gathers[0].priority, 3)
+        self.assertEqual(gathers[0].priority, 2)
         self.assertFalse([d for d in decisions
                           if d.action == "queue_job"
                           and d.kwargs.get("job") == "brew"])
@@ -9096,7 +9098,8 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
                           if d.goal_key == "food:cook"])
 
     def test_warn_brew_upgraded_to_death_priority(self):
-        # Drink 20 is at warn: the level rule brews at P3. The
+        # Drink 20 is at warn: the level rule brews at P2
+        # (brew-warn-priority; was P3). The
         # death escalates it to P1 under the :death key instead
         # of queueing a second brew.
         state = load_state()
@@ -9106,7 +9109,7 @@ class DecideDeathDiagnosisTests(unittest.TestCase):
         plain = decide(state)
         self.assertEqual(
             [d.priority for d in plain
-             if d.goal_key == "drink:brew"], [3])
+             if d.goal_key == "drink:brew"], [2])
         got = decide(state, deaths=[self._thirst()])
         brews = [d for d in got if "brew" in d.goal_key
                  and d.domain == "needs"]

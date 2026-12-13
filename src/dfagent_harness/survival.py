@@ -631,7 +631,9 @@ def trend_survival_actions(summary: Any, trends: Any,
     fire a cascade — the planner's one-corrective-per-domain rule.
 
     Priority order mirrors decide(): critical (P1) before warn
-    (P2/P3). The kitchen-build and stone-dig decisions are NOT
+    (P2 — brew-warn-priority: warn brew/gather/cook all run
+    on the survival budget; the drink trend warn was the last
+    P3). The kitchen-build and stone-dig decisions are NOT
     here: the kitchen build already exists in decide() §4 (gated
     on stone >= 1) and the deep-stone dig is stone_dig.py — this
     module only adds the decisions the level rules cannot see.
@@ -743,7 +745,7 @@ def trend_survival_actions(summary: Any, trends: Any,
         if ctx["stills"] > 0 and ctx["brewable"] > 0 \
                 and ctx["barrels"] > 0:
             out.append({
-                "priority": 3, "domain": "needs",
+                "priority": 2, "domain": "needs",
                 "decision": "brew drink (trend low)",
                 "reason": (f"drink {s['drink']}u, "
                            f"{drink_days:.1f} days left (warn <= "

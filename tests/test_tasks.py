@@ -783,17 +783,21 @@ class TestFarmTaskOffline(unittest.TestCase):
                            "GRASS_TAIL_PIG", "GRASS_WHEAT_CAVE",
                            "POD_SWEET", "BUSH_QUARRY",
                            "MUSHROOM_CUP_DIMPLE")
+                # Live shape (2026-12-13): a planted crop is a
+                # SEEDS item in the plot with grow_counter /
+                # planting_skill, reported under "planted".
                 plants = [
                     {"pos": [82, 82, 49], "species": raw,
-                     "grow_counter": 0, "is_shrub": False,
-                     "is_tree": False}
+                     "grow_counter": 0, "planting_skill": 0}
                     for raw in species for _ in range(count)]
                 # Malformed-input shape: a non-dict entry must be
                 # ignored by the task's species filter, never
                 # counted as a plant.
                 plants.append("junk")
                 return {"ok": True, "probe": "farm_plants",
-                        "total": len(plants), "plants": plants}
+                        "total": 0, "plants": [],
+                        "planted": plants,
+                        "planted_total": len(plants)}
             if name == "probe_crop.lua":
                 raw = params["crop"]
                 if raw in crops:
@@ -968,23 +972,24 @@ class TestFarmTaskOffline(unittest.TestCase):
         self.assertEqual(res["evidence"]["plants_found"], 5)
         self.assertEqual(res["evidence"]["plants_baseline"], 0)
 
-    # The guard (farm-plant-guard, 2026-12-05): jobs finishing is
-    # not proof — 42 controlled jobs completed with zero plants
-    # ever growing, so the task fails honestly when no plant
-    # object of the crop species appears on the plot.
+    # The guard: jobs finishing is not proof — the task fails
+    # honestly when no planted seed item of the crop species
+    # appears on the plot (a farm crop is a seed item with
+    # grow_counter, never a plant object; live 2026-12-13).
 
     def test_guard_fails_when_no_plant_grows(self):
         res, _ = self._run(self._plot_state(), plants_after=0)
         self.assertFalse(res["ok"])
-        self.assertIn("no MUSHROOM_HELMET_PLUMP plant object",
+        self.assertIn("no MUSHROOM_HELMET_PLUMP seed",
                       res["reason"])
         self.assertIn("nothing grew", res["reason"])
         self.assertEqual(res["evidence"]["plants_found"], 0)
-        self.assertIn("Do not re-run task:farm", res["fix"])
+        self.assertIn("re-run task:farm", res["fix"])
 
     def test_guard_counts_only_new_plants(self):
-        # A wild plant of the same species already in the rect
-        # never satisfies the guard: baseline 1, still 1 after.
+        # A previous crop's planted seed of the same species
+        # already in the rect never satisfies the guard:
+        # baseline 1, still 1 after.
         res, _ = self._run(self._plot_state(),
                            plants_before=1, plants_after=1)
         self.assertFalse(res["ok"])

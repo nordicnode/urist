@@ -209,7 +209,7 @@ def classify(action: Any, kwargs: Any,
     if action == "labor_toggle" and kw.get("on") is True \
             and kw.get("labor") in ("FISH", "CLEAN_FISH"):
         return ("food", "fish")
-    if action in ("build_farm_plot", "set_farm_crop"):
+    if action in ("build_farm_plot", "set_farm_crop", "task:farm"):
         # A crop set is the farm route's second half; its metric
         # (plot count) will not rise, so only the plot build
         # records an expectation — see record().
@@ -307,7 +307,12 @@ class OutcomeTracker:
         route_id = classify(action, kwargs, goal_key)
         if route_id is None:
             return None
-        if action == "set_farm_crop":
+        if action in ("set_farm_crop", "task:farm"):
+            # Planting does not raise the plot-count metric; only
+            # the plot build records an expectation. Classify
+            # still maps task:farm to the farm route so a banned
+            # farm route drops repeat task:farm proposals instead
+            # of looping (34 failed proposals, Zokunthob).
             return None
         if route_id in self._pending:
             return None

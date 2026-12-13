@@ -59,6 +59,11 @@ class TestClassifyAndMetrics(unittest.TestCase):
         self.assertEqual(outcome.classify(
             "build_farm_plot", {}, "outcome:food:farm"),
             ("food", "farm"))
+        # task:farm is the farm route too: unclassified, its 34
+        # failed proposals on Zokunthob never met a route ban.
+        self.assertEqual(outcome.classify(
+            "task:farm", {"count": 1}, "food:farm"),
+            ("food", "farm"))
 
     def test_classify_malformed_never_raises(self):
         for args in [(None, None, None), (42, "x", []),

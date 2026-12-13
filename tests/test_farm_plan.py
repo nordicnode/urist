@@ -251,6 +251,60 @@ class TestSeasonPlan(unittest.TestCase):
             plot_biomes={1: ["FOREST_TEMPERATE_DECIDUOUS"]})
         self.assertEqual(plan[1]["plant"], "BILBERRY")
 
+    def test_mixed_biome_plot_plants_in_any_tile_biome(self):
+        # Live shape (Zokunthob plot #5, 2026-12-13): 7 tiles
+        # SWAMP_TEMPERATE_SALTWATER + 2 GLACIER. No crop grows in
+        # GLACIER, so an all-biomes gate declared the plot
+        # biome-dead forever (34 failed task:farm). DF plants
+        # per tile: RYE set on the plot spawned PlantSeeds on
+        # all 9 tiles and every grow_counter advanced. A crop
+        # growing in ANY of the plot's biomes is plantable.
+        crops = dict(_ALL)
+        crops["RYE"] = _fact(
+            growdur=300, depth_min=0,
+            biomes=("BIOME_SWAMP_TEMPERATE_SALTWATER",))
+        plan = farm_plan.compute_season_plan(
+            [{"id": 5, "light": "all", "tiles": 9}], crops,
+            _seeds(RYE=29), 0, 84, frozenset(),
+            plot_biomes={5: ["SWAMP_TEMPERATE_SALTWATER",
+                              "GLACIER"]})
+        self.assertEqual(plan[5]["plant"], "RYE")
+
+    def test_seeded_unlisted_crop_is_a_candidate(self):
+        # Live seed stock (Zokunthob 1051-02-19): RYE 29,
+        # WHITE_MILLET 25, QUINOA 21 — none in
+        # SURFACE_CANDIDATES. The daemon probes every seeded
+        # raw; the plan must consider them (variety tier), or
+        # the plot lies fallow beside 75 plantable seeds. Most
+        # seeds wins inside the tier.
+        crops = dict(_ALL)
+        for raw in ("RYE", "WHITE_MILLET", "QUINOA"):
+            crops[raw] = _fact(
+                growdur=300, depth_min=0,
+                biomes=("BIOME_SWAMP_TEMPERATE_SALTWATER",))
+        plan = farm_plan.compute_season_plan(
+            [{"id": 5, "light": "all", "tiles": 9}], crops,
+            _seeds(RYE=29, WHITE_MILLET=25, QUINOA=21,
+                   REED_ROPE=8, RASPBERRY=1),
+            0, 84, frozenset(),
+            plot_biomes={5: ["SWAMP_TEMPERATE_SALTWATER",
+                              "GLACIER"]})
+        self.assertEqual(plan[5]["plant"], "RYE")
+        self.assertIn("variety", plan[5]["why"])
+
+    def test_seeded_tree_is_not_a_candidate(self):
+        # APPLE/PEACH seeds exist in stock but trees carry no
+        # season flags (live probe 2026-12-13: seasons []), so
+        # the season check excludes them — never planted.
+        crops = dict(_ALL)
+        crops["APPLE"] = _fact(seasons=(), growdur=300,
+                               depth_min=0, biomes=_BROAD)
+        plan = farm_plan.compute_season_plan(
+            [{"id": 5, "light": "all", "tiles": 9}], crops,
+            _seeds(APPLE=9), 0, 84, frozenset(),
+            plot_biomes={5: ["SWAMP_TEMPERATE_SALTWATER"]})
+        self.assertIsNone(plan[5]["plant"])
+
     def test_no_seeds_is_fallow_with_a_reason(self):
         plan = self._plan([{"id": 1, "light": "dark"}], _seeds())
         self.assertIsNone(plan[1]["plant"])

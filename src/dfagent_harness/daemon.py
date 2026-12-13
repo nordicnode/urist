@@ -12064,8 +12064,19 @@ class Daemon:
             if seeds.get("ok") else {}
         crops: dict[str, Any] = {}
         cur_season: Optional[int] = None
-        for cand in (farm_plan.UNDERGROUND_CANDIDATES
-                     + farm_plan.SURFACE_CANDIDATES):
+        # Probe the role-table candidates AND every seeded raw:
+        # the fort's real seed stock is mostly gathered surface
+        # crops outside SURFACE_CANDIDATES (Zokunthob RYE 29 /
+        # WHITE_MILLET 25 / QUINOA 21), and a crop the plan never
+        # probed can never be planted. farm_plan ranks unlisted
+        # seeded crops as variety; their live season/depth/biome
+        # facts still gate them (trees carry no season flags).
+        _cands = list(farm_plan.UNDERGROUND_CANDIDATES
+                      + farm_plan.SURFACE_CANDIDATES)
+        for _raw in sorted(by_plant):
+            if isinstance(_raw, str) and _raw not in _cands:
+                _cands.append(_raw)
+        for cand in _cands:
             crop = _run_helper(self.client, "probe_crop.lua",
                                {"crop": cand})
             if not crop.get("ok"):
@@ -12284,13 +12295,16 @@ class Daemon:
         plant / season to override the choice; a wrong override
         is refused by the action, not planted.
 
-        Success is plant-verified, never jobs-only (farm-plant-
-        guard, 2026-12-05): after the PlantSeeds jobs finish, the
-        task reads the plot rect back (probe_farm_plants.lua) and
-        reports success only when a plant OBJECT of the crop
-        species exists on a plot tile that was not there before
-        the crop was set. Jobs completing with no plant is an
-        honest failure, not a planting. The finish wait also has
+        Success is plant-verified, never jobs-only: after the
+        PlantSeeds jobs finish, the task reads the plot rect back
+        (probe_farm_plants.lua) and reports success only when a
+        planted SEED item of the crop species (in_building, with
+        grow_counter) sits on a plot tile that was not there
+        before the crop was set. A farm crop is never a plant
+        object — the 2026-12-05 guard waited for one, so it
+        could never pass (verified live 2026-12-13, Zokunthob
+        plot #5 RYE). Jobs completing with no planted seed is
+        an honest failure, not a planting. The finish wait also has
         stall detection: a PlantSeeds job set unchanged for
         FARM_JOB_STALL_S is stuck (F2 — its seed is off its
         tile), so the stuck jobs are suspended (never removed)
@@ -12399,12 +12413,14 @@ class Daemon:
                     f"#{plot['id']} this season: {plan_why}",
                     fix)
         def _crop_plants() -> list[dict[str, Any]]:
-            """Crop-species plant objects on the plot rect, from
-            world.plants.all via probe_farm_plants.lua. A failed
-            probe raises — the caller decides what that means
-            (baseline tolerates it, the verify wait retries it,
-            the final read reports it). Species-matched, so wild
-            shrubs/trees/grass on the same tiles never count."""
+            """Crop-species planted seed items on the plot rect
+            (probe_farm_plants.lua "planted": SEEDS items
+            in_building with grow_counter — the actual growing
+            crop). A failed probe raises — the caller decides
+            what that means (baseline tolerates it, the verify
+            wait retries it, the final read reports it).
+            Species-matched, so a previous crop's seeds or wild
+            plants on the same tiles never count."""
             out = _run_helper(
                 self.client, "probe_farm_plants.lua",
                 {"x": x1, "y": y1, "z": z, "width": width,
@@ -12412,16 +12428,16 @@ class Daemon:
             if not out.get("ok", False):
                 raise ValueError(
                     f"farm-plants probe failed: {out.get('error')}")
-            return [p for p in (out.get("plants") or [])
+            return [p for p in (out.get("planted") or [])
                     if isinstance(p, dict)
                     and p.get("species") == plant]
 
-        # Baseline: the crop-species plants already on the plot
-        # before anything is set, so a wild plant of the same
-        # species sitting in the rect can never satisfy the guard
-        # — only NEW plants count. Best effort: a failed baseline
-        # leaves the count unknown (None) and the guard falls back
-        # to requiring at least one plant after.
+        # Baseline: the crop-species planted seeds already on
+        # the plot before anything is set, so last season's crop
+        # still in the rect can never satisfy the guard — only
+        # NEW planted seeds count. Best effort: a failed baseline
+        # leaves the count unknown (None) and the guard falls
+        # back to requiring at least one planted seed after.
         baseline: Optional[int] = None
         try:
             baseline = len(_crop_plants())
@@ -12569,12 +12585,12 @@ class Daemon:
                     "evidence": {"building_id": plot["id"],
                                  "plant": plant},
                     "took_ms": took_ms}
-        # The guard: a plant OBJECT of the crop species on a plot
-        # tile, new since the baseline — jobs finishing is not
-        # proof (42 controlled jobs, 0 plants, 2026-12-05). The
-        # poll gives a just-completed planting a tick-boundary of
-        # slack; a final direct read tells a broken probe from no
-        # growth, so the two failures report differently.
+        # The guard: a planted seed item of the crop species on
+        # a plot tile, new since the baseline — jobs finishing
+        # alone is not proof. The poll gives a just-completed
+        # planting a tick-boundary of slack; a final direct read
+        # tells a broken probe from no planting, so the two
+        # failures report differently.
         def _plants_predicate() -> Optional[list[dict[str, Any]]]:
             try:
                 found = _crop_plants()
@@ -12591,7 +12607,8 @@ class Daemon:
             except Exception as exc:  # noqa: BLE001 - reported, not raised
                 msg = (f"crop {plant} set on farm plot "
                        f"#{plot['id']} and PlantSeeds jobs finished, "
-                       f"but the plant verification probe failed: "
+                       f"but the planted-seed verification probe "
+                       f"failed: "
                        f"{exc} — growth is unknown, not verified")
                 return {"ok": False, "action": "task:farm",
                         "reason": msg, "detail": msg,
@@ -12634,25 +12651,25 @@ class Daemon:
             baseline_s = (str(baseline) if baseline is not None
                           else "unknown")
             msg = (f"crop {plant} set on farm plot #{plot['id']} and "
-                   f"PlantSeeds jobs finished, but no {plant} plant "
-                   f"object appeared on the plot within "
+                   f"PlantSeeds jobs finished, but no {plant} seed "
+                   f"was planted on the plot within "
                    f"{FARM_PLANT_VERIFY_S:g}s "
-                   f"({plants_found} new plants; {baseline_s} already "
+                   f"({plants_found} new planted seeds; "
+                   f"{baseline_s} already "
                    f"there) — nothing grew")
             self.journal.log_event(
                 "farm_no_plant",
                 f"plot #{plot['id']} {plant}: PlantSeeds jobs "
-                f"finished, {plants_found} new plants "
+                f"finished, {plants_found} new planted seeds "
                 f"(baseline {baseline_s}) — task failed honestly")
             return {"ok": False, "action": "task:farm", "reason": msg,
                     "detail": msg, "evidence": evidence,
                     "took_ms": took_ms,
-                    "fix": ("Do not re-run task:farm expecting food "
-                            "from this plot — PlantSeeds jobs complete "
-                            "but grow no plant, so the planting is "
-                            "broken downstream of the jobs. Leave the "
-                            "plot fallow until the planting defect is "
-                            "fixed.")}
+                    "fix": ("Check the newest reports for a "
+                            "PlantSeeds cancellation (seeds "
+                            "unreachable, no planter labor), then "
+                            "re-run task:farm — the crop is set, so "
+                            "fresh jobs plant the empty tiles.")}
         msg = (f"farm plot #{plot['id']} planted with {plant} "
                f"({plants_found} of {result.detail.get('tiles')} tiles "
                f"growing)")

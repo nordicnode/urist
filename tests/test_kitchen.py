@@ -290,12 +290,14 @@ class TestKitchenRules(unittest.TestCase):
         brews = [d for d in decisions if d.goal_key == "drink:brew"]
         self.assertEqual(len(brews), 1)
 
-    def test_k1_priority_3_at_warn(self):
+    def test_k1_priority_2_at_warn(self):
+        # P2 since brew-warn-priority (warn chain on the
+        # survival budget; was P3).
         state = self._with_workshops(self._state(drink=16))
         decisions = decide(state)
         k1 = self._kitchen_decisions(decisions, "kitchen:cook:")
         self.assertEqual(len(k1), 1)
-        self.assertEqual(k1[0].priority, 3)
+        self.assertEqual(k1[0].priority, 2)
 
     def test_k1_silent_when_drink_healthy(self):
         state = self._with_workshops(self._state(drink=60))

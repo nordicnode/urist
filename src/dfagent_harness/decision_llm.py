@@ -639,7 +639,7 @@ TASK_DEFAULTS: dict[str, tuple[str, int]] = {
     "smelt_ore": ("production", 3),
     "make_weapon": ("production", 3),
     "make_bed": ("production", 4),
-    "make_barrel": ("production", 3),
+    "make_barrel": ("needs", 2),
     "weave_cloth": ("production", 4),
     "make_shoes": ("production", 4),
     "make_shirt": ("production", 4),
@@ -738,10 +738,14 @@ def _clean_task_kwargs(task: str, kwargs: dict[str, Any]
 
 #: queue_job jobs that are survival (drink/food) rather than
 #: routine production — the derivation refines by job, not just
-#: by action: brew/cook are (needs, 2), everything else takes
-#: the table's (production, 3). The job names are JOB_SPECS
+#: by action: brew/cook/make_barrel are (needs, 2), everything
+#: else takes the table's (production, 3). make_barrel is the
+#: drink chain's barrel link (brew-warn-priority): at
+#: production P3 a model barrel order deferred behind aged
+#: production on the non-survival budget while the brew it
+#: unblocks sat at needs P2. The job names are JOB_SPECS
 #: keys, the same values the catalog lists.
-_SURVIVAL_JOBS = frozenset({"brew", "cook"})
+_SURVIVAL_JOBS = frozenset({"brew", "cook", "make_barrel"})
 
 #: build_workshop kinds that are survival (a Still is drink
 #: supply) rather than routine production — the derivation

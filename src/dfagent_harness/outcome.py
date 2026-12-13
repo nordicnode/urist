@@ -60,7 +60,7 @@ __all__ = [
 #: naming every missing route.
 ROUTE_LADDERS: dict[str, tuple[str, ...]] = {
     "food": ("gather", "cook", "butcher", "fish", "farm"),
-    "drink": ("brew", "gather", "farm"),
+    "drink": ("brew", "barrels", "gather", "farm"),
 }
 
 #: Verification windows in game ticks (1200/day). Sized from live
@@ -75,6 +75,7 @@ ROUTE_WINDOWS: dict[str, int] = {
     "gather": 3600,
     "cook": 4800,
     "brew": 6000,
+    "barrels": 4800,
     "butcher": 7200,
     "fish": 7200,
     "farm": 7200,
@@ -92,6 +93,13 @@ _ROUTE_METRIC: dict[tuple[str, str], str] = {
     ("food", "fish"): "eat_now",
     ("food", "farm"): "farm_plots",
     ("drink", "brew"): "drink",
+    # Total barrels, not available empties: a made barrel is
+    # claimed by the food pile / next brew between collects,
+    # so available empties never rose above baseline live
+    # (scratch 2026-12-12: 3 barrels made, empty peak 1) and
+    # the route false-failed. Total only rises when a barrel
+    # is actually made.
+    ("drink", "barrels"): "total_barrels",
     ("drink", "gather"): "brewable_units",
     ("drink", "farm"): "farm_plots",
 }
@@ -152,6 +160,8 @@ def metric_values(summary: Any) -> dict[str, Optional[int]]:
         "drink": _int_or_none(s.get("drink")),
         "meals": meals,
         "brewable_units": brewable,
+        "total_barrels": _int_or_none(
+            by_type.get("BARREL")) if by_type else None,
         "butcher_shops": butcher_shops,
         "farm_plots": farm_plots,
     }
@@ -183,6 +193,12 @@ def classify(action: Any, kwargs: Any,
             action == "queue_job"
             and kw.get("job") in ("brew", "brew_fruit")):
         return ("drink", "brew")
+    if action == "queue_job" and kw.get("job") == "make_barrel":
+        return ("drink", "barrels")
+    if action == "build_workshop" \
+            and kw.get("kind") == "carpenter" \
+            and goal.startswith("drink"):
+        return ("drink", "barrels")
     if action == "build_workshop" and kw.get("kind") == "butcher":
         return ("food", "butcher")
     if action == "build_workshop" and kw.get("kind") == "fishery":

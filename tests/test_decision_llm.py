@@ -742,14 +742,16 @@ class TestDerivationTable(unittest.TestCase):
     def test_census_rows(self):
         from dfagent_harness.decision_llm import (
             _derive_priority_domain)
-        # queue_job brew/cook are survival; the rest routine.
+        # queue_job brew/cook/make_barrel are survival (the
+        # barrel link joined in brew-warn-priority); the rest
+        # routine.
         self.assertEqual(_derive_priority_domain(
             "queue_job", {"job": "brew"}), ("needs", 2))
         self.assertEqual(_derive_priority_domain(
             "queue_job", {"job": "cook"}), ("needs", 2))
         self.assertEqual(_derive_priority_domain(
             "queue_job", {"job": "make_barrel"}),
-            ("production", 3))
+            ("needs", 2))
         # A PrepareMeal manager order is survival (the cook
         # route, live 2026-12-04); other manager orders routine.
         self.assertEqual(_derive_priority_domain(

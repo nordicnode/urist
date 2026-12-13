@@ -16,7 +16,7 @@ every 30 s, max 2 actions, every decision journalled with its reason
 | 2 | threat | hostile 6–15 tiles: watch (log only); sealable-shelter route: dig stair/doorway/room, make+build door, underground Shelter burrow (before any siege) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |
 | 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking or highly stressed dwarf with a deeply unmet Socialize need. Rules 1f/1g/1h/1i also run on model ticks through the safety net (§ below) |
-| 3 | needs | drink/food low (warn level): brew / cook to top up |
+| 2 | needs | drink/food low (warn level): the whole chain in parallel — brew / cook, gather, barrel top-up, still/kitchen links (food-buffer-rot, brew-warn-priority) |
 | 4 | needs | stress relief (LP-26): craft / cooked meal when a need is deeply unmet |
 | 4 | production | carpenter, kitchen, beds (make or place), barrels |
 | 5 | expansion | dig down for stone, food stockpile, farm plot |
@@ -42,8 +42,15 @@ that could unblock it.
   (priority 2, goal `drink:still2`). One still brews ~2.5
   drink/day against ~3/day at 13 citizens, so one still cannot
   hold the line even when the chain works.
-- Drink ≤20 (warn, or 1× citizens if larger) with still(s) +
-  brewable plants + barrels: brew 3 on each idle still.
+- Drink ≤20 (warn, or 1× citizens if larger): the whole chain
+  at priority 2 in parallel (brew-warn-priority) — brew 3 on
+  each idle still (capped at `_brew_affordable`), gather when
+  plants bind (none in stock or brew-short), top empty barrels
+  up to the 3-barrel floor counting queued MakeBarrel jobs
+  (build a carpenter when none exists), build a still when
+  none exists. The old P3 brew-only shape had no warn step for
+  0 barrels / 0 plants / no still and deferred behind aged
+  production on the non-survival budget.
 - Brewing is per-Still: a brew queued at one still no longer
   blocks brewing at another. Queued jobs are matched to a still
   by their `pos` inside its rect; a malformed or missing job
@@ -129,8 +136,8 @@ that could unblock it.
 ### Needs: kitchen exclusions (VG-52, rule 2b1)
 - Drink ≤ warn with a Kitchen, brewable plants in stock, and other
   food above critical: forbid cooking each brewable species in
-  stock (`set_kitchen_exclusion`, cook, priority 2 at critical /
-  3 at warn) — the cook-forbid protects the brew stock. It never
+  stock (`set_kitchen_exclusion`, cook, priority 2 at critical
+  and warn) — the cook-forbid protects the brew stock. It never
   fires when the brewables ARE the last food (edible pile without
   them ≤ critical): cooking them is the food supply then.
 - Food critical with drink NOT critical and a Still: forbid

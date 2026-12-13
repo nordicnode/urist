@@ -24,6 +24,36 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-12 — branch `track/brew-warn-priority` (drink/brew warn priority + barrel supply, UNMERGED; coordinator gates merge/deploy)
+
+Root causes measured on scratch copy of live save (tick
+331246, 17 citizens, drink 224, empty barrels 8/31, brewable
+9 fresh/13 rotten): staged warn (drink 18, 0 empty barrels)
+old planner proposed NO brew and NO barrel step (warn brew P3
+non-survival; no warn step for 0 barrels/0 plants/no Still;
+barrels only at critical 0, x3 no queued guard; trend/K1/K4
+P3; model make_barrel production P3; thirst-death only logged
+the barrel block). Live during fix: food pile (max_barrels 9)
+claims every new empty barrel — brews cancelled "Needs empty
+food storage item" with empty barrel 10387 idle in pile #15,
+so `empty_barrels` now means brew-available (not forbidden/
+in_job/stockpile-resident); outcome escalation gathered with
+23-48 brewable stacks in stock instead of making barrels, so
+drink ladder is brew -> barrels -> gather -> farm (metric
+total barrels; available-empties metric false-failed live).
+Fix: warn chain P2 parallel (brew/gather/barrel top-up to
+3-floor counting queued MAKE WOODEN BARREL jobs/Still build),
+shared `_barrel_step` at warn/critical/trend/death/outcome,
+K1/K4/trend-warn P2, model make_barrel needs P2. Live scratch
+final code: drink 10 -> brew x2 P2 -> 19 -> barrel top-ups P2
+-> brew x1 -> 28, held 28/27/26 above warn 20 to tick 364279.
+Suite 8812 passed, ruff clean; scratch stack DOWN verified (check rc=0,
+ports free; first stack wiped by VM restart, rebuilt).
+Proof: `proof/brew-warn-priority/PROOF.md`. Gaps: survival
+budget contention still defers chain steps some ticks; wood
+supply not addressed (1u left at proof end);
+`outcome:drink:gather` misclassifies as food gather.
+
 ## 2026-12-12 — branch `track/hunger-preemption` (hunger/thirst preemption of long jobs, UNMERGED; coordinator gates merge/deploy)
 
 Root causes (live decisions 698/699: hunger ~39k mid-GatherPlants,

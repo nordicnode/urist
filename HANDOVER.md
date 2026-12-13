@@ -53,6 +53,26 @@ under CPU contention (collect sections ~30s each); decide()
 on real collected state clean. Proof:
 `proof/food-chain/PROOF.md`. Death unit 10280 not established
 (year-243 event replay contaminates the journal).
+## 2026-12-12 — branch `track/r2-21-farming` (R2-21 animal handling breadth, UNMERGED; coordinator gates merge/deploy)
+
+Farming core was already solved; animal handling was zero.
+Landed: probe_animals.lua (sex/age/owner/grazer/milk+shear
+readiness/pregnancy/marks/pasture, dead excluded), animals.py
+validation + capacity + guidance, assign_pasture /
+unassign_pasture / mark_slaughter actions (pets refused),
+queue_job milk_creature/shear_creature/slaughter_animal,
+GET /v1/animals. Live VM scratch :115/5015/8800 clean base:
+route flagged yak+buffalo unpastured + milk-ready, pasture
+zone #8 assigned both (yak led inside), over-capacity
+guidance fired, farmer's #9 + butcher's #10 built, buffalo
+milked (milk item read back), dog 5414 marked and slaughtered
+(PET_DEATH tick 137113, dog fat x13). Suite 8571 passed (8 worktree-only
+install-supervisor failures, pass in main), ruff clean;
+proof/r2-21-farming/PROOF.md. Scratch torn down verified
+DOWN (teardown+check rc 0); main Zokunthob untouched
+(5000/8766 still listening). R2-21 stays OPEN: fertilizer/
+irrigation/seed-reserve, gelding, training, cages, eggs,
+planner/snapshot animal wiring, live shear.
 
 ## 2026-12-12 — branch `track/r2-28-reflection` (R2-28 reflection/dreaming, MERGED)
 

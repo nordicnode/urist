@@ -653,6 +653,47 @@ NOTES: dict[str, dict[str, Any]] = {
         "example": {"zone_type": "meeting_area",
                     "pos": [112, 101, 175], "width": 5, "height": 5},
     },
+    "assign_pasture": {
+        "params": {
+            "unit_id": "Tame animal unit id unit_<n> from "
+                       "GET /v1/animals.",
+            "building_id": "Pen/pasture zone id bldg_<n>.",
+        },
+        "constraints": [
+            "Grazers starve without grass: assign each to a "
+            "pen_pasture zone on grass (~20000/grazer-value "
+            "tiles each; yak ~44). A dwarf leads it there. "
+            "Reassigning replaces the old pasture. Check "
+            "GET /v1/animals grazers_unpastured/capacity.",
+        ],
+        "example": {"unit_id": "unit_5418",
+                    "building_id": "bldg_8"},
+    },
+    "unassign_pasture": {
+        "params": {
+            "unit_id": "Tame animal unit id unit_<n>.",
+        },
+        "constraints": [
+            "Removes the pasture assignment; an unpastured "
+            "grazer starves without reachable grass.",
+        ],
+        "example": {"unit_id": "unit_5418"},
+    },
+    "mark_slaughter": {
+        "params": {
+            "unit_id": "Tame animal unit id unit_<n> from "
+                       "GET /v1/animals.",
+            "enable": "true marks; false unmarks.",
+        },
+        "constraints": [
+            "Then queue_job slaughter_animal at a butcher's "
+            "shop (a built shop also queues it itself): "
+            "meat/fat/bone/hide, fastest food from owned "
+            "livestock. Pets refused. Never mark the last "
+            "breeding female or a needed milk/wool animal.",
+        ],
+        "example": {"unit_id": "unit_5414", "enable": True},
+    },
     "set_coffin_burial": {
         "params": {
             "building_id": "Built coffin id (bldg_<n>).",
@@ -1106,6 +1147,29 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
         "about": ("Make ash at a wood furnace: 1 log makes 1 "
                   "ash bar (soap chain)."),
         "needs": "a WoodFurnace furnace; 1 wood",
+    },
+    "milk_creature": {
+        "about": ("Milk a milk-ready animal at a farmer's "
+                  "workshop: a bucket of milk (food; cheese "
+                  "via the kitchen). One job per animal; "
+                  "ready again after ~20000 ticks."),
+        "needs": ("a Farmers workshop; a bucket; a milk-ready "
+                  "animal (GET /v1/animals milk_ready)"),
+    },
+    "shear_creature": {
+        "about": ("Shear a shear-ready animal (sheep, llama, "
+                  "alpaca) at a farmer's workshop for wool "
+                  "thread."),
+        "needs": ("a Farmers workshop; a shear-ready animal "
+                  "(GET /v1/animals shear_ready)"),
+    },
+    "slaughter_animal": {
+        "about": ("Slaughter a marked animal at a butcher's "
+                  "shop: meat, fat, bone, hide. Mark first "
+                  "with mark_slaughter; with a built shop "
+                  "the game also queues this itself."),
+        "needs": ("a Butchers workshop; an animal marked "
+                  "with mark_slaughter"),
     },
     "make_shoes_from_thread": {
         "about": "Weave cloth, then make shoes (verified steps).",

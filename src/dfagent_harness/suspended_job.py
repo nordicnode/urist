@@ -327,6 +327,11 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # LEVER-1 wiring: a PullLever job is worked by a dwarf with
     # the PULL_LEVER labor (a real unit_labor in the fixture).
     ("PullLever", None): "PULL_LEVER",
+    # R2-21 animal jobs: MILK/SHEARING/BUTCHER job_skills ->
+    # MILK/SHEARER/BUTCHER unit_labors (fixture).
+    ("MilkCreature", None): "MILK",
+    ("ShearCreature", None): "SHEARER",
+    ("SlaughterAnimal", None): "BUTCHER",
     # LP-5: recovering a wounded dwarf is staffed by the
     # RECOVER_WOUNDED labor (hospital.HEALTHCARE_ROLES). GiveWater
     # is deliberately absent: 0.47.05 has no feed-patients labor
@@ -475,6 +480,10 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("MakeCrafts", None): [("stone_units", 1, "1 stone")],
     # LEVER-1 wiring: a pull needs no materials.
     ("PullLever", None): [],
+    # R2-21 animal jobs need animals, not items.
+    ("MilkCreature", None): [],
+    ("ShearCreature", None): [],
+    ("SlaughterAnimal", None): [],
     # R2-19 clothing: one thread per weave, one cloth per
     # garment (materials.JOB_MATERIALS).
     ("WeaveCloth", None): [("thread_units", 1, "1 thread")],

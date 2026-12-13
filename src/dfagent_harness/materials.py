@@ -340,6 +340,13 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # R2-20 industries: one wood log per job at the wood furnace.
     "make_charcoal": [_WOOD_1],
     "make_ash": [_WOOD_1],
+    # R2-21 animal handling: no stock material is consumed
+    # (milk needs a bucket the dwarf fetches and returns; the
+    # game cancels naming it when none is free — stocks has no
+    # bucket key to fail fast on).
+    "milk_creature": [],
+    "shear_creature": [],
+    "slaughter_animal": [],
 }
 
 #: Jobs whose material is an either/or, one alternative set per

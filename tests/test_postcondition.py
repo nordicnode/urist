@@ -2346,6 +2346,9 @@ class TestCoverage(unittest.TestCase):
                           "rect": [90, 88, 175, 95, 93, 175]},
         "set_civilian_alert": {"burrow_name": "Shelter"},
         "set_coffin_burial": {"building_id": 41},
+        "assign_pasture": {"unit_id": 5418, "building_id": 8},
+        "unassign_pasture": {"unit_id": 5418},
+        "mark_slaughter": {"unit_id": 5414, "enable": True},
         "build_well": {"pos": [95, 95, 175]},
         "build_pump": {"pos": [98, 109, 175],
                        "direction": "east"},
@@ -2439,6 +2442,8 @@ class TestJobSpecsDrift(unittest.TestCase):
         "make_gloves", "make_helm", "make_shirt", "make_shoes",
         "make_trousers", "make_weapon", "pull_lever",
         "smelt_ore", "weave_cloth",
+        # R2-21 animal jobs: plain job_types 109/214/185.
+        "milk_creature", "shear_creature", "slaughter_animal",
     })
 
     def test_job_specs_match_actions_job_specs(self):

@@ -112,6 +112,9 @@ __all__ = [
     "deconstruct_building",
     "create_stockpile",
     "create_zone",
+    "assign_pasture",
+    "unassign_pasture",
+    "mark_slaughter",
     "set_coffin_burial",
     "build_well",
     "build_pump",
@@ -890,6 +893,26 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                 "quantity": 1,
                                 "mat_type": -1,
                                 "mat_index": -1}]},
+    # R2-21 animal handling: MilkCreature 109 / ShearCreature
+    # 214 (live df.job_type 2026-12-12, fixture agrees), at a
+    # farmer's workshop. No job_items: the dwarf brings a
+    # bucket (milk) and picks a milk/shear-ready animal; the
+    # readiness read is probe_animals.lua (MilkCounter trait /
+    # shearable tissue length). Skills MILK / SHEARING are the
+    # fixture job_skills names.
+    "milk_creature": {"job_type": 109, "reaction_name": None,
+                      "skill": "MILK"},
+    "shear_creature": {"job_type": 214, "reaction_name": None,
+                       "skill": "SHEARING"},
+    # SlaughterAnimal 185: the butcher's shop q-menu job.
+    # Marking a tame animal with a built butcher's shop makes
+    # the game generate this job itself (live 2026-12-12: dog
+    # marked, slaughtered ~2000 ticks later, PET_DEATH
+    # announcement); queueing it directly also works while a
+    # marked animal lives, and cancels 'No creature' when
+    # none does (same run).
+    "slaughter_animal": {"job_type": 185, "reaction_name": None,
+                         "skill": "BUTCHER"},
 }
 
 #: df.job_type name -> df.item_type name for every caller-chosen
@@ -7827,6 +7850,112 @@ def create_zone(client: DFHackClient, zone_type: str,
                 "size": [width, height], "building_id": building_id})
 
 
+def _animal_op(client: DFHackClient, action: str, op: str,
+               unit_id: int, building_id: Any = None,
+               enable: Any = None,
+               timeout: float = 30.0) -> ActionResult:
+    """Shared body for the R2-21 animal actions: validate ids,
+    run act_animal.lua (which validates in-game state before
+    writing and reads back after), shape the result."""
+    started = time.monotonic()
+    if (not isinstance(unit_id, int)
+            or isinstance(unit_id, bool) or unit_id < 0):
+        raise _Fail("precondition",
+                    f"bad unit_id: {unit_id!r} "
+                    f"(want a non-negative int)")
+    params: dict[str, Any] = {"op": op, "unit_id": unit_id}
+    if building_id is not None:
+        if (not isinstance(building_id, int)
+                or isinstance(building_id, bool)
+                or building_id < 0):
+            raise _Fail("precondition",
+                        f"bad building_id: {building_id!r} "
+                        f"(want a non-negative int)")
+        params["building_id"] = building_id
+    if enable is not None:
+        if not isinstance(enable, bool):
+            raise _Fail("precondition",
+                        f"enable must be true/false, "
+                        f"got {enable!r}")
+        params["enable"] = enable
+    out = _helper_or_fail(client, "act_animal.lua", params,
+                          timeout=timeout)
+    race = str(out.get("race") or "animal").lower()
+    if op == "assign_pasture":
+        reason = (f"{race} unit_{unit_id} assigned to pasture "
+                  f"zone #{out.get('building_id')} "
+                  f"({out.get('zone_tiles')} tiles at "
+                  f"{out.get('zone_pos')}); a dwarf with the "
+                  f"animal-hauling labor leads it there, then "
+                  f"it grazes inside the zone")
+        before = {"pasture": out.get("before_pasture")}
+        after = {"pasture": out.get("building_id")}
+    elif op == "unassign_pasture":
+        reason = (f"{race} unit_{unit_id} unassigned from "
+                  f"pasture (was {out.get('before_pasture')})")
+        before = {"pasture": out.get("before_pasture")}
+        after = {"pasture": None}
+    else:  # mark_slaughter
+        if out.get("marked"):
+            reason = (f"{race} unit_{unit_id} marked for "
+                      f"slaughter; queue_job slaughter_animal "
+                      f"at a butcher's shop (BUTCHER labor) to "
+                      f"slaughter it (meat, fat, bone, hide); "
+                      f"with a built shop the game also queues "
+                      f"it itself")
+        else:
+            reason = (f"{race} unit_{unit_id} unmarked for "
+                      f"slaughter")
+        before = {"marked_slaughter": out.get("before")}
+        after = {"marked_slaughter": out.get("marked")}
+    return ActionResult(
+        ok=True, action=action, before=before, after=after,
+        reason=reason,
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={k: out.get(k) for k in
+                ("op", "unit_id", "race", "building_id",
+                 "before_pasture", "zone_tiles", "zone_pos",
+                 "pos", "marked") if k in out})
+
+
+def assign_pasture(client: DFHackClient, unit_id: int,
+                   building_id: int,
+                   timeout: float = 30.0) -> ActionResult:
+    """Assign a tame animal to a pen/pasture zone (R2-21).
+
+    Grazers starve without grass (docs/ANIMAL_HUSBANDRY.md
+    §2.2); the assignment is the zone's assigned_units entry
+    plus the unit's BuildingCivzoneAssigned ref, both written
+    and read back by act_animal.lua. A previous pasture is
+    replaced. Refuses non-tame units and non-pasture zones.
+    """
+    return _animal_op(client, "assign_pasture",
+                      "assign_pasture", unit_id,
+                      building_id=building_id, timeout=timeout)
+
+
+def unassign_pasture(client: DFHackClient, unit_id: int,
+                     timeout: float = 30.0) -> ActionResult:
+    """Remove a tame animal's pasture assignment (R2-21)."""
+    return _animal_op(client, "unassign_pasture",
+                      "unassign_pasture", unit_id,
+                      timeout=timeout)
+
+
+def mark_slaughter(client: DFHackClient, unit_id: int,
+                   enable: bool = True,
+                   timeout: float = 30.0) -> ActionResult:
+    """Mark/unmark a tame animal for slaughter (R2-21).
+
+    Sets flags2.slaughter; the slaughter itself is a
+    SlaughterAnimal job at a butcher's shop. Pets are refused
+    (the game does not slaughter owned animals).
+    """
+    return _animal_op(client, "mark_slaughter",
+                      "mark_slaughter", unit_id, enable=enable,
+                      timeout=timeout)
+
+
 def set_coffin_burial(client: DFHackClient, building_id: int,
                       allow_citizens: bool = True,
                       allow_pets: bool = False,
@@ -8545,6 +8674,9 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "deconstruct_building": deconstruct_building,
     "create_stockpile": create_stockpile,
     "create_zone": create_zone,
+    "assign_pasture": assign_pasture,
+    "unassign_pasture": unassign_pasture,
+    "mark_slaughter": mark_slaughter,
     "set_coffin_burial": set_coffin_burial,
     "build_well": build_well,
     "build_pump": build_pump,

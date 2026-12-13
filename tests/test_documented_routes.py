@@ -30,6 +30,7 @@ WIRED = [
     ("GET", "/v1/skills"),       # docs/SKILLS.md, offering
     ("POST", "/v1/skills"),      # docs/SKILLS.md, capture
     ("GET", "/v1/reflection"),   # docs/SKILLS.md, reflection
+    ("GET", "/v1/animals"),      # docs/ANIMAL_HUSBANDRY.md §17.2
     ("POST", "/v1/reflection/run"),  # docs/SKILLS.md, reflection
 ]
 
@@ -44,7 +45,6 @@ NOT_BUILT = [
     ("GET", "/v1/waves"),        # docs/MIGRANTS.md §13.2
     ("GET", "/v1/fishing"),      # docs/FISHING.md §13.2
     ("GET", "/v1/military"),     # docs/MILITARY.md §15.2
-    ("GET", "/v1/animals"),      # docs/ANIMAL_HUSBANDRY.md §17.2
 ]
 
 

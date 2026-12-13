@@ -166,7 +166,8 @@ class TestValidateKwargs(unittest.TestCase):
             "depot_id": "bldg",
             "target_id": "bldg", "job_id": "job",
             "item_id": "item", "mechanism_ids": "item",
-            "unit": "unit", "citizen_ids": "unit",
+            "unit": "unit", "unit_id": "unit",
+            "citizen_ids": "unit",
             "order_id": "order",
         }
         expected: dict[str, dict[str, str]] = {}

@@ -80,6 +80,21 @@ exposed to anything that walks onto the map.
 
 ## 3. What the harness knows today
 
+Update 2026-12-12 (R2-21 animal handling slice,
+`proof/r2-21-farming/PROOF.md`): `GET /v1/animals` reads every
+tame animal (sex, age, owner, grazer value, milk/shear
+readiness, pregnancy, slaughter/gelding marks, pasture
+assignment, training, wounds, job) plus pen/pasture zones with
+capacity, and derives guidance (grazers without pasture,
+milk/shear-ready, marked, over-capacity). Actions:
+`assign_pasture` / `unassign_pasture` (zone assigned_units +
+the unit's BuildingCivzoneAssigned ref, both read back),
+`mark_slaughter` (flags2.slaughter; pets refused), and
+`queue_job` milk_creature / shear_creature at a farmer's
+workshop. Still open: gelding marks, training assignment,
+cage state, per-animal history, planner/snapshot task wiring,
+egg/nest-box handling. The pre-slice record follows.
+
 Almost nothing useful about individual animals. That is the first gap,
 and it blocks everything else.
 
@@ -709,13 +724,13 @@ model acts on a named animal option from the snapshot alone.
 
 ## 15. Open questions
 
-- Pasture assignment: no programmatic route is known for assigning an
-  animal to a pasture zone. The zone itself can be created
-  programmatically; the assignment is the gap. UNVERIFIED.
-- Milk, shear, geld, and slaughter job queueing: the job types exist
-  in the runtime enums, but the route for queueing them through the
-  harness's workshop-job machinery has not been proven live.
-  UNVERIFIED.
+- Pasture assignment: RESOLVED 2026-12-12 (R2-21): zone
+  assigned_units + unit BuildingCivzoneAssigned ref;
+  `assign_pasture` live-proved (yak led into the zone).
+- Milk, shear, geld, and slaughter job queueing: milk +
+  slaughter marking RESOLVED 2026-12-12 (R2-21 live proof);
+  shear queue spec landed, live shear owed (no shearable
+  animal on the clean base); gelding still UNVERIFIED.
 - Animal health: whether the animal caretaker labor does anything
   observable, whether sick animals generate jobs, and whether wounded
   animals recover. UNVERIFIED.
@@ -851,13 +866,13 @@ the number of races on the map. If a future change makes it
 grow with any of those, the change is refused until the section
 is capped again.
 
-### 17.2 Query route: GET /v1/animals (UNVERIFIED)
+### 17.2 Query route: GET /v1/animals (wired 2026-12-12, R2-21)
 
-GET /v1/animals returns the full detail, read from the fresh
-collect, not from a cache. This route does not exist yet; it is
-part of the implementation phases in §14, and the snapshot
-section above is written against it as a design target, not
-against a live route.
+GET /v1/animals returns the full detail, read fresh through
+the read-safety gate (probe_animals.lua), not from a cache.
+Wired 2026-12-12 (R2-21); the snapshot section above remains
+a design target (no snapshot animal section yet — the route
+summary carries the guidance lines).
 
 - Per animal: id, name, race, sex, age, tame and training
   level, owner, pregnancy, pasture assignment, cage state,

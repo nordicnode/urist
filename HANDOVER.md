@@ -24,6 +24,42 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/outcome-classify-audit` (outcome classification audit, UNMERGED; coordinator gates merge/deploy)
+
+Root cause (brew-warn proof, live): `outcome:drink:gather`
+classified as FOOD gather (classify read only a "drink"
+goal prefix) — expectation judged eat_now, brewable-only
+yield false-failed and banned the food gather route while
+drink gather was never verified/banned. Audit of every
+catalog action/job/task/workshop kind/labor/manager
+job_type/planner goal_key found the same shape in
+outcome:drink:farm, outcome:drink:barrels carpenter build,
+kitchen:buffer:gather, capitalised workshop kinds,
+task:make_barrel/stock_drink, manager MakeBarrel,
+slaughter/mark, still/kitchen builds, survival labor
+enables; metric mismatches (carpenter build on
+total_barrels, fishery/FISH labor on eat_now); planting
+ban-dropped as a repeat (remedy excluded itself). Fix:
+segment goal-need parsing, full classify coverage,
+per-action honest metrics (infrastructure builds move
+building counts, yield steps move stock; rebuild accepts
+the route's metric set only), enabling steps
+(planting/labor/mark) classify but never record or
+ban-drop, completeness test enumerating catalog/planner
+shapes vs classify with explicit allowlists (queue_job
+cook and milk/pasture deliberately unclassified, reasons
+pinned). Live scratch proof (brew-warn-base copy, drink
+staged 23->18, seeded brew+barrels bans): ladder escalated
+to gather, decision 9 outcome:drink:gather executed,
+outcome_expected drink:gather brewable_units > 127,
+outcome_verified 127 -> peak 148 at tick 367472. Suite
+8955 passed (+1 test_dfh stale-pid flake, passes alone,
+no diff file touched), ruff clean; scratch torn down
+verified
+(daemon 29354/DF 28696/Xvfb 28672 gone, ports 5053/8843 +
+:151 free, check rc=0). Proof at
+`proof/outcome-classify-audit/PROOF.md`.
+
 ## 2026-12-13 — branch `track/stone-supply` (stone reserve chain, UNMERGED; coordinator gates merge/deploy)
 
 Root cause (decisions 900/901 stone 0 blocking mason/smelter/

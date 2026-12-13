@@ -11813,7 +11813,8 @@ class Planner:
         next available route per need, or one blocked diagnosis
         naming every missing route. Deterministic: runs on rule
         and model ticks alike."""
-        from .outcome import ROUTE_LADDERS, classify
+        from .outcome import (ROUTE_LADDERS, classify,
+                              records_expectation)
         citizens = s.get("citizens") or 0
         levels = {"food": (s.get("eat_now"),
                            max(FOOD_WARN, citizens)),
@@ -11828,6 +11829,11 @@ class Planner:
                 continue  # unknown or recovered: no escalation
             # Never repeat a route that just proved it does not
             # yield — whichever decider proposed the repeat.
+            # Enabling steps (planting, labor enables) are never
+            # dropped: they record no expectation and are the
+            # remedy that changes the route's preconditions, so
+            # banning them perpetuates the failure
+            # (outcome.records_expectation, audit 2026-12-13).
             kept: list[Decision] = []
             dropped: list[str] = []
             for d in decisions:
@@ -11835,6 +11841,8 @@ class Planner:
                 if route_id is not None \
                         and route_id[0] == need \
                         and route_id[1] in failed \
+                        and records_expectation(
+                            d.action, d.kwargs, d.goal_key) \
                         and not d.goal_key.startswith("outcome:"):
                     dropped.append(
                         f"{d.action} ({d.goal_key or 'no goal'})")

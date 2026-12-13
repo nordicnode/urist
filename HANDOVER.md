@@ -54,6 +54,34 @@ budget contention still defers chain steps some ticks; wood
 supply not addressed (1u left at proof end);
 `outcome:drink:gather` misclassifies as food gather.
 
+## 2026-12-13 — branch `track/shelter-sealing` (sealable shelter audit/completion, UNMERGED; coordinator gates merge/deploy)
+
+Audit: live Zokunthob had no door/burrows/alert; journal decision
+548 built the shelter door at a WALL tile (96,95,54) ok=0 because
+the daemon deep branch assumed `shelter_stage="dug"` — doorway/room
+never dug. Also: surface Shelter burrow read as complete (no bbox
+probe), open doorway flank = walk-around, lock rule sealed empty
+rooms (hostile-to-gatherer tier), 1200-tick cadence, and live on
+scratch: **a forbidden door is not a seal** — citizens clear the
+bit by touching it and a staged goblin at the landing followed one
+into the room within 7 re-lock cycles; a hostile on the door tile
+captures it. Fix: derived shelter stage/flank probe, burrow bbox +
+`retarget_burrow`, `build_wall`/`remove_wall` (traffic-restrict +
+unsuspend vs "Creature occupying site"), route walls flank, stocks
+food + wood reserve, completion read from door+bbox; lock metric =
+hostile-to-doorway + inside fraction (all-inside / ≤25 tiles +
+≥half / ≤8 tiles), and with everyone inside the room tile beside
+the door is WALLED (emitted even if door locked/captured);
+stand-down lowers alert then removes wall; daemon siege window
+150 ticks/5 s while unsealed; dead invaders no longer count as
+hostiles (stand-down never fired). Live proof PASS on scratch
+(staging disclosed): route completed unaided from deep+surface-
+burrow shape, room stocked WOOD=1 BARREL=4, far gatherer in after
+1069 ticks, wall+lock, 4 goblin invaders (one at landing) 4x1500
+ticks entered=[] citizens 7/7, stand-down removed wall, citizens
+left. Suite 8817 passed, 2 skipped, 13 deselected; ruff clean;
+scratch DOWN teardown+check rc=0 (df 30377, xvfb 30363). Proof:
+`proof/shelter-sealing/PROOF.md`.
 ## 2026-12-12 — branch `track/hunger-preemption` (hunger/thirst preemption of long jobs, UNMERGED; coordinator gates merge/deploy)
 
 Root causes (live decisions 698/699: hunger ~39k mid-GatherPlants,

@@ -8508,6 +8508,209 @@ def create_burrow(client: DFHackClient, burrow_name: str,
                 "limit_workshops": limit_workshops})
 
 
+def build_wall(client: DFHackClient,
+               pos: tuple[int, int, int],
+               build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+               timeout: float = 30.0) -> ActionResult:
+    """Build a constructed wall on one tile and wait for it.
+
+    Material is the nearest accessible wood/boulder/block
+    (act_wall.lua); the ConstructBuilding job is worked by a
+    citizen with the matching construction labor. Verified
+    by the tile ending as a constructed wall/pillar — the
+    construction building struct vanishes on completion, so
+    the buildings list cannot verify it. An already-walled
+    tile is a verified no-op.
+    """
+    started = time.monotonic()
+    if len(pos) != 3 or not all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in pos):
+        raise _Fail("precondition", f"bad pos: {pos!r} "
+                    f"(want 3 ints)")
+    x, y, z = pos
+    out = _helper_or_fail(client, "act_wall.lua",
+                          {"x": x, "y": y, "z": z},
+                          timeout=timeout)
+    if out.get("already") and out.get("building_id") is None:
+        return ActionResult(
+            ok=True, action="build_wall",
+            before={"shape": out.get("shape")},
+            after={"shape": out.get("shape")},
+            reason=(f"wall already stands at ({x},{y},{z}) "
+                    f"({out.get('shape')})"),
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"pos": [x, y, z], "already": True})
+
+    def _done() -> Any:
+        chk = _run_helper(client, "act_wall.lua",
+                          {"x": x, "y": y, "z": z,
+                           "mode": "check"}, timeout=timeout)
+        if chk.get("ok") and chk.get("constructed"):
+            return chk
+        return None
+
+    done = _wait_for_paused(client, _done, build_timeout)
+    if done is None:
+        raise _Fail(
+            "timeout",
+            f"wall at ({x},{y},{z}) placed (building "
+            f"#{out.get('building_id')}) but not constructed "
+            f"within {build_timeout:.0f}s — no citizen worked "
+            f"the ConstructBuilding job (construction labor / "
+            f"material haul)")
+    return ActionResult(
+        ok=True, action="build_wall",
+        before={"shape": out.get("shape")},
+        after={"shape": done.get("shape")},
+        reason=(f"wall built at ({x},{y},{z}) from "
+                f"{out.get('material_type')} "
+                f"#{out.get('material_item')} "
+                f"({done.get('shape')})"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"pos": [x, y, z],
+                "building_id": out.get("building_id"),
+                "material_type": out.get("material_type"),
+                "material_item": out.get("material_item")})
+
+
+def remove_wall(client: DFHackClient,
+                pos: tuple[int, int, int],
+                build_timeout: float = DEFAULT_BUILD_TIMEOUT,
+                timeout: float = 30.0) -> ActionResult:
+    """Designate a constructed wall for removal and wait.
+
+    dfhack.constructions.designateRemove spawns the
+    RemoveConstruction job (labor REMOVE_CONSTRUCTION);
+    verified by the tile no longer reading as a constructed
+    wall/pillar. A tile with no constructed wall is a
+    verified no-op. NOTE: a civilian alert burrow that
+    excludes the tile blocks the job — lower the alert
+    first (stand-down order).
+    """
+    started = time.monotonic()
+    if len(pos) != 3 or not all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in pos):
+        raise _Fail("precondition", f"bad pos: {pos!r} "
+                    f"(want 3 ints)")
+    x, y, z = pos
+    out = _helper_or_fail(client, "act_wall.lua",
+                          {"x": x, "y": y, "z": z,
+                           "mode": "remove"}, timeout=timeout)
+    if out.get("already"):
+        return ActionResult(
+            ok=True, action="remove_wall",
+            before={"shape": out.get("shape")},
+            after={"shape": out.get("shape")},
+            reason=(f"no constructed wall at ({x},{y},{z}) "
+                    f"({out.get('shape')})"),
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"pos": [x, y, z], "already": True})
+
+    def _done() -> Any:
+        chk = _run_helper(client, "act_wall.lua",
+                          {"x": x, "y": y, "z": z,
+                           "mode": "check"}, timeout=timeout)
+        if chk.get("ok") and not chk.get("constructed"):
+            return chk
+        return None
+
+    done = _wait_for_paused(client, _done, build_timeout)
+    if done is None:
+        raise _Fail(
+            "timeout",
+            f"wall at ({x},{y},{z}) designated for removal "
+            f"but still standing after {build_timeout:.0f}s "
+            f"(alert burrow excluding the tile, or no "
+            f"REMOVE_CONSTRUCTION labor)")
+    return ActionResult(
+        ok=True, action="remove_wall",
+        before={"shape": out.get("shape")},
+        after={"shape": done.get("shape")},
+        reason=(f"wall removed at ({x},{y},{z}) "
+                f"({done.get('shape')})"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"pos": [x, y, z]})
+
+
+def retarget_burrow(client: DFHackClient, burrow_name: str,
+                    rect: tuple[int, int, int, int, int, int],
+                    *, timeout: float = 30.0) -> ActionResult:
+    """Move an existing burrow's tiles to a new rect in place.
+
+    Same burrow id, alert references, and assigned units —
+    only the tiles change (act_burrow_retarget.lua clears
+    every assigned tile, then assigns the rect). This is
+    the route out of a surface Shelter burrow: create_burrow
+    refuses duplicate names and there is no delete, so
+    without retarget the underground shelter burrow could
+    never replace the camp burrow a siege forced first.
+    Verified by re-reading the burrows section: the named
+    burrow must carry the rect's tile count and bbox.
+    """
+    started = time.monotonic()
+    burrow_name = str(burrow_name).strip()
+    if not burrow_name:
+        raise _Fail("precondition", "bad burrow name: want a "
+                    "non-empty string")
+    if len(rect) != 6 or not all(isinstance(v, int)
+                                 and not isinstance(v, bool)
+                                 for v in rect):
+        raise _Fail("precondition",
+                    f"bad rect: {rect!r} (want 6 ints)")
+    x0, y0, z0, x1, y1, z1 = rect
+    if not (x0 <= x1 and y0 <= y1 and z0 == z1):
+        raise _Fail("precondition",
+                    f"bad rect: {rect!r} (want x0<=x1, y0<=y1, "
+                    f"z0==z1 — one z-level per call)")
+    expected_tiles = (x1 - x0 + 1) * (y1 - y0 + 1)
+    before = _read_section(client, "burrows", timeout=timeout)
+    existed = next((b for b in before.get("burrows") or []
+                    if isinstance(b, dict)
+                    and b.get("name") == burrow_name), None)
+    if existed is None:
+        raise _Fail("precondition",
+                    f"no burrow named {burrow_name!r} to "
+                    f"retarget (create_burrow makes one)")
+    out = _helper_or_fail(client, "act_burrow_retarget.lua",
+                          {"name": burrow_name, "x0": x0,
+                           "y0": y0, "z0": z0, "x1": x1,
+                           "y1": y1, "z1": z1},
+                          timeout=timeout)
+    after = _read_section(client, "burrows", timeout=timeout)
+    placed = next((b for b in after.get("burrows") or []
+                   if isinstance(b, dict)
+                   and b.get("name") == burrow_name), None)
+    if placed is None:
+        raise _Fail("verification",
+                    f"burrow {burrow_name!r} retargeted but "
+                    f"not found in burrows on re-read")
+    if placed.get("tiles") != expected_tiles:
+        raise _Fail("verification",
+                    f"burrow {burrow_name!r} has "
+                    f"{placed.get('tiles')} tiles on re-read, "
+                    f"want {expected_tiles}")
+    if list(placed.get("bbox") or []) != list(rect):
+        raise _Fail("verification",
+                    f"burrow {burrow_name!r} bbox "
+                    f"{placed.get('bbox')} on re-read, want "
+                    f"{list(rect)}")
+    return ActionResult(
+        ok=True, action="retarget_burrow",
+        before={"burrow": existed},
+        after={"burrow": placed},
+        reason=(f"burrow {burrow_name!r} retargeted to "
+                f"({x0},{y0},{z0})-({x1},{y1},{z1}) "
+                f"({expected_tiles} tiles, "
+                f"{out.get('cleared')} old tiles cleared)"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"burrow_name": burrow_name,
+                "burrow_id": out.get("burrow_id"),
+                "rect": list(rect), "tiles": expected_tiles,
+                "cleared": out.get("cleared")})
+
+
 def set_civilian_alert(client: DFHackClient,
                        burrow_name: Optional[str] = None, *,
                        alert_name: str = "Shelter Alert",
@@ -8724,6 +8927,9 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "trade_confirm": trade_confirm,
     "appoint_noble": appoint_noble,
     "create_burrow": create_burrow,
+    "retarget_burrow": retarget_burrow,
+    "build_wall": build_wall,
+    "remove_wall": remove_wall,
     "set_civilian_alert": set_civilian_alert,
 }
 

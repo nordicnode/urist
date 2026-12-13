@@ -1646,8 +1646,117 @@ class DecideSealableShelterTests(unittest.TestCase):
                          [98, 95, 41, 100, 97, 41])
         self.assertFalse(route[0].kwargs["assign_all_citizens"])
         state["burrows"]["burrows"] = [
-            {"id": 0, "name": "Shelter", "tiles": 20, "units": []}]
+            {"id": 0, "name": "Shelter", "tiles": 9, "units": [],
+             "bbox": [98, 95, 41, 100, 97, 41]}]
+        route = _route(decide(state, dig_site=site))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "create_stockpile")
+        self.assertEqual(route[0].kwargs["category"], "food")
+        self.assertEqual(route[0].goal_key,
+                         "threat:shelter_route:stockpile")
+        _add_building(state, "Stockpile", bid=55)
+        pile = state["buildings"]["list"][-1]
+        pile.update({"x1": 99, "y1": 95, "x2": 100, "y2": 96,
+                     "z": 41, "center": [99, 95, 41],
+                     "stockpile_categories": ["food"]})
+        route = _route(decide(state, dig_site=site))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].kwargs["category"], "wood")
+        self.assertEqual(route[0].goal_key,
+                         "threat:shelter_route:woodpile")
+        _add_building(state, "Stockpile", bid=56)
+        pile = state["buildings"]["list"][-1]
+        pile.update({"x1": 98, "y1": 95, "x2": 98, "y2": 95,
+                     "z": 41, "center": [98, 95, 41],
+                     "stockpile_categories": ["wood"]})
         self.assertFalse(_route(decide(state, dig_site=site)))
+
+    def test_surface_shelter_burrow_is_retargeted(self):
+        # Live shape: siege forced a surface Shelter burrow
+        # before the room existed; existence is not completion.
+        state = load_state()
+        _add_building(state, "Door", bid=41)
+        door = state["buildings"]["list"][-1]
+        door.update({"x1": 97, "y1": 96, "x2": 97, "y2": 96,
+                     "z": 41, "center": [97, 96, 41],
+                     "forbidden": False})
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 625,
+             "units": [], "bbox": [80, 80, 42, 104, 104, 42]}]
+        route = _route(decide(
+            state, dig_site=_shelter_site("room", "dug")))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "retarget_burrow")
+        self.assertEqual(route[0].kwargs["rect"],
+                         [98, 95, 41, 100, 97, 41])
+        # No bbox read: abstain, never assume completion.
+        state["burrows"]["burrows"][0].pop("bbox")
+        self.assertFalse(_route(decide(
+            state, dig_site=_shelter_site("room", "dug"))))
+
+    def test_deep_site_still_digs_shelter_doorway(self):
+        # Live Zokunthob shape (decision 548): §5 room dug
+        # (deep) but shelter doorway is WALL. deep must not
+        # read as shelter-dug; the route digs the doorway.
+        site = _shelter_site("room", "doorway", deep=True)
+        route = _route(decide(load_state(), dig_site=site))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "dig_to_completion")
+        self.assertEqual(route[0].kwargs["box"],
+                         [97, 96, 41, 97, 96, 41])
+        # deep with no shelter stage read: abstain, never
+        # build a door into an unread doorway.
+        site = _shelter_site("room", deep=True)
+        self.assertFalse(_route(decide(load_state(),
+                                       dig_site=site)))
+
+    def test_open_flank_walls_before_doorway_dig(self):
+        # Deep live shape: §5 room dug around the doorway,
+        # south flank open. Wall it before digging on.
+        site = _shelter_site("room", "doorway", deep=True)
+        site["shelter_flank_open"] = [[97, 97, 41]]
+        state = load_state()
+        _set_stock(state, wood_units=5)
+        route = _route(decide(state, dig_site=site))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "build_wall")
+        self.assertEqual(route[0].kwargs, {"pos": [97, 97, 41]})
+        self.assertEqual(route[0].goal_key,
+                         "threat:shelter_route:wall")
+        # Malformed flank read: no guessed wall tile.
+        site["shelter_flank_open"] = [["x"]]
+        route = _route(decide(state, dig_site=site))
+        self.assertFalse([d for d in route
+                          if d.action == "build_wall"])
+
+    def test_complete_shelter_ignores_moved_dig_site(self):
+        # Live scratch: after completion the derived stairs
+        # moved a level down; the route dug below the
+        # finished shelter instead of reading it complete.
+        state = load_state()
+        _add_building(state, "Door", bid=41)
+        door = state["buildings"]["list"][-1]
+        door.update({"x1": 97, "y1": 96, "x2": 97, "y2": 96,
+                     "z": 41, "center": [97, 96, 41],
+                     "forbidden": False})
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 9, "units": [],
+             "bbox": [98, 95, 41, 100, 97, 41]}]
+        _add_building(state, "Stockpile", bid=55)
+        pile = state["buildings"]["list"][-1]
+        pile.update({"x1": 99, "y1": 95, "x2": 100, "y2": 96,
+                     "z": 41, "center": [99, 95, 41],
+                     "stockpile_categories": ["food"]})
+        _add_building(state, "Stockpile", bid=56)
+        pile = state["buildings"]["list"][-1]
+        pile.update({"x1": 98, "y1": 95, "x2": 98, "y2": 95,
+                     "z": 41, "center": [98, 95, 41],
+                     "stockpile_categories": ["wood"]})
+        moved = {"stairs": (96, 96, 41),
+                 "room": (93, 93, 40, 99, 99, 40),
+                 "surface_z": 41, "stage": "upstairs"}
+        self.assertFalse(_route(decide(state, dig_site=moved)))
+        self.assertFalse(_route(decide(state, dig_site=None)))
 
     def test_malformed_inputs_abstain_never_raise(self):
         for site in (None, {}, {"stairs": "x"},
@@ -1687,16 +1796,98 @@ class DecideSealableShelterTests(unittest.TestCase):
         self.assertEqual(locks[0].kwargs, {"building_id": 41})
         self.assertEqual(locks[0].goal_key, "threat:seal:bldg_41")
 
+    def test_all_inside_walls_doorway_beside_door(self):
+        # Live scratch: forbidden door alone leaked (citizen
+        # cleared bit, goblin entered). All inside + material
+        # => wall room tile beside door, plus lock.
+        state = self._siege_state(True, [40, 0, 41])
+        _set_stock(state, wood_units=3)
+        walls = [d for d in decide(state)
+                 if d.action == "build_wall"
+                 and d.goal_key == "threat:seal_wall:bldg_41"]
+        self.assertEqual(len(walls), 1)
+        self.assertEqual(walls[0].kwargs, {"pos": [98, 96, 41]})
+        # Stragglers out: no wall (would cut them off).
+        state = self._siege_state(False, [40, 0, 41])
+        _set_stock(state, wood_units=3)
+        self.assertFalse([d for d in decide(state)
+                          if d.goal_key
+                          == "threat:seal_wall:bldg_41"])
+
+    def test_captured_or_locked_door_still_walls(self):
+        # Live 2026-12-13: goblin on the door tile captured
+        # it; lock cannot land, wall-seal is the seal. A
+        # locked door likewise must not stop the wall step.
+        for patch in ({"captured": True}, {"forbidden": True}):
+            state = self._siege_state(True, [40, 0, 41])
+            _set_stock(state, wood_units=3)
+            door = [b for b in state["buildings"]["list"]
+                    if b.get("type") == "Door"][0]
+            door.update(patch)
+            decisions = decide(state)
+            self.assertFalse([d for d in decisions
+                              if d.action == "lock_door"], patch)
+            self.assertTrue([d for d in decisions
+                             if d.goal_key
+                             == "threat:seal_wall:bldg_41"], patch)
+
+    def test_stand_down_removes_wall_seal(self):
+        state = self._siege_state(True, [40, 0, 41])
+        state["units"]["hostiles"] = []
+        state["burrows"]["burrows"][0]["bbox"] = \
+            [98, 95, 41, 100, 97, 41]
+        decisions = decide(state)
+        actions = [d.action for d in decisions]
+        self.assertIn("set_civilian_alert", actions)
+        rem = [d for d in decisions if d.action == "remove_wall"]
+        self.assertEqual(len(rem), 1)
+        self.assertEqual(rem[0].kwargs, {"pos": [98, 96, 41]})
+        self.assertLess(actions.index("set_civilian_alert"),
+                        actions.index("remove_wall"))
+
     def test_far_siege_waits_for_stragglers(self):
         state = self._siege_state(False, [40, 0, 41])
         self.assertFalse([d for d in decide(state)
                           if d.action == "lock_door"])
 
     def test_near_siege_locks_at_once(self):
+        # Hostiles 8 tiles from the doorway itself: seal
+        # whoever is inside.
         state = self._siege_state(False, [105, 96, 42])
         locks = [d for d in decide(state)
                  if d.action == "lock_door"]
         self.assertEqual(len(locks), 1)
+
+    def test_gatherer_near_hostiles_does_not_seal_empty_room(
+            self):
+        # Hostiles near a far-out citizen but 60 tiles from
+        # the doorway, nobody inside yet: the old near-tier
+        # rule locked the empty room with everyone outside.
+        state = self._siege_state(False, [40, 96, 42])
+        for c in state["units"]["citizens"]:
+            c["pos"] = [50, 96, 42]
+        self.assertFalse([d for d in decide(state)
+                          if d.action == "lock_door"])
+
+    def test_half_inside_locks_when_hostiles_close_on_door(
+            self):
+        state = self._siege_state(True, [117, 96, 42])
+        citizens = state["units"]["citizens"]
+        for c in citizens[(len(citizens) + 1) // 2:]:
+            c["pos"] = [60, 60, 42]  # stragglers still out
+        locks = [d for d in decide(state)
+                 if d.action == "lock_door"]
+        self.assertEqual(len(locks), 1)
+        self.assertIn("stragglers are cut off", locks[0].reason)
+
+    def test_minority_inside_waits_despite_closing_hostiles(
+            self):
+        state = self._siege_state(True, [117, 96, 42])
+        citizens = state["units"]["citizens"]
+        for c in citizens[1:]:
+            c["pos"] = [60, 60, 42]
+        self.assertFalse([d for d in decide(state)
+                          if d.action == "lock_door"])
 
 
 class DecideNoblesTests(unittest.TestCase):

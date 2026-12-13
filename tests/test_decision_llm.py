@@ -372,7 +372,9 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # full catalog 47,752, cap 48,400 (branch measurement), omitted [].
         # R2-21 animal handling 2026-12-12: cap 49,600 (see
         # decision_llm.CATALOG_MAX_CHARS measurement note).
-        self.assertLess(len(text), 49600)
+        # shelter-sealing 2026-12-13: retarget_burrow +
+        # build_wall + remove_wall; cap 51,200.
+        self.assertLess(len(text), 51200)
         self.assertGreater(len(text), 20000)
 
 
@@ -824,7 +826,9 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # 46,896, omitted [] — cap did not move.
         # R2-21 animal handling 2026-12-12: 48,725, omitted [];
         # pin 48,800, cap moved to 49,600.
-        self.assertLess(len(text), 48800)
+        # shelter-sealing 2026-12-13: live 50,120, omitted [];
+        # pin 50,200, cap 51,200.
+        self.assertLess(len(text), 50200)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

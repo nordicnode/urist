@@ -428,7 +428,10 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # rows: full catalog measures 49,548 / live (tasks, no
 # query routes) 48,725
 # chars with nothing omitted, so the cap moves 48,400 -> 49,600.
-CATALOG_MAX_CHARS = 49600
+# Shelter-sealing (2026-12-13) added retarget_burrow +
+# build_wall + remove_wall: live catalog 50,120 with
+# nothing omitted at cap 51,200.
+CATALOG_MAX_CHARS = 51200
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -610,6 +613,9 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # (mid priority); set_civilian_alert is the emergency
     # switch — the live equivalent of locking a door.
     "create_burrow": ("threat", 3),
+    "retarget_burrow": ("threat", 3),
+    "build_wall": ("threat", 3),
+    "remove_wall": ("threat", 3),
     "set_civilian_alert": ("threat", 2),
     # R2-14: the flood drain is the emergency response to
     # water in the fort — a threat at the door's priority.

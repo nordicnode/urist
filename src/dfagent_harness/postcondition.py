@@ -1362,6 +1362,61 @@ def _check_create_burrow(kwargs: dict[str, Any],
                  f"{_new_note(before_list)}")
 
 
+def _check_build_wall(kwargs: dict[str, Any],
+                      before: dict[str, Any],
+                      after: dict[str, Any]) -> Verdict:
+    pos = kwargs.get("pos")
+    if (not isinstance(pos, (list, tuple)) or len(pos) != 3
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                   for v in pos)):
+        raise ValueError(f"pos must be 3 ints, got {pos!r}")
+    # A completed construction leaves no building struct —
+    # the tile itself is the wall, and observe state carries
+    # no tile shapes. The action verified the constructed
+    # shape live (act_wall check); from state alone this is
+    # unverifiable, never a pass on the action's word.
+    return _cannot(
+        f"wall tile {list(pos)} shape is not in observe "
+        f"state (construction leaves no building)")
+
+
+def _check_retarget_burrow(kwargs: dict[str, Any],
+                           before: dict[str, Any],
+                           after: dict[str, Any]) -> Verdict:
+    name = _require_str(kwargs, "burrow_name")
+    rect = kwargs.get("rect")
+    if (not isinstance(rect, (list, tuple)) or len(rect) != 6
+            or any(isinstance(v, bool) or not isinstance(v, int)
+                    for v in rect)):
+        raise ValueError(f"rect must be 6 ints, got {rect!r}")
+    x0, y0, z0, x1, y1, z1 = rect
+    if not (x0 <= x1 and y0 <= y1 and z0 == z1):
+        raise ValueError(
+            f"rect must be one z-level with x0<=x1, y0<=y1, "
+            f"got {rect!r}")
+    expected_tiles = (x1 - x0 + 1) * (y1 - y0 + 1)
+    after_list = _burrow_list(after)
+    if after_list is None:
+        return _cannot("state_after has no burrows section")
+    burrow = next((b for b in after_list
+                   if b.get("name") == name), None)
+    if burrow is None:
+        return _fail(f"expected burrow {name!r} in "
+                     f"state_after; the burrows there are "
+                     f"{[b.get('name') for b in after_list[:3]]}")
+    if burrow.get("tiles") != expected_tiles:
+        return _fail(f"burrow {name!r} has "
+                     f"{burrow.get('tiles')} tiles in "
+                     f"state_after, want {expected_tiles}")
+    if list(burrow.get("bbox") or []) != list(rect):
+        return _fail(f"burrow {name!r} bbox "
+                     f"{burrow.get('bbox')} in state_after, "
+                     f"want {list(rect)}")
+    return _pass(f"burrow {name!r} (id {burrow.get('id')}) "
+                 f"covers {list(rect)} with "
+                 f"{expected_tiles} tiles")
+
+
 def _check_set_civilian_alert(kwargs: dict[str, Any],
                               before: dict[str, Any],
                               after: dict[str, Any]) -> Verdict:
@@ -3191,6 +3246,9 @@ _CHECKS: dict[str, Any] = {
         "holder cannot be re-read from state — ui.appoint_noble's "
         "own nobles-screen read-back is the evidence"),
     "create_burrow": _check_create_burrow,
+    "retarget_burrow": _check_retarget_burrow,
+    "build_wall": _check_build_wall,
+    "remove_wall": _check_build_wall,
     "set_civilian_alert": _check_set_civilian_alert,
     "task:brew": _check_task_brew,
     "task:cook": _check_task_cook,

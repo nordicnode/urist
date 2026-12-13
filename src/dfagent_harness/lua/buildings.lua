@@ -96,6 +96,14 @@ local ok, err = pcall(function()
       if tname ~= 'Door' and tname ~= 'Hatch' then return nil end
       return b.door_flags.forbidden
     end, nil)
+    -- Captured by invaders (shelter-sealing live 2026-12-13:
+    -- a goblin standing on the door tile captured it and
+    -- lock_door refused). The planner must not re-emit a
+    -- lock that cannot land; the wall-seal is the seal then.
+    local captured = dfh_try(function()
+      if tname ~= 'Door' and tname ~= 'Hatch' then return nil end
+      return b.door_flags.taken_by_invaders
+    end, nil)
     -- Floodgate / hatch / grate / bars state (R2-14 flood
     -- wiring): gate_flags (closed / closing / opening /
     -- collapsing / has_support) + timer. A Door has no
@@ -257,6 +265,7 @@ local ok, err = pcall(function()
       end
     end
     if forbidden ~= nil then entry.forbidden = forbidden end
+    if captured ~= nil then entry.captured = captured end
     if gate_flags ~= nil then entry.gate_flags = gate_flags end
     -- Stockpile categories (food-buffer-rot, 2026-12-12): the
     -- settings.flags names that are on — the planner must tell a

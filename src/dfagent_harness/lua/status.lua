@@ -38,8 +38,10 @@ local ok, err = pcall(function()
     elseif dfhack.units.isAnimal(u) then
       animals = animals + 1
     end
-    if dfhack.units.isOpposedToLife(u)
-      or dfh_try(function() return u.flags1.active_invader end, false) then
+    if not dfhack.units.isDead(u)
+      and (dfhack.units.isOpposedToLife(u)
+        or dfh_try(function()
+          return u.flags1.active_invader end, false)) then
       threats = threats + 1
     end
   end

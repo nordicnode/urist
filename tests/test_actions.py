@@ -1013,6 +1013,9 @@ class FakeGame:
                       "limit_workshops":
                       1 if params.get("limit_workshops") else 0,
                       "tiles": tiles,
+                      "bbox": [params["x0"], params["y0"],
+                               params["z0"], params["x1"],
+                               params["y1"], params["z1"]],
                       "units": list(params.get("citizen_ids")
                                     or [])}
             self.burrows.append(burrow)
@@ -1023,6 +1026,48 @@ class FakeGame:
                              params["y1"], params["z1"]],
                     "tiles": tiles, "units": list(burrow["units"]),
                     "limit_workshops": burrow["limit_workshops"]}
+        if name == "act_burrow_retarget.lua":
+            burrow = next((b for b in self.burrows
+                           if b["name"] == params["name"]), None)
+            if burrow is None:
+                return {"ok": False, "kind": "precondition",
+                        "error": "no burrow named "
+                        + params["name"]}
+            cleared = burrow["tiles"]
+            burrow["tiles"] = ((params["x1"] - params["x0"] + 1)
+                               * (params["y1"] - params["y0"] + 1))
+            burrow["bbox"] = [params["x0"], params["y0"],
+                              params["z0"], params["x1"],
+                              params["y1"], params["z1"]]
+            return {"ok": True, "burrow_id": burrow["id"],
+                    "name": params["name"],
+                    "rect": list(burrow["bbox"]),
+                    "tiles": burrow["tiles"],
+                    "cleared": cleared}
+        if name == "act_wall.lua":
+            walls = getattr(self, "walls", None)
+            if walls is None:
+                walls = self.walls = set()
+            pos = (params["x"], params["y"], params["z"])
+            if params.get("mode") == "remove":
+                if pos not in walls:
+                    return {"ok": True, "already": True,
+                            "shape": "Floor"}
+                walls.discard(pos)
+                return {"ok": True, "designated": True,
+                        "shape": "ConstructedPillar"}
+            if params.get("mode") == "check":
+                return {"ok": True,
+                        "shape": ("ConstructedPillar"
+                                  if pos in walls else "Floor"),
+                        "constructed": pos in walls}
+            if pos in walls:
+                return {"ok": True, "already": True,
+                        "shape": "ConstructedPillar"}
+            walls.add(pos)
+            return {"ok": True, "building_id": 4242,
+                    "shape": "Floor", "material_item": 7,
+                    "material_type": "WOOD"}
         if name == "act_alert.lua":
             if params.get("mode") == "lower":
                 self.civ_alert_idx = 0
@@ -1111,6 +1156,7 @@ class FakeClient:
                      "act_job_suspend.lua", "act_stockpile.lua",
                      "act_link_lever.lua",
                      "act_item_forbid.lua", "act_burrow.lua",
+                     "act_burrow_retarget.lua", "act_wall.lua",
                      "act_alert.lua", "ore_index.lua", "rooms.lua",
                      "assign_office.lua", "probe_nobles.lua"):
             if header.startswith(f"-- {name}"):
@@ -6308,6 +6354,94 @@ class TestCreateBurrow(unittest.TestCase):
 
     def test_action_is_registered(self):
         self.assertIn("create_burrow", actions.ACTIONS)
+
+
+class TestRetargetBurrow(unittest.TestCase):
+    """Shelter-sealing: a surface Shelter burrow is moved
+    underground in place (same id/units), verified by bbox."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+        r = actions.act(self.client, "create_burrow",
+                        burrow_name="Shelter",
+                        rect=(80, 80, 42, 104, 104, 42),
+                        citizen_ids=[1])
+        self.assertTrue(r.ok, r.reason)
+
+    def test_retarget_moves_tiles_keeps_id_and_units(self):
+        r = actions.act(self.client, "retarget_burrow",
+                        burrow_name="Shelter",
+                        rect=(98, 95, 41, 100, 97, 41))
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.detail["tiles"], 9)
+        self.assertEqual(r.detail["cleared"], 625)
+        self.assertEqual(r.after["burrow"]["id"], 0)
+        self.assertEqual(r.after["burrow"]["units"], [1])
+        self.assertEqual(r.after["burrow"]["bbox"],
+                         [98, 95, 41, 100, 97, 41])
+
+    def test_retarget_missing_burrow_refuses(self):
+        r = actions.act(self.client, "retarget_burrow",
+                        burrow_name="Nope",
+                        rect=(98, 95, 41, 100, 97, 41))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_kind, "precondition")
+
+    def test_retarget_bad_rect_refuses(self):
+        for bad in ((100, 95, 41, 98, 97, 41),
+                    (98, 95, 41, 100, 97, 42), (98, 95, 41)):
+            r = actions.act(self.client, "retarget_burrow",
+                            burrow_name="Shelter", rect=bad)
+            self.assertFalse(r.ok, bad)
+            self.assertEqual(r.error_kind, "precondition")
+
+    def test_action_is_registered(self):
+        self.assertIn("retarget_burrow", actions.ACTIONS)
+
+
+class TestBuildWall(unittest.TestCase):
+    """Shelter-sealing: constructed wall closes an open
+    doorway flank; verified by tile shape, idempotent."""
+
+    def setUp(self):
+        self.game = FakeGame()
+        self.client = _run_with_fake(self, self.game)
+
+    def test_build_wall_places_and_verifies(self):
+        r = actions.act(self.client, "build_wall",
+                        pos=(96, 96, 174))
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["shape"], "ConstructedPillar")
+        r2 = actions.act(self.client, "build_wall",
+                         pos=(96, 96, 174))
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertTrue(r2.detail["already"])
+
+    def test_build_wall_bad_pos_refuses(self):
+        for bad in ((96, 96), ("x", 96, 174), (96, 96, True)):
+            r = actions.act(self.client, "build_wall", pos=bad)
+            self.assertFalse(r.ok, bad)
+
+    def test_remove_wall_roundtrip_and_noop(self):
+        r = actions.act(self.client, "build_wall",
+                        pos=(97, 95, 174))
+        self.assertTrue(r.ok, r.reason)
+        r = actions.act(self.client, "remove_wall",
+                        pos=(97, 95, 174))
+        self.assertTrue(r.ok, r.reason)
+        self.assertEqual(r.after["shape"], "Floor")
+        r2 = actions.act(self.client, "remove_wall",
+                         pos=(97, 95, 174))
+        self.assertTrue(r2.ok, r2.reason)
+        self.assertTrue(r2.detail["already"])
+        for bad in ((97, 95), ("x", 95, 174)):
+            r = actions.act(self.client, "remove_wall", pos=bad)
+            self.assertFalse(r.ok, bad)
+
+    def test_action_is_registered(self):
+        self.assertIn("build_wall", actions.ACTIONS)
+        self.assertIn("remove_wall", actions.ACTIONS)
 
 
 class TestSetCivilianAlert(unittest.TestCase):

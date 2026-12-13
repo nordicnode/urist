@@ -50,8 +50,11 @@ local ok, err = pcall(function()
     -- the dead-not-risen get their own list between the ghost
     -- and citizen branches (isDead is isKilled-or-isGhost), and
     -- the citizen branch requires not isDead.
-    local is_host = dfhack.units.isOpposedToLife(u)
-      or dfh_try(function() return u.flags1.active_invader end, false)
+    -- Dead invaders are not hostiles (see units.lua).
+    local is_host = not dfhack.units.isDead(u)
+      and (dfhack.units.isOpposedToLife(u)
+        or dfh_try(function()
+          return u.flags1.active_invader end, false))
     if is_host then
       hostiles[#hostiles+1] = {
         id = u.id,

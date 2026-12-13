@@ -89,8 +89,13 @@ local ok, err = pcall(function()
     -- sums to the game's total. The is_host local is hoisted
     -- (it was computed below for the neither-branch) so a unit
     -- opposed to life lands in hostiles only, never twice.
-    local is_host = dfhack.units.isOpposedToLife(u)
-      or dfh_try(function() return u.flags1.active_invader end, false)
+    -- A dead invader is not a hostile (shelter-sealing live
+    -- 2026-12-13: goblin corpses kept the siege count at 4
+    -- and the stand-down never fired).
+    local is_host = not dfhack.units.isDead(u)
+      and (dfhack.units.isOpposedToLife(u)
+        or dfh_try(function()
+          return u.flags1.active_invader end, false))
     if is_host then
       hostiles[#hostiles+1] = {
         id = u.id,

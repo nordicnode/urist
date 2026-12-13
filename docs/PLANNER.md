@@ -602,6 +602,22 @@ that could unblock it.
   does not duplicate it. UNVERIFIED live: the next breaking
   dwarf gets an intervention decision on S2, and rules 1h/1i
   fire on the live loop (journal evidence).
+- Safety-net farm (2026-12-13): the farm rule's P2 survival
+  half rides the net too — fallow seeded plot crop set
+  (`needs:farm-crop`, season-plan crop), urgent underground
+  staple build (`expansion:farm-underground` at P2 needs when
+  the surface biome is dead or food/drink critical), and the
+  PLANT labor toggle (want 1, or 2 while food/drink critical;
+  rule 1b's ranking and `labor:PLANT:<id>` goal key). One
+  shared `_farm_decisions` rule serves decide() (whole rule,
+  incl. P5 surface build and fallow/held logs) and the net
+  (P2 actionable steps only; logs stay rule-tick work). Before
+  this the farm rule lived in decide() only, so on model ticks
+  it never fired deterministically — live food 0 edible with
+  dwarves starving (decision 860), PLANT model-improvised
+  (decision 859). A model crop set on the same plot, any model
+  farm-plot build, or a model PLANT enable suppresses the
+  net's copy.
 - Honest limit: this is breakdown prevention, not a cure. The DF
   wiki Stress page says recovery takes in-game YEARS even under
   ideal conditions, and lists "being unable to craft an item" /

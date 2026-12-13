@@ -24,6 +24,30 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/safety-net-farm` (safety-net farm step + PLANT labor, UNMERGED; coordinator gates merge/deploy)
+
+Residual from farm-planting closed: the farm rule lived in
+decide() only (`farm_plan` never passed to the safety net),
+so on model ticks no farm step fired deterministically —
+live food 0 edible (decision 860), PLANT model-improvised
+(859). Fix: farm block extracted verbatim into shared
+`_farm_decisions`; net carries its P2 survival half (fallow
+seeded crop set, urgent underground build) plus PLANT toggle
+(want 1, 2 while critical; rule 1b ranking/goal key), model
+copies suppress net copies, merge dedup covers
+`build_farm_plot`. Order measured live on scratch: crop set
+is ripen-windowed (growdur 300 = 25 days) — run 1 deferred
+it 3 ticks behind wood/escalation and the season plan then
+named no crop; farm now precedes wood in net order and crop
+set precedes plot build. Proof (external decider, empty
+model actions, disclosed staging: plot #5 fallowed, PLANT
+stripped): net set_farm_crop RYE ok tick 67718, PLANT on
+10201, planted 2 seeds grow_counter 19,5 by tick 71828.
+Audit of remaining decide()-only survival areas in
+`proof/safety-net-farm/PROOF.md`. Suite 8878 passed, ruff
+clean; scratch stack torn down verified (PIDs
+38115/38038/29587 gone, ports 5044/8834 + display :142 free).
+
 ## 2026-12-13 — branch `track/farm-planting` (farm planting never lands, UNMERGED; coordinator gates merge/deploy)
 
 Four stacked defects, all measured live on scratch copy of the

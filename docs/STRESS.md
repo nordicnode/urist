@@ -492,6 +492,20 @@ Two general fixes (`idle.labor_strip_step`, planner rule
   `_able_holder` at the PLANT/labor-want/MINE/§11/forge
   sites). Category 1 still counts — a highly stressed
   dwarf works. Unreadable stress fails closed.
+  Amendment (vg49-lp26-claim-mood): the relief-side copies
+  missed it — `stress_relief._has_labor` (COOK +
+  construction labors for craft/meal relief) and
+  `slab._has_labor` (MASON/DETAIL) excluded only insane
+  holders, so a breaking COOK/MASON holder read the
+  multi-dwarf meal/slab lever as staffed while queued work
+  sat handless. Both now exclude category 0, relief toggle
+  candidates prefer an able dwarf over a breaking one
+  (category 0 only as the sole-citizen fallback), the craft
+  toggle redirects from a breaking neediest/holder to the
+  neediest able dwarf, and a sole breaking holder with
+  nobody lacking the labor still falls through to the
+  build/order step (his labor is the only route; LP-21
+  insane-only silence unchanged).
 - Rule 1h2 toggles a sane category-0 adult's non-relief
   labors off, one per tick, deterministic order. The
   toggle is instant and needs nothing from the dwarf —

@@ -872,7 +872,10 @@ class TestHasLaborInsane(unittest.TestCase):
 
     def _sane(self, cid=5407, name="äs Oslanlumash", labors=None,
               need="CraftObject", focus=-25000):
+        # Live clean-base record: stress level 286, category 3
+        # (lp26-vg49-relief live-proof log) — an able holder.
         return _citizen(id=cid, name=name,
+                        stress={"level": 286, "category": 3},
                         labors=(labors if labors is not None
                                 else ["BREWER"]),
                         needs=[{"need": need, "level": 5,
@@ -907,8 +910,9 @@ class TestHasLaborInsane(unittest.TestCase):
         # from relief.
         for mood in (True, 6.0, "6"):
             with self.subTest(mood=mood):
-                citizen = _citizen(mood=mood,
-                                   labors=["BREWER", "COOK"])
+                citizen = _citizen(
+                    mood=mood, labors=["BREWER", "COOK"],
+                    stress={"level": 286, "category": 3})
                 self.assertTrue(_has_labor([citizen], "COOK"))
 
     def test_malformed_input_is_false(self):
@@ -1008,6 +1012,120 @@ class TestHasLaborInsane(unittest.TestCase):
                      wood=0, buildings=[]),
             [(97, 96, 175)])
         self.assertIsNone(step)
+
+
+class TestHasLaborBreaking(unittest.TestCase):
+    """VG-49: a sane category-0 holder does not count as hands
+    for relief (he takes no work jobs), an able candidate wins
+    the toggle over a breaking one, and the sole-citizen
+    breaking holder still falls through to build/order (his
+    labor is the only route there is).
+
+    Fixture grounding: Logem 5073 stress 100000/category 0
+    (live, file header); äs 5407 stress 286/category 3 (live
+    clean base, lp26-vg49-relief log); Zulban 5411 stress
+    207/category 3 (same log). Category 1 is the live Fikod
+    band (STRESS.md §2.4); its level here is fixture-shaped,
+    the category is the field the code reads.
+    """
+
+    def _breaking(self, labor):
+        return _citizen(labors=["BREWER", labor])
+
+    def _able(self, cid=5407, name="äs Oslanlumash", labors=None,
+              need="EatGoodMeal", focus=-25000, category=3,
+              level=286):
+        return _citizen(
+            id=cid, name=name,
+            stress={"level": level, "category": category},
+            labors=labors if labors is not None else ["BREWER"],
+            needs=[{"need": need, "level": 5, "focus": focus}])
+
+    def test_breaking_holder_does_not_count(self):
+        for labor in ("COOK", "MASON", "CARPENTER"):
+            with self.subTest(labor=labor):
+                self.assertFalse(_has_labor(
+                    [self._breaking(labor)], labor))
+
+    def test_category_one_holder_counts(self):
+        able = self._able(labors=["BREWER", "COOK"], category=1)
+        self.assertTrue(_has_labor([able], "COOK"))
+
+    def test_unreadable_stress_holder_does_not_count(self):
+        for stress in (None, {}, {"category": "0"},
+                       {"category": 9}, {"category": True}):
+            with self.subTest(stress=stress):
+                cit = self._able(labors=["BREWER", "COOK"])
+                cit["stress"] = stress
+                self.assertFalse(_has_labor([cit], "COOK"))
+
+    def test_cook_toggle_fires_when_only_breaking_holds_cook(self):
+        citizens = [self._breaking("COOK"), self._able()]
+        step = cook_step(_summary(
+            citizens, buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5407, "labor": "COOK",
+                          "on": True})
+
+    def test_sole_breaking_cook_holder_still_orders_meal(self):
+        # Sole citizen: nobody lacking COOK to toggle, his
+        # labor is the only route — order, do not go silent.
+        step = cook_step(_summary(
+            [self._breaking("COOK")],
+            buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "manager_order_create")
+
+    def test_sole_breaking_mason_holder_still_builds(self):
+        step = craft_step(
+            _summary([self._breaking("MASON")], stone=20,
+                     wood=0, buildings=[]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+
+    def test_craft_toggle_redirects_from_breaking_neediest(self):
+        # Neediest is Logem (CraftObject -70330, category 0,
+        # lacks the craft labor); äs is able with a shallower
+        # deep need. The toggle goes to äs, who can claim.
+        citizens = [_citizen(),
+                    self._able(need="CraftObject", focus=-25000)]
+        step = craft_step(
+            _summary(citizens, stone=0, wood=85,
+                     buildings=[_workshop(9, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["unit"], 5407)
+        self.assertIn("breaking point", step["reason"])
+
+    def test_craft_toggle_when_breaking_holds_craft_labor(self):
+        # Logem holds WOOD_CRAFT but will not claim; äs able,
+        # deep need, lacks it. Toggle äs, do not just queue.
+        breaking = _citizen(labors=["BREWER", "WOOD_CRAFT"])
+        citizens = [breaking,
+                    self._able(need="CraftObject", focus=-25000)]
+        step = craft_step(
+            _summary(citizens, stone=0, wood=85,
+                     buildings=[_workshop(9, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5407, "labor": "WOOD_CRAFT",
+                          "on": True})
+
+    def test_sole_breaking_craft_toggle_stays_on_him(self):
+        # LP-26 relief exception: no able candidate, the
+        # toggle still lands on the sole breaking dwarf.
+        step = craft_step(
+            _summary([_citizen()], stone=0, wood=85,
+                     buildings=[_workshop(9, "Craftsdwarfs")]),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["unit"], 5073)
 
 
 if __name__ == "__main__":

@@ -586,11 +586,11 @@ NOTES: dict[str, dict[str, Any]] = {
             "job=make_bed at the carpenter (1 wood each), then "
             "place it. The place failure names that exact call. "
             "Dwarves sleep on the floor without one.",
-            "Chain needs a chain ITEM (embark/MakeChain, proven "
-            "2026-12-04); Cage needs a cage ITEM (queue_job "
-            "job=make_cage, carpenter, 1 wood; proven 2026-12-12). "
-            "Then designate_jail it (proven live; Cage must "
-            "be metal, rope Chain works).",
+            "Chain needs a chain ITEM (embark/MakeChain); Cage "
+            "needs a cage ITEM (wooden make_cage carpenter; "
+            "metal MakeCage order naming metal, 3 bars+fuel "
+            "forge). designate_jail it (JAIL Cage must be "
+            "metal, rope Chain works; all proven live).",
         ],
         "example": {"kind": "Bed", "pos": [95, 95, 175]},
     },

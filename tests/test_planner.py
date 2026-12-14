@@ -11905,6 +11905,48 @@ class DecideJusticeTests(unittest.TestCase):
         self.assertEqual(short[0].action, "designate_jail")
         self.assertEqual(short[0].kwargs, {"building_id": 7})
 
+    def _cage_ready_state(self, bars=6, fuel=2, forge=True):
+        state = self._justice_state(justice_active=True)
+        if forge:
+            _add_building(state, "Workshop",
+                          subtype="MetalsmithsForge", bid=77)
+        state["stocks"]["by_material"] = [
+            {"type": "BAR", "material": "INORGANIC:IRON",
+             "units": bars},
+            {"type": "BAR", "material": "COAL:CHARCOAL",
+             "units": fuel}]
+        state["stocks"]["fuel_units"] = fuel
+        return state
+
+    def test_jail_short_forges_metal_cage_when_route_ready(self):
+        # RR4-2: forge + >=3 iron bars + fuel -> named-metal
+        # MakeCage order (wooden cage cannot jail).
+        state = self._cage_ready_state()
+        decisions = decide(state, sites=_sites(), manager=True)
+        short = [d for d in decisions
+                 if d.goal_key == "justice:jail"]
+        self.assertEqual(len(short), 1)
+        self.assertEqual(short[0].action, "manager_order_create")
+        self.assertEqual(short[0].kwargs["job_type"], "MakeCage")
+        self.assertEqual(short[0].kwargs["ore_token"], "IRON")
+        self.assertGreaterEqual(short[0].kwargs["amount"], 1)
+
+    def test_jail_short_cage_route_held_names_missing_piece(self):
+        for state, manager, want in (
+                (self._cage_ready_state(forge=False), True,
+                 "no forge"),
+                (self._cage_ready_state(bars=2), True,
+                 "no metal holds 3 bars"),
+                (self._cage_ready_state(fuel=0), True, "no fuel"),
+                (self._cage_ready_state(), False, "no manager")):
+            decisions = decide(state, sites=_sites(),
+                               manager=manager)
+            short = [d for d in decisions
+                     if d.goal_key == "justice:jail"]
+            self.assertEqual(len(short), 1)
+            self.assertEqual(short[0].action, "log")
+            self.assertIn(want, short[0].reason)
+
     def test_jail_short_needs_active_justice(self):
         state = self._justice_state(justice_active=False)
         decisions = decide(state, sites=_sites())

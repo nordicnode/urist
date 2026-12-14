@@ -6368,19 +6368,100 @@ def decide(state: dict[str, Any],
                         "designate_jail", {"building_id": _bid},
                         goal_key="justice:jail"))
                 else:
-                    _detail = (
-                        f"jail short {_jail['missing']} designated "
-                        f"cell(s) ({_jail['designated_cells']} "
-                        f"designated of {_jail['requested']} "
-                        f"requested, about one tenth of the "
-                        f"population, wiki rule). Build a Chain "
-                        f"(rope works) or metal Cage and "
-                        f"designate_jail it — a beating is what "
-                        f"an unprepared fort gets.")
-                    decisions.append(Decision(
-                        2, "needs", "jail short of restraints",
-                        _detail, "log", {"message": _detail},
-                        goal_key="justice:jail"))
+                    # RR4-2: no restraint to designate — forge
+                    # the metal cage directly when the route is
+                    # ready (forge stands, >=3 bars of one metal,
+                    # fuel, manager; named-metal MakeCage order,
+                    # the make_chain shape, live proof
+                    # proof/rr4-2-metal-cage). One cage order in
+                    # flight at a time. When the route is not
+                    # ready the log names the missing piece —
+                    # the smelt/charcoal rules close bars/fuel,
+                    # a rope Chain remains the no-metal path.
+                    _cage_order = None
+                    _cage_held = None
+                    try:
+                        from .industries import (
+                            METAL_CAGE_BARS as _CAGE_BARS,
+                            fuel_have_need as _fuel_read,
+                            metal_bars_on_hand as _bars_read,
+                            pick_cage_metal as _pick_metal)
+                        _stocks = state.get("stocks") or {}
+                        _forge = _workshop_or_furnace(
+                            s, "MetalsmithsForge") or \
+                            _workshop_or_furnace(s, "MagmaForge")
+                        _metal = _pick_metal(_stocks)
+                        _fuel = _fuel_read(_stocks, []).get("have")
+                        _in_flight = (
+                            _count_jobs(s, "MakeCage")
+                            + _pending_manager_order_amount(
+                                s, "MakeCage"))
+                        if _in_flight:
+                            _cage_held = (
+                                "a cage is already in production "
+                                "— build_furniture Cage and "
+                                "designate_jail it when it lands")
+                        elif manager is False:
+                            _cage_held = (
+                                "no manager appointed to validate "
+                                "the MakeCage order")
+                        elif _forge is None:
+                            _cage_held = "no forge built"
+                        elif _metal is None:
+                            _cage_held = (
+                                f"no metal holds {_CAGE_BARS} "
+                                f"bars (smelt ore first)")
+                        elif not isinstance(_fuel, int) \
+                                or _fuel < 1:
+                            _cage_held = (
+                                "no fuel (make charcoal first)")
+                        else:
+                            _amount = min(
+                                _jail["missing"],
+                                _bars_read(_stocks)[_metal]
+                                // _CAGE_BARS, _fuel)
+                            _cage_order = (_metal, _amount)
+                    except Exception:  # noqa: BLE001 - malformed
+                        _cage_order = None
+                        _cage_held = None
+                    if _cage_order is not None:
+                        _metal, _amount = _cage_order
+                        decisions.append(Decision(
+                            2, "needs",
+                            f"forge {_amount} {_metal.lower()} "
+                            f"cage(s) for the jail",
+                            f"jail short {_jail['missing']} "
+                            f"designated cell(s) and no restraint "
+                            f"to designate — a named-metal "
+                            f"MakeCage order forges the metal "
+                            f"cage a jail accepts (3 {_metal} bars "
+                            f"+ 1 fuel each at the forge; a wooden "
+                            f"cage is ineligible). "
+                            f"build_furniture Cage and "
+                            f"designate_jail it when it lands.",
+                            "manager_order_create",
+                            {"job_type": "MakeCage",
+                             "amount": _amount,
+                             "ore_token": _metal},
+                            goal_key="justice:jail"))
+                    else:
+                        _detail = (
+                            f"jail short {_jail['missing']} "
+                            f"designated cell(s) "
+                            f"({_jail['designated_cells']} "
+                            f"designated of {_jail['requested']} "
+                            f"requested, about one tenth of the "
+                            f"population, wiki rule). Build a "
+                            f"Chain (rope works) or metal Cage "
+                            f"and designate_jail it — a beating "
+                            f"is what an unprepared fort gets."
+                            + (f" Metal-cage route held: "
+                               f"{_cage_held}."
+                               if _cage_held else ""))
+                        decisions.append(Decision(
+                            2, "needs", "jail short of restraints",
+                            _detail, "log", {"message": _detail},
+                            goal_key="justice:jail"))
             # Rule 3: mandate expiring unfulfilled (P2).
             try:
                 _watched = mandate_watch(state.get("mandates") or [])

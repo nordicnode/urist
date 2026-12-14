@@ -1561,6 +1561,7 @@ class TestTablesGrounded(unittest.TestCase):
                           "SMELT": "SMELT",
                           "FORGE_WEAPON": "FORGE_WEAPON",
                           "METALCRAFT": "METAL_CRAFT",
+                          "BLACKSMITH": "FORGE_FURNITURE",
                           "MILK": "MILK", "SHEARING": "SHEARER",
                           "BUTCHER": "BUTCHER",
                           "PROCESSFISH": "CLEAN_FISH", "GELD": "GELD",
@@ -1610,6 +1611,21 @@ class TestTablesGrounded(unittest.TestCase):
                      "z": 175}]}}
                 job = {"type": "ConstructDoor",
                        "pos": [1, 1, 175]}
+                self.assertEqual(
+                    suspended_job._labor_for(job, state), expected)
+                self.assertIsNone(suspended_job._labor_for(job))
+                continue
+            if _name in ("make_cage", "make_metal_cage"):
+                # MakeCage labor is workshop-determined
+                # (RR4-2): carpenter CARPENTER, forge
+                # FORGE_FURNITURE, unattributed without state.
+                subtype = ("Carpenters" if _name == "make_cage"
+                           else "MetalsmithsForge")
+                state = {"buildings": {"list": [
+                    {"type": "Workshop", "subtype": subtype,
+                     "x1": 0, "y1": 0, "x2": 2, "y2": 2,
+                     "z": 175}]}}
+                job = {"type": "MakeCage", "pos": [1, 1, 175]}
                 self.assertEqual(
                     suspended_job._labor_for(job, state), expected)
                 self.assertIsNone(suspended_job._labor_for(job))
@@ -1715,11 +1731,13 @@ class TestTablesGrounded(unittest.TestCase):
             want_keys = [row["stock"] for row in JOB_MATERIALS[name]]
             if name in ("make_coffin", "make_casket",
                         "construct_blocks",
-                        "construct_blocks_wood"):
+                        "construct_blocks_wood",
+                        "make_cage", "make_metal_cage"):
                 # One job type, two materials: the alternatives
-                # table (stone OR wood) is the diagnosis row;
-                # each spec's material must be one of its sets.
+                # table is the diagnosis row; each spec's
+                # material must be one of its sets.
                 alt = suspended_job._JOB_MATERIAL_ALTERNATIVES[
+                    "MakeCage" if "cage" in name else
                     "ConstructCoffin" if name.startswith("make_")
                     else "ConstructBlocks"]
                 self.assertIn(want_keys,
@@ -1783,6 +1801,9 @@ class TestTablesGrounded(unittest.TestCase):
         # ConstructDoor: same split (make_door wood /
         # make_stone_door stone, seal-limits).
         _known_types.add("ConstructDoor")
+        # MakeCage: same split (make_cage wood /
+        # make_metal_cage metal, RR4-2).
+        _known_types.add("MakeCage")
         for job_type in suspended_job._JOB_MATERIAL_ALTERNATIVES:
             self.assertIn(job_type, _known_types,
                           f"{job_type}: alternatives row with no "

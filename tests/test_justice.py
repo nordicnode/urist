@@ -1293,3 +1293,53 @@ class TestDesignateJailAction(unittest.TestCase):
         for bad in (True, -1, "9", None):
             with self.assertRaises(Exception):
                 actions.designate_jail(object(), bad)
+
+
+class MetalCageRouteTests(unittest.TestCase):
+    """RR4-2: make_metal_cage spec, MakeCage guard, bar pick."""
+
+    def test_spec_is_manager_order_only(self):
+        spec = actions.JOB_SPECS["make_metal_cage"]
+        self.assertEqual(spec["job_type"], 120)  # MakeCage, live
+        self.assertEqual(spec["manager_order_only"], "MakeCage")
+        self.assertEqual(spec["skill"], "BLACKSMITH")
+        # queue_job refuses it before touching the game.
+        with self.assertRaises(Exception) as ctx:
+            actions.queue_job(object(), 1, "make_metal_cage")
+        self.assertIn("manager order", str(ctx.exception))
+
+    def test_bare_makecage_order_refused_named_steered(self):
+        with self.assertRaises(Exception) as ctx:
+            actions.manager_order_create(
+                object(), "MakeCage", amount=1)
+        msg = str(ctx.exception)
+        self.assertIn("needs its metal named", msg)
+        self.assertIn("make_cage", msg)  # wooden route named
+        with self.assertRaises(Exception) as ctx:
+            actions.manager_order_create(
+                object(), "MakeCage", amount=1, mat_index=-1)
+        self.assertIn("needs its metal named", str(ctx.exception))
+
+    def test_metal_bars_and_pick(self):
+        from dfagent_harness import industries
+        stocks = {"by_material": [
+            {"type": "BAR", "material": "INORGANIC:GOLD",
+             "units": 9},
+            {"type": "BAR", "material": "INORGANIC:IRON",
+             "units": 3},
+            {"type": "BAR", "material": "COAL:CHARCOAL",
+             "units": 9},
+            {"type": "BAR", "material": "ASH", "units": 9},
+            {"type": "BAR", "material": "INORGANIC:COPPER",
+             "units": "x"},
+            "junk"]}
+        self.assertEqual(industries.metal_bars_on_hand(stocks),
+                         {"GOLD": 9, "IRON": 3})
+        # Iron spent before gold on a cage.
+        self.assertEqual(industries.pick_cage_metal(stocks),
+                         "IRON")
+        self.assertIsNone(industries.pick_cage_metal(
+            {"by_material": []}))
+        self.assertEqual(industries.metal_bars_on_hand(None), {})
+        self.assertEqual(industries.metal_bars_on_hand(
+            {"by_material": "nope"}), {})

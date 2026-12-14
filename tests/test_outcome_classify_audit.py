@@ -81,6 +81,7 @@ _NON_ROUTE_JOBS = frozenset({
     "make_bucket", "make_cabinet", "make_cage", "make_casket",
     "make_chain", "make_chair", "make_charcoal", "make_chest",
     "make_coffin", "make_corkscrew", "make_craft", "make_door",
+    "make_metal_cage",
     "make_stone_door",
     "make_gloves", "make_helm", "make_pipe_section",
     "make_shirt", "make_shoes", "make_slab", "make_table",
@@ -127,6 +128,7 @@ _MANAGER_JOB_TYPES = {
     "PrepareMeal": ("food", "cook"),
     "MakeBarrel": ("drink", "barrels"),
     "SmeltOre": None, "MakeWeapon": None, "MakeChain": None,
+    "MakeCage": None,
 }
 
 

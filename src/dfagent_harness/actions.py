@@ -665,6 +665,21 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                   "job_items": [{"item_type": "WOOD",
                                  "quantity": 1,
                                  "mat_type": -1, "mat_index": -1}]},
+    # RR4-2 metal cage: same MakeCage 120 at the forge. A jail
+    # cage must be metal (wooden ineligible, r2-16-dungeon), but
+    # make_cage only ever makes the wooden one — this is the
+    # production route. Manager-order ONLY, the make_chain
+    # shape: the order names its metal (ore_token, e.g. "IRON")
+    # and dispatches at the forge consuming 3 bars of that
+    # metal + 1 fuel (wiki Cage: three bars; live-proved
+    # proof/rr4-2-metal-cage). Skill BLACKSMITH (labor
+    # FORGE_FURNITURE). A bare MakeCage order is refused by
+    # manager_order_create: unnamed it cannot name a metal, so
+    # it can never be the jail cage this route exists for —
+    # wooden cages go through queue_job make_cage instead.
+    "make_metal_cage": {"job_type": 120, "reaction_name": None,
+                        "skill": "BLACKSMITH",
+                        "manager_order_only": "MakeCage"},
     # LP-26: a stone craft at the craftsdwarf's workshop (plain
     # job MakeCrafts, fixture job_types[83] == live 83 — the
     # fixture is indexed by live value since the 2026-12-04
@@ -3453,9 +3468,19 @@ def manager_order_create(client: DFHackClient, job_type: str,
             "(ore_token or mat_index): a bare order smelts "
             "\"unknown material\" and produces no bar "
             "(live 2026-12-04)")
-    if job_type == "MakeChain" and (mat_index is None
-                                    or mat_index < 0) \
+    if job_type in ("MakeChain", "MakeCage") \
+            and (mat_index is None or mat_index < 0) \
             and ore_token is None:
+        if job_type == "MakeCage":
+            raise _Fail(
+                "precondition",
+                "a MakeCage manager order needs its metal named "
+                "(ore_token, e.g. \"IRON\", or mat_index): the "
+                "named order forges a metal cage at the forge "
+                "(3 bars + 1 fuel, live proof/rr4-2-metal-cage) "
+                "— the only cage a jail accepts (wooden is "
+                "ineligible, r2-16-dungeon). For a wooden cage "
+                "queue_job make_cage at a carpenter instead")
         raise _Fail(
             "precondition",
             "a MakeChain manager order needs its metal named "
@@ -7137,6 +7162,13 @@ def build_furniture(client: DFHackClient, kind: str,
                    f"building #{carpenter_id} (the {shop_name} "
                    f"workshop), then place the {kind} once the "
                    f"{item_type} item is in stock")
+            if kind == "Cage":
+                # A wooden cage cannot jail (r2-16-dungeon);
+                # name the metal route in the same breath.
+                fix += ("; for a JAIL cage it must be metal: "
+                        "manager order MakeCage naming the metal "
+                        "(make_metal_cage, 3 bars + 1 fuel at a "
+                        "forge)")
         elif make_job is not None:
             shop_name = ("Craftsdwarf's"
                          if kind == "NestBox" else "Carpenter's")

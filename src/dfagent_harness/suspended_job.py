@@ -394,8 +394,11 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # R2-12 pumps: pipe/corkscrew at the carpenter.
     ("MakePipeSection", None): "CARPENTER",
     ("MakeTrapComponent", None): "CARPENTER",
-    # R2-16: MakeCage at the carpenter (live 2026-12-12).
-    ("MakeCage", None): "CARPENTER",
+    # RR4-2: MakeCage labor is workshop-determined (carpenter
+    # wooden cage CARPENTER live 2026-12-12; forge metal cage
+    # FORGE_FURNITURE live proof/rr4-2-metal-cage);
+    # _labor_for resolves it from the building at the job pos,
+    # never this table.
     # R2-21 remainder: gelding GELD, nest box WOODCRAFT ->
     # WOOD_CRAFT, potash POTASH_MAKING (skills -> labors,
     # fixture; all three live 2026-12-13/14).
@@ -474,7 +477,8 @@ _TYPE_WORKSHOP: dict[str, str] = {
     "MakePotashFromAsh": "Ashery",
     "MakeLye": "Ashery",
     "MakePipeSection": "Carpenters",
-    "MakeCage": "Carpenters",
+    # MakeCage absent: workshop-determined (carpenter/forge,
+    # RR4-2), the ConstructCoffin precedent.
     "MakeTrapComponent": "Carpenters",
 }
 
@@ -606,6 +610,13 @@ _JOB_MATERIAL_ALTERNATIVES: dict[
         [("stone_units", 1, "1 stone")],
         [("wood_units", 1, "1 wood (log)")],
     ],
+    # Cage wood OR metal (RR4-2 make_metal_cage: 3 bars +
+    # 1 fuel at the forge; wooden 1 log at the carpenter).
+    "MakeCage": [
+        [("wood_units", 1, "1 wood")],
+        [("metal_bars", 3, "3 metal bars"),
+         ("fuel_units", 1, "1 fuel")],
+    ],
 }
 
 #: Causes, in the order they are checked. The first match wins.
@@ -644,7 +655,8 @@ def _labor_for(job: dict[str, Any],
     pos when state is given, else None (unattributed)."""
     if job.get("type") in ("ConstructCoffin",
                            "ConstructBlocks",
-                           "ConstructDoor"):
+                           "ConstructDoor",
+                           "MakeCage"):
         if not isinstance(state, dict):
             return None
         pos = job.get("pos")
@@ -661,7 +673,9 @@ def _labor_for(job: dict[str, Any],
                     and rect[1] <= pos[1] <= rect[3] \
                     and pos[2] == rect[4]:
                 return {"Masons": "MASON",
-                        "Carpenters": "CARPENTER"}.get(
+                        "Carpenters": "CARPENTER",
+                        "MetalsmithsForge": "FORGE_FURNITURE",
+                        "MagmaForge": "FORGE_FURNITURE"}.get(
                             b.get("subtype"))
         return None
     key = _job_key(job)

@@ -18,6 +18,23 @@
 -- Nest boxes (R2-21 remainder, eggs): id, pos, construction
 -- stage, contained EGG units/stacks — a claimed box with a
 -- clutch reads eggs > 0; no box = egg-layers lay nothing.
+-- Training/cages (R2-21 remainder2): per animal also
+-- trainable_war / trainable_hunting (caste
+-- TRAINABLE_WAR / TRAINABLE_HUNTING — dog carries both,
+-- live 2026-12-13), profession name (TRAINED_WAR 99 /
+-- TRAINED_HUNTER 98 after training, STANDARD 102 before),
+-- caged (flags1.caged), cage (built Cage building id whose
+-- assigned_units lists it, or nil), training_mode /
+-- trainer_id from ui.equipment.training_assignments
+-- (animal_id / trainer_id / flags train_war / train_hunt;
+-- live 2026-12-13: pastured dog + war assignment became
+-- TRAINED_WAR within ~2000 ticks). Also training_zones
+-- (animal_training civzones), cages (built Cage buildings
+-- with assigned unit ids), nest-box eggs_forbidden
+-- (contained EGG items with flags.forbid — the clutch
+-- forbidding read), and wild_caged (non-tame caged animals
+-- a trainer could tame: race, sex, age, training_level,
+-- tamable = caste PET / PET_EXOTIC, assignment).
 -- Prints one JSON object.
 local ok, err = pcall(function()
   local owners = {}
@@ -26,9 +43,52 @@ local ok, err = pcall(function()
       function() return other.relationship_ids.Pet end, nil)
     if pet ~= nil and pet >= 0 then owners[pet] = other.id end
   end
+  -- Training assignments (R2-21 remainder2): the vector the
+  -- Pets/Livestock screen writes; one entry per animal.
+  local assignment_of = {}
+  local vec = dfh_try(function()
+    return df.global.ui.equipment.training_assignments end, nil)
+  if vec ~= nil then
+    for _, e in ipairs(vec) do
+      local mode = 'tame'
+      if e.flags.train_war then mode = 'war'
+      elseif e.flags.train_hunt then mode = 'hunting' end
+      assignment_of[e.animal_id] = {
+        mode = mode, trainer_id = e.trainer_id}
+    end
+  end
   local pastures = dfh_arr()
   local pasture_of = {}
+  local training_zones = dfh_arr()
+  local cages = dfh_arr()
+  local cage_of = {}
   for _, b in ipairs(df.global.world.buildings.all) do
+    if b:getType() == df.building_type.Cage then
+      local assigned = dfh_arr()
+      for _, uid in ipairs(b.assigned_units) do
+        assigned[#assigned + 1] = uid
+        cage_of[uid] = b.id
+      end
+      cages[#cages + 1] = {
+        id = b.id,
+        pos = dfh_arr({b.centerx, b.centery, b.z}),
+        stage = dfh_try(function()
+          return b.construction_stage end, nil),
+        assigned = assigned,
+      }
+    end
+    if b:getType() == df.building_type.Civzone
+        and dfh_try(function()
+          return b.zone_flags.animal_training end, false) then
+      training_zones[#training_zones + 1] = {
+        id = b.id,
+        pos = dfh_arr({b.x1, b.y1, b.z}),
+        width = b.x2 - b.x1 + 1, height = b.y2 - b.y1 + 1,
+        tiles = (b.x2 - b.x1 + 1) * (b.y2 - b.y1 + 1),
+        active = dfh_try(function()
+          return b.zone_flags.active end, false) == true,
+      }
+    end
     if b:getType() == df.building_type.Civzone
         and dfh_try(function()
           return b.zone_flags.pen_pasture end, false) then
@@ -49,6 +109,7 @@ local ok, err = pcall(function()
     end
   end
   local animals = dfh_arr()
+  local wild_caged = dfh_arr()
   for _, u in ipairs(df.global.world.units.active) do
     local is_an = dfh_try(function()
       return dfhack.units.isAnimal(u) end, false)
@@ -58,6 +119,26 @@ local ok, err = pcall(function()
     -- slaughtered dog 5414 still listed, isDead true).
     local is_dead = dfh_try(function()
       return dfhack.units.isDead(u) end, false)
+    if is_an and not is_tame and not is_dead
+        and u.flags1.caged then
+      local raw = df.global.world.raws.creatures.all[u.race]
+      local caste = raw.caste[u.caste]
+      local asg = assignment_of[u.id]
+      wild_caged[#wild_caged + 1] = {
+        id = u.id,
+        race = raw.creature_id,
+        sex = u.sex,
+        age = dfh_try(function()
+          return dfhack.units.getAge(u) end, nil),
+        pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
+        training_level = u.training_level,
+        tamable = (caste.flags.PET
+          or caste.flags.PET_EXOTIC) == true,
+        cage = cage_of[u.id],
+        training_mode = asg and asg.mode or nil,
+        trainer_id = asg and asg.trainer_id or nil,
+      }
+    end
     if is_an and is_tame and not is_dead then
       local raw = df.global.world.raws.creatures.all[u.race]
       local caste = raw.caste[u.caste]
@@ -92,6 +173,7 @@ local ok, err = pcall(function()
         end
       end
       local cur = u.job.current_job
+      local asg = assignment_of[u.id]
       animals[#animals + 1] = {
         id = u.id,
         race = raw.creature_id,
@@ -118,6 +200,17 @@ local ok, err = pcall(function()
         pasture_ref = ref_pasture,
         pasture_listed = pasture_of[u.id],
         training_level = u.training_level,
+        -- No generic TRAINABLE caste flag exists live
+        -- (BitArray read errors, 2026-12-13): the raw
+        -- [TRAINABLE] token sets both specific flags.
+        trainable_war = caste.flags.TRAINABLE_WAR == true,
+        trainable_hunting =
+          caste.flags.TRAINABLE_HUNTING == true,
+        profession = tostring(df.profession[u.profession]),
+        caged = u.flags1.caged == true,
+        cage = cage_of[u.id],
+        training_mode = asg and asg.mode or nil,
+        trainer_id = asg and asg.trainer_id or nil,
         wound_count = #u.body.wounds,
         job = cur and tostring(df.job_type[cur.job_type]) or nil,
       }
@@ -126,11 +219,15 @@ local ok, err = pcall(function()
   local nest_boxes = dfh_arr()
   for _, b in ipairs(df.global.world.buildings.all) do
     if b:getType() == df.building_type.NestBox then
-      local eggs, egg_stacks = 0, 0
+      local eggs, egg_stacks, eggs_forbidden = 0, 0, 0
       for _, ci in ipairs(b.contained_items) do
         if ci.item:getType() == df.item_type.EGG then
           eggs = eggs + ci.item.stack_size
           egg_stacks = egg_stacks + 1
+          if ci.item.flags.forbid then
+            eggs_forbidden = eggs_forbidden
+              + ci.item.stack_size
+          end
         end
       end
       nest_boxes[#nest_boxes + 1] = {
@@ -139,11 +236,14 @@ local ok, err = pcall(function()
         stage = dfh_try(function()
           return b.construction_stage end, nil),
         eggs = eggs, egg_stacks = egg_stacks,
+        eggs_forbidden = eggs_forbidden,
       }
     end
   end
   result = {ok = true, probe = 'animals', animals = animals,
-            pastures = pastures, nest_boxes = nest_boxes}
+            pastures = pastures, nest_boxes = nest_boxes,
+            training_zones = training_zones, cages = cages,
+            wild_caged = wild_caged}
 end)
 if not ok then
   result = {ok = false, probe = 'animals', error = tostring(err)}

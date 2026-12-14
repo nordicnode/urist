@@ -116,6 +116,10 @@ __all__ = [
     "unassign_pasture",
     "mark_slaughter",
     "mark_gelding",
+    "assign_training",
+    "assign_cage",
+    "unassign_cage",
+    "forbid_clutch",
     "set_fertilize",
     "set_coffin_burial",
     "designate_jail",
@@ -7986,7 +7990,8 @@ def create_zone(client: DFHackClient, zone_type: str,
 
 def _animal_op(client: DFHackClient, action: str, op: str,
                unit_id: int, building_id: Any = None,
-               enable: Any = None,
+               enable: Any = None, mode: Any = None,
+               trainer_id: Any = None,
                timeout: float = 30.0) -> ActionResult:
     """Shared body for the R2-21 animal actions: validate ids,
     run act_animal.lua (which validates in-game state before
@@ -7998,6 +8003,10 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                     f"bad unit_id: {unit_id!r} "
                     f"(want a non-negative int)")
     params: dict[str, Any] = {"op": op, "unit_id": unit_id}
+    if op in ("assign_pasture", "assign_cage") \
+            and building_id is None:
+        raise _Fail("precondition",
+                    f"{op} needs a building_id, got None")
     if building_id is not None:
         if (not isinstance(building_id, int)
                 or isinstance(building_id, bool)
@@ -8012,6 +8021,21 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                         f"enable must be true/false, "
                         f"got {enable!r}")
         params["enable"] = enable
+    if mode is not None:
+        if mode not in ("war", "hunting", "tame", "none"):
+            raise _Fail("precondition",
+                        f"mode must be war, hunting, tame or "
+                        f"none, got {mode!r}")
+        params["mode"] = mode
+    if trainer_id is not None:
+        if (not isinstance(trainer_id, int)
+                or isinstance(trainer_id, bool)
+                or trainer_id < -1):
+            raise _Fail("precondition",
+                        f"bad trainer_id: {trainer_id!r} "
+                        f"(want a citizen unit id, or -1/omit "
+                        f"for any available trainer)")
+        params["trainer_id"] = trainer_id
     out = _helper_or_fail(client, "act_animal.lua", params,
                           timeout=timeout)
     race = str(out.get("race") or "animal").lower()
@@ -8040,6 +8064,41 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                       f"gelding")
         before = {"marked_gelding": out.get("before")}
         after = {"marked_gelding": out.get("marked")}
+    elif op == "assign_training":
+        mode_out = out.get("mode")
+        if mode_out == "none":
+            reason = (f"{race} unit_{unit_id} training "
+                      f"assignment removed (was "
+                      f"{out.get('before_mode')})")
+        elif mode_out == "tame":
+            reason = (f"{race} unit_{unit_id} assigned for "
+                      f"taming; an ANIMALTRAIN dwarf brings "
+                      f"food to its cage (needs an "
+                      f"animal_training zone) and its "
+                      f"training_level rises toward tame")
+        else:
+            reason = (f"{race} unit_{unit_id} assigned for "
+                      f"{mode_out} training; an ANIMALTRAIN "
+                      f"dwarf trains it in its pasture or an "
+                      f"animal_training zone — unpastured and "
+                      f"zoneless it stays untrained")
+        before = {"training_mode": out.get("before_mode")}
+        after = {"training_mode": (
+            None if mode_out == "none" else mode_out)}
+    elif op == "assign_cage":
+        reason = (f"{race} unit_{unit_id} assigned to cage "
+                  f"#{out.get('building_id')} at "
+                  f"{out.get('cage_pos')}; a HAUL_ANIMALS "
+                  f"dwarf leads it in — caged animals do not "
+                  f"path, breed or adopt")
+        before = {"cage": out.get("before_cage")}
+        after = {"cage": out.get("building_id")}
+    elif op == "unassign_cage":
+        reason = (f"{race} unit_{unit_id} unassigned from "
+                  f"cage (was #{out.get('before_cage')}); a "
+                  f"dwarf releases it")
+        before = {"cage": out.get("before_cage")}
+        after = {"cage": None}
     else:  # mark_slaughter
         if out.get("marked"):
             reason = (f"{race} unit_{unit_id} marked for "
@@ -8060,7 +8119,10 @@ def _animal_op(client: DFHackClient, action: str, op: str,
         detail={k: out.get(k) for k in
                 ("op", "unit_id", "race", "building_id",
                  "before_pasture", "zone_tiles", "zone_pos",
-                 "pos", "marked") if k in out})
+                 "pos", "marked", "mode", "before_mode",
+                 "trainer_id", "profession",
+                 "training_level", "caged", "before_cage",
+                 "cage_pos") if k in out})
 
 
 def assign_pasture(client: DFHackClient, unit_id: int,
@@ -8113,6 +8175,103 @@ def mark_gelding(client: DFHackClient, unit_id: int,
     return _animal_op(client, "mark_gelding",
                       "mark_gelding", unit_id, enable=enable,
                       timeout=timeout)
+
+
+def assign_training(client: DFHackClient, unit_id: int,
+                    mode: str = "war",
+                    trainer_id: int | None = None,
+                    timeout: float = 30.0) -> ActionResult:
+    """Assign an animal for war/hunting training or taming.
+
+    Writes the training_assignments record the Pets/Livestock
+    screen writes (R2-21 remainder2, live-proved: a pastured
+    dog assigned mode=war became TRAINED_WAR). War/hunting
+    need a tame adult of a trainable caste, loose in a
+    pasture or animal_training zone, and an ANIMALTRAIN
+    holder; tame mode targets a captured wild/partly-trained
+    animal (fully wild must be caged). mode=none removes the
+    assignment. trainer_id omitted/-1 = any available
+    trainer; a named trainer must hold ANIMALTRAIN and is
+    then the only dwarf who will train it.
+    """
+    return _animal_op(client, "assign_training",
+                      "assign_training", unit_id, mode=mode,
+                      trainer_id=trainer_id, timeout=timeout)
+
+
+def assign_cage(client: DFHackClient, unit_id: int,
+                building_id: int,
+                timeout: float = 30.0) -> ActionResult:
+    """Assign a tame animal to a built Cage building.
+
+    The cage's assigned_units entry is the assignment the
+    game acts on (live 2026-12-13: a HAUL_ANIMALS dwarf
+    caged the assigned cat; unassigning released it). Pets
+    and grazers are refused (pets cannot be caged; grazers
+    starve without grass). Make a cage with queue_job
+    make_cage at a carpenter, place it with build_furniture
+    kind=Cage.
+    """
+    return _animal_op(client, "assign_cage", "assign_cage",
+                      unit_id, building_id=building_id,
+                      timeout=timeout)
+
+
+def unassign_cage(client: DFHackClient, unit_id: int,
+                  timeout: float = 30.0) -> ActionResult:
+    """Remove a tame animal's cage assignment (R2-21
+    remainder2); a dwarf releases it from the cage."""
+    return _animal_op(client, "unassign_cage",
+                      "unassign_cage", unit_id,
+                      timeout=timeout)
+
+
+def forbid_clutch(client: DFHackClient, building_id: int,
+                  enable: bool = True,
+                  timeout: float = 30.0) -> ActionResult:
+    """Forbid/unforbid the eggs in a built nest box.
+
+    A forbidden clutch is not collected for food, so a
+    fertilized clutch left undisturbed can hatch
+    (ANIMAL_HUSBANDRY §6.3). Refuses a non-nest-box building
+    and forbidding an empty box; the forbidden count is read
+    back after the write.
+    """
+    started = time.monotonic()
+    if (not isinstance(building_id, int)
+            or isinstance(building_id, bool)
+            or building_id < 0):
+        raise _Fail("precondition",
+                    f"bad building_id: {building_id!r} "
+                    f"(want a non-negative int)")
+    if not isinstance(enable, bool):
+        raise _Fail("precondition",
+                    f"enable must be true/false, got {enable!r}")
+    out = _helper_or_fail(
+        client, "act_animal.lua",
+        {"op": "forbid_clutch", "building_id": building_id,
+         "enable": enable},
+        timeout=timeout)
+    eggs = out.get("eggs")
+    if enable:
+        reason = (f"clutch in nest box #{building_id} "
+                  f"forbidden ({eggs} egg(s)); haulers will "
+                  f"not collect it, so a fertilized clutch "
+                  f"can hatch — unforbid it if it has not "
+                  f"hatched in two seasons")
+    else:
+        reason = (f"clutch in nest box #{building_id} "
+                  f"unforbidden ({eggs} egg(s)); a food "
+                  f"hauler can collect it again")
+    return ActionResult(
+        ok=True, action="forbid_clutch",
+        before={"eggs_forbidden": out.get("before_forbidden")},
+        after={"eggs_forbidden": out.get("eggs_forbidden")},
+        reason=reason,
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={k: out.get(k) for k in
+                ("building_id", "eggs", "before_forbidden",
+                 "eggs_forbidden", "enabled") if k in out})
 
 
 def set_fertilize(client: DFHackClient, building_id: int,
@@ -9152,6 +9311,10 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "unassign_pasture": unassign_pasture,
     "mark_slaughter": mark_slaughter,
     "mark_gelding": mark_gelding,
+    "assign_training": assign_training,
+    "assign_cage": assign_cage,
+    "unassign_cage": unassign_cage,
+    "forbid_clutch": forbid_clutch,
     "set_fertilize": set_fertilize,
     "set_coffin_burial": set_coffin_burial,
     "designate_jail": designate_jail,

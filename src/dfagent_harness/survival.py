@@ -2419,7 +2419,7 @@ def model_survival_families(decisions: Any) -> set[str]:
         elif action == "designate_gather":
             families.add("both")
         elif action in ("mark_slaughter", "assign_pasture",
-                        "set_fertilize"):
+                        "set_fertilize", "forbid_clutch"):
             families.add("food")
         elif action == "create_zone":
             if kwargs.get("zone_type") == "pen_pasture":

@@ -55,6 +55,10 @@ _NON_ROUTE_ACTIONS = frozenset({
     "designate_smooth", "dig_to_completion",
     "ensure_manager_office", "link_lever", "lock_door",
     "mark_gelding",  # R2-21 remainder: enabling, no route
+    # R2-21 remainder2: training/cage/clutch are enabling,
+    # state-guarded by the animal planner, no ladder route.
+    "assign_training", "assign_cage", "unassign_cage",
+    "forbid_clutch",
     "manager_order_remove", "operate_pump", "pull_lever",
     "remove_wall", "resume_job", "retarget_burrow",
     "set_civilian_alert", "set_coffin_burial",

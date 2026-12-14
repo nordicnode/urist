@@ -107,6 +107,27 @@ animals and the nest-box make/place route, `mark_gelding`
 only already-marked animals). Still open: training
 assignment, cage assignment/taming, per-animal history,
 clutch forbidding for breeding.
+Update 2026-12-13 (R2-21 remainder2,
+`proof/r2-21-remainder2/PROOF.md`): training, cage
+assignment/taming, and clutch forbidding landed —
+probe_animals carries trainable_war/hunting, profession,
+caged/cage, training assignment, training zones, built
+cages, wild caged animals, and nest-box eggs_forbidden;
+`assign_training` mode=war/hunting/tame/none writes the
+training_assignments record (a pastured dog became
+TRAINED_WAR, another TRAINED_HUNTER; an unpastured,
+zoneless dog sat untrained, so the planner pastures the
+candidate or creates an animal_training zone first, and
+keeps the breeding female untrained), `assign_cage` /
+`unassign_cage` write a built Cage's assigned_units (cat
+caged then released live; pets and grazers refused), and
+`forbid_clutch` sets flags.forbid on a nest box's eggs
+(clutch stayed, then collected after unforbidding;
+planner forbids only for a small flock with a male, never
+at food critical). War/hunting dogs are excluded from
+slaughter candidates. Still open: per-animal history,
+work-animal assignment to a dwarf, restraint assignment,
+irrigation and seed-reserve (FARMING_PLAN).
 Planner/snapshot wiring landed 2026-12-12 (animal-planner,
 `proof/animal-planner/PROOF.md`): the daemon probes the herd
 per tick, the snapshot carries an Animals section with the

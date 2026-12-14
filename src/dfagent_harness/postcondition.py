@@ -3245,6 +3245,22 @@ _CHECKS: dict[str, Any] = {
         "the observe state carries no per-animal gelding "
         "mark; the action's flags3 read-back is the "
         "evidence (GET /v1/animals re-reads it)"),
+    "assign_training": _make_unobservable_check(
+        "the observe state carries no per-animal training "
+        "assignment; the action's assignment read-back is "
+        "the evidence (GET /v1/animals re-reads it)"),
+    "assign_cage": _make_unobservable_check(
+        "the observe state carries no per-animal cage "
+        "assignment; the action's assigned_units read-back "
+        "is the evidence (GET /v1/animals re-reads it)"),
+    "unassign_cage": _make_unobservable_check(
+        "the observe state carries no per-animal cage "
+        "assignment; the action's cleared-listing read-back "
+        "is the evidence (GET /v1/animals re-reads it)"),
+    "forbid_clutch": _make_unobservable_check(
+        "the observe state carries no nest-box clutch "
+        "forbidden count; the action's egg-flag read-back "
+        "is the evidence (GET /v1/animals re-reads it)"),
     "set_fertilize": _make_unobservable_check(
         "the buildings section carries seasonal_fertilize "
         "but the postcondition state shape does not compare "

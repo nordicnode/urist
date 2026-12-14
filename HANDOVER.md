@@ -50,6 +50,32 @@ Proof: `proof/r2-28-capture/PROOF.md`. Scratch torn down
 verified DOWN (teardown+check rc 0; daemon SIGKILL after
 SIGTERM grace); main fort untouched (5000/8766 listening).
 
+## 2026-12-13 — branch `track/r2-21-remainder2` (R2-21 training/cage/taming/clutch, UNMERGED; coordinator gates merge/deploy)
+
+Training, cage assignment/taming, clutch forbidding
+landed. Probe carries trainable_war/hunting (no generic
+TRAINABLE caste flag live), profession, caged/cage,
+training assignment, training zones, built cages, wild
+caged, eggs_forbidden. assign_training war/hunting/tame/
+none writes ui.equipment.training_assignments; planner
+war-trains surplus adults (breeding female kept),
+pastures or zones first (unpastured dog sat untrained
+live), enables ANIMALTRAIN only when a candidate/wild
+animal waits. Live: dogs 10300 TRAINED_WAR, 10301
+TRAINED_HUNTER; cat 10206 caged in #23 then released;
+10-egg clutch in nest box #24 forbidden through 180s
+window, collected after unforbid; wild wolf 10312
+(capture state staged, disclosed) tamed level 9 -> 0
+after meat supplied by slaughtering a surplus cat (no
+meat in fort was the stall). War/hunting dogs excluded
+from slaughter candidates. Catalog cap 55,200 (full
+55,042 / live 54,219). Proof proof/r2-21-remainder2/
+PROOF.md; scratch :172/5072 torn down rc=0, check rc=0. Suite 9106 passed, ruff clean. R2-21 stays
+OPEN: irrigation, seed-reserve, lye route, yield-stack
+measurement, milk-completion, remaining UNVERIFIED
+marks, per-animal history, work-animal/restraint
+assignment.
+
 ## 2026-12-14 — branch `track/r2-21-remainder` (R2-21 eggs/shear/gelding/fertilizer, UNMERGED; coordinator gates merge/deploy)
 
 Restart track (first agent errored on runtime restart;

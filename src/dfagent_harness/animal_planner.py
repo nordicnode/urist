@@ -360,6 +360,161 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
              "job": "geld_animal", "count": 1},
             "food:geld"))
 
+    # Training (R2-21 remainder2): war-train surplus adult
+    # trainable animals (breeding female kept untrained —
+    # animals.training_candidates). The job only fires with
+    # the animal pastured or in an animal_training zone
+    # (live 2026-12-13: unpastured dog sat untrained,
+    # pastured dog became TRAINED_WAR), so an unpastured
+    # candidate with no training zone is pastured first
+    # (room-checked), else a 3x3 training zone is created on
+    # a verified site. P3: defense preparation, below
+    # survival. Taming a caged wild animal rides the same
+    # zone: assign mode=tame when a zone exists.
+    training_zones = [z for z in _animals._rows(
+        animals, "training_zones")
+        if z.get("active") is True and _is_int(z.get("id"))]
+    candidates = _animals.training_candidates(animals)
+    if candidates:
+        cand = candidates[0]
+        if cand.get("pasture") is not None or training_zones:
+            out.append(_decision(
+                3, f"war-train the {_name(cand)}",
+                f"{_name(cand)} is an adult trainable animal "
+                f"(breeding female kept untrained) "
+                + (f"pastured in zone #{cand['pasture']}"
+                   if cand.get("pasture") is not None
+                   else f"with animal training zone "
+                        f"#{training_zones[0]['id']} standing")
+                + " — assign war training (ANIMALTRAIN "
+                  "labor); a war animal is stronger and buys "
+                  "dwarves time to escape",
+                "assign_training",
+                {"unit_id": cand["id"], "mode": "war"},
+                f"food:train-war:{cand['id']}"))
+        else:
+            zone_id = _animals.pasture_choice(animals, cand)
+            site = _first_free_site(workshop_sites, claimed)
+            if zone_id is not None:
+                out.append(_decision(
+                    3, f"pasture the {_name(cand)} for "
+                       f"training",
+                    f"{_name(cand)} is trainable but neither "
+                    f"pastured nor in a training zone, so a "
+                    f"war-training assignment would never "
+                    f"fire; pasture zone #{zone_id} has room",
+                    "assign_pasture",
+                    {"unit_id": cand["id"],
+                     "building_id": zone_id},
+                    f"food:train-pasture:{cand['id']}"))
+            elif site is not None:
+                out.append(_decision(
+                    3, "create an animal training zone",
+                    f"{_name(cand)} is trainable but neither "
+                    f"pastured nor in a training zone and no "
+                    f"pasture has room; verified site "
+                    f"{list(site)} for a 3x3 animal_training "
+                    f"zone (war training and taming both need "
+                    f"one, ANIMALTRAIN labor)",
+                    "create_zone",
+                    {"zone_type": "animal_training",
+                     "pos": list(site), "width": 3,
+                     "height": 3},
+                    "food:training-zone"))
+                _claim(site)
+    wild_tamable = [w for w in _animals._rows(
+        animals, "wild_caged")
+        if w.get("tamable") is True
+        and w.get("training_mode") is None
+        and _is_int(w.get("id"))]
+    if wild_tamable and training_zones:
+        wild = wild_tamable[0]
+        out.append(_decision(
+            3, f"tame the caged {str(wild.get('race', '')).lower()}",
+            f"caged wild {str(wild.get('race', '')).lower()} "
+            f"unit_{wild['id']} is tamable and animal "
+            f"training zone #{training_zones[0]['id']} stands "
+            f"— assign taming (ANIMALTRAIN labor; the trainer "
+            f"brings food to the cage)",
+            "assign_training",
+            {"unit_id": wild["id"], "mode": "tame"},
+            f"food:tame:{wild['id']}"))
+
+    # ANIMALTRAIN hands (R2-21 remainder2): a training /
+    # taming assignment with no holder sits unworked.
+    # Gated on an actual candidate / caged wild animal —
+    # an unconditional labor want fired in every hungry
+    # fort with no trainable animal at all (suite
+    # 2026-12-13). Insane citizens count as no holder and
+    # are never picked (LP-21).
+    if candidates or wild_tamable:
+        from .moods import is_insane
+        citizens = [c for c in summary.get("citizen_list", [])
+                    if isinstance(c, dict)
+                    and isinstance(c.get("labors"), list)
+                    and _is_int(c.get("id"))]
+        holders = [c for c in citizens
+                   if "ANIMALTRAIN" in c["labors"]
+                   and not is_insane(c)]
+        if not holders:
+            pick = next((c for c in citizens
+                         if "ANIMALTRAIN" not in c["labors"]
+                         and not is_insane(c)), None)
+            if pick is not None:
+                out.append(_decision(
+                    3, "enable ANIMALTRAIN",
+                    "a trainable / caged wild animal waits "
+                    "but no citizen holds ANIMALTRAIN — "
+                    "the training assignment would sit "
+                    "unworked",
+                    "labor_toggle",
+                    {"unit": pick["id"],
+                     "labor": "ANIMALTRAIN", "on": True},
+                    f"labor:ANIMALTRAIN:{pick['id']}"))
+
+    # Clutch forbidding (R2-21 remainder2): a small poultry
+    # flock with a male present breeds instead of eating
+    # every clutch — forbid a clutch in the box so it can
+    # hatch. Never at food critical (eggs are food then),
+    # never when the race is already numerous.
+    if not eat_crit:
+        layers_by_race: dict[str, list[dict[str, Any]]] = {}
+        for a in rows:
+            if a.get("egg_layer") is True and isinstance(
+                    a.get("race"), str):
+                layers_by_race.setdefault(
+                    a["race"], []).append(a)
+        breed_races = {
+            race for race, herd in layers_by_race.items()
+            if len(herd) <= 4
+            and any(a.get("sex") == 1 for a in rows
+                    if a.get("race") == race)}
+        if breed_races:
+            for box in _animals._rows(animals, "nest_boxes"):
+                eggs = box.get("eggs")
+                forbidden = box.get("eggs_forbidden") or 0
+                if (_is_int(box.get("id")) and _is_int(eggs)
+                        and eggs > 0
+                        and _is_int(forbidden)
+                        and forbidden < eggs
+                        and (box.get("stage") is None
+                             or (_is_int(box.get("stage"))
+                                 and box["stage"] >= 1))):
+                    out.append(_decision(
+                        3, "forbid the clutch to hatch",
+                        f"nest box #{box['id']} holds {eggs} "
+                        f"egg(s) ({forbidden} forbidden) and "
+                        f"the {sorted(breed_races)} flock is "
+                        f"small with a male present — forbid "
+                        f"the clutch so haulers leave it to "
+                        f"hatch instead of collecting it for "
+                        f"food",
+                        "forbid_clutch",
+                        {"building_id": box["id"],
+                         "enable": True},
+                        f"food:clutch:{box['id']}"))
+                    break
+
     if not (eat_crit or eat_warn):
         return out
     milk_ready = sorted(

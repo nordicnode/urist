@@ -25,6 +25,11 @@ _BOOL_FIELDS = (
     "egg_layer", "pregnant", "marked_slaughter", "gelded",
     "marked_gelding",
 )
+# R2-21 remainder2 fields: absent on collects predating the
+# training/cage leg — defaulted (False/None), but a present
+# wrong-typed value is still a corrupt read.
+_NEW_BOOL_FIELDS = ("trainable_war", "trainable_hunting",
+                    "caged")
 _INT_FIELDS = ("id", "sex", "grazer", "training_level",
                "wound_count")
 
@@ -68,13 +73,34 @@ def _validate_animal(raw: Any, index: int) -> dict[str, Any]:
             raise ValueError(
                 f"{where}.{field} must be a bool, "
                 f"got {out.get(field)!r}")
+    for field in _NEW_BOOL_FIELDS:
+        out.setdefault(field, False)
+        if not isinstance(out.get(field), bool):
+            raise ValueError(
+                f"{where}.{field} must be a bool, "
+                f"got {out.get(field)!r}")
+    profession = out.get("profession")
+    if profession is not None and not (
+            isinstance(profession, str) and profession):
+        raise ValueError(
+            f"{where}.profession must be a non-empty string "
+            f"or null, got {profession!r}")
+    out.setdefault("profession", None)
+    mode = out.get("training_mode")
+    if mode is not None and mode not in (
+            "war", "hunting", "tame"):
+        raise ValueError(
+            f"{where}.training_mode must be war/hunting/tame "
+            f"or null, got {mode!r}")
+    out.setdefault("training_mode", None)
     # Lua JSON drops nil fields: absent == null for optionals.
     for field in ("owner", "pasture", "pasture_ref",
                   "pasture_listed", "milk_counter", "age",
-                  "job"):
+                  "job", "cage", "trainer_id"):
         out.setdefault(field, None)
     for field in ("owner", "pasture", "pasture_ref",
-                  "pasture_listed", "milk_counter"):
+                  "pasture_listed", "milk_counter", "cage",
+                  "trainer_id"):
         value = out.get(field)
         if value is not None and not _is_int(value):
             raise ValueError(
@@ -151,6 +177,115 @@ def _validate_nest_box(raw: Any, index: int) -> dict[str, Any]:
             f"{where}.stage must be an int or null, "
             f"got {stage!r}")
     out.setdefault("stage", None)
+    out.setdefault("eggs_forbidden", 0)
+    if not _is_int(out["eggs_forbidden"]) or not (
+            0 <= out["eggs_forbidden"] <= out["eggs"]):
+        raise ValueError(
+            f"{where}.eggs_forbidden must be an int in "
+            f"[0, eggs], got {out['eggs_forbidden']!r}")
+    return out
+
+
+def _validate_zone_like(raw: Any, index: int,
+                        key: str) -> dict[str, Any]:
+    where = f"{key}[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} is not an object: {raw!r:.120}")
+    out = dict(raw)
+    for field in ("id", "width", "height", "tiles"):
+        if not _is_int(out.get(field)) or out[field] < 0:
+            raise ValueError(
+                f"{where}.{field} must be a non-negative int, "
+                f"got {out.get(field)!r}")
+    if out["tiles"] != out["width"] * out["height"]:
+        raise ValueError(
+            f"{where}.tiles {out['tiles']} != width*height")
+    if not isinstance(out.get("active"), bool):
+        raise ValueError(f"{where}.active must be a bool, "
+                         f"got {out.get('active')!r}")
+    pos = out.get("pos")
+    if not (isinstance(pos, list) and len(pos) == 3
+            and all(_is_int(v) for v in pos)):
+        raise ValueError(f"{where}.pos must be [x, y, z] ints, "
+                         f"got {pos!r}")
+    return out
+
+
+def _validate_cage(raw: Any, index: int) -> dict[str, Any]:
+    where = f"cages[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} is not an object: {raw!r:.120}")
+    out = dict(raw)
+    if not _is_int(out.get("id")) or out["id"] < 0:
+        raise ValueError(
+            f"{where}.id must be a non-negative int, "
+            f"got {out.get('id')!r}")
+    pos = out.get("pos")
+    if not (isinstance(pos, list) and len(pos) == 3
+            and all(_is_int(v) for v in pos)):
+        raise ValueError(f"{where}.pos must be [x, y, z] ints, "
+                         f"got {pos!r}")
+    stage = out.get("stage")
+    if stage is not None and not _is_int(stage):
+        raise ValueError(
+            f"{where}.stage must be an int or null, "
+            f"got {stage!r}")
+    out.setdefault("stage", None)
+    assigned = out.get("assigned")
+    if not (isinstance(assigned, list)
+            and all(_is_int(v) for v in assigned)):
+        raise ValueError(f"{where}.assigned must be a list of "
+                         f"ints, got {assigned!r:.120}")
+    return out
+
+
+def _validate_wild_caged(raw: Any,
+                         index: int) -> dict[str, Any]:
+    where = f"wild_caged[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} is not an object: {raw!r:.120}")
+    out = dict(raw)
+    for field in ("id", "sex", "training_level"):
+        if not _is_int(out.get(field)):
+            raise ValueError(
+                f"{where}.{field} must be an int, "
+                f"got {out.get(field)!r}")
+    if out["sex"] not in (0, 1):
+        raise ValueError(
+            f"{where}.sex must be 0 or 1, got {out['sex']!r}")
+    if not isinstance(out.get("race"), str) or not out["race"]:
+        raise ValueError(
+            f"{where}.race must be a non-empty string, "
+            f"got {out.get('race')!r}")
+    if not isinstance(out.get("tamable"), bool):
+        raise ValueError(
+            f"{where}.tamable must be a bool, "
+            f"got {out.get('tamable')!r}")
+    pos = out.get("pos")
+    if not (isinstance(pos, list) and len(pos) == 3
+            and all(_is_int(v) for v in pos)):
+        raise ValueError(f"{where}.pos must be [x, y, z] ints, "
+                         f"got {pos!r}")
+    mode = out.get("training_mode")
+    if mode is not None and mode not in (
+            "war", "hunting", "tame"):
+        raise ValueError(
+            f"{where}.training_mode must be war/hunting/tame "
+            f"or null, got {mode!r}")
+    out.setdefault("training_mode", None)
+    for field in ("age", "cage", "trainer_id"):
+        out.setdefault(field, None)
+    for field in ("cage", "trainer_id"):
+        if out[field] is not None and not _is_int(out[field]):
+            raise ValueError(
+                f"{where}.{field} must be an int or null, "
+                f"got {out[field]!r}")
+    age = out.get("age")
+    if age is not None and not (
+            isinstance(age, (int, float))
+            and not isinstance(age, bool)):
+        raise ValueError(f"{where}.age must be a number or "
+                         f"null, got {age!r}")
     return out
 
 
@@ -170,6 +305,11 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
     # is "none known", summarised as zero boxes — the guidance
     # then names the make/build route, which is the safe side.
     raw_nest_boxes = payload.get("nest_boxes", [])
+    # Same absent-on-old-collect rule for the remainder2
+    # sections: none known, never invented.
+    raw_training_zones = payload.get("training_zones", [])
+    raw_cages = payload.get("cages", [])
+    raw_wild_caged = payload.get("wild_caged", [])
     if not isinstance(raw_animals, list):
         raise ValueError("animals probe: animals is not a list")
     if not isinstance(raw_pastures, list):
@@ -177,12 +317,25 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
     if not isinstance(raw_nest_boxes, list):
         raise ValueError(
             "animals probe: nest_boxes is not a list")
+    for key, raw in (("training_zones", raw_training_zones),
+                     ("cages", raw_cages),
+                     ("wild_caged", raw_wild_caged)):
+        if not isinstance(raw, list):
+            raise ValueError(
+                f"animals probe: {key} is not a list")
     animals = [_validate_animal(a, i)
                for i, a in enumerate(raw_animals)]
     pastures = [_validate_pasture(p, i)
                 for i, p in enumerate(raw_pastures)]
     nest_boxes = [_validate_nest_box(b, i)
                   for i, b in enumerate(raw_nest_boxes)]
+    training_zones = [
+        _validate_zone_like(z, i, "training_zones")
+        for i, z in enumerate(raw_training_zones)]
+    cages = [_validate_cage(c, i)
+             for i, c in enumerate(raw_cages)]
+    wild_caged = [_validate_wild_caged(w, i)
+                  for i, w in enumerate(raw_wild_caged)]
     ids = [a["id"] for a in animals]
     if len(set(ids)) != len(ids):
         raise ValueError(f"animals probe: duplicate unit ids {ids}")
@@ -196,7 +349,9 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
         pasture["tiles_needed"] = needed
         pasture["over_capacity"] = needed > pasture["tiles"]
     return {"animals": animals, "pastures": pastures,
-            "nest_boxes": nest_boxes}
+            "nest_boxes": nest_boxes,
+            "training_zones": training_zones,
+            "cages": cages, "wild_caged": wild_caged}
 
 
 def _rows(normalized: Any, key: str) -> list[dict[str, Any]]:
@@ -277,6 +432,12 @@ def slaughter_candidates(
             if animal.get("pregnant") or animal.get(
                     "marked_slaughter"):
                 continue
+            # War/hunting trained animals are defense, not
+            # meat (live 2026-12-13: a fresh TRAINED_WAR dog
+            # read as surplus slaughter candidate).
+            if animal.get("profession") in (
+                    "TRAINED_WAR", "TRAINED_HUNTER"):
+                continue
             age = animal.get("age")
             if (isinstance(age, (int, float))
                     and not isinstance(age, bool) and age < 1):
@@ -291,6 +452,71 @@ def slaughter_candidates(
           and not isinstance(a.get("age"), bool) else 0.0),
         a["id"]))
     return candidates
+
+
+def training_candidates(
+        normalized: dict[str, Any]) -> list[dict[str, Any]]:
+    """Adult trainable animals the planner may war-train.
+
+    Conservative, mirroring slaughter_candidates' breeding
+    core: per race the youngest adult female stays untrained
+    (breeding females stay untrained, ANIMAL_HUSBANDRY §8.2)
+    and a race with a single adult yields no candidate at
+    all. A candidate is a non-pet, uncaged, adult
+    (age >= 1 when known) trainable_war animal whose
+    profession is not already TRAINED_WAR/TRAINED_HUNTER
+    and which has no war/hunting assignment in flight.
+    Ranked males first, then oldest, then lowest id.
+    """
+    rows = [a for a in _rows(normalized, "animals")
+            if _is_int(a.get("id"))
+            and isinstance(a.get("race"), str) and a["race"]
+            and a.get("sex") in (0, 1)
+            and a.get("trainable_war") is True]
+
+    def adult(a: dict[str, Any]) -> bool:
+        age = a.get("age")
+        return not (isinstance(age, (int, float))
+                    and not isinstance(age, bool) and age < 1)
+
+    by_race: dict[str, list[dict[str, Any]]] = {}
+    for a in rows:
+        if adult(a):
+            by_race.setdefault(a["race"], []).append(a)
+    out: list[dict[str, Any]] = []
+    for race in sorted(by_race):
+        herd = by_race[race]
+        if len(herd) < 2:
+            continue
+        females = sorted(
+            (a for a in herd if a["sex"] == 0),
+            key=lambda a: (
+                a["age"] if isinstance(a.get("age"),
+                                       (int, float))
+                and not isinstance(a.get("age"), bool)
+                else 999.0, a["id"]))
+        keepers = {a["id"] for a in females[:1]}
+        for a in herd:
+            if a["id"] in keepers:
+                continue
+            if a.get("owner") is not None:
+                continue
+            if a.get("caged") is True:
+                continue
+            if a.get("profession") in (
+                    "TRAINED_WAR", "TRAINED_HUNTER"):
+                continue
+            if a.get("training_mode") in ("war", "hunting"):
+                continue
+            if a.get("marked_slaughter"):
+                continue
+            out.append(a)
+    out.sort(key=lambda a: (
+        a["sex"] != 1,
+        -(a["age"] if isinstance(a.get("age"), (int, float))
+          and not isinstance(a.get("age"), bool) else 0.0),
+        a["id"]))
+    return out
 
 
 def pasture_choice(normalized: dict[str, Any],
@@ -347,6 +573,31 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
                    or b["stage"] >= 1]
     eggs_in_boxes = sum(b.get("eggs") or 0 for b in built_boxes)
     marked_gelding = ids(lambda a: a["marked_gelding"])
+    eggs_forbidden = sum(
+        b.get("eggs_forbidden") or 0 for b in built_boxes)
+    war_trained = ids(
+        lambda a: a.get("profession") == "TRAINED_WAR")
+    hunting_trained = ids(
+        lambda a: a.get("profession") == "TRAINED_HUNTER")
+    training_assigned = ids(
+        lambda a: a.get("training_mode") in ("war", "hunting"))
+    trainable = [a["id"] for a in training_candidates(
+        normalized)]
+    caged = ids(lambda a: a.get("caged") is True)
+    training_zones = [
+        z for z in normalized.get("training_zones") or []
+        if isinstance(z, dict)]
+    cages = [c for c in normalized.get("cages") or []
+             if isinstance(c, dict)
+             and (c.get("stage") is None
+                  or (_is_int(c.get("stage"))
+                      and c["stage"] >= 1))]
+    wild_caged = [
+        w for w in normalized.get("wild_caged") or []
+        if isinstance(w, dict)]
+    wild_tamable = [w["id"] for w in wild_caged
+                    if w.get("tamable") is True
+                    and w.get("training_mode") is None]
     over = [p["id"] for p in pastures if p["over_capacity"]]
     by_race: dict[str, int] = {}
     for a in animals:
@@ -395,8 +646,25 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
             f"{eggs_in_boxes} egg(s) in nest box(es) "
             f"{[b['id'] for b in built_boxes if b.get('eggs')]}: "
             f"a food hauler collects them to a food stockpile "
-            f"(cook before eating); forbid a clutch in the box "
-            f"instead if it should hatch.")
+            f"(cook before eating); forbid_clutch on the box "
+            f"instead if it should hatch "
+            f"({eggs_forbidden} already forbidden).")
+    if trainable:
+        guidance.append(
+            f"{len(trainable)} adult trainable animal(s) "
+            f"(unit ids {trainable}) could be war-trained "
+            f"for defense (breeding female kept untrained): "
+            f"assign_training mode=war — the animal must be "
+            f"pastured or in an animal_training zone and a "
+            f"dwarf must hold ANIMALTRAIN; war animals are "
+            f"stronger and buy dwarves time to escape.")
+    if wild_tamable:
+        guidance.append(
+            f"{len(wild_tamable)} caged wild animal(s) "
+            f"(unit ids {wild_tamable}) can be tamed: "
+            f"assign_training mode=tame (trainer brings food "
+            f"to the cage; needs an animal_training zone and "
+            f"ANIMALTRAIN labor; children tame permanently).")
     if marked_gelding:
         guidance.append(
             f"{len(marked_gelding)} animal(s) marked for "
@@ -430,6 +698,16 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
         "nest_box_count": len(built_boxes),
         "eggs_in_boxes": eggs_in_boxes,
         "marked_gelding": marked_gelding,
+        "eggs_forbidden": eggs_forbidden,
+        "war_trained": war_trained,
+        "hunting_trained": hunting_trained,
+        "training_assigned": training_assigned,
+        "training_candidates": trainable,
+        "caged": caged,
+        "training_zone_count": len(training_zones),
+        "cage_count": len(cages),
+        "wild_caged": [w["id"] for w in wild_caged],
+        "wild_tamable": wild_tamable,
         "slaughter_candidates": candidates,
         "pastures_over_capacity": over,
         "guidance": guidance,

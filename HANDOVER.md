@@ -43,6 +43,33 @@ drink 0); pristine base is the dated
 ruff clean. Proof proof/r2-1-single-run/PROOF.md.
 Scratch torn down rc=0, check rc=0.
 
+## 2026-12-14 — branch `track/rr3-5-remainder3` (safety-net animal/fishing/kitchen/mood/justice, UNMERGED; coordinator gates)
+
+Animal routes 2b3, fertilizer 2b3b, fishing 2b4,
+kitchen exclusions 2b1, strange mood 2f and justice 2g
+moved into the safety net: decide() blocks extracted
+verbatim into shared helpers (full-output parity vs
+origin/main scripted over 7 staged states), net runs
+them in decide() order (animal/fertilizer/fishing/
+kitchen after the level chains, mood/justice after
+trend/death/distress/hospital); animals/fishing
+threaded from _decide_tick; held logs filtered,
+mood/justice diagnosis logs journal (distress
+precedent); same-route-step model suppression.
+Empty-model live scratch :198/5098/8898 brew-warn-base:
+animal training-zone id 6 + ANIMALTRAIN toggle id 25 +
+assign_training id 53, fertilizer set_fertilize id 37,
+fishery build id 47, justice jail-gap log id 38
+(designate row deferred id 2, chain construction never
+completed — designate offline-pinned), mood Masons
+build id 48, kitchen seed-reserve exclusion id 52
+(K1/K2/K3/K4 offline-pinned). Lua staging disclosed in
+proof. Suite 9463 passed, ruff clean, teardown+check
+rc=0. RR3-5 stays OPEN for
+production/clothing/beds/industries, expansion/farm
+scaling, trade depot. Proof
+`proof/rr3-5-remainder3/PROOF.md`.
+
 ## 2026-12-14 — branch `track/rr4-9-repeat-memory` (RR4-9 cross-turn repetition, UNMERGED; coordinator gates)
 
 Root cause of thr-ade's 53%-failure-by-repetition: M1 driver

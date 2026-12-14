@@ -189,15 +189,16 @@ starting size and watch the grass, not as a number to argue with.
 | Reindeer | 1643 | 5 x 3 |
 | Alpaca | 2613 | 4 x 2 |
 | Goat | 3364 | 3 x 2 |
+| Sheep | 3364 | 3 x 2 |
 
 Larger animals should get a pasture of their own where possible: a yak
 eats grass a goat needed, and the goat starves first. Mixed pastures are
 allowed, but the harness sizes them for the hungriest animal in them and
 flags the mix.
 
-Sheep do not appear in the table above because the grazer page excerpt
-the harness read did not include their row. Do not guess it: read the
-row from the wiki before the pasture sizer uses it.
+Sheep row CLOSED 2026-12-14 (proof/r2-21-yield audit): wiki
+Grazer page gives sheep 3363.586 / 3x2, and the live caste
+raw reads misc.grazer 3363 for both SHEEP and GOAT.
 
 ### 4.2 Placement
 
@@ -596,11 +597,14 @@ plan found no animal disease mechanics to cite, and the harness has no
 observation of animal illness beyond wounds, which the probe already
 reads. What is verified is the wound side: the probe reads each wound
 with its id and part count, and a wounded animal can still be
-slaughtered. What is not verified is whether the animal caretaker labor
-does anything observable in 0.47.05-r8, whether sick animals generate
-jobs, and whether wounded animals recover on their own. The
-implementation phase for animal health must probe those three
-questions live before it claims anything about them.
+slaughtered. Audited 2026-12-14 (proof/r2-21-yield): the
+ANIMALCARE labor exists in the live enum (with HAUL_ANIMALS
+and ANIMALTRAIN). What is still not verified is whether that
+labor does anything observable in 0.47.05-r8, whether sick
+animals generate jobs, and whether wounded animals recover on
+their own. The implementation phase for animal health must
+probe those three questions live before it claims anything
+about them.
 
 ### 11.3 Animals the fort cannot feed
 
@@ -679,10 +683,13 @@ proven live.
 Extend the livestock records in `units.lua` beyond count-only: sex,
 age, tame or training level, owner, pregnancy where the game exposes
 it, pasture assignment, and cage state. Add the same fields to the
-single-unit probe where they are cheap to read. Verify which fields
-the game actually exposes in 0.47.05-r8 and record the ones it does
-not as UNVERIFIED, rather than guessing them. Add a per-animal history
-to the store, the same way citizens get a daily sample.
+single-unit probe where they are cheap to read. Audited
+2026-12-14 (proof/r2-21-yield): probe_animals.lua now reads
+sex, age, owner, pregnant (pregnancy_timer > 0), pasture,
+cage, and training level live, so the field-exposure question
+is closed; the per-animal history in the store is still open.
+Add a per-animal history to the store, the same way citizens
+get a daily sample.
 
 Live bar: `GET /v1/units?kind=livestock` returns the fort's six
 animals with sex, age, and owner filled in, and the values match what
@@ -777,14 +784,17 @@ model acts on a named animal option from the snapshot alone.
 - Animal health: whether the animal caretaker labor does anything
   observable, whether sick animals generate jobs, and whether wounded
   animals recover. UNVERIFIED.
-- Pregnancy: whether the game exposes a pregnancy flag the harness can
-  read, or whether it must be inferred from births. UNVERIFIED.
-- Sheep grazer value: the grazer table in section 4.1 has no sheep
-  row because the page excerpt read for this plan did not include it.
-  Read it from the wiki before the pasture sizer uses it.
-- Training assignment: the route for assigning a trainer to a specific
-  animal, and for assigning a trained dog to a specific dwarf, has not
-  been proven. UNVERIFIED.
+- Pregnancy: CLOSED 2026-12-14 (proof/r2-21-yield audit):
+  `unit.pregnancy_timer` is readable live (cat 10131 read
+  166304, others 0) and probe_animals carries
+  pregnant = pregnancy_timer > 0. No birth inference needed.
+- Sheep grazer value: CLOSED 2026-12-14: 3363 live caste
+  raw, 3363.586 wiki, pasture 3x2 (section 4.1).
+- Training assignment: trainer route CLOSED 2026-12-13
+  (assign_training war/hunting/tame live,
+  proof/r2-21-remainder2). Assigning a trained/work animal
+  to a specific dwarf and restraint assignment remain
+  UNVERIFIED / unbuilt.
 - Whether Bug 10162 (bought animals not always usable) reproduces on
   0.47.05-r8, and what the harness does when it does. UNVERIFIED.
 - Whether the per-species population cap of about 50 is exact, and how
@@ -944,9 +954,9 @@ hundred tokens at most, each fired once when the event starts:
 
 - **New animal arrives.** Trigger: a tame animal joins the
   fort (migrant pet, bought animal, or tamed wild animal).
-  Cost: about 55 tokens by the accountant (UNVERIFIED: the
-  briefing text has not been measured against the live
-  briefing system). It covers the race and count, and whether
+  Cost: about 55 tokens by the accountant (UNVERIFIED —
+  unbuilt, audited 2026-12-14 proof/r2-21-yield: no
+  new-animal briefing exists in briefings.py to measure). It covers the race and count, and whether
   the fort has a pasture for it. It leaves the pasture
   assignment to §4, which cannot be done programmatically
   yet.

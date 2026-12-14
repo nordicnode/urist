@@ -205,9 +205,20 @@ cannot do yet is named here so the plan does not pretend otherwise.
   empty bucket) + make_potash_from_lye (MakePotashFromLye
   189); planner keeps one lye bucket for soap and spends
   only surplus lye on potash. Yield-stack comparison
-  (fertilized vs
-  control) not measured; current_fertilization rise is the
-  live bar met.
+  MEASURED 2026-12-14 (proof/r2-21-yield): two 3x3 poor-soil
+  surface plots, RYE, summer; fertilized 3/3 first-harvest
+  stacks 1,4,3,4,2,3,1 (7 tiles, mean 2.57) vs control 0/3
+  stacks 2,2,2,1,1,1 (6 tiles, mean 1.50) — fertilizing
+  roughly doubled per-tile yield even on poor soil at
+  planting skill 2-3; remaining tiles never harvested before
+  season end (planting is staggered, tiles replant in-season).
+  Spawn condition: FertilizeField hauls only when a crop is
+  set for the incoming season before the boundary — flag set
+  with no crop set produced no haul across a boundary
+  (0/3 May14-Jun22), and setting the crop after the boundary
+  did not spawn it either; crop preset for summer + flag set
+  in spring hauled to 3/3 (potash 3 -> 0) as summer planting
+  began.
 - Irrigation landed 2026-12-14 (R2-21 irrigation,
   proof/r2-21-irrigation/): irrigate action (per-tile pond
   zone bucket brigade, 3/7 flood abort, zones always
@@ -692,10 +703,10 @@ worst ingredients (single units of tallow) unless the fort
 controls the list. The harness must control these permissions:
 forbid cooking of every seed the fort grows, forbid cooking of
 any crop at or below its seed reserve, and forbid cooking the
-last of a crop. There is no harness action for kitchen
-permissions today. UNVERIFIED as a harness route; phase 5 probes
-it (the setting is game state, and the liaison meeting was solved
-by writing game state directly, so a write route may exist).
+last of a crop. CLOSED 2026-12-14 (audit, proof/r2-21-yield):
+`set_kitchen_exclusion` writes the cook/brew allow list and
+reads it back live (kitchen controls d2ab991; seed-reserve
+cook ban set and read back in proof/r2-21-remainder3).
 
 ### 10.3 Drink and food variety
 
@@ -981,9 +992,9 @@ written.
 
 - Mud verification. CLOSED 2026-12-14: material spatter
   mat_type 12 amount is the read (section 7.3).
-- Kitchen permissions. Whether the harness can write the
-  cook/brew allow list for plants and seeds is UNVERIFIED.
-  Phase 5 probes it.
+- Kitchen permissions. CLOSED: `set_kitchen_exclusion`
+  writes and reads back the cook/brew allow list live
+  (proof/r2-21-remainder3 seed-reserve leg).
 - Pond zones for the bucket brigade. CLOSED 2026-12-14:
   create_zone pit_pond is_pond=true (pit_flags.is_pond) over
   open space, water_source over the water itself, and the
@@ -992,14 +1003,16 @@ written.
   Farming (Fields) is PLANT — resolved from the live runtime enum
   fixture (docs/LABOR.md, 2026-12-04); phase 6 still verifies the
   assignment live.
-- "Red crop" state. Whether the game exposes, through DFHack,
-  the knowledge that a crop will not ripen before the season
-  ends is UNVERIFIED. The plan does the days-left arithmetic
-  itself and does not depend on reading the game's flag.
-- Seed caps. The 200-per-type and 3000-total caps are the
-  defaults from the wiki. Whether the fort's settings differ is
-  UNVERIFIED; the harness reads the live counts, not the
-  settings.
+- "Red crop" state. UNVERIFIED, narrowed 2026-12-14
+  (proof/r2-21-yield audit): the live FarmPlot building
+  struct exposes no named ripen/season flag (fields dumped
+  live; only `unk_v40_2/3` are unnamed), so there is no
+  documented DFHack read for it. The plan does the days-left
+  arithmetic itself and does not depend on reading a flag.
+- Seed caps. CLOSED 2026-12-14 (proof/r2-21-yield audit):
+  live `df.global.d_init` reads specific_seed_cap 200 and
+  fortress_seed_cap 3000 on this install, matching the wiki
+  defaults and d_init.txt.
 - Garden plant growths. Garden plants produce leaves, fruits,
   and flowers in addition to the plant itself. Whether those
   growths are harvested and usable through the same jobs is
@@ -1122,8 +1135,8 @@ What is in it, and what is not:
 - **Line 2, planters.** How many citizens have the farming labor
   enabled, named when there are 3 or fewer, counted when there
   are more. The labor enum name the action expects for Farming
-  (Fields) is UNVERIFIED, so the line names citizens, never the
-  enum.
+  (Fields) is PLANT (closed, section 16), and the line still
+  names citizens, never the enum.
 - **Line 3, harvest.** What is ready to harvest now, in counts.
   When nothing is ready, the line says so and names the next
   expected harvest in words ("plump helmet ready in about 3
@@ -1147,10 +1160,12 @@ number of plots, or with the number of seed kinds in stock. If
 a future change makes it grow with any of those, the change is
 refused until the section is capped again.
 
-### 19.2 Query route: GET /v1/farm (UNVERIFIED)
+### 19.2 Query route: GET /v1/farm (UNVERIFIED — unbuilt)
 
 GET /v1/farm returns the full detail, read from the fresh
-collect, not from a cache. This route does not exist yet; it is
+collect, not from a cache. Audited 2026-12-14
+(proof/r2-21-yield): no such route exists in the server;
+this route does not exist yet; it is
 part of the implementation phases in §15, and the snapshot
 section above is written against it as a design target, not
 against a live route.

@@ -504,7 +504,9 @@ carried by the Farm section in FARMING_PLAN.md, whose cost is
 stated there. The rules add no text of their own at any
 population.
 
-### Query route: GET /v1/farm (UNVERIFIED), via FARMING_PLAN.md
+### Query route: GET /v1/farm (UNVERIFIED — unbuilt,
+audited 2026-12-14 proof/r2-21-yield), via
+FARMING_PLAN.md
 
 The farm query route is specified in FARMING_PLAN.md §19.2. This
 doc's verification rules are what the route's answers must

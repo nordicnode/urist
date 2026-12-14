@@ -4548,20 +4548,27 @@ def _model_suppresses_survival(claimed: list[Decision],
     model's, or an earlier net row) already does the net
     row's job, so the net copy would double-fire: same
     goal_key; a model brew/cook/gather for the brew/cook/
-    gather rows (counts and boxes differ, the job is the
-    same); a labor enable for the same labor; a suspend/
-    resume of the same job; a Still build for the Still
-    rows. The merge's identical-action dedup is the backstop,
+    gather rows — level, trend and death variants alike
+    (RR3-5 remainder: counts and boxes differ, the job is
+    the same, and an earlier net level row suppresses the
+    trend/death copy the same way); a labor enable for the
+    same labor; a suspend/resume of the same job; a Still
+    build for the Still rows; a model make_barrel for the
+    barrel rows (model-only: the split per-shop barrel
+    copies must not suppress each other). The merge's
+    identical-action dedup is the backstop,
     not the mechanism — a model brew x1 and a net brew x3 at
     one Still are different kwargs and both would queue."""
     for d in claimed:
         if d.goal_key == net_d.goal_key:
             return True
         kw = d.kwargs if isinstance(d.kwargs, dict) else {}
-        if net_d.goal_key == "drink:brew" and \
+        if net_d.goal_key in ("drink:brew", "drink:brew:trend",
+                              "drink:brew:death") and \
                 d.action == "queue_job" and kw.get("job") == "brew":
             return True
-        if net_d.goal_key == "food:cook" and (
+        if net_d.goal_key in ("food:cook", "food:cook:trend",
+                              "food:cook:death") and (
                 (d.action == "manager_order_create"
                  and kw.get("job_type") == "PrepareMeal")
                 or (d.action == "queue_job"
@@ -4579,11 +4586,544 @@ def _model_suppresses_survival(claimed: list[Decision],
                 d.action == net_d.action and \
                 kw.get("job_id") == net_d.kwargs.get("job_id"):
             return True
-        if net_d.goal_key in ("drink:still", "drink:still2") and \
+        if net_d.goal_key in ("drink:still", "drink:still2",
+                              "drink:still:death") and \
                 d.action == "build_workshop" and \
                 kw.get("kind") == "still":
             return True
+        if isinstance(net_d.goal_key, str) and \
+                net_d.goal_key.startswith("drink:barrels") and \
+                d.fallback_reason != SAFETY_NET_REASON and \
+                ((d.action == "queue_job"
+                  and kw.get("job") == "make_barrel")
+                 or (isinstance(d.goal_key, str)
+                     and d.goal_key.startswith(
+                         "drink:barrels"))):
+            return True
     return False
+
+
+def _trend_decisions(s: dict[str, Any],
+                     trends: Optional[dict[str, Any]],
+                     gather: Optional[tuple[int, ...]],
+                     workshop_sites: Any,
+                     claimed: list[Decision],
+                     manager: Optional[bool] = None
+                     ) -> list[Decision]:
+    """Rule 2b2 (trend survival) + the trend-warn barrel
+    top-up, shared decide()/safety-net (RR3-5 remainder).
+    ``claimed`` is the decisions already taken this tick
+    (site discipline for the barrel step's carpenter build);
+    the returned rows are not yet in it. Identical rows in
+    both paths; the net filters held logs (none here) and
+    gates gathers like decide()'s tail strip."""
+    from .survival import parse_trends
+    _trends = parse_trends(trends)
+    _living = [c for c in s["citizen_list"]
+               if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_living) == 1 and _is_mood_insane(_living[0]))
+    citizens = max(s["citizens"], 1)
+    drink_warn = max(DRINK_WARN, citizens)
+    drink = s["drink"]
+    drink_warn_hit = drink is not None and drink <= drink_warn
+    _drink_crit = drink is not None and drink <= DRINK_CRITICAL
+    _drink_txt = f"{drink}u" if drink is not None else "unknown"
+    _drink_days = (_trends.get("drink") or {}).get("days_left")
+    stills = _workshops(s, "Still")
+    kitchen = _workshop(s, "Kitchen")
+    has_s = s["has_stocks"]
+    has_b = s["has_buildings"]
+    out: list[Decision] = []
+    # -- 2b2. Survival: trends (LP-13) ----------------------------------
+    # Fires on DAYS LEFT, not levels: food 26u with 11 days left
+    # fires a gather here while every level rule stays silent. The
+    # module returns job+count only for queue_job (it does not know
+    # which Still/Kitchen is idle) and {"gather": True} as a marker
+    # for designate_gather — both are filled here, mirroring the
+    # level rules. A decision with no building to run it is
+    # skipped, never emitted blind.
+    from .survival import trend_survival_actions
+    # VG-14: no trend food/drink actions when the last dwarf is
+    # insane (1d2 above) — a gather queued on days-left is the
+    # same waste as a level-rule gather.
+    _trend_actions = [] if _last_dwarf_insane else \
+        trend_survival_actions(
+            s, _trends,
+            {"kitchen": kitchen is not None,
+             "stills": len(stills),
+             "brewable": _brewable_plants(s),
+             "brewable_stacks": s.get("brewable_stacks"),
+             "brews_affordable": _brew_affordable(s),
+             "barrels": s["barrels"],
+             "gather": gather is not None,
+             "workshop_sites": len(workshop_sites)})
+    for _td in _trend_actions:
+        _kwargs = dict(_td["kwargs"])
+        _action = _td["action"]
+        if _td["action"] == "queue_job":
+            if _td["kwargs"].get("job") == "brew":
+                _idle = [b for b in stills
+                         if _queued_at(s, b, "CustomReaction") == 0]
+                if not _idle:
+                    continue
+                _kwargs["building_id"] = _idle[0]["id"]
+                # VG-47: the trend rule asks x3/x5 against
+                # whatever stock exists — cap at what the
+                # fail-fast will accept, else the decision fails
+                # fast every tick and never lands a brew (live:
+                # 1 plant, ask x3). No affordable brews means
+                # the trend decision does not go out at all.
+                _take = min(_kwargs.get("count", 1),
+                            _brew_affordable(s))
+                if _take < 1:
+                    continue
+                _kwargs["count"] = _take
+            elif _td["kwargs"].get("job") == "cook":
+                # Manager-order cook (live 2026-12-04): the
+                # trend dict asks for a queue_job cook, which
+                # produces nothing — rewrite it to a PrepareMeal
+                # order, capped at what the fort can cook (the
+                # brew shape above), and held when no manager
+                # is appointed (rule 3 appoints one).
+                if kitchen is None or _meal_in_flight(s) \
+                        or manager is False:
+                    continue
+                _take = min(_kwargs.get("count", 1),
+                            _cook_affordable(s))
+                if _take < 1:
+                    continue
+                _action = "manager_order_create"
+                _kwargs = {"job_type": "PrepareMeal",
+                           "amount": _take}
+            else:
+                continue
+        elif _td["action"] == "designate_gather":
+            if gather is None:
+                continue
+            _kwargs = {"box": list(gather)}
+        else:
+            continue
+        out.append(Decision(_td["priority"], _td["domain"],
+                                  _td["decision"], _td["reason"],
+                                  _action, _kwargs,
+                                  goal_key=_td["goal_key"]))
+
+    # Trend-warn barrel top-up (brew-warn-priority): drink
+    # falling through the trend warn line with barrels below
+    # the floor gets the barrel step at P2 even while the level
+    # is still above warn — otherwise the trend brew the rule
+    # above queues has no barrel to land in and the chain waits
+    # for the level warn. Level warn/critical already ran the
+    # step in rule 2; the goal-key dedup keeps one copy.
+    from .survival import DRINK_DAYS_WARN as _DRINK_DAYS_WARN
+    if (has_s and has_b and not _last_dwarf_insane
+            and not drink_warn_hit and not _drink_crit
+            and _drink_days is not None
+            and _drink_days <= _DRINK_DAYS_WARN
+            and _brewable_plants(s) > 0):
+        out.extend(_barrel_steps(
+                s, claimed + out, workshop_sites, 2,
+            f"drink {_drink_txt}, {_drink_days:.1f} days left "
+            f"(trend warn <= {_DRINK_DAYS_WARN:g})"))
+    return out
+
+
+def _death_decisions(s: dict[str, Any],
+                     death_needs: dict[str, Any],
+                     now_abs: Optional[int],
+                     gather: Optional[tuple[int, ...]],
+                     workshop_sites: Any,
+                     prior: list[Decision],
+                     manager: Optional[bool] = None
+                     ) -> list[Decision]:
+    """Rule 2d (death-diagnosis responses), shared
+    decide()/safety-net (RR3-5 remainder). ``prior`` is the
+    decisions already taken this tick that a death may
+    escalate in place (re-keyed to :death at priority 1,
+    credit preserved): decide() passes its whole list, the
+    net passes only its own rows — a model row is never
+    re-keyed, family suppression covers that copy instead.
+    Held logs are returned too; the net filters them."""
+    _living = [c for c in s["citizen_list"]
+               if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_living) == 1 and _is_mood_insane(_living[0]))
+    has_s = s["has_stocks"]
+    has_b = s["has_buildings"]
+    drink = s["drink"]
+    _drink_txt = f"{drink}u" if drink is not None else "unknown"
+    eat_now = s["eat_now"]
+    _eat_txt = (f"{eat_now}u" if eat_now is not None
+                else "unknown")
+    stills = _workshops(s, "Still")
+    still = stills[0] if stills else None
+    kitchen = _workshop(s, "Kitchen")
+    out: list[Decision] = []
+    # -- 2d. Survival: death diagnoses (R3-P2-2) ---------------------
+    # The planner was blind to why dwarves die: the Store
+    # carries diagnosed deaths (death_backfill / refutation)
+    # and the diary reports them, but nothing that decides what
+    # the fort does next read them. A recent thirst death means
+    # the drink chain failed while a dwarf was dying of it — so
+    # the brew/gather response runs at priority 1 even when the
+    # stock level alone would not fire a rule (drink above warn,
+    # or a warn-level brew sitting at priority 3). Same for a
+    # hunger death -> cook/gather. Only the diagnosed need-deaths
+    # count (recentdeath_needs): wounds, exhaustion, unknown
+    # causes — and insanity deaths, which are not supply failures
+    # — have no brew/cook response and stay silent here;
+    # refuted deaths and deaths from other forts/years never
+    # reach this section. Follow-ups, not built here: wounds
+    # deaths -> a hospital/military response, exhaustion ->
+    # beds. Gated like rules 2/2b on a living citizen and not
+    # _last_dwarf_insane. One corrective per need per tick: a
+    # level rule's brew/gather/cook/still already on the table
+    # is re-keyed to its :death goal_key at priority 1 (so the
+    # journal shows the death was the reason) instead of a
+    # duplicate going out, and the fresh path fires only when
+    # no response exists yet.
+    def _death_escalate(_keys: frozenset,
+                        _clause: str) -> bool:
+        """Re-key + reprioritise an already-emitted survival
+        decision for a death cause, or False when none exists."""
+        _hit = False
+        for _i, _d in enumerate(prior):
+            if _d.goal_key in _keys:
+                _hit = True
+                prior[_i] = Decision(
+                    1, _d.domain, _d.decision,
+                    f"{_d.reason} ({_clause})",
+                    _d.action, _d.kwargs,
+                    goal_key=_d.goal_key + ":death",
+                    decider=_d.decider,
+                    fallback_reason=_d.fallback_reason)
+        return _hit
+
+    def _death_days_ago(_latest: Optional[int]) -> int:
+        if _latest is None or now_abs is None:
+            return 0
+        return max(0, (now_abs - _latest) // TICKS_PER_DAY)
+
+    if has_s and has_b and s["citizens"] > 0 \
+            and not _last_dwarf_insane:
+        if death_needs["thirst"]:
+            _n = death_needs["thirst"]
+            _days = _death_days_ago(death_needs["thirst_tick"])
+            _thirst_clause = (
+                f"{_n} dwarf{'s' if _n != 1 else ''} died of "
+                f"thirst {_days} in-game day"
+                f"{'s' if _days != 1 else ''} ago")
+            if not _death_escalate(
+                    frozenset({"drink:brew", "drink:gather",
+                               "drink:still", "drink:barrels"}),
+                    _thirst_clause):
+                _brew_in_flight = any(
+                    _queued_at(s, b, "CustomReaction") > 0
+                    for b in stills)
+                if _brew_in_flight:
+                    # A brew is already on its way; the death
+                    # response is in flight, not missing.
+                    pass
+                elif still is not None \
+                        and _brew_affordable(s) > 0:
+                    _remaining = _brew_affordable(s)
+                    for b in stills:
+                        if _queued_at(s, b, "CustomReaction") == 0 \
+                                and _remaining > 0:
+                            _take = min(5, _remaining)
+                            out.append(Decision(
+                                1, "needs",
+                                "brew drink now (a dwarf died of "
+                                "thirst)",
+                                f"drink {_drink_txt} — "
+                                f"{_thirst_clause}; still "
+                                f"#{b['id']} idle",
+                                "queue_job",
+                                {"building_id": b["id"],
+                                 "job": "brew", "count": _take},
+                                goal_key="drink:brew:death"))
+                            _remaining -= _take
+                elif still is None:
+                    _site = _first_free_site(workshop_sites, prior + out)
+                    if _site is not None:
+                        out.append(Decision(
+                            1, "needs",
+                            "build a still (a dwarf died of thirst)",
+                            f"drink {_drink_txt} — {_thirst_clause} "
+                            f"and no still exists",
+                            "build_workshop",
+                            {"kind": "still",
+                             "pos": list(_site)},
+                            goal_key="drink:still:death"))
+                elif _brewable_plants(s) == 0 and gather is not None:
+                    out.append(Decision(
+                        1, "needs",
+                        "gather plants for brewing (a dwarf died "
+                        "of thirst)",
+                        f"drink {_drink_txt} — {_thirst_clause} "
+                        f"and no brewable plants in stock",
+                        "designate_gather", {"box": list(gather)},
+                        goal_key="drink:gather:death"))
+                elif _brew_short_on_plants(s) and gather is not None:
+                    # Brew-short (2026-12-05): same step as the
+                    # zero-plants branch above — a recent thirst
+                    # death with plants in stock but no brew able
+                    # to land still needs the gather, not a held
+                    # "no brew path" note.
+                    out.append(Decision(
+                        1, "needs",
+                        "gather plants for brewing (a dwarf died "
+                        "of thirst)",
+                        f"drink {_drink_txt} — {_thirst_clause} "
+                        f"and no brew can land for lack of brewable "
+                        f"plants {_brew_short_why(s)}; "
+                        f"gather surface shrubs for more",
+                        "designate_gather", {"box": list(gather)},
+                        goal_key="drink:gather:death"))
+                elif (s["barrels"] or 0) == 0 \
+                        and _brewable_plants(s) > 0 \
+                        and (_death_barrels := _barrel_steps(
+                            s, prior + out, workshop_sites, 1,
+                            f"drink {_drink_txt} — "
+                            f"{_thirst_clause}",
+                            goal_key="drink:barrels:death")):
+                    # Barrels are the binding constraint after a
+                    # thirst death: make them at P1 instead of
+                    # only logging the block (brew-warn-priority;
+                    # the old branch named "cannot brew until
+                    # barrels are made" and made none).
+                    out.extend(_death_barrels)
+                else:
+                    if _brewable_plants(s) == 0:
+                        _block = ("no brewable plants in stock "
+                                  "and no gather box — the fort "
+                                  "cannot brew until shrubs regrow "
+                                  "or migrants arrive")
+                    elif (s["barrels"] or 0) == 0:
+                        _block = ("brewable plants in stock but 0 "
+                                  "empty barrels — the fort cannot "
+                                  "brew until barrels are made")
+                    else:
+                        _block = "no brew path available"
+                    _held = (f"drink {_drink_txt} — "
+                             f"{_thirst_clause}, but {_block}")
+                    out.append(Decision(
+                        1, "needs",
+                        "thirst death with no brew path",
+                        _held, "log", {"message": _held},
+                        goal_key="drink:death:held"))
+        if death_needs["hunger"]:
+            _n = death_needs["hunger"]
+            _days = _death_days_ago(death_needs["hunger_tick"])
+            _hunger_clause = (
+                f"{_n} dwarf{'s' if _n != 1 else ''} died of "
+                f"hunger {_days} in-game day"
+                f"{'s' if _days != 1 else ''} ago")
+            if not _death_escalate(
+                    frozenset({"food:cook", "food:gather"}),
+                    _hunger_clause):
+                _cookable = _cook_affordable(s)
+                _meal_queued = _meal_in_flight(s)
+                if kitchen is not None and not _meal_queued \
+                        and _cookable > 0 and manager is not False:
+                    # Manager-order cook (live 2026-12-04);
+                    # held when no manager is appointed — the
+                    # appoint decision (rule 3) is the surfaced
+                    # prerequisite.
+                    out.append(_cook_decision(
+                        1, "cook a meal (a dwarf died of hunger)",
+                        f"edible food {_eat_txt} — "
+                        f"{_hunger_clause}; kitchen "
+                        f"#{kitchen['id']} idle",
+                        min(2, _cookable), "food:cook:death"))
+                elif gather is not None and not _meal_queued \
+                        and (kitchen is None or _cookable == 0):
+                    out.append(Decision(
+                        1, "needs",
+                        "gather plants for food (a dwarf died of "
+                        "hunger)",
+                        f"edible food {_eat_txt} — "
+                        f"{_hunger_clause} with "
+                        f"{s['food_stacks']} food stacks — nothing "
+                        f"to cook, gather surface shrubs for raw "
+                        f"food now",
+                        "designate_gather", {"box": list(gather)},
+                        goal_key="food:gather:death"))
+                elif not _meal_queued:
+                    if kitchen is None and gather is None:
+                        _block = ("no kitchen and no gather box — "
+                                  "the fort cannot feed itself "
+                                  "until a kitchen is built, shrubs "
+                                  "regrow, or migrants arrive")
+                    elif kitchen is not None and _cookable == 0:
+                        _block = (f"kitchen #{kitchen['id']} idle "
+                                  f"with nothing to cook and no "
+                                  f"gather box — the fort cannot "
+                                  f"feed itself until shrubs regrow "
+                                  f"or migrants arrive")
+                    else:
+                        _block = "no food path available"
+                    _held = (f"edible food {_eat_txt} — "
+                             f"{_hunger_clause}, but {_block}")
+                    out.append(Decision(
+                        1, "needs",
+                        "hunger death with no food path",
+                        _held, "log", {"message": _held},
+                        goal_key="food:death:held"))
+    return out
+
+
+def _distress_decisions(s: dict[str, Any],
+                        distress_sig: Optional[tuple] = None,
+                        distress_tick: Optional[int] = None
+                        ) -> list[Decision]:
+    """Rule 2c (distress log), shared decide()/safety-net
+    (RR3-5 remainder). The one held log that rides the net:
+    it is already rate-limited (set change or once per
+    in-game day, Planner-held signature), so a model tick
+    journals it exactly like a rule tick and tick()'s
+    signature update reads it back off the merged list."""
+    out: list[Decision] = []
+    # -- 2c. Distress (starving/thirsty/wounded) ------------------------
+    # LP-13: rate-limited — the ungated rule logged every tick
+    # (the last ~12 ticks were all distress logs, zero production).
+    # Fires on a set change or once per in-game day; the Planner
+    # keeps the last signature + tick (tick() updates them after
+    # decide() returns, since decide() is pure).
+    from .survival import distress_drink_clause, should_log_distress
+    distressed = _distressed(s)
+    if distressed and should_log_distress(
+            distressed, distress_sig, distress_tick, s["tick"]):
+        names = ", ".join(
+            f"{d['name']} ({'/'.join(d['kinds'])})" for d in distressed)
+        # M8 (error surfacing): the same reconciliation as the
+        # Attention distress item (survival_attention_items) —
+        # the log decision is the journalled copy of that item,
+        # so it carries the same clause (thirsty + drink in
+        # stock is transient, thirsty + drink 0 means brew).
+        # s["drink"] is the summary's drink count.
+        _clause = distress_drink_clause(distressed, s["drink"])
+        _reason = (f"{len(distressed)} citizen(s) past a "
+                   f"distress line: {names} — check drink/food "
+                   f"stocks first (the usual cause)")
+        if _clause:
+            _reason += f". {_clause}"
+        out.append(Decision(
+            1, "needs", "a dwarf is in distress", _reason,
+            "log", {"message": f"distress: {names}"},
+            goal_key="needs:distress"))
+    return out
+
+
+def _hospital_decisions(hospital_step: Any,
+                        hospital_zone_site: Any = None,
+                        blocked: Any = frozenset()
+                        ) -> list[Decision]:
+    """Rule 2e (hospital step), shared decide()/safety-net
+    (RR3-5 remainder). The step is validated, never trusted
+    (see the block comment); held logs are returned too and
+    the net filters them, so a model tick never journals a
+    held hospital note per tick."""
+    if not isinstance(blocked, (set, frozenset)):
+        blocked = frozenset()
+    out: list[Decision] = []
+    # -- 2e. Hospital (R2-11) -------------------------------------------
+    # The daemon threads the one next hospital step
+    # (survival.hospital_next_step over hospital.hospital_summary):
+    # zone first, then staffing, then supplies. Surgery is never
+    # auto-queued upstream — the step never carries it. The step
+    # is validated here, never trusted: a malformed step is
+    # dropped silently (decide() is pure, it cannot journal),
+    # a create_zone step without a verified site and a
+    # labor_toggle step without a unit + on degrade to a held log
+    # naming the missing piece, never a blind build or a toggle
+    # on nobody. A blocked goal_key is dropped like any other
+    # rule's, so a failed zone build backs off instead of
+    # re-firing every tick.
+    if isinstance(hospital_step, dict):
+        _h = hospital_step
+        _h_priority = _h.get("priority")
+        _h_domain = _h.get("domain")
+        _h_decision = _h.get("decision")
+        _h_reason = _h.get("reason")
+        _h_action = _h.get("action")
+        _h_kwargs = _h.get("kwargs")
+        _h_goal = _h.get("goal_key")
+        _h_valid = (
+            type(_h_priority) is int
+            and isinstance(_h_domain, str) and _h_domain
+            and isinstance(_h_decision, str) and _h_decision
+            and isinstance(_h_reason, str) and _h_reason
+            and isinstance(_h_action, str) and _h_action
+            and isinstance(_h_kwargs, dict)
+            and isinstance(_h_goal, str) and _h_goal)
+        if _h_valid and _h_goal not in blocked:
+            if _h_action == "create_zone":
+                # A site is (x, y, z) for a 5x5 zone, or
+                # (x, y, z, width, height) — the daemon's
+                # underground search falls back to 3x3 when no
+                # 5x5 fits the dug rooms. Width/height are
+                # validated against create_zone's 1..31 bounds.
+                _site = hospital_zone_site
+                _w, _h = 5, 5
+                _site_ok = (isinstance(_site, tuple)
+                            and all(type(v) is int for v in _site)
+                            and (len(_site) == 3
+                                 or (len(_site) == 5
+                                     and 1 <= _site[3] <= 31
+                                     and 1 <= _site[4] <= 31)))
+                if _site_ok:
+                    if len(_site) == 5:
+                        _w, _h = _site[3], _site[4]
+                    out.append(Decision(
+                        _h_priority, _h_domain, _h_decision,
+                        _h_reason, "create_zone",
+                        {"zone_type": "hospital",
+                         "pos": list(_site[:3]),
+                         "width": _w, "height": _h},
+                        goal_key=_h_goal))
+                else:
+                    _held = (f"{_h_reason} — but no verified "
+                             f"zone site is available, so the zone "
+                             f"is held, not built blind")
+                    out.append(Decision(
+                        _h_priority, _h_domain,
+                        "hospital zone held: no verified site",
+                        _held, "log", {"message": _held},
+                        goal_key=_h_goal + ":held"))
+            elif _h_action == "labor_toggle":
+                _unit = _h_kwargs.get("unit")
+                _labor = _h_kwargs.get("labor")
+                _on = _h_kwargs.get("on")
+                if ((type(_unit) is int or
+                     (isinstance(_unit, str) and _unit))
+                        and isinstance(_labor, str) and _labor
+                        and _on is True):
+                    out.append(Decision(
+                        _h_priority, _h_domain, _h_decision,
+                        _h_reason, "labor_toggle",
+                        {"unit": _unit, "labor": _labor,
+                         "on": True},
+                        goal_key=_h_goal))
+                else:
+                    _held = (f"{_h_reason} — but no dwarf could "
+                             f"be resolved for the labor, so the "
+                             f"staffing step is held")
+                    out.append(Decision(
+                        _h_priority, _h_domain,
+                        "hospital staffing held: no dwarf resolved",
+                        _held, "log", {"message": _held},
+                        goal_key=_h_goal + ":held"))
+            elif _h_action == "log":
+                out.append(Decision(
+                    _h_priority, _h_domain, _h_decision,
+                    _h_reason, "log", dict(_h_kwargs),
+                    goal_key=_h_goal))
+            # Any other action is dropped: the hospital step's
+            # contract is create_zone / labor_toggle / log, and
+            # an unknown action must never reach the executor.
+    return out
 
 
 def _site_needs_irrigation(sites: Any) -> bool:
@@ -5891,433 +6431,24 @@ def decide(state: dict[str, Any],
                 "designate_gather", {"box": list(gather)},
                 goal_key="kitchen:buffer:gather"))
 
-    # -- 2b2. Survival: trends (LP-13) ----------------------------------
-    # Fires on DAYS LEFT, not levels: food 26u with 11 days left
-    # fires a gather here while every level rule stays silent. The
-    # module returns job+count only for queue_job (it does not know
-    # which Still/Kitchen is idle) and {"gather": True} as a marker
-    # for designate_gather — both are filled here, mirroring the
-    # level rules. A decision with no building to run it is
-    # skipped, never emitted blind.
-    from .survival import trend_survival_actions
-    # VG-14: no trend food/drink actions when the last dwarf is
-    # insane (1d2 above) — a gather queued on days-left is the
-    # same waste as a level-rule gather.
-    _trend_actions = [] if _last_dwarf_insane else \
-        trend_survival_actions(
-            s, _trends,
-            {"kitchen": kitchen is not None,
-             "stills": len(stills),
-             "brewable": _brewable_plants(s),
-             "brewable_stacks": s.get("brewable_stacks"),
-             "brews_affordable": _brew_affordable(s),
-             "barrels": s["barrels"],
-             "gather": gather is not None,
-             "workshop_sites": len(workshop_sites)})
-    for _td in _trend_actions:
-        _kwargs = dict(_td["kwargs"])
-        _action = _td["action"]
-        if _td["action"] == "queue_job":
-            if _td["kwargs"].get("job") == "brew":
-                _idle = [b for b in stills
-                         if _queued_at(s, b, "CustomReaction") == 0]
-                if not _idle:
-                    continue
-                _kwargs["building_id"] = _idle[0]["id"]
-                # VG-47: the trend rule asks x3/x5 against
-                # whatever stock exists — cap at what the
-                # fail-fast will accept, else the decision fails
-                # fast every tick and never lands a brew (live:
-                # 1 plant, ask x3). No affordable brews means
-                # the trend decision does not go out at all.
-                _take = min(_kwargs.get("count", 1),
-                            _brew_affordable(s))
-                if _take < 1:
-                    continue
-                _kwargs["count"] = _take
-            elif _td["kwargs"].get("job") == "cook":
-                # Manager-order cook (live 2026-12-04): the
-                # trend dict asks for a queue_job cook, which
-                # produces nothing — rewrite it to a PrepareMeal
-                # order, capped at what the fort can cook (the
-                # brew shape above), and held when no manager
-                # is appointed (rule 3 appoints one).
-                if kitchen is None or _meal_in_flight(s) \
-                        or manager is False:
-                    continue
-                _take = min(_kwargs.get("count", 1),
-                            _cook_affordable(s))
-                if _take < 1:
-                    continue
-                _action = "manager_order_create"
-                _kwargs = {"job_type": "PrepareMeal",
-                           "amount": _take}
-            else:
-                continue
-        elif _td["action"] == "designate_gather":
-            if gather is None:
-                continue
-            _kwargs = {"box": list(gather)}
-        else:
-            continue
-        decisions.append(Decision(_td["priority"], _td["domain"],
-                                  _td["decision"], _td["reason"],
-                                  _action, _kwargs,
-                                  goal_key=_td["goal_key"]))
+    # -- 2b2/2d/2c/2e. Trends, death diagnoses, distress,
+    # hospital (shared decide()/safety-net, RR3-5 remainder):
+    # the blocks live in _trend_decisions / _death_decisions /
+    # _distress_decisions / _hospital_decisions above decide(),
+    # verbatim; decide() runs them whole (held logs journaled,
+    # death escalation re-keys this list in place), the net
+    # carries their actionable rows on model ticks.
+    decisions.extend(_trend_decisions(
+        s, _trends, gather, workshop_sites, decisions,
+        manager=manager))
+    decisions.extend(_death_decisions(
+        s, _death_needs, _now_abs, gather, workshop_sites,
+        decisions, manager=manager))
+    decisions.extend(_distress_decisions(
+        s, distress_sig, distress_tick))
+    decisions.extend(_hospital_decisions(
+        hospital_step, hospital_zone_site, blocked))
 
-    # Trend-warn barrel top-up (brew-warn-priority): drink
-    # falling through the trend warn line with barrels below
-    # the floor gets the barrel step at P2 even while the level
-    # is still above warn — otherwise the trend brew the rule
-    # above queues has no barrel to land in and the chain waits
-    # for the level warn. Level warn/critical already ran the
-    # step in rule 2; the goal-key dedup keeps one copy.
-    from .survival import DRINK_DAYS_WARN as _DRINK_DAYS_WARN
-    if (has_s and has_b and not _last_dwarf_insane
-            and not drink_warn_hit and not _drink_crit
-            and _drink_days is not None
-            and _drink_days <= _DRINK_DAYS_WARN
-            and _brewable_plants(s) > 0):
-        decisions.extend(_barrel_steps(
-            s, decisions, workshop_sites, 2,
-            f"drink {_drink_txt}, {_drink_days:.1f} days left "
-            f"(trend warn <= {_DRINK_DAYS_WARN:g})"))
-
-    # -- 2d. Survival: death diagnoses (R3-P2-2) ---------------------
-    # The planner was blind to why dwarves die: the Store
-    # carries diagnosed deaths (death_backfill / refutation)
-    # and the diary reports them, but nothing that decides what
-    # the fort does next read them. A recent thirst death means
-    # the drink chain failed while a dwarf was dying of it — so
-    # the brew/gather response runs at priority 1 even when the
-    # stock level alone would not fire a rule (drink above warn,
-    # or a warn-level brew sitting at priority 3). Same for a
-    # hunger death -> cook/gather. Only the diagnosed need-deaths
-    # count (recent_death_needs): wounds, exhaustion, unknown
-    # causes — and insanity deaths, which are not supply failures
-    # — have no brew/cook response and stay silent here;
-    # refuted deaths and deaths from other forts/years never
-    # reach this section. Follow-ups, not built here: wounds
-    # deaths -> a hospital/military response, exhaustion ->
-    # beds. Gated like rules 2/2b on a living citizen and not
-    # _last_dwarf_insane. One corrective per need per tick: a
-    # level rule's brew/gather/cook/still already on the table
-    # is re-keyed to its :death goal_key at priority 1 (so the
-    # journal shows the death was the reason) instead of a
-    # duplicate going out, and the fresh path fires only when
-    # no response exists yet.
-    def _death_escalate(_keys: frozenset,
-                        _clause: str) -> bool:
-        """Re-key + reprioritise an already-emitted survival
-        decision for a death cause, or False when none exists."""
-        _hit = False
-        for _i, _d in enumerate(decisions):
-            if _d.goal_key in _keys:
-                _hit = True
-                decisions[_i] = Decision(
-                    1, _d.domain, _d.decision,
-                    f"{_d.reason} ({_clause})",
-                    _d.action, _d.kwargs,
-                    goal_key=_d.goal_key + ":death")
-        return _hit
-
-    def _death_days_ago(_latest: Optional[int]) -> int:
-        if _latest is None or _now_abs is None:
-            return 0
-        return max(0, (_now_abs - _latest) // TICKS_PER_DAY)
-
-    if has_s and has_b and s["citizens"] > 0 \
-            and not _last_dwarf_insane:
-        if _death_needs["thirst"]:
-            _n = _death_needs["thirst"]
-            _days = _death_days_ago(_death_needs["thirst_tick"])
-            _thirst_clause = (
-                f"{_n} dwarf{'s' if _n != 1 else ''} died of "
-                f"thirst {_days} in-game day"
-                f"{'s' if _days != 1 else ''} ago")
-            if not _death_escalate(
-                    frozenset({"drink:brew", "drink:gather",
-                               "drink:still", "drink:barrels"}),
-                    _thirst_clause):
-                _brew_in_flight = any(
-                    _queued_at(s, b, "CustomReaction") > 0
-                    for b in stills)
-                if _brew_in_flight:
-                    # A brew is already on its way; the death
-                    # response is in flight, not missing.
-                    pass
-                elif still is not None \
-                        and _brew_affordable(s) > 0:
-                    _remaining = _brew_affordable(s)
-                    for b in stills:
-                        if _queued_at(s, b, "CustomReaction") == 0 \
-                                and _remaining > 0:
-                            _take = min(5, _remaining)
-                            decisions.append(Decision(
-                                1, "needs",
-                                "brew drink now (a dwarf died of "
-                                "thirst)",
-                                f"drink {_drink_txt} — "
-                                f"{_thirst_clause}; still "
-                                f"#{b['id']} idle",
-                                "queue_job",
-                                {"building_id": b["id"],
-                                 "job": "brew", "count": _take},
-                                goal_key="drink:brew:death"))
-                            _remaining -= _take
-                elif still is None:
-                    _site = _first_free_site(workshop_sites,
-                                             decisions)
-                    if _site is not None:
-                        decisions.append(Decision(
-                            1, "needs",
-                            "build a still (a dwarf died of thirst)",
-                            f"drink {_drink_txt} — {_thirst_clause} "
-                            f"and no still exists",
-                            "build_workshop",
-                            {"kind": "still",
-                             "pos": list(_site)},
-                            goal_key="drink:still:death"))
-                elif _brewable_plants(s) == 0 and gather is not None:
-                    decisions.append(Decision(
-                        1, "needs",
-                        "gather plants for brewing (a dwarf died "
-                        "of thirst)",
-                        f"drink {_drink_txt} — {_thirst_clause} "
-                        f"and no brewable plants in stock",
-                        "designate_gather", {"box": list(gather)},
-                        goal_key="drink:gather:death"))
-                elif _brew_short_on_plants(s) and gather is not None:
-                    # Brew-short (2026-12-05): same step as the
-                    # zero-plants branch above — a recent thirst
-                    # death with plants in stock but no brew able
-                    # to land still needs the gather, not a held
-                    # "no brew path" note.
-                    decisions.append(Decision(
-                        1, "needs",
-                        "gather plants for brewing (a dwarf died "
-                        "of thirst)",
-                        f"drink {_drink_txt} — {_thirst_clause} "
-                        f"and no brew can land for lack of brewable "
-                        f"plants {_brew_short_why(s)}; "
-                        f"gather surface shrubs for more",
-                        "designate_gather", {"box": list(gather)},
-                        goal_key="drink:gather:death"))
-                elif (s["barrels"] or 0) == 0 \
-                        and _brewable_plants(s) > 0 \
-                        and (_death_barrels := _barrel_steps(
-                            s, decisions, workshop_sites, 1,
-                            f"drink {_drink_txt} — "
-                            f"{_thirst_clause}",
-                            goal_key="drink:barrels:death")):
-                    # Barrels are the binding constraint after a
-                    # thirst death: make them at P1 instead of
-                    # only logging the block (brew-warn-priority;
-                    # the old branch named "cannot brew until
-                    # barrels are made" and made none).
-                    decisions.extend(_death_barrels)
-                else:
-                    if _brewable_plants(s) == 0:
-                        _block = ("no brewable plants in stock "
-                                  "and no gather box — the fort "
-                                  "cannot brew until shrubs regrow "
-                                  "or migrants arrive")
-                    elif (s["barrels"] or 0) == 0:
-                        _block = ("brewable plants in stock but 0 "
-                                  "empty barrels — the fort cannot "
-                                  "brew until barrels are made")
-                    else:
-                        _block = "no brew path available"
-                    _held = (f"drink {_drink_txt} — "
-                             f"{_thirst_clause}, but {_block}")
-                    decisions.append(Decision(
-                        1, "needs",
-                        "thirst death with no brew path",
-                        _held, "log", {"message": _held},
-                        goal_key="drink:death:held"))
-        if _death_needs["hunger"]:
-            _n = _death_needs["hunger"]
-            _days = _death_days_ago(_death_needs["hunger_tick"])
-            _hunger_clause = (
-                f"{_n} dwarf{'s' if _n != 1 else ''} died of "
-                f"hunger {_days} in-game day"
-                f"{'s' if _days != 1 else ''} ago")
-            if not _death_escalate(
-                    frozenset({"food:cook", "food:gather"}),
-                    _hunger_clause):
-                _cookable = _cook_affordable(s)
-                _meal_queued = _meal_in_flight(s)
-                if kitchen is not None and not _meal_queued \
-                        and _cookable > 0 and manager is not False:
-                    # Manager-order cook (live 2026-12-04);
-                    # held when no manager is appointed — the
-                    # appoint decision (rule 3) is the surfaced
-                    # prerequisite.
-                    decisions.append(_cook_decision(
-                        1, "cook a meal (a dwarf died of hunger)",
-                        f"edible food {_eat_txt} — "
-                        f"{_hunger_clause}; kitchen "
-                        f"#{kitchen['id']} idle",
-                        min(2, _cookable), "food:cook:death"))
-                elif gather is not None and not _meal_queued \
-                        and (kitchen is None or _cookable == 0):
-                    decisions.append(Decision(
-                        1, "needs",
-                        "gather plants for food (a dwarf died of "
-                        "hunger)",
-                        f"edible food {_eat_txt} — "
-                        f"{_hunger_clause} with "
-                        f"{s['food_stacks']} food stacks — nothing "
-                        f"to cook, gather surface shrubs for raw "
-                        f"food now",
-                        "designate_gather", {"box": list(gather)},
-                        goal_key="food:gather:death"))
-                elif not _meal_queued:
-                    if kitchen is None and gather is None:
-                        _block = ("no kitchen and no gather box — "
-                                  "the fort cannot feed itself "
-                                  "until a kitchen is built, shrubs "
-                                  "regrow, or migrants arrive")
-                    elif kitchen is not None and _cookable == 0:
-                        _block = (f"kitchen #{kitchen['id']} idle "
-                                  f"with nothing to cook and no "
-                                  f"gather box — the fort cannot "
-                                  f"feed itself until shrubs regrow "
-                                  f"or migrants arrive")
-                    else:
-                        _block = "no food path available"
-                    _held = (f"edible food {_eat_txt} — "
-                             f"{_hunger_clause}, but {_block}")
-                    decisions.append(Decision(
-                        1, "needs",
-                        "hunger death with no food path",
-                        _held, "log", {"message": _held},
-                        goal_key="food:death:held"))
-
-    # -- 2c. Distress (starving/thirsty/wounded) ------------------------
-    # LP-13: rate-limited — the ungated rule logged every tick
-    # (the last ~12 ticks were all distress logs, zero production).
-    # Fires on a set change or once per in-game day; the Planner
-    # keeps the last signature + tick (tick() updates them after
-    # decide() returns, since decide() is pure).
-    from .survival import distress_drink_clause, should_log_distress
-    distressed = _distressed(s)
-    if distressed and should_log_distress(
-            distressed, distress_sig, distress_tick, s["tick"]):
-        names = ", ".join(
-            f"{d['name']} ({'/'.join(d['kinds'])})" for d in distressed)
-        # M8 (error surfacing): the same reconciliation as the
-        # Attention distress item (survival_attention_items) —
-        # the log decision is the journalled copy of that item,
-        # so it carries the same clause (thirsty + drink in
-        # stock is transient, thirsty + drink 0 means brew).
-        # s["drink"] is the summary's drink count.
-        _clause = distress_drink_clause(distressed, s["drink"])
-        _reason = (f"{len(distressed)} citizen(s) past a "
-                   f"distress line: {names} — check drink/food "
-                   f"stocks first (the usual cause)")
-        if _clause:
-            _reason += f". {_clause}"
-        decisions.append(Decision(
-            1, "needs", "a dwarf is in distress", _reason,
-            "log", {"message": f"distress: {names}"},
-            goal_key="needs:distress"))
-
-    # -- 2e. Hospital (R2-11) -------------------------------------------
-    # The daemon threads the one next hospital step
-    # (survival.hospital_next_step over hospital.hospital_summary):
-    # zone first, then staffing, then supplies. Surgery is never
-    # auto-queued upstream — the step never carries it. The step
-    # is validated here, never trusted: a malformed step is
-    # dropped silently (decide() is pure, it cannot journal),
-    # a create_zone step without a verified site and a
-    # labor_toggle step without a unit + on degrade to a held log
-    # naming the missing piece, never a blind build or a toggle
-    # on nobody. A blocked goal_key is dropped like any other
-    # rule's, so a failed zone build backs off instead of
-    # re-firing every tick.
-    if isinstance(hospital_step, dict):
-        _h = hospital_step
-        _h_priority = _h.get("priority")
-        _h_domain = _h.get("domain")
-        _h_decision = _h.get("decision")
-        _h_reason = _h.get("reason")
-        _h_action = _h.get("action")
-        _h_kwargs = _h.get("kwargs")
-        _h_goal = _h.get("goal_key")
-        _h_valid = (
-            type(_h_priority) is int
-            and isinstance(_h_domain, str) and _h_domain
-            and isinstance(_h_decision, str) and _h_decision
-            and isinstance(_h_reason, str) and _h_reason
-            and isinstance(_h_action, str) and _h_action
-            and isinstance(_h_kwargs, dict)
-            and isinstance(_h_goal, str) and _h_goal)
-        if _h_valid and not _blocked(_h_goal):
-            if _h_action == "create_zone":
-                # A site is (x, y, z) for a 5x5 zone, or
-                # (x, y, z, width, height) — the daemon's
-                # underground search falls back to 3x3 when no
-                # 5x5 fits the dug rooms. Width/height are
-                # validated against create_zone's 1..31 bounds.
-                _site = hospital_zone_site
-                _w, _h = 5, 5
-                _site_ok = (isinstance(_site, tuple)
-                            and all(type(v) is int for v in _site)
-                            and (len(_site) == 3
-                                 or (len(_site) == 5
-                                     and 1 <= _site[3] <= 31
-                                     and 1 <= _site[4] <= 31)))
-                if _site_ok:
-                    if len(_site) == 5:
-                        _w, _h = _site[3], _site[4]
-                    decisions.append(Decision(
-                        _h_priority, _h_domain, _h_decision,
-                        _h_reason, "create_zone",
-                        {"zone_type": "hospital",
-                         "pos": list(_site[:3]),
-                         "width": _w, "height": _h},
-                        goal_key=_h_goal))
-                else:
-                    _held = (f"{_h_reason} — but no verified "
-                             f"zone site is available, so the zone "
-                             f"is held, not built blind")
-                    decisions.append(Decision(
-                        _h_priority, _h_domain,
-                        "hospital zone held: no verified site",
-                        _held, "log", {"message": _held},
-                        goal_key=_h_goal + ":held"))
-            elif _h_action == "labor_toggle":
-                _unit = _h_kwargs.get("unit")
-                _labor = _h_kwargs.get("labor")
-                _on = _h_kwargs.get("on")
-                if ((type(_unit) is int or
-                     (isinstance(_unit, str) and _unit))
-                        and isinstance(_labor, str) and _labor
-                        and _on is True):
-                    decisions.append(Decision(
-                        _h_priority, _h_domain, _h_decision,
-                        _h_reason, "labor_toggle",
-                        {"unit": _unit, "labor": _labor,
-                         "on": True},
-                        goal_key=_h_goal))
-                else:
-                    _held = (f"{_h_reason} — but no dwarf could "
-                             f"be resolved for the labor, so the "
-                             f"staffing step is held")
-                    decisions.append(Decision(
-                        _h_priority, _h_domain,
-                        "hospital staffing held: no dwarf resolved",
-                        _held, "log", {"message": _held},
-                        goal_key=_h_goal + ":held"))
-            elif _h_action == "log":
-                decisions.append(Decision(
-                    _h_priority, _h_domain, _h_decision,
-                    _h_reason, "log", dict(_h_kwargs),
-                    goal_key=_h_goal))
-            # Any other action is dropped: the hospital step's
-            # contract is create_zone / labor_toggle / log, and
-            # an unknown action must never reach the executor.
     # -- 2f. Strange mood (R2-17) ---------------------------------------
     # A moody dwarf cannot build a workshop themselves — another
     # dwarf must build it — and the harness never cheats items in:
@@ -9142,7 +9273,15 @@ def _safety_net_decisions(state: dict[str, Any],
                           trends: Optional[dict[str, Any]] = None,
                           eat_suspended: Any = None,
                           drink_suspended: Any = None,
-                          construction_suspended: Any = None
+                          construction_suspended: Any = None,
+                          deaths: Any = None,
+                          refuted_deaths: Any = None,
+                          hospital_step: Any = None,
+                          hospital_zone_site: Any = None,
+                          fort_save_dir: str = "",
+                          distress_sig: Any = None,
+                          distress_tick: Any = None,
+                          now_tick: Any = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -9251,11 +9390,11 @@ def _safety_net_decisions(state: dict[str, Any],
     # No double-fire: blocked keys skip, a model (or earlier
     # net) copy suppresses via _model_suppresses_survival,
     # and the escalation ladder skips candidates the net
-    # already carries this tick. Trend/death/animal/fishing/
-    # kitchen-exclusion steps stay escalation-only: they
-    # fire days ahead of the level lines (trend) or are
-    # multi-step routes, so the ladder's patience is not the
-    # binding constraint there.
+    # already carries this tick. Trend/death/distress/
+    # hospital ride the net below (RR3-5 remainder);
+    # animal/fishing/kitchen-exclusion steps stay
+    # escalation-only: multi-step routes, so the ladder's
+    # patience is not the binding constraint there.
     if not last_dwarf_insane:
         try:
             from .survival import parse_trends as _parse_trends
@@ -9297,6 +9436,85 @@ def _safety_net_decisions(state: dict[str, Any],
                 claimed.append(_sd)
         except Exception:  # noqa: BLE001 - chains stay out
             pass
+    # Trend / death-diagnosis / distress / hospital
+    # (RR3-5 remainder): rules 2b2 (+ trend-warn barrel
+    # top-up), 2d, 2c and 2e lived in decide() only, so on
+    # model ticks a trend-critical brew waited for the
+    # escalation ladder's patience, a thirst-death response
+    # fired one candidate after the ignored count, the
+    # distress log never journaled, and a wounded fort got
+    # no hospital zone/staffing step unless the model chose
+    # it. The shared helpers run here at decide()
+    # priorities, after the level chains (death escalation
+    # re-keys the net's own level rows in place; a model
+    # row is never re-keyed — family suppression covers it).
+    # Held logs stay rule-tick only (well precedent) except
+    # distress: already rate-limited by signature/day, so
+    # it journals on model ticks exactly like rule ticks
+    # and tick()'s signature update reads it back. Gathers
+    # respect the VG-35/backlog gate like decide()'s tail
+    # strip. Hospital: a model hospital zone / same-labor
+    # enable suppresses the net copy. Not gated on
+    # last_dwarf_insane as a block: trend/death self-gate,
+    # distress/hospital never gated in decide() either.
+    try:
+        _now_abs = absolute_tick_from_state(state)
+        if _now_abs is None and type(now_tick) is int:
+            _now_abs = now_tick
+        _death_needs = recent_death_needs(
+            deaths, refuted_deaths, _now_abs, s["year"],
+            fort_save_dir if isinstance(fort_save_dir, str)
+            else "")
+    except Exception:  # noqa: BLE001 - death rule abstains
+        _now_abs = None
+        _death_needs = {"thirst": 0, "hunger": 0,
+                        "thirst_tick": None,
+                        "hunger_tick": None}
+    try:
+        _gather_open = _gather_gate_open(s)
+    except Exception:  # noqa: BLE001 - fail closed
+        _gather_open = False
+    for _family in (
+            lambda: _trend_decisions(
+                s, trends, gather_box, workshop_sites,
+                claimed, manager=manager),
+            lambda: _death_decisions(
+                s, _death_needs, _now_abs, gather_box,
+                workshop_sites, net, manager=manager),
+            lambda: _distress_decisions(
+                s, distress_sig
+                if isinstance(distress_sig, tuple) else None,
+                distress_tick
+                if type(distress_tick) is int else None),
+            lambda: _hospital_decisions(
+                hospital_step, hospital_zone_site, _blocked)):
+        try:
+            _family_rows = _family()
+        except Exception:  # noqa: BLE001 - family stays out
+            continue
+        for _fd in _family_rows:
+            if _fd.action == "log" \
+                    and _fd.goal_key != "needs:distress":
+                continue
+            if _fd.goal_key in _blocked:
+                continue
+            if _fd.action == "designate_gather" \
+                    and not _gather_open:
+                continue
+            if _model_suppresses_survival(claimed, _fd):
+                continue
+            if _fd.action == "create_zone" and any(
+                    d.action == "create_zone"
+                    and isinstance(d.kwargs, dict)
+                    and d.kwargs.get("zone_type") == "hospital"
+                    for d in claimed):
+                continue
+            net.append(_credit(_fd))
+            claimed.append(_fd)
+        # Death escalation may have replaced net rows in
+        # place; claimed must carry the escalated copies,
+        # not the pre-escalation objects.
+        claimed[:] = list(decisions) + net
     guard_reason: Optional[str] = None
     if not last_dwarf_insane:
         try:
@@ -10335,7 +10553,15 @@ class Planner:
                     eat_suspended=self._eat_suspended,
                     drink_suspended=self._drink_suspended,
                     construction_suspended=
-                    self._construction_suspended)
+                    self._construction_suspended,
+                    deaths=deaths,
+                    refuted_deaths=refuted_deaths,
+                    hospital_step=hospital_step,
+                    hospital_zone_site=hospital_zone_site,
+                    fort_save_dir=fort_save_dir,
+                    distress_sig=self._distress_sig,
+                    distress_tick=self._distress_tick,
+                    now_tick=now_tick)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)
@@ -10682,7 +10908,9 @@ class Planner:
         # only tracks the MODEL's proposals, so it reaches
         # the line while the net is already acting). The
         # ladder's remaining job is the decide()-only
-        # remainder (trend/death/animal/fishing/kitchen).
+        # remainder (animal/fishing/kitchen; trend/death
+        # ride the net since RR3-5 remainder, so their
+        # candidates are skipped here the same way).
         _net_keys = {d.goal_key for d in decisions
                      if d.fallback_reason == SAFETY_NET_REASON}
         _candidates = [d for d in _rule

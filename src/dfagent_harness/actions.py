@@ -8227,6 +8227,15 @@ def create_zone(client: DFHackClient, zone_type: str,
     job. The site is verified first; on a site-not-free failure
     the error names a verified alternative site.
 
+    Registration (root-caused live 2026-12-14): constructBuilding
+    categorizes by the initial Home type, so the zone must also
+    be inserted into world.buildings.other[ACTIVITY_ZONE] — the
+    vector the game's zone logic iterates — or it is inert (a
+    lua hospital zone hauled no supplies and treated nobody).
+    act_zone.lua inserts it and sets the UI defaults (is_room,
+    gather_flags, hospital supplies_needed); the read-back
+    verifies zone_registered on the buildings section.
+
     water_source and pit_pond zones do NOT sit on open floor:
     a water source sits on the water itself (ramp/floor tiles
     under a murky pool — the floor site probe refused every
@@ -8314,6 +8323,13 @@ def create_zone(client: DFHackClient, zone_type: str,
             raise _Fail("verification",
                         f"zone #{building_id} placed but not "
                         f"found in buildings on re-read")
+        if placed.get("zone_registered") is not True:
+            raise _Fail("verification",
+                        f"zone #{building_id} placed but not in "
+                        f"ACTIVITY_ZONE on re-read "
+                        f"(zone_registered="
+                        f"{placed.get('zone_registered')!r}) — an "
+                        f"unregistered zone is inert")
         return ActionResult(
             ok=True, action="create_zone",
             before={"building_count": before.get("count")},
@@ -8359,6 +8375,12 @@ def create_zone(client: DFHackClient, zone_type: str,
         raise _Fail("verification",
                     f"zone #{building_id} placed but not found in "
                     f"buildings on re-read")
+    if placed.get("zone_registered") is not True:
+        raise _Fail("verification",
+                    f"zone #{building_id} placed but not in "
+                    f"ACTIVITY_ZONE on re-read (zone_registered="
+                    f"{placed.get('zone_registered')!r}) — an "
+                    f"unregistered zone is inert")
     return ActionResult(
         ok=True, action="create_zone",
         before={"building_count": before.get("count")},

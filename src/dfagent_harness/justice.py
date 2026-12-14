@@ -76,8 +76,12 @@ What the game actually does (wiki):
   furniture; a tantruming prisoner can break a chain. A cage
   holds the prisoner immobile: they must be fed and watered
   by others or they die. A chain is 1 metal bar at a
-  metalsmith's forge; a built cage is 1 log at a carpenter's
-  (make_cage, proven live 2026-12-12).
+  metalsmith's forge; a wooden cage is 1 log at a carpenter's
+  (make_cage, proven live 2026-12-12) but cannot jail; a
+  metal cage is 3 bars + 1 fuel at the forge via a
+  named-metal MakeCage manager order (make_metal_cage,
+  RR4-2, proof/rr4-2-metal-cage) and the planner forges one
+  when the jail is short and the route is ready.
 * Exile is NOT a justice punishment in 0.47.05: the wiki lists
   only beating, imprisonment, and hammering. This module refuses
   an exile plan with that reason instead of inventing one.

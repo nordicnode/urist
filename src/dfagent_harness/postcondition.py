@@ -157,8 +157,10 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     "make_casket": (73, None),
     # ConstructDoor 69 (live df.job_type, seal-limits).
     "make_stone_door": (69, None),
-    # R2-16: MakeCage 120 (live 2026-12-12).
+    # R2-16: MakeCage 120 (live 2026-12-12); RR4-2 metal
+    # cage is the same job type at the forge.
     "make_cage": (120, None),
+    "make_metal_cage": (120, None),
     "make_craft": (83, None),
     # R2-12: ConstructBlocks 81 / MakeChain 121 (fixture;
     # re-probe live, wells PROOF bar).
@@ -2081,6 +2083,9 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "construct_blocks": ((("stone_units", 1, "stone"),),),
     "make_chain": ((("metal_bars", 1, "metal bars"),
                     ("fuel_units", 1, "fuel")),),
+    # RR4-2 metal cage (materials.JOB_MATERIALS).
+    "make_metal_cage": ((("metal_bars", 3, "metal bars"),
+                         ("fuel_units", 1, "fuel")),),
     # R2-12 pumps (materials.JOB_MATERIALS).
     "make_pipe_section": ((("wood_units", 1, "wood"),),),
     "make_corkscrew": ((("wood_units", 1, "wood"),),),

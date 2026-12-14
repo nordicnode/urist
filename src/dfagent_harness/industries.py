@@ -560,6 +560,54 @@ def chain_status(state: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+#: Metals a jail cage may be forged from, cheapest/most common
+#: first (RR4-2): the planner spends iron/copper before steel,
+#: precious metals, or adamantine on a cage. Any other
+#: INORGANIC bar token reads as a metal too (ash/potash/soap
+#: bars carry non-INORGANIC tokens) and sorts after these.
+CAGE_METAL_PREFERENCE = (
+    "IRON", "COPPER", "BRONZE", "BISMUTH_BRONZE", "NICKEL",
+    "ZINC", "TIN", "LEAD", "PIG_IRON", "SILVER", "GOLD",
+    "ELECTRUM", "ROSE_GOLD", "BLACK_BRONZE", "STEEL",
+    "PLATINUM", "ALUMINUM", "ADAMANTINE",
+)
+
+#: Bars one metal cage consumes at the forge (+ 1 fuel).
+METAL_CAGE_BARS = 3
+
+
+def metal_bars_on_hand(stocks: Any) -> dict[str, int]:
+    """Metal bars on hand by metal token, from stocks.by_material.
+
+    Bar rows decode ``BAR|INORGANIC:<METAL>`` (live 2026-12-04,
+    BAR|INORGANIC:GOLD); fuel/ash/soap bars carry other token
+    prefixes and are excluded. Malformed rows are skipped, never
+    zeroed; no by_material reads as {} (unknown, not none)."""
+    if not isinstance(stocks, dict):
+        return {}
+    rows = _by_material_prefix_units(stocks, "BAR|")
+    out: dict[str, int] = {}
+    for material, units in rows.items():
+        if material.startswith("INORGANIC:") and units > 0:
+            out[material[len("INORGANIC:"):]] = units
+    return out
+
+
+def pick_cage_metal(stocks: Any,
+                    bars_needed: int = METAL_CAGE_BARS
+                    ) -> str | None:
+    """The metal to forge a jail cage from: the most-preferred
+    metal holding at least ``bars_needed`` bars, or None."""
+    bars = metal_bars_on_hand(stocks)
+    for metal in CAGE_METAL_PREFERENCE:
+        if bars.get(metal, 0) >= bars_needed:
+            return metal
+    for metal in sorted(bars):
+        if bars[metal] >= bars_needed:
+            return metal
+    return None
+
+
 def fuel_have_need(stocks: Any, jobs: Any) -> dict[str, Any]:
     """Charcoal + coke on hand against the fuel the queued
     smelt/forge/glass/kiln jobs need (1 per job, wiki).

@@ -24,6 +24,28 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/rr4-2-metal-cage` (metal-cage production route, UNMERGED; coordinator gates merge/deploy)
+
+Metal-cage production CLOSED (R2-16 remainder). Jail cage
+must be metal but make_cage only made wooden; now
+make_metal_cage (MakeCage 120, BLACKSMITH, named-metal
+manager order, 3 bars + 1 fuel at forge, bare order refused
+steering wooden to queue_job), industries bar pick
+(cheapest-common metal), planner rule 5 forges when jail
+short + forge/bars/fuel/manager ready (held piece named
+otherwise; MakeCage labor/materials workshop-determined in
+suspended_job). Live VM scratch :183/5083/8813 fresh clean
+fort: planner emitted MakeCage IRON on live collect, order
+validated after ensure_manager_office, iron cage #1451
+forged (iron 8->5, fuel 4->3), Cage #10 built +
+designate_jail True/True/True, jail_inventory 1/1/0,
+mandate criminal 5407 jailed chain=10 serving
+10080->9272. Suite 9193 passed, ruff clean. Proof
+`proof/rr4-2-metal-cage/PROOF.md`; scratch torn down rc=0,
+check rc=0, main untouched. Register updated same change.
+R2-16 stays OPEN: justice_active flip, interrogation,
+guild/export modes, literal Zokunthob crime.
+
 ## 2026-12-14 — branch `track/fort-watch-lineage-anchor` (stale anchor fixed generally, UNMERGED; coordinator merges + deploys)
 
 SURVIVAL: live fort-watch/df-main/install/prune anchors all

@@ -336,6 +336,13 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "construct_blocks": [_STONE_1],
     "construct_blocks_wood": [_WOOD_1],
     "make_chain": [_BAR_METAL_1, _FUEL_1],
+    # RR4-2 metal cage: 3 bars of the named metal + 1 fuel at
+    # the forge (manager-order only, make_metal_cage). The bar
+    # row is the token-specific unknown (_BAR_METAL_1 shape,
+    # per_job 3); the planner's per-metal check
+    # (industries.metal_bars_on_hand) is the real gate.
+    "make_metal_cage": [dict(_BAR_METAL_1, per_job=3,
+                             label="3 metal bars"), _FUEL_1],
     # R2-12 pumps: pipe section + corkscrew, 1 wood each at
     # the carpenter (actions.JOB_SPECS).
     "make_pipe_section": [_WOOD_1],

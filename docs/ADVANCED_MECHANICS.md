@@ -948,6 +948,19 @@ attention item.
   piece not yet identified. INTERROGATION still open:
   InterrogateSubject = 242 exists, no harness route,
   initiation is justice-screen UI with a captain + open case.
+- **RR4-2 metal-cage production (2026-12-14,
+  proof/rr4-2-metal-cage)**: a jail cage must be metal but
+  make_cage only made the wooden one. `make_metal_cage`
+  (MakeCage 120, BLACKSMITH/FORGE_FURNITURE, manager-order
+  only) + bare-MakeCage refusal + planner rule 5 forging a
+  named-metal cage when the jail is short and forge/bars
+  (≥3 of one metal)/fuel/manager are ready (held piece named
+  otherwise). Live scratch: planner emitted MakeCage IRON on
+  the live collect, order validated after office ensure,
+  iron cage forged (3 bars + 1 fuel), built, designate_jail
+  True/True/True, mandate criminal jailed chain=<cage>
+  serving. R2-16 remainder: justice_active flip,
+  interrogation, guild/export modes, literal Zokunthob crime.
 
 ## 9. Industries — production chains (R2-20)
 

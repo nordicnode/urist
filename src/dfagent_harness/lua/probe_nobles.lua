@@ -47,7 +47,19 @@ local ok, err = pcall(function()
     end
     out[key] = list
   end
-  result = {ok = true, nobles = out}
+  -- Living citizen count (status.lua definition: insane count,
+  -- ghosts/dead do not): ensure_manager_office gates the office
+  -- requirement on it (manager validates without an office
+  -- below population 20, wiki Position token / live 2026-12-14).
+  local citizens = 0
+  for _, u in ipairs(df.global.world.units.active) do
+    if dfhack.units.isCitizen(u, true)
+        and not dfhack.units.isDead(u)
+        and not dfhack.units.isGhost(u) then
+      citizens = citizens + 1
+    end
+  end
+  result = {ok = true, nobles = out, citizens = citizens}
 end)
 if not ok then
   result = {ok = false, error = tostring(err)}

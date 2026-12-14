@@ -24,6 +24,28 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/mood-meal-siege` (meal satisfaction + siege use case, UNMERGED; coordinator gates)
+
+Meal leg completed live scratch :194/5094: decide() with the
+real nobles probe appointed manager 5407, kitchen built,
+PrepareMeal order #0 validated (job 89, worker 5412), cohort
+EatGoodMeal focus -60000 -> +394/+395/+394 after eating a
+>20/unit meal; cheap 12/unit biscuits eaten earlier did NOT
+satisfy (value gate, wiki >20 or preferred). Crimes 0,
+category-1 held, mean stress +51 over ~12.6k ticks — trend
+bar still not met, USE_CASES row 3 stays Partial. Fix:
+ensure_manager_office no-ops ok below population 20 (probe_
+nobles carries living-citizen count; office validation starts
+at pop 20 — before, it queued a chair, waited 600 ticks and
+failed on every fresh fort while orders validated anyway).
+Siege leg: 3 real invader units, far detection (73 tiles),
+Shelter burrow+alert executed, 7/7 inside, near tier (7
+tiles, teleport disclosed — staged units have no army
+controller and do not approach), stand-down executed,
+survivors 7/7. Natural army invasion event UNVERIFIED.
+LP-26/VG-49 stay OPEN. Proof proof/mood-meal-siege/PROOF.md;
+scratch torn down verified rc=0.
+
 ## 2026-12-14 — branch `track/r2-21-milk-completion` (R2-21 milk-completion + guard reachability + pet direction, UNMERGED; coordinator gates)
 
 Milk-completion closed live: direct MakeCheese job

@@ -7469,6 +7469,31 @@ def ensure_manager_office(client: DFHackClient,
             detail={},
             fix=("Fix: appoint a manager (ui:appoint_noble), then "
                  "retry."))
+    # Below population 20 the manager validates work orders
+    # without an office (wiki Position token: MANAGE_PRODUCTION
+    # office validation starts at population 20; live scratch
+    # 2026-12-14, 7 citizens: PrepareMeal order validated and
+    # dispatched with no office, while this action queued a
+    # chair, waited 600 ticks, and failed — twice — keeping the
+    # planner's office chain armed and burning a decision slot
+    # on every fresh fort). An unreadable count (probe predating
+    # the field) falls through to ensuring, never to skipping.
+    citizens = probe.get("citizens")
+    if isinstance(citizens, int) and not isinstance(citizens, bool) \
+            and 0 <= citizens < 20:
+        return ActionResult(
+            ok=True, action="ensure_manager_office",
+            before={"manager_id": manager_id},
+            after={"manager_id": manager_id,
+                   "citizens": citizens,
+                   "office_required": False},
+            reason=(f"manager #{manager_id} needs no office yet: "
+                    f"{citizens} citizens (< 20) — work orders "
+                    f"validate without one until population 20"),
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"manager_id": manager_id,
+                    "citizens": citizens,
+                    "office_required": False})
     rooms = _run_helper(client, "rooms.lua", {}, timeout=timeout)
     if not rooms.get("ok", False):
         return ActionResult(

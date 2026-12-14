@@ -642,7 +642,11 @@ that could unblock it.
   sorts (survival tier first; then starved non-survival rows
   deferred ≥10,000 game ticks, oldest first — THR-B bar 2, so
   an aged row eventually executes ahead of a fresh P1 stream
-  instead of losing the static tiebreak forever; then
+  instead of losing the static tiebreak forever; deferral ages
+  survive a daemon restart (RR4-1: rebuilt at Planner
+  construction from the journal's deferred rows, rewind-guarded
+  on the first live tick, like the loop blocks and outcome
+  bans); then
   effective priority with aging, static priority, domain
   rank), the tick's budget caps still applying. Net rows journal as
   decider `rule`, fallback_reason `safety_net` — never as the

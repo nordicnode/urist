@@ -359,6 +359,31 @@ without a hand-written `ui:` step.
   then broker seats on the scratch fort); the catalog wrapper
   is offline-tested only — see `proof/trade-caravan-leg/PROOF.md`.
 
+### `activate_justice(display=None, timeout=30.0)`
+
+Activate the justice system. `justice_active` flips when the
+z status screen opens with a sheriff or captain of the guard
+seated — appointment alone never flips it (live 2026-12-14,
+proof/r2-16-remainder4), which is why harness forts sat with
+justice inactive and mandate violations produced no crime.
+Already active is a no-op success (no keys sent); no officer
+seated is a named refusal. The planner emits this directly
+(rule 7) when an officer is seated and justice is inactive.
+Build jail cells first: activation starts sentences, and a
+prison sentence with no designated cell downgrades to a
+beating.
+
+### `interrogate(unit, display=None, timeout=30.0)`
+
+Order an interrogation of a suspect via the justice screen
+(z -> Justice tab -> `i` -> choice, navigated closed-loop
+off the screen probe). Needs an open case and a captain of
+the guard, who carries out the InterrogateSubject job on
+game time (live 2026-12-14); a success can reveal a
+conspiracy on the counterintelligence screen. Interrogating
+an innocent dwarf costs only work time. Never convicts —
+conviction stays a player decision.
+
 ### `manager_order_remove(order_id)`
 
 Remove a manager order by id (erase from `world.manager_orders` +

@@ -136,6 +136,8 @@ __all__ = [
     "trade_enter",
     "trade_leave",
     "appoint_noble",
+    "activate_justice",
+    "interrogate",
     "trade_sell",
     "trade_buy",
     "trade_confirm",
@@ -5372,6 +5374,102 @@ def appoint_noble(client: DFHackClient, noble: str, unit: Any,
         detail={"noble": noble, "unit": unit_id, "display": disp})
 
 
+def _display_or_fail(display: Optional[str], screen: str) -> str:
+    disp = display if display is not None \
+        else os.environ.get("DF_AGENT_DISPLAY")
+    if not isinstance(disp, str) or not disp:
+        raise _Fail(
+            "precondition",
+            f"no display configured: pass display or set "
+            f"DF_AGENT_DISPLAY (the {screen} needs the game "
+            f"window; no UI action falls back to :99)")
+    return disp
+
+
+def activate_justice(client: DFHackClient,
+                     display: Optional[str] = None,
+                     timeout: float = 30.0) -> ActionResult:
+    """Activate the justice system (status-screen open).
+
+    justice_active flips when the z status screen opens with a
+    sheriff or captain of the guard seated — appointment alone
+    never flips it (live 2026-12-14, proof/r2-16-remainder4),
+    which is why harness forts sat with justice inactive and
+    mandate violations produced no crime. Already active is a
+    no-op success; no officer seated is a named refusal.
+    """
+    disp = _display_or_fail(display, "status screen")
+    started = time.monotonic()
+    from . import ui as ui_mod
+    try:
+        out = ui_mod.activate_justice(client, disp, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - a UI run is a result
+        raise _Fail("transport",
+                    f"the status screen run failed: {exc}") from exc
+    if not isinstance(out, dict):
+        raise _Fail("transport",
+                    f"the status screen returned no result ({out!r})")
+    reason = str(out.get("reason") or "justice activation failed")
+    if not out.get("ok"):
+        raise _Fail("verification", reason)
+    return ActionResult(
+        ok=True, action="activate_justice",
+        before={"display": disp},
+        after={"justice_active": out.get("justice_active")},
+        reason=reason,
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"display": disp})
+
+
+def interrogate(client: DFHackClient, unit: Any,
+                display: Optional[str] = None,
+                timeout: float = 30.0) -> ActionResult:
+    """Order an interrogation of a unit via the justice screen.
+
+    Needs an open case and (on the proven route) a captain of
+    the guard, who carries out the InterrogateSubject job on
+    game time. The order's acceptance is verified on the
+    screen; the outcome is read afterwards from the justice
+    section / counterintelligence screen, never claimed here.
+    Interrogating an innocent dwarf has no negative effect
+    besides lost work time (wiki); conviction stays a player
+    decision — this action never convicts.
+    """
+    if isinstance(unit, bool):
+        raise _Fail("precondition", f"bad unit {unit!r}")
+    if isinstance(unit, int):
+        unit_id = unit
+    elif isinstance(unit, str) and unit.strip().isdigit():
+        unit_id = int(unit.strip())
+    else:
+        raise _Fail("precondition", f"bad unit {unit!r}")
+    if unit_id < 0:
+        raise _Fail("precondition", f"bad unit {unit!r}")
+    disp = _display_or_fail(display, "justice screen")
+    started = time.monotonic()
+    from . import ui as ui_mod
+    try:
+        out = ui_mod.interrogate(client, unit_id, disp,
+                                 timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - a UI run is a result
+        raise _Fail("transport",
+                    f"the justice screen run failed: {exc}") from exc
+    if not isinstance(out, dict):
+        raise _Fail("transport",
+                    f"the justice screen returned no result ({out!r})")
+    reason = str(out.get("reason") or "the interrogation failed")
+    if not out.get("ok"):
+        raise _Fail("verification", reason)
+    return ActionResult(
+        ok=True, action="interrogate",
+        before={"unit": unit_id, "display": disp},
+        after={"target": out.get("target"),
+               "cases": out.get("cases")},
+        reason=reason,
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={"unit": unit_id, "display": disp})
+
+
 #: Every df.unit_labor name (the farming labor is PLANT,
 #: not FARMING/FARMER). Generated from the grounded source,
 #: tests/fixtures/runtime-enums-0.47.05-r8.json
@@ -10204,6 +10302,8 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "trade_buy": trade_buy,
     "trade_confirm": trade_confirm,
     "appoint_noble": appoint_noble,
+    "activate_justice": activate_justice,
+    "interrogate": interrogate,
     "create_burrow": create_burrow,
     "retarget_burrow": retarget_burrow,
     "build_wall": build_wall,

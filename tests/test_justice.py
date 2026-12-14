@@ -651,12 +651,15 @@ class TestCrimeModeName(unittest.TestCase):
     def test_live_crime_mode_names(self):
         # Live crimes only: mode 0 is a production-mandate
         # violation (2026-12-12), NOT the df.crime_type enum's
-        # "Bribery"; modes 1-3 are unmapped fortress modes.
+        # "Bribery"; mode 2 is the guild job-order violation
+        # (2026-12-14, screen-labelled); mode 1 (export) and
+        # mode 3 stay unmapped until a live crime maps them.
         self.assertEqual(crime_mode_name(-1), "NONE")
         self.assertEqual(crime_mode_name(0),
                          "Violation of Production Order")
         self.assertIsNone(crime_mode_name(1))
-        self.assertIsNone(crime_mode_name(2))
+        self.assertEqual(crime_mode_name(2),
+                         "Violation of Job Order")
         self.assertIsNone(crime_mode_name(3))
         self.assertEqual(crime_mode_name(5), "Disorderly Conduct")
 
@@ -1129,14 +1132,18 @@ class TestMandateWatch(unittest.TestCase):
         self.assertIsNone(out[0]["ticks_left"])
         self.assertFalse(out[0]["expiring"])
 
-    def test_int_mode_reported_raw_never_mapped(self):
-        # Mode 2 (presumed Guild) is not live-proven: raw only.
-        # Modes 0/1 are live-mapped Export/Make (2026-12-12).
+    def test_int_mode_live_mapped(self):
+        # Modes 0/1 Export/Make live 2026-12-12; mode 2 Guild
+        # live 2026-12-14 (expiry created the mode-2 job-order
+        # crime). An unmapped mode stays raw, never guessed.
         out = mandate_watch([self._mandate(mode=2)])
         self.assertEqual(out[0]["mode"], 2)
-        self.assertIsNone(out[0]["mode_name"])
+        self.assertEqual(out[0]["mode_name"], "Guild")
         out = mandate_watch([self._mandate(mode=1)])
         self.assertEqual(out[0]["mode_name"], "Make")
+        out = mandate_watch([self._mandate(mode=7)])
+        self.assertEqual(out[0]["mode"], 7)
+        self.assertIsNone(out[0]["mode_name"])
 
     def test_live_export_ban_shape(self):
         # Live 2026-12-12 (r2-16-rest): mayor Lòr's export ban —

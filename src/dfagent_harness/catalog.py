@@ -1083,6 +1083,30 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"noble": "manager", "unit": "unit_5407"},
     },
+    "activate_justice": {
+        "params": {
+            "display": "X display; defaults to DF_AGENT_DISPLAY.",
+        },
+        "constraints": [
+            "Justice activates only when the status screen "
+            "opens with a sheriff/captain seated; appointment "
+            "alone never flips it. Already active: no-op. No "
+            "officer: refusal. Jail cells first — a prison "
+            "sentence with no cell downgrades to a beating.",
+        ],
+        "example": {},
+    },
+    "interrogate": {
+        "params": {
+            "unit": "The suspect's unit_<n> id.",
+            "display": "X display; defaults to DF_AGENT_DISPLAY.",
+        },
+        "constraints": [
+            "Needs an open case and a captain of the guard; "
+            "can reveal a conspiracy. Never convicts.",
+        ],
+        "example": {"unit": "unit_5409"},
+    },
 }
 
 

@@ -394,7 +394,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # R2-21 work/restraint 2026-12-14: three actions;
         # full 51,734, cap 51,800 (budget re-derived in
         # decision_llm: 17,267 of 18,000 catalog tokens).
-        self.assertLess(len(text), 51800)
+        # R2-16 remainder4 2026-12-14: activate_justice +
+        # interrogate; full 52,599, cap 52,700 (17,567 of
+        # 18,000 catalog tokens).
+        self.assertLess(len(text), 52700)
         self.assertGreater(len(text), 20000)
 
 
@@ -966,7 +969,10 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # live 56,152, omitted []; cap 57,100.
         # RR4-7 2026-12-14: live 49,609 after safe trims,
         # omitted []; cap lowered to 51,000.
-        self.assertLess(len(text), 51000)
+        # R2-21 work/restraint + R2-16 remainder4
+        # 2026-12-14: live 51,781, omitted []; pin 51,800,
+        # cap 52,700.
+        self.assertLess(len(text), 51800)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

@@ -492,7 +492,13 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # accountant tokens, inside CATALOG_BUDGET_TOKENS 18,000
 # (57.6% of the 30,000 snapshot target); system + catalog +
 # target snapshot = ~48,900, inside WARNING 60,000.
-CATALOG_MAX_CHARS = 51800
+# R2-16 remainder4 (2026-12-14) added activate_justice +
+# interrogate (prose tightened): full 52,599 / live 51,781,
+# nothing omitted. Re-derived: cap 52,700 = 17,567
+# accountant tokens, inside 18,000 (58.6% of target);
+# system + catalog + target snapshot = ~49,200, inside
+# WARNING 60,000.
+CATALOG_MAX_CHARS = 52700
 CATALOG_BUDGET_TOKENS = TARGET_TOKENS * 3 // 5
 PROMPT_BUDGET_TOKENS = WARNING_TOKENS
 
@@ -780,6 +786,8 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     # planner's broker/manager rules use (rule 3b, P3). The action is
     # key-driven, so it needs a display; the refusal is in the action.
     "appoint_noble": ("needs", 3),
+    "activate_justice": ("needs", 2),
+    "interrogate": ("needs", 3),
     # R2-15: shelter actions. create_burrow is preparation
     # (mid priority); set_civilian_alert is the emergency
     # switch — the live equivalent of locking a door.

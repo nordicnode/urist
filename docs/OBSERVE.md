@@ -235,8 +235,12 @@ continues with demands unknown.
 From `lua/probe_justice.lua` (one Lua call, bounded — see below).
 `{justice_active, crimes, incidents, punishments, officers, guard,
 counts}`.
-`justice_active` is `df.global.ui.justice_active` (false with no
-sheriff appointed). `crimes` / `incidents` are bounded windows over
+`justice_active` is `df.global.ui.justice_active`. It flips
+true only when the z status screen opens with a sheriff or
+captain seated — appointment alone never flips it (live
+2026-12-14), so an officer with `justice_active` false means
+justice has never been activated (`activate_justice`; the
+planner emits it). `crimes` / `incidents` are bounded windows over
 `world.crimes.all` (a `crime_handlerst`; `.all` is the list —
 `.order_load` does NOT exist in r8) and `world.incidents.all`:
 those vectors are unbounded history and the unbounded probe hit

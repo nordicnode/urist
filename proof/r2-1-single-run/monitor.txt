@@ -1,0 +1,63 @@
+D1 tick=391170 task:cook goal=food:cook failed decider=llm:qwen4-35b-a3b :: manager order #0 for PrepareMeal x3 did not finish within 600 game ticks (120s wall cap) (FOOD stacks 0 -> 0, 
+D2 tick=391170 designate_chop goal=wood:chop deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D3 tick=391170 dig_to_completion goal=expansion:dig deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D4 tick=391170 task:farm goal=food:farm failed decider=llm:qwen4-35b-a3b :: no crop can be planted on farm plot #5 this season: no crop can be planted here this season: no seeds on hand 
+D5 tick=391170 designate_gather goal=food:gather executed decider=rule :: marked 24 shrub(s) in [157, 3, 55, 167, 13, 55]; 24 GatherPlants job(s) spawned
+D6 tick=391170 labor_toggle goal=idle:labor:CARPENTER:10123 executed decider=rule :: labor CARPENTER enabled on Doren Kikrostmonang
+D7 tick=391177 log goal=needs:hospital:staffing:held deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D8 tick=391177 log goal=well:site:held deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D9 tick=391177 log goal=pump:site:held deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D10 tick=391177 labor_toggle goal=labor:ANIMALTRAIN:10122 deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D11 tick=391177 log goal=needs:farm-fallow deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D12 tick=391177 dig_to_completion goal=expansion:stairwell deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D13 tick=391177 designate_chop goal=wood:chop executed decider=rule :: marked 4 tree(s) in [98, 81, 55, 101, 88, 55]; 4 FellTree job(s) spawned
+D14 tick=391177 dig_to_completion goal=expansion:dig executed decider=rule :: dug down-stair in [96, 98, 54, 96, 98, 54]: Dig job 1463 spawned, box [96, 98, 54, 96, 98, 54] down-stair: dug
+D15 tick=391177 create_zone goal=food:training-zone executed decider=rule :: animal_training zone #27 created at (92,87,55) (3x3)
+D16 tick=391542 dig_to_completion goal=expansion:dig deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D17 tick=391542 task:gather goal=food:gather executed decider=llm:qwen4-35b-a3b :: marked 22 shrub(s) in [111, 43, 55, 121, 53, 55]; 19 GatherPlants job(s) spawned
+D18 tick=391542 queue_job goal=drink:barrels executed decider=rule :: queued make_barrel x4 on building #3 (jobs [1496, 1497, 1498, 1499])
+D19 tick=391718 task:cook goal=food:cook deferred decider=llm:qwen4-35b-a3b :: deferred: survival budget cap reached (2 per tick)
+D20 tick=391718 queue_job goal=drink:barrels deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D21 tick=391718 suspend_job goal=needs:eat-suspend:10125 executed decider=rule :: job #1468 (StoreItemInStockpile) suspended for unit #10125
+D22 tick=391718 dig_to_completion goal=expansion:dig executed decider=rule :: dug up-stair in [96, 98, 53, 96, 98, 53]: Dig job 1501 spawned, box [96, 98, 53, 96, 98, 53] up-stair: dug (de
+D23 tick=392061 task:cook goal=food:cook failed decider=llm:qwen4-35b-a3b :: manager order #1 for PrepareMeal x4 did not finish within 600 game ticks (120s wall cap) (FOOD stacks 0 -> 0, 
+D24 tick=392061 dig_to_completion goal=expansion:dig failed decider=rule :: Dig job 1508 was not claimed by any miner within 150 game ticks (30s wall cap): a citizen holds a pick but no 
+D25 tick=392061 queue_job goal=drink:barrels executed decider=rule :: queued make_barrel x1 on building #3 (jobs [1507])
+D26 tick=392823 dig_to_completion goal=expansion:dig deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D27 tick=392823 log goal=needs:hospital:staffing:held deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D28 tick=392823 log goal=well:site:held deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D29 tick=392823 log goal=pump:site:held deferred decider=rule :: deferred: survival budget cap reached (2 per tick)
+D30 tick=392823 labor_toggle goal=labor:ANIMALTRAIN:10122 deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D31 tick=392823 build_workshop goal=production:woodfurnace deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D32 tick=392823 log goal=needs:farm-fallow deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D33 tick=392823 dig_to_completion goal=expansion:stairwell deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D34 tick=392823 suspend_job goal=needs:eat-suspend:10125 executed decider=rule :: job #1517 (StoreItemInStockpile) suspended for unit #10125
+D35 tick=392823 suspend_job goal=needs:eat-suspend:10127 executed decider=rule :: job #1491 (GatherPlants) suspended for unit #10127
+D36 tick=392823 assign_training goal=food:train-war:10130 executed decider=rule :: dog unit_10130 assigned for war training; an ANIMALTRAIN dwarf trains it in its pasture or an animal_training 
+D37 tick=392883 task:stock_drink goal=drink:stock failed decider=llm:qwen4-35b-a3b :: step 1/2 (task:make_barrel) failed: queued make_barrel x1 on building #3 but the job did not finish within 600
+D38 tick=392883 dig_to_completion goal=expansion:dig failed decider=rule :: Dig job 1513 was not claimed by any miner within 150 game ticks (30s wall cap): a citizen holds a pick but no 
+D39 tick=392883 suspend_job goal=needs:feed-zasit executed decider=llm:qwen4-35b-a3b :: job #1486 (GatherPlants) suspended for unit #10127
+D40 tick=393850 suspend_job goal=needs:eat-suspend:10127 executed decider=rule :: job #1479 (GatherPlants) suspended for unit #10127
+D41 tick=393850 task:gather goal=drink:brew-stock executed decider=llm:qwen4-35b-a3b :: marked 23 shrub(s) in [126, 71, 55, 136, 81, 55]; 22 GatherPlants job(s) spawned
+D42 tick=394009 task:stock_drink goal=drink:brew failed decider=llm:qwen4-35b-a3b :: step 1/2 (task:make_barrel) failed: queued make_barrel x1 on building #3 but the job did not finish within 600
+D43 tick=394779 labor_toggle goal=labor:STONE_CRAFT:10122 deferred decider=rule :: deferred: non-survival budget cap reached (1 per tick)
+D44 tick=394779 suspend_job goal=needs:eat-suspend:10127 executed decider=rule :: job #1529 (GatherPlants) suspended for unit #10127
+D45 tick=394779 designate_gather goal=drink:brewstock executed decider=llm:qwen4-35b-a3b :: marked 19 shrub(s) in [179, 64, 55, 189, 74, 55]; 19 GatherPlants job(s) spawned
+D46 tick=395040 task:stock_drink goal=drink:brew failed decider=llm:qwen4-35b-a3b :: step 1/2 (task:make_barrel) failed: queued make_barrel x1 on building #3 but the job did not finish within 600
+E191 tick=395040 loop_detected :: recurring loop: task:stock_drink goal=drink:brew count=3 severity=1 ticks=[392883, 394009, 395040] :: log a loop warning for drink:brew and watch the next tick — the same action keeps failing
+D47 tick=395040 suspend_job goal=needs:zasit-eat executed decider=llm:qwen4-35b-a3b :: job #1534 (GatherPlants) suspended for unit #10127
+D48 tick=395040 labor_toggle goal=labor:STONE_CRAFT:10122 executed decider=rule :: labor STONE_CRAFT enabled on Kûbuk Ildomdumat
+D49 tick=395803 suspend_job goal=needs:eat-zasit executed decider=llm:qwen4-35b-a3b :: job #1532 (GatherPlants) suspended for unit #10127
+D50 tick=395803 queue_job goal=drink:brew-stock executed decider=llm:qwen4-35b-a3b :: queued make_barrel x1 on building #3 (jobs [1584])
+D51 tick=395803 queue_job goal=needs:craft executed decider=rule :: queued make_craft x1 on building #10 (jobs [1585])
+D52 tick=395902 task:stock_drink goal=drink:brew failed decider=llm:qwen4-35b-a3b :: step 1/2 (task:make_barrel) failed: queued make_barrel x1 on building #3 but the job did not finish within 600
+E218 tick=395902 loop_detected :: recurring loop: task:stock_drink goal=drink:brew count=3 severity=2 ticks=[394009, 395040, 395902] :: block drink:brew until the underlying state changes — the same action keeps failing and its fix hi
+E219 tick=395902 loop_blocked :: task:stock_drink goal=drink:brew is blocked until its cause clears :: step 1/2 (task:make_barrel) failed: queued make_barrel x1 on building #3 but the job did not finish within 600 game ticks (120s wa
+BLOCK FIRED watermark D52 tick=395902
+D53 tick=396655 suspend_job goal=needs:eat-suspend:10127 executed decider=rule :: job #1531 (GatherPlants) suspended for unit #10127
+D54 tick=396655 build_workshop goal=drink:barrels executed decider=llm:qwen4-35b-a3b :: carpenter workshop #28 built at [93, 100, 55] (construction_stage 3)
+D55 tick=397426 designate_gather goal=outcome:drink:gather executed decider=rule :: marked 27 shrub(s) in [181, 41, 55, 191, 51, 55]; 27 GatherPlants job(s) spawned
+D56 tick=397426 suspend_job goal=needs:zasit-eat executed decider=llm:qwen4-35b-a3b :: job #1541 (GatherPlants) suspended for unit #10127
+D57 tick=397558 labor_toggle goal=drink:brew-stock executed decider=llm:qwen4-35b-a3b :: labor HERBALIST enabled on Kol Nilkûbuk
+STOP success-shape max_tick=397558 advanced=6388 post_block_model=3
+PAUSE 200 b'{"ok": true, "loop_paused": true}'

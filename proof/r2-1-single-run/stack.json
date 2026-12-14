@@ -1,0 +1,13 @@
+{
+  "track": "r2-1-single-run",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-1/df",
+  "state_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-1-single/state",
+  "display": ":182",
+  "http_port": 8812,
+  "df_port": 5082,
+  "pids": {
+    "daemon": 75445,
+    "df": 74365,
+    "xvfb": 73276
+  }
+}

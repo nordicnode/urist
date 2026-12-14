@@ -168,6 +168,10 @@ _ENABLING_ACTIONS = frozenset({
     # the geld job / the potash haul + harvest, judged on
     # their own routes.
     "mark_gelding",
+    "assign_training",
+    "assign_cage",
+    "unassign_cage",
+    "forbid_clutch",
     "set_fertilize",
 })
 

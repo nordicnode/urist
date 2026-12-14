@@ -440,7 +440,11 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # rebased onto r2-16-remainder (designate_jail): full
 # catalog 52,694 / live 51,871, nothing omitted; cap
 # 51,400 -> 52,800.
-CATALOG_MAX_CHARS = 52800
+# R2-21 remainder2 (2026-12-13) added assign_training +
+# assign_cage + unassign_cage + forbid_clutch: full
+# catalog 55,042 / live 54,219, nothing omitted; cap
+# 52,800 -> 55,200.
+CATALOG_MAX_CHARS = 55200
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -609,6 +613,10 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "unassign_pasture": ("needs", 3),
     "mark_slaughter": ("needs", 2),
     "mark_gelding": ("needs", 3),
+    "assign_training": ("needs", 3),
+    "assign_cage": ("needs", 3),
+    "unassign_cage": ("needs", 3),
+    "forbid_clutch": ("needs", 3),
     "set_fertilize": ("needs", 3),
     # G1/VG-37: enabling burial is ghost prevention (needs).
     "set_coffin_burial": ("needs", 3),
@@ -894,6 +902,8 @@ _BUILDING_ID_CHECKS: dict[str, list[tuple[str, str | None]]] = {
     "queue_job": [("building_id", "Workshop")],
     "set_farm_crop": [("building_id", "FarmPlot")],
     "assign_pasture": [("building_id", "Civzone")],
+    "assign_cage": [("building_id", "Cage")],
+    "forbid_clutch": [("building_id", "NestBox")],
     "set_fertilize": [("building_id", "FarmPlot")],
     "deconstruct_building": [("building_id", None)],
     "lock_door": [("building_id", "Door")],

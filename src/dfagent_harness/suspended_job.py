@@ -400,6 +400,17 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # WOOD_CRAFT, potash POTASH_MAKING (skills -> labors,
     # fixture; all three live 2026-12-13/14).
     ("GeldAnimal", None): "GELD",
+    # R2-21 remainder2: training/taming/caging jobs.
+    # ANIMALTRAIN is both skill and labor (fixture);
+    # CageLargeCreature/CageSmallCreature are worked by
+    # HAUL_ANIMALS holders (live 2026-12-13: 17 holders,
+    # assigned cat caged without ANIMALCARE staffing).
+    ("TrainWarAnimal", None): "ANIMALTRAIN",
+    ("TrainHuntingAnimal", None): "ANIMALTRAIN",
+    ("TrainAnimal", None): "ANIMALTRAIN",
+    ("TameAnimal", None): "ANIMALTRAIN",
+    ("CageLargeCreature", None): "HAUL_ANIMALS",
+    ("CageSmallCreature", None): "HAUL_ANIMALS",
     ("MakeTool", None): "WOOD_CRAFT",
     ("MakePotashFromAsh", None): "POTASH_MAKING",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",

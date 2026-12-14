@@ -708,6 +708,65 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"unit_id": "unit_10235", "enable": True},
     },
+    "assign_training": {
+        "params": {
+            "unit_id": "Animal unit id unit_<n> from "
+                       "GET /v1/animals (wild_caged for tame).",
+            "mode": "war, hunting, tame or none.",
+            "trainer_id": "Optional citizen unit_<n>; omit "
+                          "for any available trainer.",
+        },
+        "constraints": [
+            "War/hunting: tame adult trainable animal "
+            "(dogs), loose in a pasture or animal_training "
+            "zone, ANIMALTRAIN labor held — otherwise the "
+            "job never fires. Tame: captured wild animal, "
+            "fully wild must be caged. Breeding females "
+            "stay untrained.",
+        ],
+        "example": {"unit_id": "unit_10130", "mode": "war"},
+    },
+    "assign_cage": {
+        "params": {
+            "unit_id": "Tame animal unit id unit_<n>.",
+            "building_id": "Built Cage id bldg_<n> "
+                           "(GET /v1/animals cages).",
+        },
+        "constraints": [
+            "A HAUL_ANIMALS dwarf leads it in. Pets and "
+            "grazers refused (pets cannot be caged; grazers "
+            "starve without grass). Caged animals do not "
+            "path, breed or adopt. Make a cage: queue_job "
+            "make_cage at a carpenter, build_furniture "
+            "kind=Cage.",
+        ],
+        "example": {"unit_id": "unit_10206",
+                    "building_id": "bldg_23"},
+    },
+    "unassign_cage": {
+        "params": {
+            "unit_id": "Tame animal unit id unit_<n>.",
+        },
+        "constraints": [
+            "Removes the cage assignment; a dwarf releases "
+            "the animal.",
+        ],
+        "example": {"unit_id": "unit_10206"},
+    },
+    "forbid_clutch": {
+        "params": {
+            "building_id": "Built nest box id bldg_<n> "
+                           "(GET /v1/animals nest_boxes).",
+            "enable": "true forbids; false unforbids.",
+        },
+        "constraints": [
+            "A forbidden clutch is not collected, so a "
+            "fertilized clutch can hatch. Unforbid if it "
+            "has not hatched in two seasons.",
+        ],
+        "example": {"building_id": "bldg_11",
+                    "enable": True},
+    },
     "set_fertilize": {
         "params": {
             "building_id": "Farm plot id bldg_<n>.",

@@ -129,6 +129,12 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     "unassign_pasture": {"unit_id": "unit"},
     "mark_slaughter": {"unit_id": "unit"},
     "mark_gelding": {"unit_id": "unit"},
+    "assign_training": {"unit_id": "unit",
+                        "trainer_id": "unit"},
+    "assign_cage": {"unit_id": "unit",
+                    "building_id": "bldg"},
+    "unassign_cage": {"unit_id": "unit"},
+    "forbid_clutch": {"building_id": "bldg"},
     "set_fertilize": {"building_id": "bldg"},
 }
 

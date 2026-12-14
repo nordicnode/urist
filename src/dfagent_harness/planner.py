@@ -2525,6 +2525,26 @@ def _able_workers(citizens: Any) -> list[dict[str, Any]]:
     return able
 
 
+def _able_holder(citizen: Any) -> bool:
+    """True when a citizen holding a labor counts as hands:
+    sane (LP-21) and not at breaking point (VG-49: a
+    category-0 dwarf takes no work jobs, so counting him
+    reads a labor want as met while queued work sits
+    handless). Category 1 counts — a highly stressed dwarf
+    works. Unreadable stress fails closed (not a holder),
+    the _able_workers direction. Never raises."""
+    if not isinstance(citizen, dict):
+        return False
+    if _is_mood_insane(citizen):
+        return False
+    stress = citizen.get("stress")
+    category = (stress.get("category")
+                if isinstance(stress, dict) else None)
+    return (isinstance(category, int)
+            and not isinstance(category, bool)
+            and 1 <= category <= 6)
+
+
 def _site_occupied(buildings: list, site: tuple) -> bool:
     """True when any building's rect overlaps the site (a pos
     of 3 ints, or a box of 6). A building carries x1/y1/x2/y2/z.
@@ -3294,7 +3314,7 @@ def _farm_decisions(s: dict[str, Any],
                     if isinstance(c, dict)
                     and isinstance(c.get("labors"), list)
                     and "PLANT" in c["labors"]
-                    and not _is_mood_insane(c)]
+                    and _able_holder(c)]
         if len(_holders) < _want:
             _candidates = [c for c in s["citizen_list"]
                            if isinstance(c, dict)
@@ -3699,7 +3719,7 @@ def _survival_labor_decisions(s: dict[str, Any],
                         if isinstance(c, dict)
                         and isinstance(c.get("labors"), list)
                         and _labor in c["labors"]
-                        and not _is_mood_insane(c)]
+                        and _able_holder(c)]
             if len(_holders) >= _want:
                 continue
             _candidates = [c for c in s["citizen_list"]
@@ -3762,7 +3782,7 @@ def _miner_labor_decisions(s: dict[str, Any],
                          if isinstance(c, dict)
                          and isinstance(c.get("labors"), list)
                          and "MINE" in c["labors"]
-                         and not _is_mood_insane(c)]
+                         and _able_holder(c)]
         if len(_mine_holders) < 2:
             _candidates = [c for c in s["citizen_list"]
                            if isinstance(c, dict)
@@ -5095,6 +5115,28 @@ def decide(state: dict[str, Any],
                 _meeting["decision"], _meeting["reason"],
                 _meeting["action"], _meeting["kwargs"],
                 goal_key=_meeting["goal_key"]))
+
+    # -- 1h2. Breaking dwarf: labor strip (VG-49) -------------
+    # LP-26/VG-49: the relief lever executable on a
+    # non-working dwarf. Craft/meal/slab (1f/1g/4a) queue
+    # work jobs a category-0 dwarf never claims; toggling
+    # his non-relief labors off (idle.labor_strip_step) is
+    # instant, needs nothing from him, and stops his held
+    # labors reading holder wants as met while queued work
+    # sits handless. The LP-26 guard boosts it to priority
+    # 1 on a break-imminent tick like 1f/1g. Also rides the
+    # safety net.
+    if not _last_dwarf_insane:
+        from .idle import labor_strip_step as _strip_step_fn
+        _strip = _strip_step_fn(s)
+        if _strip is not None \
+                and not _blocked(_strip["goal_key"]):
+            decisions.append(Decision(
+                1 if _guard_reason is not None
+                else _strip["priority"], _strip["domain"],
+                _strip["decision"], _strip["reason"],
+                _strip["action"], _strip["kwargs"],
+                goal_key=_strip["goal_key"]))
 
     # -- 1i. Idle hands: assign idle dwarves to waiting work ----
     # S2 live (2026-12-03): 22 of 25 dwarves idle while the
@@ -6489,7 +6531,7 @@ def decide(state: dict[str, Any],
                             if isinstance(c, dict)
                             and isinstance(c.get("labors"), list)
                             and _labor in c["labors"]
-                            and not _is_mood_insane(c)]
+                            and _able_holder(c)]
                 if _holders:
                     continue
                 _candidates = [c for c in s["citizen_list"]
@@ -6901,7 +6943,7 @@ def decide(state: dict[str, Any],
                         and isinstance(c.get("labors"), list)
                         and any(_lab in c["labors"]
                                 for _lab in _FORGE_LABORS)
-                        and not _is_mood_insane(c)]
+                        and _able_holder(c)]
                     if _forge_holders:
                         decisions.append(Decision(
                             4, "production", "build a forge",
@@ -8692,6 +8734,26 @@ def _safety_net_decisions(state: dict[str, Any],
                 net.append(_credit(_d))
                 claimed.append(_d)
         except Exception:  # noqa: BLE001 - the zone stays out
+            pass
+        # Labor strip (rule 1h2, LP-26/VG-49): same
+        # reasoning as the meeting area — the
+        # non-working-dwarf relief must not starve on model
+        # ticks. Guard boost like 1f/1g.
+        try:
+            from .idle import labor_strip_step as _strip_step_fn
+            _strip = _strip_step_fn(s)
+            if _strip is not None \
+                    and _strip["goal_key"] not in _blocked:
+                _d = Decision(
+                    1 if guard_reason is not None
+                    else _strip["priority"],
+                    _strip["domain"],
+                    _strip["decision"], _strip["reason"],
+                    _strip["action"], _strip["kwargs"],
+                    goal_key=_strip["goal_key"])
+                net.append(_credit(_d))
+                claimed.append(_d)
+        except Exception:  # noqa: BLE001 - the strip stays out
             pass
     try:
         from .idle import idle_hands_step as _idle_step_fn

@@ -847,7 +847,10 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # R2-21 remainder2 2026-12-13: assign_training +
         # assign_cage + unassign_cage + forbid_clutch;
         # live 54,219, omitted []; pin 54,300, cap 55,200.
-        self.assertLess(len(text), 54300)
+        # lp26-vg49-relief 2026-12-13: base ebf040f already
+        # measures 54,311 (pin stale on main, pre-existing);
+        # pin 54,400, cap unchanged.
+        self.assertLess(len(text), 54400)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

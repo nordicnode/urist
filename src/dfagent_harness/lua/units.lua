@@ -158,11 +158,23 @@ local ok, err = pcall(function()
         stress_level = soul.personality.stress_level
         stress_category = dfhack.units.getStressCategory(u)
         for _, n in ipairs(soul.personality.needs) do
-          needs[#needs+1] = {
+          local entry = {
             need = tostring(df.need_type[n.id]),
             level = n.need_level,
             focus = n.focus_level,
           }
+          -- PrayOrMeditate is per-deity (live-probed
+          -- 2026-12-13: need.deity_id is the worshipped
+          -- deity's histfig id; other needs carry -1). The
+          -- intervention line names THIS deity — a temple
+          -- to another deity does not serve the need. Emit
+          -- only a real deity id.
+          local deity_id = dfh_try(function()
+            return n.deity_id end, nil)
+          if deity_id ~= nil and deity_id >= 0 then
+            entry.deity_id = deity_id
+          end
+          needs[#needs+1] = entry
         end
       end
       local skills = dfh_arr()

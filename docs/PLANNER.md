@@ -15,7 +15,7 @@ every 30 s, max 2 actions, every decision journalled with its reason
 | 1 | threat | siege-scale hostiles (≥3 at any distance, or 2+ near/critical): create Shelter burrow + civilian alert; lock shelter door once citizens are inside (or hostiles close on the doorway with ≥half inside) and wall the room tile beside the door; clear map lowers alert, removes the wall-seal, re-opens sealed doors |
 | 2 | threat | hostile 6–15 tiles: watch (log only); sealable-shelter route: dig stair/doorway/room, make+build door, underground Shelter burrow (before any siege) |
 | 2 | nobles | appoint a manager (required — manager orders are never worked without one) |
-| 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking or highly stressed dwarf with a deeply unmet Socialize need. Rules 1f/1g/1h/1i also run on model ticks through the safety net (§ below) |
+| 2 | needs | idle hands (rule 1i): mass idleness assigns an idle dwarf to waiting work; meeting area (rule 1h): a breaking or highly stressed dwarf with a deeply unmet Socialize need; labor strip (rule 1h2): a breaking dwarf's non-relief labors toggled off. Rules 1f/1g/1h/1h2/1i also run on model ticks through the safety net (§ below) |
 | 2 | needs | drink/food low (warn level): the whole chain in parallel — brew / cook, gather, barrel top-up, still/kitchen links (food-buffer-rot, brew-warn-priority) |
 | 4 | needs | stress relief (LP-26): craft / cooked meal when a need is deeply unmet |
 | 4 | production | carpenter, kitchen, beds (make or place), barrels |
@@ -627,7 +627,21 @@ that could unblock it.
   a P1 early-warning item of his own (`stressed_dwarf`) with
   the same lines; an insane dwarf's item says he takes no
   orders. See STRESS.md §2.4–2.4d.
-- Safety net (2026-12-04): rules 1f/1g/1h/1i run on model
+- Labor strip (rule 1h2, LP-26/VG-49): a sane category-0
+  adult's non-relief labors are toggled off one per tick
+  (`idle.labor_strip_step`, goal
+  `needs:labor-strip:<cid>:<labor>`, guard-boosted like
+  1f/1g, rides the safety net). A category-0 dwarf takes
+  no work jobs (VG-49), so queued-work relief cannot
+  execute on him; the toggle is instant and needs nothing
+  from him. Relief labors (STONE_CRAFT/WOOD_CRAFT/COOK/
+  CARPENTER/MASON/DETAIL) are exempt. Holder counting
+  excludes category-0 holders everywhere it decides hands
+  (idle-hands, PLANT/labor-want/MINE/§11/forge sites;
+  category 1 counts, unreadable stress fails closed) —
+  before this, a breaking holder read a labor want as met
+  while queued work sat handless. See STRESS.md §2.7.
+- Safety net (2026-12-04): rules 1f/1g/1h/1h2/1i run on model
   ticks too, not only when the model fails. The wiring
   before this returned the model's decisions whenever the
   model answered, so these rules only ran on model-failure
@@ -913,7 +927,7 @@ partial state.
 |---|---|
 | Military squads, training, stationing | Not implemented. Threat response is shelter-only (pause + hold). Creating a squad needs the `m` military screen via keystrokes; weapons/armor assignment needs a working equipment stock — both unprobed. Never send unarmed civilians at a threat. The "therapy squad" (LP-26: a squad scheduled to train with NO barracks, so the dwarf seeks to satisfy needs instead — the fastest stress turnaround per the DF wiki Stress page) has no route either: `military.py` ranks recruits and sizes squads only, orders are proposal-only, and no DFHack 0.47.05-r8 script creates a squad or writes a schedule. |
 | Hospital zone (beds, water, soap) | Not implemented. Hospital zones are UI-only (`i` menu); no verified path yet. Wounds heal on their own in the current fort (5 wounded → 0 over the window). |
-| Tavern / temple | Not implemented. A temple is a LOCATION created from a meeting-area zone via the locations menu, and no DFHack 0.47.05-r8 script creates a location (the `df.abstract_building_templest` struct is exposed in `symbols.xml`, but the zone→location link + deity dedication are unverified game internals — hand-building one is the same class of risk as the missing holder-ref crash). So PrayOrMeditate, the largest live deficit (−140660 ×2), has no route. Stress is logged (distress) and treated by the LP-26 craft/meal relief rules and the meeting-area rule (1h). |
+| Tavern / temple | Not implemented. A temple is a LOCATION created from a meeting-area zone via the locations menu, and no DFHack 0.47.05-r8 script creates a location (the `df.abstract_building_templest` struct is exposed in `symbols.xml`, but the zone→location link + deity dedication are unverified game internals — hand-building one is the same class of risk as the missing holder-ref crash — live-refuted on scratch 2026-12-13: deity/religion/flags/name/pos/owner variants produced zero Prayer activities in ~110k ticks and the all-in variant killed the scratch DF; do not retry). So PrayOrMeditate, the largest live deficit (−140660 ×2), has no route; needs carry `deity_id` and civzones carry location fields so an existing temple is recognized. Stress is logged (distress) and treated by the LP-26 craft/meal relief rules and the meeting-area rule (1h). |
 | Meeting area | Implemented (rule 1h, 2026-12-03): a sane category-0 dwarf with a deeply unmet Socialize need gets a 3x3 `meeting_area` zone (`create_zone`) at the first free site; the buildings collect emits the zone kind so the rule goes silent once one exists. |
 | Farm-plot crop configuration | Placement only. Configuring crops needs the `q` menu on the plot; unprobed. A plot with no crop configured grows nothing. |
 | Fishing / hunting | Not implemented. Gathering covers the same need (raw plants) with a verified path. |

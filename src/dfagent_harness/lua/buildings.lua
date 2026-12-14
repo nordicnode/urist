@@ -3,6 +3,31 @@
 local ok, err = pcall(function()
   local list = dfh_arr()
   local by_type = {}
+  -- Location map (LP-26/VG-49): fortress-site abstract
+  -- buildings by id -> {kind, deity_id}. A civzone's
+  -- location_id points into this vector (live-probed
+  -- 2026-12-13: -1 = no location; a temple dedicated to a
+  -- deity reads deity_type Deity + deity_data.Deity). The
+  -- breaking-dwarf intervention line uses it to recognize
+  -- a temple that already exists (hand-building one is
+  -- live-refuted, STRESS.md §2.7). Best-effort: an
+  -- unreadable site yields an empty map and zones carry
+  -- no location fields, never a guess.
+  local locations = dfh_try(function()
+    local map = {}
+    local site = df.world_site.find(df.global.ui.site_id)
+    if not site then return map end
+    for _, lb in ipairs(site.buildings) do
+      local entry = {kind = tostring(
+        df.abstract_building_type[lb:getType()]):lower()}
+      if df.abstract_building_templest:is_instance(lb)
+          and lb.deity_type == df.temple_deity_type.Deity then
+        entry.deity_id = lb.deity_data.Deity
+      end
+      map[lb.id] = entry
+    end
+    return map
+  end, {})
   for _, b in ipairs(df.global.world.buildings.all) do
     local t = b:getType()
     local tname = tostring(df.building_type[t])
@@ -233,6 +258,25 @@ local ok, err = pcall(function()
     if stage ~= nil then entry.construction_stage = stage end
     if subtype ~= nil then entry.subtype = subtype end
     if zone_kind ~= nil then entry.zone_kind = zone_kind end
+    -- Location link (see the map above): location_id -1 = a
+    -- bare zone; >= 0 resolves through the site map to
+    -- location_type (+ location_deity for a deity temple).
+    -- An id the map cannot resolve still emits location_id
+    -- alone — the zone carries SOMETHING, kind unknown.
+    if tname == 'Civzone' then
+      local loc_id = dfh_try(function()
+        return b.location_id end, nil)
+      if loc_id ~= nil then
+        entry.location_id = loc_id
+        local loc = locations[loc_id]
+        if loc ~= nil then
+          entry.location_type = loc.kind
+          if loc.deity_id ~= nil then
+            entry.location_deity = loc.deity_id
+          end
+        end
+      end
+    end
     if crop_index ~= nil then entry.crop_index = crop_index end
     if crop ~= nil then entry.crop = crop end
     -- FarmPlot fertilization (R2-21 remainder): the seasonal

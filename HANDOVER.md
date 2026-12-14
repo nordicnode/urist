@@ -24,6 +24,27 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-21-yield-unverified` (R2-21 yield + UNVERIFIED audit, UNMERGED; coordinator gates)
+
+Yield-stack MEASURED live scratch :187/5087 (gen2
+1051-03-01): two 3x3 poor-soil RYE plots, fertilized 3/3
+first-harvest stacks 1,4,3,4,2,3,1 (mean 2.57/tile) vs
+control 0/3 stacks 2,2,2,1,1,1 (mean 1.50) — fertilizing
+roughly doubled per-tile yield at skill 2-3. Spawn
+condition root-caused across 3 runs: FertilizeField hauls
+only when a crop is set for the incoming season before the
+boundary (no crop set = 0/3 across a boundary, potash in
+stock; post-boundary crop set also spawns nothing).
+UNVERIFIED audit: seed caps closed live (d_init 200/3000),
+sheep grazer closed (3363 live raw, table row added),
+pregnancy closed (pregnancy_timer readable), kitchen
+permissions closed, red-crop narrowed (no named flag in
+live FarmPlot struct), /v1/farm + new-animal briefing
+audited unbuilt; remaining marks honest in
+proof/r2-21-yield/PROOF.md. R2-21 stays OPEN
+(milk-completion, per-animal history, work-animal/
+restraint). Docs+proof only, scratch torn down rc=0.
+
 ## 2026-12-14 — branch `track/rr4-7-catalog-budget` (RR4-7 catalog cap growth guard, UNMERGED; coordinator gates merge/deploy)
 
 Catalog cap had been raised 51,400 -> 52,800 -> 55,200 ->

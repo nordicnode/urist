@@ -444,6 +444,8 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # assign_cage + unassign_cage + forbid_clutch: full
 # catalog 55,042 / live 54,219, nothing omitted; cap
 # 52,800 -> 55,200.
+# R2-21 remainder3 added make_lye job row: full catalog
+# 55,090 / live 54,267, nothing omitted; cap unchanged.
 CATALOG_MAX_CHARS = 55200
 
 

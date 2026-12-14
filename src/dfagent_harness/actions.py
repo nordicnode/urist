@@ -980,6 +980,30 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
         "resolve_material_token": "ASH",
         "job_items": [{"item_type": "BAR", "quantity": 1,
                        "mat_type": -1, "mat_index": -1}]},
+    # Lye chain (R2-21 remainder3): MakeLye 188 at an ashery,
+    # 1 ash bar + 1 empty bucket -> a bucket of lye
+    # (LIQUID_MISC, token LYE, stack 1 dimension 150). The
+    # ash BAR carries the ASH token per-item (resolve_token
+    # on the job_item: the bucket must stay any-material, so
+    # the spec-level stamp-every-item form cannot express
+    # this job). Skill LYE_MAKING is the fixture job_skills
+    # name. MakePotashFromLye 189 has NO spec: the direct
+    # job is DISPROVED live (every job_item shape — LIQUID
+    # q1/q150 mat 11/-1 and 11/0, lye_bearing, BUCKET —
+    # cancelled "Needs lye" or vanished producing nothing,
+    # lye untouched; proof/r2-21-remainder3). The manager
+    # order route works (order x1: lye 3->2, potash 0->1),
+    # so the planner orders it, never queue_job — the
+    # SmeltOre precedent.
+    "make_lye": {
+        "job_type": 188, "reaction_name": None,
+        "skill": "LYE_MAKING",
+        "job_items": [
+            {"item_type": "BAR", "quantity": 1,
+             "mat_type": -1, "mat_index": -1,
+             "resolve_token": "ASH"},
+            {"item_type": "BUCKET", "quantity": 1,
+             "mat_type": -1, "mat_index": -1}]},
     # PrepareRawFish 106 (fixture job_types[106], live enum
     # 2026-12-04): the fishery's "Prepare a raw fish" job, worked
     # by a CLEAN_FISH holder (skill PROCESSFISH, fixture
@@ -5808,6 +5832,36 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
                         f"carries no job_items")
         job_items = [dict(it, mat_type=mt, mat_index=mi)
                      for it in job_items]
+    # Per-item material tokens (make_lye: ASH bar + any
+    # bucket): resolve each
+    # job_item's own token live and stamp only that item.
+    # The resolve_token key is stripped before act_job — it
+    # is harness metadata, not a job_item field.
+    if job_items and any(isinstance(it, dict)
+                         and it.get("resolve_token")
+                         for it in job_items):
+        stamped = []
+        for it in job_items:
+            it = dict(it)
+            token = it.pop("resolve_token", None)
+            if token is not None:
+                out_tok = _helper_or_fail(
+                    client, "resolve_material.lua",
+                    {"token": token}, timeout=timeout)
+                mt, mi = (out_tok.get("mat_type"),
+                          out_tok.get("mat_index"))
+                if (not isinstance(mt, int)
+                        or isinstance(mt, bool)
+                        or not isinstance(mi, int)
+                        or isinstance(mi, bool)):
+                    raise _Fail(
+                        "precondition",
+                        f"cannot resolve material {token!r} "
+                        f"for {job}: helper returned no "
+                        f"(mat_type, mat_index)")
+                it["mat_type"], it["mat_index"] = mt, mi
+            stamped.append(it)
+        job_items = stamped
     resolve_type = spec.get("resolve_material")
     if resolve_type is not None:
         mat_type, mat_index = _resolve_job_material(

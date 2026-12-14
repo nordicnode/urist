@@ -361,6 +361,22 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
         "gather": "make ash first (queue_job make_ash at a "
                   "wood furnace — 1 wood each)",
     }],
+    # R2-21 remainder3 lye chain: make_lye eats 1 ash bar
+    # and fills 1 empty bucket (bucket_units is the empty-
+    # bucket headline). Potash from lye is a manager order,
+    # not a queue_job (direct job disproved live), so it
+    # has no materials row.
+    "make_lye": [{
+        "stock": "ash_units", "per_job": 1,
+        "label": "1 ash bar",
+        "gather": "make ash first (queue_job make_ash at a "
+                  "wood furnace — 1 wood each)",
+    }, {
+        "stock": "bucket_units", "per_job": 1,
+        "label": "1 empty bucket",
+        "gather": "make a bucket first (queue_job "
+                  "make_bucket at a carpenter's — 1 wood)",
+    }],
     # Fishery (fishery-route): consumes a raw fish, which has no
     # stocks-section key (it lives in items_by_type FISH_RAW);
     # the planner only queues it with raw fish in stock and the

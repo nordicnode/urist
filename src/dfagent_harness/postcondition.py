@@ -2089,6 +2089,8 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     "make_nest_box": ((("wood_units", 1, "wood"),),),
     "geld_animal": (),
     "make_potash_from_ash": ((("ash_units", 1, "ash bar"),),),
+    "make_lye": ((("ash_units", 1, "ash bar"),
+                   ("bucket_units", 1, "empty bucket")),),
 }
 
 

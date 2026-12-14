@@ -830,18 +830,23 @@ def soap_ledger(stocks: Any) -> dict[str, Any]:
     on hand, ash on hand, and the bars each supports.
 
     The lye-vs-potash allocation rule (section 7): potash takes
-    lye only when soap is covered — so ``lye_for_potash`` is the
-    lye left after the soap floor (one lye per soap bar the fort
-    wants; the caller passes the floor as ``soap_wanted`` via the
-    second argument, default 0). Lye and tallow have no headlines
-    yet (LYE_COUNT is UNVERIFIED — lye is LIQUID_MISC in buckets),
-    so they read as unknown unless by_material carries them.
-    Ash is the known start: 1 ash bar -> 1 lye (MakeLye 188).
+    lye only when soap is covered — the planner keeps 1 lye
+    bucket back for soap and spends only the surplus on
+    potash (animal_planner.fertilizer_decisions). Lye reads
+    the stocks lye_units headline (R2-21 remainder3); tallow
+    has no headline yet and reads unknown unless by_material
+    carries it. Ash is the known start: 1 ash bar -> 1 lye
+    (MakeLye 188).
     """
     if not isinstance(stocks, dict):
         return {"available": False}
     ash = _stock_int(stocks, "ash_units")
-    lye = _by_material_units(stocks, "LIQUID_MISC|LYE")
+    # stocks.lua lye_units headline (R2-21 remainder3,
+    # LIQUID_MISC token LYE live-verified); by_material rows
+    # are the old-collect fallback.
+    lye = _stock_int(stocks, "lye_units")
+    if lye is None:
+        lye = _by_material_units(stocks, "LIQUID_MISC|LYE")
     if lye is None:
         lye = _by_material_units(stocks, "LIQUID_MISC|LYE_MISC")
     tallow = _by_material_units(stocks, "LIQUID_MISC|TALLOW")
@@ -864,7 +869,8 @@ def soap_ledger(stocks: Any) -> dict[str, Any]:
             "potash_from_lye": potash_from_lye,
             "potash_from_ash": potash_from_ash,
             "reason": None if lye is not None else
-            "lye: no LIQUID_MISC|LYE row; LYE_COUNT is unverified"}
+            "lye: LYE_COUNT unknown (no lye_units headline or "
+                    "LIQUID_MISC|LYE row)"}
 
 
 def wood_ledger(stocks: Any, jobs: Any = None,

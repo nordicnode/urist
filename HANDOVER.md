@@ -82,6 +82,32 @@ check rc=0, main untouched. R2-16 stays OPEN:
 justice_active flip, interrogation, guild/export modes,
 metal-cage production route, literal Zokunthob crime.
 
+## 2026-12-13 — branch `track/r2-21-remainder3` (R2-21 seed-reserve/milk/lye, UNMERGED; coordinator gates merge/deploy)
+
+Seed reserve + milk completion + lye potash route built +
+live-proved (proof/r2-21-remainder3/PROOF.md); R2-21 stays
+OPEN (remainder: irrigation, yield-stack measurement,
+remaining UNVERIFIED marks, per-animal history,
+work-animal/restraint assignment; soap making itself not
+wired). Seed: reserve = plot tiles + 5 bank per grown
+crop; K-seed P2 cook ban at/below reserve (live: RYE
+seeds 10 vs reserve 14, ban set, K3 clear held off);
+kitchen.lua now emits non-brewable cook bans too. Milk:
+known-zero buckets make a bucket first; no known MILK
+holder enables MILK beside the queue (lite collect has
+no labors field — unknown reads as no holder; live
+milk_units 0->1, CREATURE:YAK:MILK). Lye: make_lye
+JOB_SPEC 188 (per-item ASH token), planner rule 6
+un-dormanted; direct MakePotashFromLye queue_job
+DISPROVED live (all shapes cancelled/vanished) — planner
+orders it via manager (lye 2->1, potash 0->1, one lye
+kept for soap); resolve_material grounds index -1 in a
+live item (LYE 11/-1 vs item 11/0); fertilizer counting
+ignores suspended jobs; stocks lye_units/milk_units.
+Catalog 55,090/54,267 cap 55,200 unchanged. Suite 9133 passed, 2 skipped, 13 deselected
+(exact AGENTS invocation), ruff clean. Scratch :173/5073 torn down
+verified (teardown+check rc=0); main fort untouched.
+
 ## 2026-12-13 — branch `track/r2-28-capture` (R2-28 capture/synthesis/briefing, UNMERGED; coordinator gates merge/deploy)
 
 Automatic candidate capture + deterministic synthesis +

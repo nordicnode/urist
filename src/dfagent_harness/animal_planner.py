@@ -70,6 +70,25 @@ def _count_jobs(summary: dict[str, Any], job_type: str) -> int:
                and j.get("type") == job_type)
 
 
+def _count_active_jobs(summary: dict[str, Any],
+                       job_type: str) -> int:
+    """Queued jobs that can still dispatch (not suspended).
+
+    A suspended stale job stays listed forever (removeJob
+    does not remove an unclaimed job, VG-21) — counting it
+    as in-flight blocks the route permanently (R2-21
+    remainder3 live: two suspended MakePotashFromLye
+    experiment jobs silenced the lye route)."""
+    jobs = summary.get("jobs")
+    if not isinstance(jobs, list):
+        return 0
+    return sum(1 for j in jobs
+               if isinstance(j, dict)
+               and j.get("type") == job_type
+               and j.get("suspend") is not True
+               and j.get("suspended") is not True)
+
+
 def _first_free_site(workshop_sites: Any,
                      claimed: set) -> Optional[tuple]:
     """First workshop site no decision this tick claimed.
@@ -522,7 +541,71 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
         and _is_int(a.get("id")))
     if milk_ready:
         farmers = _built_workshop(summary, "Farmers")
-        if farmers is not None:
+        # Milk completion gates (R2-21 remainder3): the job
+        # needs an empty bucket and a MILK holder or it sits /
+        # cancels naming the bucket (animal-planner leg:
+        # queued, never completed). Known-zero buckets make
+        # a bucket first instead of queueing a doomed milk;
+        # no MILK holder enables the labor beside the queue.
+        # Unknown bucket stock (old collect) queues as before.
+        buckets = summary.get("bucket_units")
+        milk_blocked = False
+        if farmers is not None and buckets == 0 \
+                and _is_int(buckets):
+            carpenters = _built_workshop(summary, "Carpenters")
+            wood = summary.get("wood")
+            if (carpenters is not None and _is_int(wood)
+                    and wood >= 1
+                    and _count_jobs(summary, "MakeBucket") == 0):
+                out.append(_decision(
+                    1 if eat_crit else 3,
+                    "make a bucket (milk route)",
+                    f"edible food {eat_txt} and "
+                    f"{len(milk_ready)} animal(s) milk-ready "
+                    f"(unit ids {milk_ready}) but no empty "
+                    f"bucket — a milk job without one cancels; "
+                    f"make one at carpenter's workshop "
+                    f"#{carpenters['id']} (1 wood)",
+                    "queue_job",
+                    {"building_id": carpenters["id"],
+                     "job": "make_bucket", "count": 1},
+                    "food:milk-bucket"))
+            milk_blocked = True
+        if farmers is not None and not milk_blocked:
+            from .moods import is_insane as _is_insane
+            # Lite collects carry no labors field at all
+            # (live 2026-12-13: citizen_list entries without
+            # "labors" — the toggle never fired and the milk
+            # jobs sat unclaimed). Unknown labors read as
+            # no known holder: enabling MILK on one citizen
+            # is harmless if he already holds it, and the
+            # alternative is a milk job nobody works.
+            citizens = [c for c in
+                        summary.get("citizen_list", [])
+                        if isinstance(c, dict)
+                        and _is_int(c.get("id"))]
+            def _holds(c):
+                labors = c.get("labors")
+                return isinstance(labors, list) \
+                    and "MILK" in labors
+            if citizens and not any(
+                    _holds(c) and not _is_insane(c)
+                    for c in citizens):
+                pick = next((c for c in citizens
+                             if not _holds(c)
+                             and not _is_insane(c)), None)
+                if pick is not None:
+                    out.append(_decision(
+                        1 if eat_crit else 3,
+                        "enable MILK",
+                        f"{len(milk_ready)} animal(s) "
+                        f"milk-ready (unit ids {milk_ready}) "
+                        f"but no citizen holds MILK — the "
+                        f"milk job would sit unworked",
+                        "labor_toggle",
+                        {"unit": pick["id"], "labor": "MILK",
+                         "on": True},
+                        f"labor:MILK:{pick['id']}"))
             if _count_jobs(summary, "MilkCreature") == 0:
                 out.append(_decision(
                     1 if eat_crit else 3,
@@ -537,8 +620,8 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
                      "job": "milk_creature",
                      "count": min(2, len(milk_ready))},
                     "food:milk"))
-        elif (eat_crit or shear_ready) and not _pending_workshop(
-                summary, "Farmers"):
+        elif farmers is None and (eat_crit or shear_ready) \
+                and not _pending_workshop(summary, "Farmers"):
             site = _first_free_site(workshop_sites, claimed)
             if site is not None:
                 out.append(_decision(
@@ -620,7 +703,9 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
 def fertilizer_decisions(summary: dict[str, Any],
                          workshop_sites: Any, claimed: set,
                          eat_crit: bool, eat_warn: bool,
-                         eat_txt: str) -> list[dict[str, Any]]:
+                         eat_txt: str,
+                         manager: Any = None
+                         ) -> list[dict[str, Any]]:
     """Rule 2b3b: potash fertilizer for farm plots.
 
     A built plot with a crop set this season, seasonal
@@ -629,6 +714,13 @@ def fertilizer_decisions(summary: dict[str, Any],
     warn/critical — yield is food). No potash but ash + a
     built ashery queues make_potash_from_ash (the ash route
     never touches lye, so the soap allocation is untouched);
+    no ash but surplus lye (>= 2 buckets, one kept for soap)
+    orders MakePotashFromLye instead (R2-21 remainder3 —
+    manager order, never queue_job: the direct job is
+    disproved live, every job_item shape cancelled or
+    vanished; the order completed lye 3->2 potash 0->1).
+    No manager (manager=False) or a pending order is
+    silence — the appoint rule is the surfaced step;
     ash + no ashery + food warn/critical + a verified site
     builds the ashery (P2, needs blocks — the build action
     fail-fasts naming them). Unknown potash/ash (old collect)
@@ -673,11 +765,45 @@ def fertilizer_decisions(summary: dict[str, Any],
             {"building_id": plot["id"], "enable": True},
             f"food:fertilize:{plot['id']}")]
     ash = summary.get("ash_units")
+    ashery = _built_workshop(summary, "Ashery")
+    # Lye route (R2-21 remainder3): no ash for the direct
+    # route but surplus lye in stock — one lye bucket stays
+    # for soap, only the surplus makes potash
+    # (MakePotashFromLye 189, live proof
+    # proof/r2-21-remainder3). Ash present prefers the ash
+    # route below (lye is the soap chain's stock).
+    lye = summary.get("lye_units")
+    pending_lye_order = sum(
+        o["amount_left"] for o in
+        summary.get("manager_orders") or []
+        if isinstance(o, dict)
+        and str(o.get("job_type_name", "")).lower()
+        == "makepotashfromlye"
+        and _is_int(o.get("amount_left")))
+    if (not (_is_int(ash) and ash >= 1)
+            and _is_int(lye) and lye >= 2
+            and ashery is not None
+            and manager is not False
+            and pending_lye_order == 0
+            and _count_active_jobs(
+                summary, "MakePotashFromLye") == 0):
+        return [_decision(
+            3, "make potash from lye",
+            f"farm plot #{plot['id']} is unfertilized, no "
+            f"potash or ash in stock, but {lye} bucket(s) of "
+            f"lye on hand and ashery #{ashery['id']} built — "
+            f"order potash from the surplus lye (one bucket "
+            f"stays for soap; POTASH_MAKING labor; manager "
+            f"order — the direct job is disproved live)",
+            "manager_order_create",
+            {"job_type": "MakePotashFromLye",
+             "amount": min(lye - 1, cost or 1)},
+            "food:potash-lye")]
     if not (_is_int(ash) and ash >= 1):
         return []
-    ashery = _built_workshop(summary, "Ashery")
     if ashery is not None:
-        if _count_jobs(summary, "MakePotashFromAsh") == 0:
+        if _count_active_jobs(
+                summary, "MakePotashFromAsh") == 0:
             return [_decision(
                 3, "make potash from ash",
                 f"farm plot #{plot['id']} is unfertilized, no "

@@ -2461,6 +2461,8 @@ class TestJobSpecsDrift(unittest.TestCase):
         # of construct_blocks), 218, 231, 191.
         "construct_blocks_wood", "make_nest_box",
         "geld_animal", "make_potash_from_ash",
+        # R2-21 remainder3: plain job_type 188.
+        "make_lye",
     })
 
     def test_job_specs_match_actions_job_specs(self):

@@ -531,6 +531,13 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "ash_units": _stock_int(stocks.get("ash_units")),
         "nest_box_units": _stock_int(
             stocks.get("nest_box_units")),
+        # R2-21 remainder3: empty buckets (milk/lye gate),
+        # lye and milk LIQUID_MISC headlines; None on old
+        # collects, never guessed zero.
+        "bucket_units": _stock_int(
+            stocks.get("bucket_units")),
+        "lye_units": _stock_int(stocks.get("lye_units")),
+        "milk_units": _stock_int(stocks.get("milk_units")),
         "stone": _stock_int(stocks.get("stone_units")),
         "seeds": _stock_int(stocks.get("seeds_units")),
         # Barrels for brewing are EMPTY barrels (stocks.lua counts
@@ -5276,7 +5283,8 @@ def decide(state: dict[str, Any],
                             for v in d.kwargs["pos"])}
         for _fd2 in _fert_dec(
                 s, workshop_sites, _claimed,
-                _eat_crit, eat_warn_hit, _eat_txt):
+                _eat_crit, eat_warn_hit, _eat_txt,
+                manager=manager):
             decisions.append(Decision(
                 _fd2["priority"], _fd2["domain"],
                 _fd2["decision"], _fd2["reason"],
@@ -5400,8 +5408,50 @@ def decide(state: dict[str, Any],
                     {"plant": _plant, "exc_type": "brew",
                      "enable": True},
                     goal_key=f"kitchen:brew:{_plant}"))
+        # K-seed — seed reserve (R2-21 remainder3,
+        # FARMING_PLAN 5.2): a crop a built plot is growing
+        # whose seeds are at/below reserve (plot tiles + 5
+        # bank) must not be cooked — cooking destroys the
+        # seed return and the next planting starves. The
+        # vanilla defaults already ban cooking the SEEDS;
+        # this bans cooking the PLANT. Same last-food guard
+        # as K1: never ban the plant when the edible pile
+        # without it is at/below critical (an inedible crop
+        # like RYE is not in eat_now, so it never blocks).
+        # P2: a breached reserve is a next-season famine
+        # being cooked today.
+        from .seed_reserve import breached_crops as _breached
+        _seed_breached = _breached(s)
+        if kitchen is not None and eat_now is not None:
+            for _crop in sorted(_seed_breached):
+                if (_crop, "cook") in _excluded:
+                    continue
+                _row = _seed_breached[_crop]
+                _edible_units = (_row["plant_units"]
+                                 if _row["edible"] else 0)
+                if eat_now - _edible_units <= FOOD_CRITICAL:
+                    continue
+                decisions.append(Decision(
+                    2, "needs",
+                    f"forbid cooking {_crop} "
+                    f"(seed reserve)",
+                    f"{_crop} seeds {_row['seeds']} at/below "
+                    f"the seed reserve {_row['reserve']} "
+                    f"({_row['tiles']} plot tiles + 5 bank) "
+                    f"with {_row['plant_units']}u plant in "
+                    f"stock — cooking destroys the seed "
+                    f"return and the next planting starves; "
+                    f"brew/eat raw instead (both return seed)",
+                    "set_kitchen_exclusion",
+                    {"plant": _crop, "exc_type": "cook",
+                     "enable": True},
+                    goal_key=f"kitchen:seed-reserve:{_crop}"))
         # K3 — clear a stale exclusion once its condition has
         # passed: a Cook ban outlives its drink emergency (and a
+        # seed-reserve cook ban is NOT cleared here while the
+        # reserve is still breached — drink recovering does
+        # not rebuild seeds; food-critical still clears it,
+        # cooking the last food outranks next season) (and a
         # Brew ban its food emergency) and the kitchen then cannot
         # use the plant at all. Only what the section actually
         # reports is forbidden is cleared — an unknown section
@@ -5466,7 +5516,8 @@ def decide(state: dict[str, Any],
                          "enable": False},
                         goal_key=f"kitchen:clear:cook:{_plant}"))
                 elif (_etype == "cook" and drink is not None
-                        and drink > drink_warn):
+                        and drink > drink_warn
+                        and _plant not in _seed_breached):
                     decisions.append(Decision(
                         3, "needs",
                         f"allow cooking {_plant} again (drink recovered)",
@@ -6708,9 +6759,10 @@ def decide(state: dict[str, Any],
     #    (industries.alloy_have_need refuses without flux
     #    named) — no steel job fires here.
     # 6. Soap is P2, never P1: lye goes to soap before potash
-    #    — the planner never queues a potash job, and make_lye
-    #    does NOT fire: no JOB_SPEC exists (unproven live), so
-    #    the rule stays dormant until one lands with proof.
+    #    — one lye bucket is kept for soap, only surplus lye
+    #    makes potash (fertilizer rule), and make_lye keeps
+    #    that one bucket in stock (R2-21 remainder3, live
+    #    proof proof/r2-21-remainder3).
     # 7. Bone/gem mood reserves are never consumed: the
     #    planner queues no bone or gem job at all (no
     #    make_ammo / cut_gems rule — cut_gems is BLOCKED live),
@@ -6969,12 +7021,42 @@ def decide(state: dict[str, Any],
                         {"job_type": "SmeltOre", "amount": _take,
                          "ore_token": _smelt_pick},
                         goal_key="production:smelt_ore"))
-            # Rule 6: DORMANT (gate fix-up 2026-12-04) —
-            # make_lye has no JOB_SPEC (never proven live), so
-            # queue_job would fail "unknown job" every tick once
-            # an ashery stands with ash on hand. The rule fires
-            # only when a make_lye spec lands with live proof.
-            # Soap stays P2, never P1; no potash job fires.
+            # Rule 6: lye stock for the soap chain (R2-21
+            # remainder3 — make_lye JOB_SPEC landed with live
+            # proof, proof/r2-21-remainder3, un-dormanting the
+            # 2026-12-04 gate). One bucket of lye kept on hand:
+            # ashery built, ash >= 2 (one ash bar stays for
+            # the direct potash route), an empty bucket free,
+            # lye known-zero, no MakeLye already queued. P4
+            # production, never P1: soap is not survival, and
+            # surplus lye beyond the one bucket is the
+            # fertilizer rule's potash input, not stockpiled.
+            _ashery = _workshop_or_furnace(s, "Ashery")
+            _ash = s.get("ash_units")
+            _lye = s.get("lye_units")
+            _buckets = s.get("bucket_units")
+            if (has_b and has_s and has_j
+                    and _ashery is not None
+                    and _ashery.get("construction_stage")
+                    in (None, 3)
+                    and isinstance(_ash, int) and _ash >= 2
+                    and _lye == 0
+                    and isinstance(_buckets, int)
+                    and _buckets >= 1
+                    and _count_jobs(s, "MakeLye") == 0):
+                decisions.append(Decision(
+                    4, "production",
+                    "make lye at the ashery",
+                    f"ashery stands, {_ash} ash bar(s) and "
+                    f"{_buckets} empty bucket(s) on hand, no "
+                    f"lye in stock — one bucket of lye is the "
+                    f"soap chain's stock (surplus lye feeds "
+                    f"potash; one ash bar stays for the "
+                    f"direct potash route)",
+                    "queue_job",
+                    {"building_id": _ashery["id"],
+                     "job": "make_lye", "count": 1},
+                    goal_key="production:make_lye"))
 
 
     # -- 5. Expansion: stairwell + storage + farm ---------------------

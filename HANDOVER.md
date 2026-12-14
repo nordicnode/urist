@@ -152,6 +152,32 @@ timeouts at 600 ticks for jobs completing in
 600-2800 ticks — per-task budgets are the follow-up
 if loop blocks rise. Register R2-1 remainder refined.
 
+## 2026-12-14 — branch `track/r2-6-r2-35-benchmark` (R2-6/R2-35 benchmark, UNMERGED; coordinator gates merge/deploy)
+
+First scored multi-day benchmark beyond 1-day smoke: scripted
+season-tier anchor baseline, S0 pristine, 84d, window 600
+(recorded in log; model tiers keep 150), v1 87.5 valid,
+7->16 citizens, wealth 5418->11068, drink 38->19, food
+32->2, competence 0 (33 repeated task:cook failures, no
+kitchen — assembler suggests cook without kitchen build).
+R2-6 stays IN PROGRESS (two-year headline + S1-S5 matrix
+owed), R2-35 stays OPEN (model multi-day/siege-through
+owed; scripted baseline is not a model benchmark).
+Blockers fixed generally: scratch-targeted eval no longer
+hijacks live fort via supervisor reload (verify-only anchor
+on scratch, live pair only for supervisor; reload-request
+path + store/events state-dir derivation + model attribution
++ worktree venv + baselines --tier/--window + driver
+--state-dir quicksave passthrough); driver fresh snapshot
+per tick (cached peek froze under paused loop, run could
+never end); scripted parse of explicit build/stockpile/farm
+suggestions (could never start S0 before). Suite 9233
+passed exact AGENTS invocation, ruff clean. Proof:
+`proof/r2-6-r2-35-benchmark/PROOF.md`. Scratch :183/5083/
+8813 torn down verified DOWN (check rc=0). VM replacement
+mid-track killed all stacks incl. live supervisor inactive
+— not touched by this track.
+
 ## 2026-12-14 — branch `track/rr4-3-r2-28-synthesis-capture` (R2-28 model synthesis + capture breadth, UNMERGED; coordinator gates merge/deploy)
 
 Model-written synthesis + production capture breadth built +

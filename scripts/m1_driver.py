@@ -681,10 +681,11 @@ from dfagent_harness.evaluation import (  # noqa: E402
     PROTOCOL_VERSION, current_harness_commit)
 
 
-def parse_suggestion(text: str | None) -> tuple[str, str] | None:
+def parse_suggestion(text: str | None) -> tuple | None:
     """Parse the snapshot's free-text suggestion into something the
-    driver can run. Returns ("task", name), ("query", route), or
-    None when the suggestion names nothing runnable.
+    driver can run. Returns ("task", name), ("query", route),
+    ("action", name, kwargs), or None when the suggestion names
+    nothing runnable.
 
     Only the suggestion's PRIMARY action counts: the one the
     leading "Suggested action:" clause names first. A later
@@ -692,11 +693,15 @@ def parse_suggestion(text: str | None) -> tuple[str, str] | None:
     the still-build suggestion ends "Only then run the brew task.",
     and the old unanchored regex matched that trailing clause and
     drove task:brew on a fort with no still (the mock runs of
-    2026-11-27, three times). A suggestion whose primary action is
-    a raw action (build a still) or a gathering fix names no
-    runnable task/query, so this returns None and the caller takes
-    no action — a missed action is visible in the log; a wrong one
-    silently drives a dead end.
+    2026-11-27, three times). An explicit raw action WITH its
+    parameters in the primary clause ("build_workshop kind=still
+    at 94, 107, 175") IS runnable — without it the scripted
+    baseline could never start S0 (no still, suggestion always
+    the build, route idled every tick: live 2026-12-14, 26 idle
+    ticks, zero actions). The same action WITHOUT a site is not
+    runnable (build_workshop requires pos) and returns None, as
+    does a gathering fix — a missed action is visible in the log;
+    a wrong one silently drives a dead end.
     """
     if not text:
         return None
@@ -712,6 +717,35 @@ def parse_suggestion(text: str | None) -> tuple[str, str] | None:
     m = re.match(r"query unit (\d+)", head)
     if m:
         return ("query", f"/v1/unit/{m.group(1)}")
+    primary = head.split("Only then", 1)[0]
+    # Explicit primary actions with all required params named in
+    # the suggestion text (live-observed shapes, 2026-12-14):
+    # build_workshop kind=still at x, y, z /
+    # create_stockpile category=food at x, y, z (5x5) /
+    # build_farm_plot at x, y, z. Anything less explicit (no
+    # site, gathering prose) stays None.
+    m = re.search(r"build_workshop kind=([a-z_]+) at "
+                  r"(-?\d+), (-?\d+), (-?\d+)", primary)
+    if m:
+        return ("action", "build_workshop",
+                {"kind": m.group(1),
+                 "pos": [int(m.group(2)), int(m.group(3)),
+                         int(m.group(4))]})
+    m = re.search(r"create_stockpile category=([a-z_]+) at "
+                  r"(-?\d+), (-?\d+), (-?\d+)", primary)
+    if m:
+        return ("action", "create_stockpile",
+                {"category": m.group(1),
+                 "pos": [int(m.group(2)), int(m.group(3)),
+                         int(m.group(4))]})
+    m = re.search(r"build_farm_plot at "
+                  r"(-?\d+), (-?\d+), (-?\d+)", primary)
+    if m:
+        # build_farm_plot takes x/y/z, not pos (live transport
+        # failure 2026-12-14 when pos was sent).
+        return ("action", "build_farm_plot",
+                {"x": int(m.group(1)), "y": int(m.group(2)),
+                 "z": int(m.group(3))})
     return None
 
 
@@ -731,7 +765,7 @@ def fallback_succeeded(kind: str, res: object) -> bool:
     """
     if not isinstance(res, dict):
         return False
-    if kind == "task":
+    if kind in ("task", "action"):
         return res.get("ok") is True
     if kind == "query":
         return True
@@ -1659,7 +1693,11 @@ class M1Driver:
             parsed = parse_suggestion(snap.get("suggestion"))
             if parsed is None:
                 return f"{route}: no suggestion", []
-            kind, name = parsed
+            kind, name = parsed[0], parsed[1]
+            if kind == "action":
+                return f"{route}: suggestion action", [
+                    {"action": name, "kwargs": parsed[2],
+                     "reason": f"{route} suggestion"}]
             if kind == "task":
                 return f"{route}: suggestion task", [
                     {"action": f"task:{name}", "kwargs": {},
@@ -2061,7 +2099,7 @@ class M1Driver:
                           self.args, "quicksave_every_days",
                           DEFAULT_QUICKSAVE_EVERY_DAYS))
         try:
-            snap0 = self.daemon.snapshot()
+            snap0 = self.daemon.snapshot(fresh=True)  # cached peek freezes while loop paused (live 2026-12-14)
         except Exception as exc:
             self._log("fatal", error=f"first snapshot failed: {exc}")
             return 2
@@ -2206,7 +2244,7 @@ class M1Driver:
                 self._log("run_end", reason="max_ticks reached")
                 return 0
             try:
-                snap = self.daemon.snapshot()
+                snap = self.daemon.snapshot(fresh=True)  # see snap0: non-fresh cache never advances under a paused loop, run never ends
                 self.consecutive_snapshot_failures = 0
             except Exception as exc:
                 # Mirror the model-failure rule (H1, 2026-11-27):
@@ -2393,11 +2431,14 @@ class M1Driver:
                     # the ablated guidance back into the run.
                     parsed = parse_suggestion(snap.get("suggestion"))
                     if parsed is not None:
-                        kind, name = parsed
+                        kind, name = parsed[0], parsed[1]
                         self._log("fallback", task_kind=kind, name=name)
                         try:
                             if kind == "task":
                                 res = self.daemon.run_task(name)
+                            elif kind == "action":
+                                res = self.daemon.do_action(
+                                    name, parsed[2])
                             else:
                                 res = self.daemon.query(name)
                             succeeded = fallback_succeeded(kind, res)

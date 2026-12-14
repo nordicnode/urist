@@ -58,15 +58,20 @@ from dfagent_harness.scoring import (  # noqa: E402
 from dfagent_harness.store import Store, default_world_db_path  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent.parent
-VENV_PYTHON = HARNESS / ".venv" / "bin" / "python"
+# In a worktree there is no .venv (it lives in the main checkout);
+# fall back to the interpreter running this script, which the
+# operator already chose (main .venv). A hardcoded worktree .venv
+# made every worktree benchmark die at driver spawn.
+_VENV = HARNESS / ".venv" / "bin" / "python"
+VENV_PYTHON = _VENV if _VENV.exists() else Path(sys.executable)
 
 # The supervisor owns the main DF: the runner never kills DF
 # behind its back (observed 2026-11-28: a direct reload_fort.py
 # kill made run_df relaunch the pinned save while the daemon was
 # down, and both baselines failed). The anchor reload is a
 # request the supervisor consumes once (see run_df.py).
-REQUEST_FILE = (Path.home() / ".config" / "df-agent-harness"
-                / "reload-request")
+REQUEST_FILE = (Path.home() / ".config"
+                / "df-agent-harness-scratch-s2" / "reload-request")
 # The live S2 daemon (2026-12-04): HTTP 8766, token in the S2
 # state dir. The old 8765 default is dead — nothing the harness
 # runs listens there anymore. A bare invocation targets LIVE;
@@ -81,9 +86,11 @@ CLEAN_BASE = HARNESS / "saves-clean" / "region2-00125-04-01-clean"
 ANCHOR_DIR = (HARNESS / "third_party" / "df_47_05" / "data"
               / "save" / ANCHOR_SAVE)
 
-# Measured wall clock: 97 s per in-game day on the verified 1-day
-# run. Estimates only; the runner reports actuals per run.
-SECONDS_PER_DAY = 97.0
+# Measured wall clock per in-game day, model-driven: 152.7 s on
+# the 7-day S0 pilot (proof/year-tier-scoping/SCOPE.md, 2026-12-06;
+# the older 97 s came from one 1-day run and understates longer
+# tiers by ~60%). Estimates only; actuals are reported per run.
+SECONDS_PER_DAY = 152.7
 
 TIERS: dict[str, dict[str, object]] = {
     "day": {"days": 1, "scenarios": ["S0"], "repeats": 10,
@@ -126,11 +133,19 @@ def resolve_target(args) -> tuple[str, Path]:
     return url, token_path
 
 
+def is_live_target(url: str, token_path: Path) -> bool:
+    """True only for the live S2 daemon (8766 + its token). Any
+    other target is a scratch stack the operator brought up; the
+    runner must never reload it through the live supervisor."""
+    return url == DAEMON_URL and Path(token_path) == TOKEN_FILE
+
+
 def _harness_commit() -> str | None:
     return ev.current_harness_commit()
 
 
-def _resolve_store(path: str | None) -> Store | None:
+def _resolve_store(path: str | None,
+                   state_dir: str | None = None) -> Store | None:
     """Open the Store for scoring (explicit --store, else the
     daemon state dir's world.db). None when there is no store
     file: the manifest builders then fall back to the run log
@@ -139,7 +154,14 @@ def _resolve_store(path: str | None) -> Store | None:
     is still passed through — compute_score records the lack of
     coverage rather than this layer guessing. Callers close the
     returned Store."""
-    store_path = Path(path) if path else default_world_db_path()
+    if path:
+        store_path = Path(path)
+    elif state_dir:
+        # A scratch-targeted run scores against ITS state dir,
+        # never the live fort's store.
+        store_path = Path(state_dir) / "world.db"
+    else:
+        store_path = default_world_db_path()
     if not store_path.exists():
         print(f"store: no world.db at {store_path}; deaths come "
               "from the run log alone", file=sys.stderr)
@@ -147,13 +169,19 @@ def _resolve_store(path: str | None) -> Store | None:
     return Store(store_path)
 
 
-def _resolve_events(path: str | None) -> str | None:
+def _resolve_events(path: str | None,
+                    state_dir: str | None = None) -> str | None:
     """Events journal path (explicit --events, else the daemon
     state dir's events.jsonl). None when the file is absent:
     threats then come from the log's snapshots only."""
-    events_path = (Path(path) if path
-                   else Path.home() / ".config" / "df-agent-harness"
-                   / "events.jsonl")
+    if path:
+        events_path = Path(path)
+    elif state_dir:
+        events_path = Path(state_dir) / "events.jsonl"
+    else:
+        events_path = (Path.home() / ".config"
+                       / "df-agent-harness-scratch-s2"
+                       / "events.jsonl")
     if not events_path.exists():
         print(f"events: no events.jsonl at {events_path}; threats "
               "come from the log's snapshots only", file=sys.stderr)
@@ -174,7 +202,7 @@ def _estimate_hours(tier: str) -> float:
 
 
 def _build_manifest(log_path, scenario_id, tier, repeat, commit,
-                    store=None, events_path=None):
+                    store=None, events_path=None, model=None):
     """Build the run manifest, dispatching on tier: the year tier
     builds the year manifest (base manifest + ``year`` block) via
     year_tier; every other tier uses evaluation.build_manifest.
@@ -186,26 +214,26 @@ def _build_manifest(log_path, scenario_id, tier, repeat, commit,
         return yt.build_year_manifest(
             log_path, scenario_id=scenario_id, repeat=repeat,
             harness_commit=commit, store=store,
-            events_path=events_path)
+            events_path=events_path, model=model)
     return ev.build_manifest(
         log_path, scenario_id=scenario_id, tier=tier,
         repeat=repeat, harness_commit=commit, store=store,
-        events_path=events_path)
+        events_path=events_path, model=model)
 
 
 def _write_manifest(log_path, scenario_id, tier, repeat, commit,
-                    store=None, events_path=None):
+                    store=None, events_path=None, model=None):
     """Write the manifest next to the log; returns its path. Year
     manifests are <log>.year-manifest.json."""
     if tier == "year":
         return yt.write_year_manifest(
             log_path, scenario_id=scenario_id, repeat=repeat,
             harness_commit=commit, store=store,
-            events_path=events_path)
+            events_path=events_path, model=model)
     return ev.write_manifest(
         log_path, scenario_id=scenario_id, tier=tier,
         repeat=repeat, harness_commit=commit, store=store,
-        events_path=events_path)
+        events_path=events_path, model=model)
 
 
 def cmd_plan(args) -> int:
@@ -520,6 +548,33 @@ def _reload_anchor(url: str | None = None,
     return True
 
 
+def _prepare_anchor(url: str, token_path: Path) -> bool:
+    """Get the S0 anchor loaded on the TARGET, safely.
+
+    Live target: the supervisor reload protocol (_reload_anchor).
+    Scratch target: NEVER the supervisor — _reload_anchor restores
+    into the main DF tree, writes the live reload-request and
+    restarts urist-df-main.service, so a scratch-targeted run
+    would hijack the live fort. The operator's bringup loads the
+    pristine anchor on the scratch stack; here we only verify it
+    is loaded and paused, and refuse otherwise (a benchmark on
+    the wrong fort poisons the record)."""
+    if is_live_target(url, token_path):
+        return _reload_anchor(url, token_path)
+    if not _wait_daemon_healthy(url):
+        print("scratch daemon not healthy; aborting", file=sys.stderr)
+        return False
+    if not _anchor_loaded(url, token_path):
+        print("scratch target does not hold the pristine S0 anchor "
+              "(125-04-01, 7 citizens, paused); load it via the "
+              "scratch bringup first — refusing to run",
+              file=sys.stderr)
+        return False
+    print("reload: scratch anchor verified in place (no supervisor "
+          "reload; live fort untouched)", flush=True)
+    return True
+
+
 def cmd_run(args) -> int:
     """Execute a tier live. Gated: refuses without --allow-live
     (live runs are scheduled by the main chat)."""
@@ -551,8 +606,10 @@ def cmd_run(args) -> int:
     lb = Leaderboard(args.db or default_scores_db_path())
     # GLM P4: the live run's manifest is scored with the Store
     # and events journal it just produced.
-    store = _resolve_store(args.store)
-    events_path = _resolve_events(args.events)
+    store = _resolve_store(args.store,
+                           getattr(args, "state_dir", None))
+    events_path = _resolve_events(args.events,
+                                  getattr(args, "state_dir", None))
     try:
         for scenario_id, repeat in _matrix(args.tier):
             scenario = by_id[scenario_id]
@@ -574,7 +631,7 @@ def cmd_run(args) -> int:
             attempt = 0
             while attempt < 3:
                 attempt += 1
-                if not _reload_anchor(url, token_path):
+                if not _prepare_anchor(url, token_path):
                     print("reload failed; aborting suite",
                           file=sys.stderr)
                     return 1
@@ -594,6 +651,13 @@ def cmd_run(args) -> int:
                     # live. A bare run passes no flags (unchanged).
                     driver_cmd += ["--daemon-url", url,
                                    "--token-path", str(token_path)]
+                    if getattr(args, "state_dir", None):
+                        # Without --state-dir the driver's periodic
+                        # quicksave is never attempted (unverified,
+                        # no backup — live 2026-12-14: VM restart
+                        # at day 13 lost the whole run).
+                        driver_cmd += ["--state-dir",
+                                       str(args.state_dir)]
                 rc = subprocess.run(driver_cmd).returncode
                 if rc != 0:
                     print(f"driver exited {rc}; treating as "
@@ -607,7 +671,7 @@ def cmd_run(args) -> int:
                     manifest = _build_manifest(
                         log_path, scenario_id, args.tier, repeat,
                         commit, store=store,
-                        events_path=events_path)
+                        events_path=events_path, model=model)
                 except ValueError as e:
                     # The driver ran the wrong length for the tier
                     # (days_planned != tier days): discard like any
@@ -621,7 +685,7 @@ def cmd_run(args) -> int:
                     continue
                 manifest_path = _write_manifest(
                     log_path, scenario_id, args.tier, repeat, commit,
-                    store=store, events_path=events_path)
+                    store=store, events_path=events_path, model=model)
                 manifest["manifest_path"] = str(manifest_path)
                 if manifest["validity"] == "discarded":
                     print(f"{scenario_id} r{repeat}: discarded "
@@ -683,7 +747,7 @@ def cmd_leaderboard(args) -> int:
 
 
 def cmd_baselines(args) -> int:
-    """Run one baseline live (S0 anchor, day tier, 1 repeat).
+    """Run one baseline live (S0 anchor, --tier, 1 repeat).
     Gated: refuses without --allow-live (live runs are scheduled
     by the main chat; the live fort is serialized). The no-op
     baseline uses the driver's --noop (never acts); the scripted
@@ -699,16 +763,21 @@ def cmd_baselines(args) -> int:
         return 2
     model = "noop" if args.kind == "noop" else "scripted"
     flag = "--noop" if args.kind == "noop" else "--scripted"
+    tier = getattr(args, "tier", None) or "day"
+    days = TIERS[tier]["days"]
     url, token_path = resolve_target(args)
-    if not _reload_anchor(url, token_path):
+    if not _prepare_anchor(url, token_path):
         print("reload failed; aborting baseline", file=sys.stderr)
         return 1
     suite_ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     log_path = (HARNESS / "logs" /
-                f"eval-baseline-{args.kind}-S0-{suite_ts}.jsonl")
+                f"eval-baseline-{args.kind}-{tier}-S0-"
+                f"{suite_ts}.jsonl")
+    window = getattr(args, "window", None) or 150
     driver_cmd = [str(VENV_PYTHON),
                   str(HARNESS / "scripts" / "m1_driver.py"),
-                  "--days", "1", flag, "--out", str(log_path)]
+                  "--days", str(days), "--window", str(window),
+                  flag, "--out", str(log_path)]
     if (getattr(args, "daemon_url", None)
             or getattr(args, "token_path", None)
             or getattr(args, "state_dir", None)):
@@ -716,22 +785,24 @@ def cmd_baselines(args) -> int:
         # daemon, not fall back to live.
         driver_cmd += ["--daemon-url", url,
                        "--token-path", str(token_path)]
+        if getattr(args, "state_dir", None):
+            driver_cmd += ["--state-dir", str(args.state_dir)]
     rc = subprocess.run(driver_cmd).returncode
     if rc != 0:
         print(f"driver exited {rc}; baseline failed",
               file=sys.stderr)
         return 1
     commit = _harness_commit()
-    store = _resolve_store(args.store)
-    events_path = _resolve_events(args.events)
-    manifest = ev.build_manifest(
-        log_path, model=model, scenario_id="S0", tier="day",
-        repeat=1, harness_commit=commit, store=store,
-        events_path=events_path)
-    manifest_path = ev.write_manifest(
-        log_path, model=model, scenario_id="S0", tier="day",
-        repeat=1, harness_commit=commit, store=store,
-        events_path=events_path)
+    store = _resolve_store(args.store,
+                           getattr(args, "state_dir", None))
+    events_path = _resolve_events(args.events,
+                                  getattr(args, "state_dir", None))
+    manifest = _build_manifest(
+        log_path, "S0", tier, 1, commit, store=store,
+        events_path=events_path, model=model)
+    manifest_path = _write_manifest(
+        log_path, "S0", tier, 1, commit, store=store,
+        events_path=events_path, model=model)
     manifest["manifest_path"] = str(manifest_path)
     if manifest["validity"] == "discarded":
         print(f"baseline discarded ({manifest['validity_reason']})",
@@ -805,6 +876,14 @@ def main(argv: list[str] | None = None) -> int:
     p_base = sub.add_parser("baselines", help="run one baseline live")
     p_base.add_argument("--kind", required=True,
                         choices=["noop", "scripted"])
+    p_base.add_argument("--window", type=int, default=150,
+                        help="ticks advanced per decision tick "
+                             "(tier protocol 150; a scripted "
+                             "baseline may widen it — the value "
+                             "is recorded in the run log)")
+    p_base.add_argument("--tier", default="day", choices=TIERS,
+                        help="baseline length (default day; season "
+                             "= 84d anchor baseline)")
     p_base.add_argument("--allow-live", action="store_true")
     p_base.add_argument("--daemon-url", default=None,
                         help="daemon URL (default: live S2 daemon)")

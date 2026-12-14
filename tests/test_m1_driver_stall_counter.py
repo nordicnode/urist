@@ -103,7 +103,7 @@ class _ScriptDaemon(_StubDaemon):
         self.query_result = query_result
         self.queries_run = []
 
-    def snapshot(self):
+    def snapshot(self, fresh=False):
         entry = self._script[min(self._calls, len(self._script) - 1)]
         self._calls += 1
         if isinstance(entry, Exception):

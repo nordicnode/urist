@@ -1,0 +1,13 @@
+{
+  "track": "r2-6-r2-35-benchmark",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-6-r2-35/df",
+  "state_dir": "/home/hatch/workspace/df-agent-harness/scratch/r2-6-r2-35/state",
+  "display": ":183",
+  "http_port": 8813,
+  "df_port": 5083,
+  "pids": {
+    "daemon": 6104,
+    "df": 6046,
+    "xvfb": 6032
+  }
+}

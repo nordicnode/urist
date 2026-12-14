@@ -34,6 +34,7 @@ from dfagent_harness.stress_relief import (  # noqa: E402
     _has_labor,
     cook_step,
     craft_step,
+    meal_value_gate,
     worst_need_focus,
 )
 
@@ -1126,6 +1127,135 @@ class TestHasLaborBreaking(unittest.TestCase):
         self.assertIsNotNone(step)
         self.assertEqual(step["action"], "labor_toggle")
         self.assertEqual(step["kwargs"]["unit"], 5073)
+
+
+class TestMealValueGate(unittest.TestCase):
+    """EatGoodMeal value gate (2026-12-14): a meal satisfies
+    only over 20☼/unit (live proof/mood-meal-siege: 12☼/unit
+    biscuits eaten, focus unmoved; >20☼/unit, -60000 -> +394).
+    Fixture values are the live clean-base reads: 7 cookable
+    stacks, best superior-quality prediction 17 (plump helmet
+    unit 4 / mat 2), no good meal, no valuable stack. Cheese
+    predicts 24, elephant meat 29 (live matinfo reads)."""
+
+    def _gated(self, citizens, good=0, valuable=0, best=17,
+               unknown=0, **kw):
+        summary = _summary(citizens, **kw)
+        summary.update({
+            "good_meal_units": good,
+            "valuable_cookable_stacks": valuable,
+            "best_cookable_meal_value": best,
+            "cookable_value_unknown_stacks": unknown,
+            "cookable_stacks": 7})
+        return summary
+
+    def test_gate_states(self):
+        self.assertEqual(
+            meal_value_gate(self._gated([]))["state"],
+            "unsatisfiable")
+        self.assertEqual(
+            meal_value_gate(
+                self._gated([], valuable=2, best=29))["state"],
+            "valuable")
+        self.assertEqual(
+            meal_value_gate(
+                self._gated([], good=5, valuable=2))["state"],
+            "good_meal_in_stock")
+        # Unreadable values never read as valuable.
+        self.assertEqual(
+            meal_value_gate(
+                self._gated([], unknown=7, best=0))["state"],
+            "unsatisfiable")
+
+    def test_gate_malformed_is_no_read(self):
+        for bad in (None, "state", [], {},
+                    {"good_meal_units": 0},
+                    {"good_meal_units": True,
+                     "valuable_cookable_stacks": 1,
+                     "cookable_value_unknown_stacks": 0},
+                    {"good_meal_units": 0,
+                     "valuable_cookable_stacks": -1,
+                     "cookable_value_unknown_stacks": 0},
+                    {"good_meal_units": 0,
+                     "valuable_cookable_stacks": 1.5,
+                     "cookable_value_unknown_stacks": 0}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(meal_value_gate(bad))
+        # A malformed advisory best does not kill the gate.
+        summary = self._gated([], valuable=1, best="x")
+        self.assertEqual(meal_value_gate(summary)["state"],
+                         "valuable")
+        self.assertIsNone(
+            meal_value_gate(summary)["best_predicted"])
+
+    def test_cheap_only_is_silent_everywhere(self):
+        # Kitchen + cook + cheap stacks: no order. No kitchen:
+        # no relief build. No cook: no relief toggle. The
+        # route does not re-order meals that cannot satisfy.
+        cook = _citizen(labors=["BREWER", "COOK"])
+        self.assertIsNone(cook_step(self._gated(
+            [cook], buildings=[_workshop(12, "Kitchen")])))
+        carpenter = _citizen(labors=["BREWER", "CARPENTER"])
+        self.assertIsNone(cook_step(
+            self._gated([carpenter], stone=0, wood=85),
+            [(97, 96, 175)]))
+        self.assertIsNone(cook_step(self._gated(
+            [_citizen()], buildings=[_workshop(12, "Kitchen")])))
+
+    def test_good_meal_in_stock_is_silent(self):
+        cook = _citizen(labors=["BREWER", "COOK"])
+        self.assertIsNone(cook_step(self._gated(
+            [cook], good=5, valuable=3, best=29,
+            buildings=[_workshop(12, "Kitchen")])))
+
+    def test_valuable_order_capped_to_valuable_stacks(self):
+        cook = _citizen(labors=["BREWER", "COOK"])
+        step = cook_step(self._gated(
+            [cook], valuable=1, best=24,
+            buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "manager_order_create")
+        self.assertEqual(step["kwargs"],
+                         {"job_type": "PrepareMeal", "amount": 1})
+        self.assertIn("1 valuable cookable stack(s)",
+                      step["reason"])
+        self.assertIn("best predicted meal value 24☼/unit",
+                      step["reason"])
+        step = cook_step(self._gated(
+            [cook], valuable=5, best=29,
+            buildings=[_workshop(12, "Kitchen")]))
+        self.assertEqual(step["kwargs"]["amount"], 2)
+
+    def test_summary_carries_value_read(self):
+        from dfagent_harness.planner import state_summary
+        state = {"stocks": {
+            "good_meal_units": 0,
+            "valuable_cookable_stacks": 2,
+            "best_cookable_meal_value": 29,
+            "cookable_value_unknown_stacks": 0}}
+        summary = state_summary(state)
+        self.assertEqual(summary["valuable_cookable_stacks"], 2)
+        self.assertEqual(summary["best_cookable_meal_value"], 29)
+        # Absent / malformed reads stay unknown, never zero.
+        summary = state_summary({"stocks": {
+            "good_meal_units": True}})
+        self.assertIsNone(summary["good_meal_units"])
+        self.assertIsNone(summary["valuable_cookable_stacks"])
+
+    def test_valuable_build_and_toggle_still_fire(self):
+        carpenter = _citizen(labors=["BREWER", "CARPENTER"])
+        step = cook_step(
+            self._gated([carpenter], valuable=2, best=29,
+                        stone=0, wood=85),
+            [(97, 96, 175)])
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "build_workshop")
+        step = cook_step(self._gated(
+            [_citizen()], valuable=2, best=29,
+            buildings=[_workshop(12, "Kitchen")]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"]["labor"], "COOK")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,28 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/relief-meal-value-gate` (EatGoodMeal value gate, UNMERGED; coordinator gates)
+
+Relief cooking no longer re-orders meals that cannot satisfy
+EatGoodMeal (>20☼/unit or preferred). stocks.lua reads
+good-meal units and each cookable stack's superior-quality
+predicted meal value (clean base best 17, cheese 24, elephant
+meat 29); stress_relief.meal_value_gate silences the whole
+relief route when a good meal already exists or nothing can
+plausibly cross, and caps orders to valuable stacks.
+Production kitchen build no longer suppressed in the
+unsatisfiable case; idle lines name the gate. Live scratch
+:195/5095 VALUE-GATE-OK: cheap-only 4 slices zero relief
+steps; elephant meat staged (disclosed) reopened the route,
+orders x2/x2 capped, no order while a good meal was in stock,
+cohort focus −60000 → +397/+400/+397. Honest residuals: cook
+still picks the stack (cheap first live; good meal came from
+a quality roll), preferred ingredients unread, cheap stock
+crossing only on exceptional rolls is no longer chased.
+LP-26/VG-49 stay OPEN. Proof
+proof/relief-meal-value-gate/PROOF.md; scratch torn down
+verified rc=0.
+
 ## 2026-12-14 — branch `track/register-refresh-4` (gap register re-audit vs 6a44113, UNMERGED; coordinator gates)
 
 All 27 OPEN/IN PROGRESS/DEFERRED rows re-audited. Flips to

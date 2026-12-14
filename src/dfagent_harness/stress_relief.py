@@ -91,7 +91,9 @@ __all__ = [
     "KITCHEN_WORKSHOP_SUBTYPE",
     "KITCHEN_BUILD_GOAL_KEY",
     "CRAFT_JOB",
+    "GOOD_MEAL_UNIT_VALUE",
     "worst_need_focus",
+    "meal_value_gate",
     "craft_step",
     "cook_step",
 ]
@@ -108,6 +110,15 @@ MEAL_NEED = "EatGoodMeal"
 #: 10000), well past noise, and both live LP-26 values clear it
 #: (CraftObject -70330, EatGoodMeal -28132).
 NEED_FOCUS_DEEP = -20000
+
+#: EatGoodMeal satisfaction is value-gated: a meal worth OVER
+#: this many ☼ per unit (or a preferred food) resets the need;
+#: a cheaper meal does not (wiki Personality need; live
+#: proof/mood-meal-siege 2026-12-14: 12☼/unit biscuits eaten,
+#: focus unmoved; a >20☼/unit meal reset focus -60000 -> +394).
+#: stocks.lua mirrors the 20 in its good-meal / valuable-stack
+#: reads; the two must agree.
+GOOD_MEAL_UNIT_VALUE = 20
 
 #: Crafts queued for the neediest dwarf that complete (or vanish)
 #: while his CraftObject focus keeps falling, before the planner
@@ -745,6 +756,69 @@ KITCHEN_WORKSHOP_SUBTYPE = "Kitchen"
 KITCHEN_BUILD_GOAL_KEY = "needs:meal:kitchen"
 
 
+def _known_count(summary: dict[str, Any], key: str) -> Optional[int]:
+    """A non-negative int summary count, or None when the key
+    is absent / malformed (an old collect, a corrupt value).
+    Unknown is never read as zero: the value gate below only
+    acts on what the collect actually measured."""
+    value = summary.get(key)
+    if _is_int(value) and value >= 0:
+        return value
+    return None
+
+
+def meal_value_gate(summary: Any) -> Optional[dict[str, Any]]:
+    """The EatGoodMeal value verdict for one summary, or None
+    when the collect carries no value read (old snapshot: the
+    relief route keeps its pre-gate behaviour rather than
+    guessing cheap or valuable).
+
+    Returns ``{"state": ..., "good_meal_units": int,
+    "valuable_stacks": int, "best_predicted": int|None,
+    "unknown_stacks": int}`` where state is:
+
+    * ``"good_meal_in_stock"`` — a >20☼/unit meal already
+      exists; eating it satisfies the need, ordering another
+      relief meal on top is the re-order loop this gate ends.
+    * ``"valuable"`` — no good meal yet, but at least one
+      cookable stack's superior-quality predicted meal value
+      (stocks.lua) crosses 20☼/unit: relief cooking can
+      plausibly satisfy, capped to those stacks.
+    * ``"unsatisfiable"`` — measured stock, and nothing can
+      plausibly cross: every cookable stack's prediction is
+      <= 20 (crossing would need an exceptional-or-better
+      quality roll, or a preferred ingredient the collect does
+      not read), or every value read failed. The relief route
+      stays silent instead of re-ordering cheap meals that
+      cannot satisfy; survival cooking for food is a different
+      route and is not gated here.
+
+    Malformed input never raises: a non-dict summary, or any
+    of the three gate counts absent/malformed, reads as no
+    value read (None). ``best_predicted`` is advisory (the
+    honest reason line) and may be None on its own.
+    """
+    if not isinstance(summary, dict):
+        return None
+    good = _known_count(summary, "good_meal_units")
+    valuable = _known_count(summary, "valuable_cookable_stacks")
+    unknown = _known_count(
+        summary, "cookable_value_unknown_stacks")
+    if good is None or valuable is None or unknown is None:
+        return None
+    if good > 0:
+        state = "good_meal_in_stock"
+    elif valuable > 0:
+        state = "valuable"
+    else:
+        state = "unsatisfiable"
+    return {"state": state, "good_meal_units": good,
+            "valuable_stacks": valuable,
+            "best_predicted": _known_count(
+                summary, "best_cookable_meal_value"),
+            "unknown_stacks": unknown}
+
+
 def cook_step(summary: Any, workshop_sites: Any = None,
               manager: Any = None) -> Optional[dict[str, Any]]:
     """The single next cooked-meal relief step, or None.
@@ -777,12 +851,30 @@ def cook_step(summary: Any, workshop_sites: Any = None,
     same tick. Goal key "food:cook" is shared with the survival
     cook rules — a failed relief cook backs off the survival
     cook too, correctly: same action, same building, same cause.
+
+    Value gate (2026-12-14, proof/mood-meal-siege): the whole
+    route — build, toggle, order — is silent when the collect's
+    value read (meal_value_gate) says a good meal already
+    exists to eat, or no cookable stack can plausibly become
+    one. Before the gate, relief cooking on cheap ingredients
+    re-ordered indefinitely: each order was real food, none of
+    it satisfied EatGoodMeal. When valuable stacks exist the
+    order amount is capped to them, so the route selects for
+    high-value ingredients as far as a manager order can (the
+    order itself names no ingredient — the cook picks the
+    stack, so a cheap stack may still be consumed first; the
+    route then re-orders while valuable stacks remain and
+    stops the tick a good meal exists). No value read (old
+    collect) keeps the pre-gate behaviour.
     """
     if not isinstance(summary, dict):
         return None
     citizens = summary.get("citizen_list")
     focus, _ = worst_need_focus(citizens, MEAL_NEED)
     if focus is None or focus > NEED_FOCUS_DEEP:
+        return None
+    gate = meal_value_gate(summary)
+    if gate is not None and gate["state"] != "valuable":
         return None
     stone = _count(summary.get("stone"))
     wood = _count(summary.get("wood"))
@@ -888,15 +980,34 @@ def cook_step(summary: Any, workshop_sites: Any = None,
         # unvalidated. The planner appoints one (rule 3) on the
         # same tick; the relief step fires once it exists.
         return None
+    # Value-gated amount: with a value read, order no more
+    # meals than valuable stacks on hand — ordering past them
+    # can only cook cheap meals that cannot satisfy the need.
+    # Without a value read, the pre-gate cap (2, stacks) stands.
+    if gate is not None:
+        amount = min(2, stacks, gate["valuable_stacks"])
+        best = gate["best_predicted"]
+        best_txt = (f", best predicted meal value {best}☼/unit"
+                    if best is not None else "")
+        value_txt = (f"; {gate['valuable_stacks']} valuable "
+                     f"cookable stack(s) can cross the "
+                     f">{GOOD_MEAL_UNIT_VALUE}☼/unit good-meal "
+                     f"gate{best_txt} — a meal over the gate "
+                     f"satisfies the need when eaten")
+    else:
+        amount = min(2, stacks)
+        value_txt = (" — a cooked meal satisfies the need "
+                     "when eaten")
+    if amount < 1:
+        return None
     return {
         "priority": 4, "domain": "needs",
         "decision": "cook a meal (meal relief)",
         "reason": (f"a citizen's EatGoodMeal need is deeply "
                    f"unmet (focus {focus}); kitchen "
                    f"#{kitchen.get('id')} idle, no meal queued, "
-                   f"{stacks} cookable food stacks — a cooked meal "
-                   f"satisfies the need when eaten"),
+                   f"{stacks} cookable food stacks{value_txt}"),
         "action": "manager_order_create",
         "kwargs": {"job_type": "PrepareMeal",
-                   "amount": min(2, stacks)},
+                   "amount": amount},
         "goal_key": "food:cook"}

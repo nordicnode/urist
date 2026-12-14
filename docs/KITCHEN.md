@@ -294,6 +294,16 @@ read from the code, not remembered.
   >20☼/unit meal reset focus −60000→+394 (wiki: meal worth over
   20☼ or a preferred food). The harness controls meal value only
   indirectly, through ingredients/cook quality (section 9).
+  Relief cooking is therefore value-gated (2026-12-14,
+  `proof/relief-meal-value-gate/`): stocks.lua reads good-meal
+  units (>20☼/unit FOOD) and each cookable stack's
+  superior-quality predicted meal value; the EatGoodMeal relief
+  route orders nothing when a good meal already exists to eat
+  or no stack's prediction crosses 20☼/unit (cheap ingredients
+  cross only on an exceptional-or-better roll or a preference
+  the collect does not read — the route does not re-order on
+  that lottery), and caps its order to the valuable stacks when
+  they exist. Survival cooking for food is not gated.
 * **No kitchen permissions action.** There is no harness action for the
   cook/brew allow list (the y-menu Kitchen subtab). The farming plan
   already marks the write route UNVERIFIED. The kitchen work probes it

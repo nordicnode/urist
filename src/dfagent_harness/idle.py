@@ -48,7 +48,12 @@ from typing import Any, Optional
 
 from .moods import is_insane as _is_insane
 from .stress import has_meeting_area, rank_candidates
-from .stress_relief import NEED_FOCUS_DEEP, worst_need_focus
+from .stress_relief import (
+    GOOD_MEAL_UNIT_VALUE,
+    NEED_FOCUS_DEEP,
+    meal_value_gate,
+    worst_need_focus,
+)
 
 __all__ = [
     "JOB_LABORS",
@@ -784,6 +789,32 @@ def _need_route(summary: dict[str, Any], citizen: dict[str, Any],
                     f"deeply so — the meal relief fires at "
                     f"focus <= {NEED_FOCUS_DEEP}; no action "
                     f"this tick")
+        # Value gate (stress_relief.meal_value_gate): say
+        # plainly when relief cooking cannot satisfy the need,
+        # instead of promising a meal order the planner will
+        # not make.
+        gate = meal_value_gate(summary)
+        if gate is not None \
+                and gate["state"] == "good_meal_in_stock":
+            return (f"EatGoodMeal deeply unmet (focus {focus}): "
+                    f"{gate['good_meal_units']} unit(s) of "
+                    f">{GOOD_MEAL_UNIT_VALUE}☼/unit meal already "
+                    f"in stock — eating one satisfies the need, "
+                    f"so meal relief orders nothing")
+        if gate is not None \
+                and gate["state"] == "unsatisfiable":
+            best = gate["best_predicted"]
+            best_txt = (f"best predicted meal value "
+                        f"{best}☼/unit" if best is not None
+                        else "no readable ingredient value")
+            return (f"EatGoodMeal deeply unmet (focus {focus}) "
+                    f"but no cookable stack can plausibly make "
+                    f"a >{GOOD_MEAL_UNIT_VALUE}☼/unit meal "
+                    f"({best_txt}, {stacks} cookable stack(s)) "
+                    f"— meal relief does not re-order cheap "
+                    f"meals that cannot satisfy it; a valuable "
+                    f"ingredient (cheese, large-animal meat) "
+                    f"reopens the route")
         if kitchen is None:
             return (f"EatGoodMeal deeply unmet (focus {focus}): "
                     f"meal relief — no kitchen exists, build "

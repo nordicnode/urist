@@ -24,6 +24,25 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/register-refresh-4` (gap register re-audit vs 6a44113, UNMERGED; coordinator gates)
+
+All 27 OPEN/IN PROGRESS/DEFERRED rows re-audited. Flips to
+CLOSED with in-row proof: RR3-1, R2-21, R2-31, THR-D, THR-E,
+VG-12; THR-A split out of THR-E's row as its own CLOSED row
+(bar-3 remainder RR4-8). New rows RR4-5 (reachability
+remainder), RR4-6 (diary pet-death owner), RR4-8, RR4-9
+(cross-turn repetition), RR4-10 (per-task wait budgets);
+RR4-5/6 reuse unused proposal numbers, original text never
+recorded. Counts 189 rows = 163 CLOSED / 16 OPEN / 2 IN
+PROGRESS / 8 DEFERRED. Queue survival-first in
+proof/register-refresh4/PROOF.md (RR3-5 first, LP-26/VG-49
+second). Cited-hash check: 53 hashes in non-CLOSED rows, all
+ancestors of main except 85c4783 (R2-21 refresh3 note, not an
+object in this repo, flagged in-row). Docs-only; no scratch
+stack started. Suite 9359 passed/3 skipped exact AGENTS
+invocation, ruff clean, pre-push self-review done, no
+findings.
+
 ## 2026-12-14 — branch `track/mood-meal-siege` (meal satisfaction + siege use case, UNMERGED; coordinator gates)
 
 Meal leg completed live scratch :194/5094: decide() with the

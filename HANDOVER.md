@@ -69,6 +69,31 @@ rc=0. RR3-5 stays OPEN for
 production/clothing/beds/industries, expansion/farm
 scaling, trade depot. Proof
 `proof/rr3-5-remainder3/PROOF.md`.
+## 2026-12-14 — branch `track/hospital-zone-registration` (lua zone ACTIVITY_ZONE registration, UNMERGED; coordinator gates)
+
+Root cause of the inert lua hospital zone: constructBuilding
+registers a civzone in world.buildings.other by its initial
+Home type; flipping type/zone_flags afterwards leaves it out
+of ACTIVITY_ZONE, the vector zone logic iterates. Full struct
+diffs UI vs lua (zone/bed/table/chest) identical apart from
+position/age/cur_*; only ACTIVITY_ZONE membership differed.
+Inserting the lua zone started supply hauling immediately.
+Fix: act_zone.lua sets UI defaults (is_room + gather_flags
+all kinds; hospital supplies_needed all true, timer 100) and
+inserts into ACTIVITY_ZONE; buildings.lua emits
+zone_registered; create_zone verification requires it.
+Live scratch :194/5094 fresh r2212-zok: hospital #26
+registered, meeting #27 registered + deconstruct
+deregistered, bed/table/chest children, staffing + CMD
+verified, fall patient recovered to bed, diagnosis
+prescribed, dressing + immobilize completed, supply hauling
+cur_cloth 56000/buckets 2/splints 1/crutches 3; Suture jobs
+generate but fort has zero usable thread (all spider webs)
+— thread/soap supply production remains, USE_CASES row 13
+updated. Pre-fix zones in a fort stay inert (now visible via
+zone_registered; no repair route). Suite 9451 passed, ruff
+clean. Proof: proof/hospital-zone-registration/PROOF.md.
+Scratch torn down rc=0, check rc=0.
 
 ## 2026-12-14 — branch `track/rr4-9-repeat-memory` (RR4-9 cross-turn repetition, UNMERGED; coordinator gates)
 

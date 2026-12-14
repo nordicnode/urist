@@ -90,6 +90,8 @@ class _Fake:
         return {"ok": True, "building_id": zid,
                 "zone_type": params["zone_type"],
                 "is_pond": params.get("is_pond") is True,
+                "is_room": True,
+                "activity_zone_registered": True,
                 "pos": [params["x"], params["y"], params["z"]],
                 "width": params["width"],
                 "height": params["height"]}
@@ -106,9 +108,10 @@ class _Fake:
             _helper_or_fail=self.helper_or_fail,
             _wait_for_paused=self.wait,
             _read_section=lambda c, s, timeout=30.0:
-                {"count": 14, "list": [{"id": 16},
-                                       {"id": 17},
-                                       {"id": 18}]})
+                {"count": 14, "list": [
+                    {"id": 16, "zone_registered": True},
+                    {"id": 17, "zone_registered": True},
+                    {"id": 18, "zone_registered": True}]})
 
 
 def _muddy_probe(mud_tiles, flow=1):

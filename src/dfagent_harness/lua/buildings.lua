@@ -28,6 +28,21 @@ local ok, err = pcall(function()
     end
     return map
   end, {})
+  -- Activity-zone registration (hospital-zone track,
+  -- 2026-12-14): the game iterates
+  -- world.buildings.other[ACTIVITY_ZONE] for zone logic; a
+  -- civzone absent from it is inert (a lua-created hospital
+  -- hauled no supplies and treated nobody until registered).
+  -- Emit zone_registered on Civzone entries so an inert zone
+  -- is visible, never guessed. Best-effort: unreadable vector
+  -- omits the field.
+  local activity_zones = dfh_try(function()
+    local set = {}
+    local vec = df.global.world.buildings.other[
+      df.buildings_other_id.ACTIVITY_ZONE]
+    for _, zb in ipairs(vec) do set[zb.id] = true end
+    return set
+  end, nil)
   for _, b in ipairs(df.global.world.buildings.all) do
     local t = b:getType()
     local tname = tostring(df.building_type[t])
@@ -264,6 +279,9 @@ local ok, err = pcall(function()
     -- An id the map cannot resolve still emits location_id
     -- alone — the zone carries SOMETHING, kind unknown.
     if tname == 'Civzone' then
+      if activity_zones ~= nil then
+        entry.zone_registered = activity_zones[b.id] == true
+      end
       local loc_id = dfh_try(function()
         return b.location_id end, nil)
       if loc_id ~= nil then

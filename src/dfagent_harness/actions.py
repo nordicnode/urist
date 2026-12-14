@@ -639,6 +639,19 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                     "job_items": [{"item_type": "WOOD",
                                    "quantity": 1,
                                    "mat_type": -1, "mat_index": -1}]},
+    # Stone door at the mason (seal-limits): ConstructDoor 69
+    # (live df.job_type, probed 2026-12-13), the make_coffin
+    # direct-queue shape. The shelter route's door rebuild
+    # waited on carpenter recovery when a destroyer smashed
+    # both the shelter door and the carpenter's workshop
+    # (seal-hardening honest limit); a mason + 1 stone makes
+    # the same seal. Wooden make_door stays first choice.
+    "make_stone_door": {"job_type": 69, "reaction_name": None,
+                        "skill": "MASONRY",
+                        "job_items": [{"item_type": "BOULDER",
+                                       "quantity": 1,
+                                       "mat_type": -1,
+                                       "mat_index": -1}]},
     # R2-16 Cage: MakeCage 120 (live df.job_type, re-probed
     # 2026-12-12). Wooden cage at the carpenter from 1 log, the
     # make_casket direct-queue shape (job_items carry the

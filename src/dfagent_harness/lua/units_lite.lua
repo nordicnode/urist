@@ -61,6 +61,17 @@ local ok, err = pcall(function()
         name = dfhack.TranslateName(dfhack.units.getVisibleName(u)),
         race = dfhack.units.getRaceName(u),
         pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
+        -- Building-destroyer level from the caste raw
+        -- (seal-limits, live-probed 2026-12-13:
+        -- caste.misc.buildingdestroyer is 2 for troll /
+        -- FORGOTTEN_BEAST_1 / DEMON_1 / NIGHT_CREATURE_*,
+        -- 1 for CROCODILE_CAVE, 0 for goblin). Race names
+        -- cannot flag generated destroyers (forgotten
+        -- beasts, demons, night creatures); the raw can.
+        building_destroyer = dfh_try(function()
+          return df.global.world.raws.creatures.all[u.race]
+            .caste[u.caste].misc.buildingdestroyer
+        end, 0),
       }
     end
     if dfhack.units.isGhost(u) and not is_host then

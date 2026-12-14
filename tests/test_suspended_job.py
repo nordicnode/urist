@@ -1599,6 +1599,20 @@ class TestTablesGrounded(unittest.TestCase):
                     suspended_job._labor_for(job, state), expected)
                 self.assertIsNone(suspended_job._labor_for(job))
                 continue
+            if _name == "make_stone_door":
+                # ConstructDoor labor is workshop-determined
+                # (seal-limits): mason stone door MASON,
+                # unattributed without state.
+                state = {"buildings": {"list": [
+                    {"type": "Workshop", "subtype": "Masons",
+                     "x1": 0, "y1": 0, "x2": 2, "y2": 2,
+                     "z": 175}]}}
+                job = {"type": "ConstructDoor",
+                       "pos": [1, 1, 175]}
+                self.assertEqual(
+                    suspended_job._labor_for(job, state), expected)
+                self.assertIsNone(suspended_job._labor_for(job))
+                continue
             if _name in ("make_coffin", "make_casket"):
                 # ConstructCoffin labor is workshop-determined
                 # (live 2026-12-12): resolved from the building
@@ -1637,6 +1651,7 @@ class TestTablesGrounded(unittest.TestCase):
                             121: "MakeChain",
                             120: "MakeCage",
                             73: "ConstructCoffin",
+                            69: "ConstructDoor",
                             109: "MilkCreature",
                             214: "ShearCreature",
                             185: "SlaughterAnimal",
@@ -1664,6 +1679,7 @@ class TestTablesGrounded(unittest.TestCase):
                             83: "MakeCrafts",
                             149: "PullLever",
                             73: "ConstructCoffin",
+                            69: "ConstructDoor",
                             116: "WeaveCloth", 118: "MakeShoes",
                             101: "MakeArmor", 103: "MakePants",
                             117: "MakeGloves",
@@ -1761,6 +1777,9 @@ class TestTablesGrounded(unittest.TestCase):
         # ConstructBlocks: same split (construct_blocks stone /
         # construct_blocks_wood wood, R2-21 remainder).
         _known_types.add("ConstructBlocks")
+        # ConstructDoor: same split (make_door wood /
+        # make_stone_door stone, seal-limits).
+        _known_types.add("ConstructDoor")
         for job_type in suspended_job._JOB_MATERIAL_ALTERNATIVES:
             self.assertIn(job_type, _known_types,
                           f"{job_type}: alternatives row with no "

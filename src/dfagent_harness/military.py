@@ -153,9 +153,13 @@ FLYING_RACES = frozenset({
 #: hatches only) — wiki "Building destroyer", checked against
 #: the 0.47.05 raws list 2026-12-13 (seal-hardening). Completed
 #: constructions (walls/floors/stairs) are safe from both
-#: levels; only buildings are destroyed. Forgotten beasts /
-#: demons / werebeasts carry the tag too but their race ids do
-#: not name it, so they stay unflagged here.
+#: levels; only buildings are destroyed. This race list is
+#: the FALLBACK for states without the caste-raw level:
+#: units.lua/units_lite.lua now carry building_destroyer
+#: (caste.misc.buildingdestroyer, live-probed 2026-12-13 —
+#: 2 for troll/forgotten beast/demon/night creature, 1 for
+#: cave crocodile, 0 for goblin), which flags generated
+#: destroyers whose race ids name nothing.
 BUILDING_DESTROYER_RACES = frozenset({
     # level 2
     "troll", "ogre", "blind cave ogre", "ettin", "cyclops",
@@ -278,7 +282,15 @@ def classify_hostile(hostile: dict[str, Any], *,
     _require_dict(hostile, "hostile")
     race = _pretty_race(hostile.get("race"))
     flags: list[str] = []
-    if race in BUILDING_DESTROYER_RACES:
+    # Caste-raw destroyer level from the observe state
+    # (seal-limits): the general signal — it flags forgotten
+    # beasts, demons and night creatures (werebeasts) whose
+    # generated race ids the name list cannot. A malformed
+    # level (bool/str/negative) is ignored, never guessed;
+    # the race list remains the fallback for older states.
+    level = hostile.get("building_destroyer")
+    if (isinstance(level, int) and not isinstance(level, bool)
+            and level >= 1) or race in BUILDING_DESTROYER_RACES:
         flags.append("building_destroyer")
     if race in FLYING_RACES:
         flags.append("flying")
@@ -365,7 +377,11 @@ def assess_threat(state: dict[str, Any], *,
         hostiles.append({"id": h.get("id"),
                          "race": _pretty_race(h.get("race")),
                          "pos": list(pos),
-                         "distance": dist})
+                         "distance": dist,
+                         # Caste-raw destroyer level (units.lua);
+                         # classify_hostile validates it.
+                         "building_destroyer":
+                             h.get("building_destroyer")})
     hostiles.sort(key=lambda h: (h["distance"] is None,
                                  h["distance"] if h["distance"]
                                  is not None else 0))
@@ -373,7 +389,9 @@ def assess_threat(state: dict[str, Any], *,
     force_count = len(hostiles)
     for h in hostiles:
         cls = classify_hostile(
-            {"race": h["race"]}, siege_reported=siege_reported,
+            {"race": h["race"],
+             "building_destroyer": h.get("building_destroyer")},
+            siege_reported=siege_reported,
             force_count=force_count)
         h["kind"] = cls["kind"]
         h["flags"] = cls["flags"]

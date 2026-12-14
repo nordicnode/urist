@@ -24,6 +24,25 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/seal-limits` (seal-hardening remainder limits, UNMERGED; coordinator gates merge/deploy)
+
+Destroyer flag now comes from the caste raw
+(`caste.misc.buildingdestroyer`, carried on hostile
+records by units.lua/units_lite.lua): forgotten beasts,
+demons, titans and night creatures flag like trolls; race
+list is fallback only. Shelter rule fires on a lone
+destroyer at any distance (count tiers never fired for
+one FB). Shelter door rebuild falls back to a stone door
+at the mason (`make_stone_door`, ConstructDoor 69) when
+carpenter/wood is gone. Live scratch (:174/5074, torn
+down rc=0, check rc=0): lone FB shelters, lone goblin
+does not; FB 20 tiles out + straggler out → destroyer-tier
+wall built, FB held out, 7/7 alive; door+carpenter
+destroyed → stone door made at mason, granite door placed
+in doorway. Proof: `proof/seal-limits/PROOF.md`. Limits:
+admission still needs hostiles >25 tiles (deliberate);
+rebuild waits if both workshops/materials gone.
+
 ## 2026-12-13 — branch `track/r2-16-dungeon` (R2-16 dungeon positive, UNMERGED; coordinator gates merge/deploy)
 
 Dungeon positive CLOSED. Root cause: designate_jail set

@@ -282,6 +282,8 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # ConstructCoffin complete vacuously, live 2026-12-12).
     "make_coffin": [_STONE_1],
     "make_casket": [_WOOD_1],
+    # Stone door at the mason (seal-limits): 1 stone.
+    "make_stone_door": [_STONE_1],
     # R2-16: wooden cage, 1 wood at the carpenter (live 2026-12-12).
     "make_cage": [_WOOD_1],
     # LP-26: a stone craft at the craftsdwarf's workshop — 1

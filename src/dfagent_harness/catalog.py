@@ -1213,6 +1213,13 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "build_furniture Coffin + set_coffin_burial "
                   "+ HAUL_BODY labor"),
     },
+    "make_stone_door": {
+        "about": ("Make a stone door at a Mason's workshop. "
+                  "Shelter route queues it automatically when "
+                  "no carpenter/wood is available for the "
+                  "shelter door."),
+        "needs": "a Masons workshop; 1 stone",
+    },
     "make_casket": {
         "about": ("Make a wooden casket at a Carpenter's "
                   "workshop (burial, same as make_coffin)."),

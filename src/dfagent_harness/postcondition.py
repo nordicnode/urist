@@ -155,6 +155,8 @@ _JOB_SPECS: dict[str, tuple[int, str | None]] = {
     # G1/VG-37: ConstructCoffin 73 (fixture; re-probe live).
     "make_coffin": (73, None),
     "make_casket": (73, None),
+    # ConstructDoor 69 (live df.job_type, seal-limits).
+    "make_stone_door": (69, None),
     # R2-16: MakeCage 120 (live 2026-12-12).
     "make_cage": (120, None),
     "make_craft": (83, None),
@@ -2034,6 +2036,7 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     # G1/VG-37: stone coffin / wood casket (materials rows).
     "make_coffin": ((("stone_units", 1, "stone"),),),
     "make_casket": ((("wood_units", 1, "wood"),),),
+    "make_stone_door": ((("stone_units", 1, "stone"),),),
     "make_cage": ((("wood_units", 1, "wood"),),),
     # LP-26: a craft is 1 stone OR 1 wood (see
     # materials.JOB_MATERIAL_ALTERNATIVES). The primary (stone)

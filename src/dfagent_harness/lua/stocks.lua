@@ -512,6 +512,61 @@ local ok, err = pcall(function()
   -- mostly seeds; it includes the same RYE stack the cook
   -- refused — the category is broader than meal ingredients).
   local cookable_stacks = 0
+  -- Meal-value gate (relief-meal-value-gate, 2026-12-14):
+  -- EatGoodMeal is satisfied by a meal worth OVER 20 per unit
+  -- (or a preferred food; live proof/mood-meal-siege: 12/unit
+  -- biscuits eaten, focus unmoved; >20/unit meal, focus
+  -- -60000 -> +394). The relief cook route therefore needs to
+  -- know (a) whether a good meal already exists to eat, and
+  -- (b) whether any cookable stack can plausibly become one.
+  -- A meal's per-unit value is the ingredient average plus the
+  -- quality terms (valuation.compute_meal_value: meal part
+  -- floor(main_mat x mult) + bonus, plus the ingredient
+  -- average at the minced-quality multiplier). The predicted
+  -- value here is at SUPERIOR quality (3: mult 4/3, bonus 10)
+  -- from a single ingredient kind — the manager-order meal
+  -- consumes one stack (live 2026-12-04). Calibration, live
+  -- clean base 2026-12-14: plump helmet unit 4 / mat 2 ->
+  -- predicted 17 (its finely-crafted meal read 12/unit live,
+  -- the quality-2 prediction exactly); cheese unit 10 / mat 1
+  -- -> 24; elephant meat unit 10 / mat 5 -> 29. A stack whose
+  -- superior prediction is <= 20 crosses only on an
+  -- exceptional-or-better roll (or a preference the collect
+  -- does not read) — the relief route does not burn stock
+  -- re-ordering on that lottery. getValue is the game's own
+  -- stack total (probe_item_values.lua); an unreadable value
+  -- counts as unknown, never as valuable or as cheap.
+  -- stress_relief.GOOD_MEAL_UNIT_VALUE mirrors the 20.
+  local good_meal_units, good_meal_stacks = 0, 0
+  local valuable_cookable_stacks = 0
+  local best_cookable_meal_value = 0
+  local cookable_value_unknown_stacks = 0
+  local function meal_value_read(it)
+    local v = dfh_try(function()
+      return dfhack.items.getValue(it) end, nil)
+    if type(v) ~= 'number' or it.stack_size < 1 then
+      return nil
+    end
+    return v / it.stack_size
+  end
+  -- Predicted value is a pure function of (type, subtype,
+  -- material, quality) for a raw ingredient — memoise per
+  -- collect so a fort holding hundreds of plump-helmet stacks
+  -- pays one getValue, not hundreds (tick-collect latency).
+  -- Prepared meals are NOT cached: their value rides on their
+  -- ingredients, which the item key does not carry.
+  local predicted_cache = {}
+  local function predicted_meal_value(it, unit_value)
+    local mat_value = dfh_try(function()
+      local dec = dfhack.matinfo.decode(
+        it:getMaterial(), it:getMaterialIndex())
+      if dec == nil or dec.material == nil then return nil end
+      return dec.material.material_value
+    end, nil)
+    if type(mat_value) ~= 'number' then mat_value = 0 end
+    return math.floor(mat_value * 4 / 3) + 10
+      + math.floor(unit_value * 4 / 3)
+  end
   -- Usable stone/wood/beds (see header): only a boulder/rough/block,
   -- log, or bed a dwarf can actually pick up counts — construction
   -- material (in_building) never reaches these accumulators. A bed
@@ -737,15 +792,62 @@ local ok, err = pcall(function()
         brewable_stacks = brewable_stacks + 1
       end
     end
+    -- The cookable population, named once so the value read
+    -- below covers exactly the stacks cookable_stacks counts.
+    local is_cookable = false
     if edible_raw_set[it.id] and is_usable then
       if not (t == df.item_type.PLANT
           and cook_excluded_plants[plant_mat_index(it)]) then
-        cookable_stacks = cookable_stacks + 1
+        is_cookable = true
       end
     elseif (t == df.item_type.MEAT or t == df.item_type.FISH
         or t == df.item_type.CHEESE or t == df.item_type.EGG)
         and is_usable then
+      is_cookable = true
+    end
+    if is_cookable then
       cookable_stacks = cookable_stacks + 1
+      local cache_key = t .. '|' .. tostring(
+        dfh_try(function() return it:getSubtype() end, -1))
+        .. '|' .. tostring(
+          dfh_try(function() return it:getMaterial() end, -1))
+        .. '|' .. tostring(dfh_try(
+          function() return it:getMaterialIndex() end, -1))
+        .. '|' .. tostring(
+          dfh_try(function() return it:getQuality() end, -1))
+      local predicted = predicted_cache[cache_key]
+      if predicted == nil then
+        local unit_value = meal_value_read(it)
+        if unit_value == nil then
+          predicted = false
+        else
+          predicted = predicted_meal_value(it, unit_value)
+        end
+        predicted_cache[cache_key] = predicted
+      end
+      if predicted == false then
+        cookable_value_unknown_stacks =
+          cookable_value_unknown_stacks + 1
+      else
+        if predicted > best_cookable_meal_value then
+          best_cookable_meal_value = predicted
+        end
+        if predicted > 20 then
+          valuable_cookable_stacks =
+            valuable_cookable_stacks + 1
+        end
+      end
+    end
+    -- A good meal already in stock satisfies EatGoodMeal when
+    -- eaten: the relief route must not order another meal on
+    -- top of it. Usable FOOD only (a forbidden/rotten meal is
+    -- not eatable stock); an unreadable value never counts.
+    if t == df.item_type.FOOD and is_usable then
+      local unit_value = meal_value_read(it)
+      if unit_value ~= nil and unit_value > 20 then
+        good_meal_stacks = good_meal_stacks + 1
+        good_meal_units = good_meal_units + qty
+      end
     end
     local e = by_type[t]
     if not e then e = {stacks = 0, units = 0}; by_type[t] = e end
@@ -946,6 +1048,12 @@ local ok, err = pcall(function()
       brewable_forbidden_stacks = brewable_forbidden_stacks,
       brewable_excluded_stacks = brewable_excluded_stacks,
       cookable_stacks = cookable_stacks,
+      good_meal_units = good_meal_units,
+      good_meal_stacks = good_meal_stacks,
+      valuable_cookable_stacks = valuable_cookable_stacks,
+      best_cookable_meal_value = best_cookable_meal_value,
+      cookable_value_unknown_stacks =
+        cookable_value_unknown_stacks,
       seeds_stacks = getu(df.item_type.SEEDS).stacks,
       seeds_units = getu(df.item_type.SEEDS).units,
       wood_stacks = wood_stacks,

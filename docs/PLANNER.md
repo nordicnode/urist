@@ -442,7 +442,16 @@ that could unblock it.
   collect reads as "no workshop" and would order a second
   placement while one is pending). The meal shares goal key
   `food:cook` with the survival cook rules (same action, same
-  cause on failure).
+  cause on failure). Meal value gate (2026-12-14): EatGoodMeal
+  satisfaction needs a meal over 20☼/unit (or a preferred
+  food), so the whole meal-relief route is silent when a good
+  meal already exists to eat or no cookable stack's
+  superior-quality predicted value crosses 20☼/unit
+  (`stress_relief.meal_value_gate` over stocks.lua's value
+  read), and its order is capped to the valuable stacks; the
+  production kitchen build is no longer suppressed in the
+  unsatisfiable case. No value read (old collect) keeps the
+  pre-gate behaviour.
 - Audit #12 (2026-12-05): the craft-labor toggle fires for the
   neediest dwarf whenever HE lacks the labor for the material the
   queue will pick (stone → STONE_CRAFT, wood → WOOD_CRAFT) — even

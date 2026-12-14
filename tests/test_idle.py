@@ -763,6 +763,30 @@ class TestBreakingInterventions(unittest.TestCase):
             _summary([c], buildings=buildings, food_stacks=1), c)
         self.assertIn("nobody holds COOK", text)
 
+    def test_meal_route_value_gate_lines(self):
+        # Live clean-base reads 2026-12-14: 7 cookable stacks,
+        # best predicted meal value 17☼/unit, no good meal.
+        c = self._breaking([{"need": "EatGoodMeal", "level": 5,
+                             "focus": -28132}])
+        summary = _summary(
+            [c], buildings=[_workshop(13, "Kitchen")],
+            food_stacks=7)
+        summary.update({
+            "cookable_stacks": 7, "good_meal_units": 0,
+            "valuable_cookable_stacks": 0,
+            "best_cookable_meal_value": 17,
+            "cookable_value_unknown_stacks": 0})
+        text = idle.breaking_interventions(summary, c)
+        self.assertIn("no cookable stack can plausibly make",
+                      text)
+        self.assertIn("best predicted meal value 17☼/unit",
+                      text)
+        self.assertIn("does not re-order cheap meals", text)
+        summary["good_meal_units"] = 5
+        text = idle.breaking_interventions(summary, c)
+        self.assertIn("already in stock", text)
+        self.assertIn("orders nothing", text)
+
     def test_meal_route_insane_only_holder_names_labor(self):
         # Audit of the third _holders use (idle.py:653): the
         # only COOK holder is insane — "nobody holds COOK",

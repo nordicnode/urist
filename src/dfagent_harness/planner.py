@@ -608,6 +608,19 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # _cook_affordable reads cookable first.
         "cookable_stacks": _stock_int(
             stocks.get("cookable_stacks")),
+        # Meal-value gate (2026-12-14): stocks.lua's good-meal
+        # and valuable-ingredient reads for the EatGoodMeal
+        # relief route (stress_relief.meal_value_gate). None on
+        # an old collect / malformed value — unknown, never
+        # zero, so the gate abstains instead of guessing.
+        "good_meal_units": _stock_int(
+            stocks.get("good_meal_units")),
+        "valuable_cookable_stacks": _stock_int(
+            stocks.get("valuable_cookable_stacks")),
+        "best_cookable_meal_value": _stock_int(
+            stocks.get("best_cookable_meal_value")),
+        "cookable_value_unknown_stacks": _stock_int(
+            stocks.get("cookable_value_unknown_stacks")),
         # Brewable stacks (stocks.lua, 2026-12-03): one brew job
         # consumes one whole plant stack, so the brews the plants
         # support are the stacks, not the units. Kept raw (None
@@ -6718,10 +6731,19 @@ def decide(state: dict[str, Any],
             and len(workshop_sites) > 2:
         from .stress_relief import MEAL_NEED as _meal_need
         from .stress_relief import NEED_FOCUS_DEEP as _need_deep
+        from .stress_relief import meal_value_gate as _gate_fn
         from .stress_relief import worst_need_focus as _worst_fn
         _meal_focus, _ = _worst_fn(s["citizen_list"], _meal_need)
+        # Value gate: when the relief route is silent because
+        # no ingredient can make a good meal (or one already
+        # exists to eat), it does not own the kitchen build —
+        # production builds it for ordinary cooking instead of
+        # the deep need suppressing the build forever.
+        _gate = _gate_fn(s)
         _relief_owns_kitchen = (
-            _meal_focus is not None and _meal_focus <= _need_deep)
+            _meal_focus is not None and _meal_focus <= _need_deep
+            and (_gate is None
+                 or _gate["state"] == "valuable"))
         if not _relief_owns_kitchen:
             decisions.append(Decision(
                 4, "production", "build a kitchen",

@@ -12583,6 +12583,29 @@ class Daemon:
             self.journal.log_event(
                 "animals_error", f"animals probe failed: {exc}")
             self._animals = None
+            return self._animals
+        # Per-animal history (R2-21): one Store sample per
+        # animal per in-game day, the citizens' cadence.
+        # Advisory: a history failure journals and never
+        # kills the tick or the herd read.
+        try:
+            from .clock import absolute_tick_from_state
+            from .store import TICKS_PER_DAY
+            now = absolute_tick_from_state(state)
+            if now is not None:
+                latest = self.store.latest_animal_tick()
+                # now > latest: a rewound clock must not
+                # sample into the dead timeline (the daily
+                # sampler's clear_timeline owns the wipe).
+                if latest is None or (now > latest
+                        and latest // TICKS_PER_DAY
+                        != now // TICKS_PER_DAY):
+                    self.store.record_animal_history(
+                        now, self._animals.get("animals"))
+        except Exception as exc:  # noqa: BLE001 - advisory
+            self.journal.log_event(
+                "animal_history_error",
+                f"animal history sample failed: {exc}")
         return self._animals
 
     def _derive_fishing(

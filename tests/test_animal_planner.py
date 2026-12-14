@@ -358,3 +358,53 @@ class TestSnapshotAndEscalation:
             D("", action="queue_job",
               kwargs={"job": "milk_creature"})])
         assert fams == {"food"}
+
+
+class TestGuardPost:
+    """R2-21 work/restraint: planner posts a trained dog on
+    an empty restraint (reversible); never assigns a work
+    animal (irreversible, model decision)."""
+
+    def _herd_with_restraint(self, restraint):
+        herd = _herd([_animal(
+            id=10295, race="DOG", sex=1, grazer=0,
+            milkable=False, milk_ready=False,
+            profession="TRAINED_HUNTER",
+            trainable_war=True, trainable_hunting=True)])
+        herd["restraints"] = [restraint]
+        return herd
+
+    def test_guard_post_proposed(self):
+        from dfagent_harness.animal_planner import (
+            animal_decisions)
+        herd = self._herd_with_restraint(
+            {"id": 22, "pos": [99, 96, 55], "stage": 1,
+             "assigned": [], "chained_id": None,
+             "jail": False})
+        decisions = animal_decisions(
+            {"citizen_list": []}, herd, {}, {}, set(),
+            False, False, "")
+        guard = [d for d in decisions
+                 if d["action"] == "assign_restraint"]
+        assert len(guard) == 1
+        assert guard[0]["kwargs"] == {"unit_id": 10295,
+                                      "building_id": 22}
+        assert not [d for d in decisions
+                    if d["action"] == "assign_work_animal"]
+
+    def test_jail_and_occupied_restraints_silent(self):
+        from dfagent_harness.animal_planner import (
+            animal_decisions)
+        for restraint in (
+                {"id": 22, "pos": [99, 96, 55], "stage": 1,
+                 "assigned": [], "jail": True},
+                {"id": 22, "pos": [99, 96, 55], "stage": 1,
+                 "assigned": [999], "jail": False},
+                {"id": 22, "pos": [99, 96, 55], "stage": 0,
+                 "assigned": [], "jail": False}):
+            herd = self._herd_with_restraint(restraint)
+            decisions = animal_decisions(
+                {"citizen_list": []}, herd, {}, {}, set(),
+                False, False, "")
+            assert not [d for d in decisions
+                        if d["action"] == "assign_restraint"]

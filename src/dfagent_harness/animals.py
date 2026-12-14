@@ -29,7 +29,7 @@ _BOOL_FIELDS = (
 # training/cage leg — defaulted (False/None), but a present
 # wrong-typed value is still a corrupt read.
 _NEW_BOOL_FIELDS = ("trainable_war", "trainable_hunting",
-                    "caged")
+                    "caged", "chained")
 _INT_FIELDS = ("id", "sex", "grazer", "training_level",
                "wound_count")
 
@@ -96,11 +96,11 @@ def _validate_animal(raw: Any, index: int) -> dict[str, Any]:
     # Lua JSON drops nil fields: absent == null for optionals.
     for field in ("owner", "pasture", "pasture_ref",
                   "pasture_listed", "milk_counter", "age",
-                  "job", "cage", "trainer_id"):
+                  "job", "cage", "trainer_id", "restraint"):
         out.setdefault(field, None)
     for field in ("owner", "pasture", "pasture_ref",
                   "pasture_listed", "milk_counter", "cage",
-                  "trainer_id"):
+                  "trainer_id", "restraint"):
         value = out.get(field)
         if value is not None and not _is_int(value):
             raise ValueError(
@@ -239,6 +239,25 @@ def _validate_cage(raw: Any, index: int) -> dict[str, Any]:
     return out
 
 
+def _validate_restraint(raw: Any, index: int) -> dict[str, Any]:
+    """A built Chain building (restraint). ``jail`` marks a
+    restraint designated as a jail cell (is_room + justice):
+    prisoners go there, never a guard animal."""
+    out = _validate_cage(raw, index)
+    out.setdefault("jail", False)
+    out.setdefault("chained_id", None)
+    if out["chained_id"] is not None and not _is_int(
+            out["chained_id"]):
+        raise ValueError(
+            f"restraints[{index}].chained_id must be an int "
+            f"or null, got {out['chained_id']!r}")
+    if not isinstance(out["jail"], bool):
+        raise ValueError(
+            f"restraints[{index}].jail must be a bool, "
+            f"got {out['jail']!r}")
+    return out
+
+
 def _validate_wild_caged(raw: Any,
                          index: int) -> dict[str, Any]:
     where = f"wild_caged[{index}]"
@@ -309,6 +328,7 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
     # sections: none known, never invented.
     raw_training_zones = payload.get("training_zones", [])
     raw_cages = payload.get("cages", [])
+    raw_restraints = payload.get("restraints", [])
     raw_wild_caged = payload.get("wild_caged", [])
     if not isinstance(raw_animals, list):
         raise ValueError("animals probe: animals is not a list")
@@ -319,6 +339,7 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
             "animals probe: nest_boxes is not a list")
     for key, raw in (("training_zones", raw_training_zones),
                      ("cages", raw_cages),
+                     ("restraints", raw_restraints),
                      ("wild_caged", raw_wild_caged)):
         if not isinstance(raw, list):
             raise ValueError(
@@ -334,6 +355,8 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
         for i, z in enumerate(raw_training_zones)]
     cages = [_validate_cage(c, i)
              for i, c in enumerate(raw_cages)]
+    restraints = [_validate_restraint(r, i)
+                  for i, r in enumerate(raw_restraints)]
     wild_caged = [_validate_wild_caged(w, i)
                   for i, w in enumerate(raw_wild_caged)]
     ids = [a["id"] for a in animals]
@@ -351,7 +374,8 @@ def normalize_probe(payload: Any) -> dict[str, Any]:
     return {"animals": animals, "pastures": pastures,
             "nest_boxes": nest_boxes,
             "training_zones": training_zones,
-            "cages": cages, "wild_caged": wild_caged}
+            "cages": cages, "restraints": restraints,
+            "wild_caged": wild_caged}
 
 
 def _rows(normalized: Any, key: str) -> list[dict[str, Any]]:
@@ -429,6 +453,9 @@ def slaughter_candidates(
                 continue
             if animal.get("owner") is not None:
                 continue
+            if animal.get("chained") is True or animal.get(
+                    "restraint") is not None:
+                continue
             if animal.get("pregnant") or animal.get(
                     "marked_slaughter"):
                 continue
@@ -502,6 +529,9 @@ def training_candidates(
             if a.get("owner") is not None:
                 continue
             if a.get("caged") is True:
+                continue
+            if a.get("chained") is True or a.get(
+                    "restraint") is not None:
                 continue
             if a.get("profession") in (
                     "TRAINED_WAR", "TRAINED_HUNTER"):
@@ -584,6 +614,32 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
     trainable = [a["id"] for a in training_candidates(
         normalized)]
     caged = ids(lambda a: a.get("caged") is True)
+    chained = ids(lambda a: a.get("chained") is True)
+    restrained = ids(lambda a: a.get("restraint") is not None)
+    # A work animal is a trained animal with an owner: the
+    # owner slot is the assignment (assign_work_animal), and
+    # it is irreversible — the animal follows that dwarf.
+    work_animals = ids(
+        lambda a: a.get("owner") is not None
+        and a.get("profession") in (
+            "TRAINED_WAR", "TRAINED_HUNTER"))
+    pets = ids(lambda a: a.get("owner") is not None
+               and a["id"] not in work_animals)
+    trained_unassigned = ids(
+        lambda a: a.get("owner") is None
+        and a.get("restraint") is None
+        and a.get("caged") is not True
+        and a.get("profession") in (
+            "TRAINED_WAR", "TRAINED_HUNTER"))
+    restraints = [r for r in normalized.get("restraints") or []
+                  if isinstance(r, dict)
+                  and r.get("jail") is not True
+                  and (r.get("stage") is None
+                       or (_is_int(r.get("stage"))
+                           and r["stage"] >= 1))]
+    empty_restraints = [r["id"] for r in restraints
+                        if _is_int(r.get("id"))
+                        and not r.get("assigned")]
     training_zones = [
         z for z in normalized.get("training_zones") or []
         if isinstance(z, dict)]
@@ -677,6 +733,23 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
             f"(assigned grazers need more tiles than the zone "
             f"has): enlarge the zone or move animals out, or "
             f"the grass runs out and they starve.")
+    if empty_restraints and trained_unassigned:
+        guidance.append(
+            f"empty restraint(s) {empty_restraints} and "
+            f"trained animal(s) {trained_unassigned} with no "
+            f"owner: assign_restraint posts one as a guard "
+            f"(it spots ambushers/thieves and cannot wander), "
+            f"or assign_work_animal to a dwarf instead — that "
+            f"one is irreversible and the animal follows the "
+            f"dwarf into danger.")
+    elif trained_unassigned:
+        guidance.append(
+            f"trained animal(s) {trained_unassigned} have no "
+            f"owner and no restraint post: assign_work_animal "
+            f"to a dwarf (irreversible; follows them, hunting "
+            f"dogs target what the owner targets) or build a "
+            f"restraint (build_furniture kind=Chain) and "
+            f"assign_restraint for guard duty.")
     candidates = [a["id"] for a in slaughter_candidates(normalized)]
     if candidates:
         guidance.append(
@@ -704,6 +777,13 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
         "training_assigned": training_assigned,
         "training_candidates": trainable,
         "caged": caged,
+        "chained": chained,
+        "restrained": restrained,
+        "restraint_count": len(restraints),
+        "empty_restraints": empty_restraints,
+        "work_animals": work_animals,
+        "pets": pets,
+        "trained_unassigned": trained_unassigned,
         "training_zone_count": len(training_zones),
         "cage_count": len(cages),
         "wild_caged": [w["id"] for w in wild_caged],
@@ -712,3 +792,89 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
         "pastures_over_capacity": over,
         "guidance": guidance,
     }
+
+
+#: Sample fields whose change is a history event, in render
+#: order: (field, event kind, plain-words label).
+_HISTORY_FIELDS = (
+    ("owner", "owner", "owner"),
+    ("pasture", "pasture", "pasture"),
+    ("cage", "cage", "cage"),
+    ("restraint", "restraint", "restraint"),
+    ("profession", "profession", "profession"),
+    ("training_level", "training_level", "training level"),
+)
+
+
+def history_events(samples: Any) -> list[dict[str, Any]]:
+    """Derive one animal's life events from its daily samples
+    (Store.animal_history rows, oldest first).
+
+    Events are diffs between consecutive samples — first seen,
+    owner/pasture/cage/restraint/profession/training changes,
+    pregnancy, slaughter/gelding marks, gelding, new wounds —
+    each stamped with the tick of the sample that first showed
+    it (the change happened between that sample and the one
+    before; the record never claims a sharper time than the
+    daily cadence proves). Malformed samples are skipped.
+    """
+    rows = [r for r in samples if isinstance(r, dict)
+            and _is_int(r.get("tick"))] \
+        if isinstance(samples, list) else []
+    rows.sort(key=lambda r: r["tick"])
+    events: list[dict[str, Any]] = []
+    prev: dict[str, Any] | None = None
+    for row in rows:
+        tick = row["tick"]
+        if prev is None:
+            race = row.get("race")
+            events.append({
+                "tick": tick, "kind": "first_seen",
+                "detail": f"first sampled: "
+                          f"{str(race).lower() if race else 'animal'}"
+                          f" unit_{row.get('unit_id')}, "
+                          f"profession "
+                          f"{row.get('profession') or 'unknown'}"})
+        else:
+            for field, kind, label in _HISTORY_FIELDS:
+                before, after = prev.get(field), row.get(field)
+                if before != after:
+                    events.append({
+                        "tick": tick, "kind": kind,
+                        "from": before, "to": after,
+                        "detail": f"{label} "
+                                  f"{before if before not in (None, '') else 'none'}"
+                                  f" -> "
+                                  f"{after if after not in (None, '') else 'none'}"})
+            for field, kind, on, off in (
+                    ("pregnant", "pregnancy",
+                     "became pregnant", "no longer pregnant"),
+                    ("marked_slaughter", "slaughter_mark",
+                     "marked for slaughter",
+                     "slaughter mark removed"),
+                    ("marked_gelding", "gelding_mark",
+                     "marked for gelding",
+                     "gelding mark removed"),
+                    ("gelded", "gelded", "gelded", None),
+                    ("chained", "chained",
+                     "chained to its restraint",
+                     "unchained"),
+                    ("caged", "caged", "caged", "released")):
+                before = prev.get(field) is True
+                after = row.get(field) is True
+                if after and not before:
+                    events.append({"tick": tick, "kind": kind,
+                                   "detail": on})
+                elif before and not after and off:
+                    events.append({"tick": tick, "kind": kind,
+                                   "detail": off})
+            wounds_before = prev.get("wound_count")
+            wounds_after = row.get("wound_count")
+            if _is_int(wounds_before) and _is_int(wounds_after) \
+                    and wounds_after > wounds_before:
+                events.append({
+                    "tick": tick, "kind": "wounds",
+                    "detail": f"wounds {wounds_before} -> "
+                              f"{wounds_after}"})
+        prev = row
+    return events

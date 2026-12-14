@@ -2,8 +2,11 @@
 -- (R2-21 animal handling breadth; docs/ANIMAL_HUSBANDRY.md §17.2).
 -- Per animal: id, race (raw id), sex (0 female, 1 male — live
 -- 2026-12-12, animal-control.lua agrees), age years, pos, owner
--- (pet owner unit id or nil; reverse scan of relationship_ids.Pet,
--- same reader as probe_unit.lua), grazer value (caste.misc.grazer,
+-- (the animal's OWN relationship_ids.Pet slot holds the owner
+-- unit id, -1 = none — live 2026-12-14: adopted cat 10206
+-- Pet=10205 while owner 10205's Pet slot is -1; the old reverse
+-- scan read every owner as nil, so pets were slaughter/cage
+-- candidates), grazer value (caste.misc.grazer,
 -- 0 = not a grazer; yak 464 live), milkable (dfhack.units.
 -- isMilkable), milk_ready (milkable and no MilkCounter misc trait
 -- — the workorder.lua rule: the trait's presence means milked
@@ -37,12 +40,6 @@
 -- tamable = caste PET / PET_EXOTIC, assignment).
 -- Prints one JSON object.
 local ok, err = pcall(function()
-  local owners = {}
-  for _, other in ipairs(df.global.world.units.active) do
-    local pet = dfh_try(
-      function() return other.relationship_ids.Pet end, nil)
-    if pet ~= nil and pet >= 0 then owners[pet] = other.id end
-  end
   -- Training assignments (R2-21 remainder2): the vector the
   -- Pets/Livestock screen writes; one entry per animal.
   local assignment_of = {}
@@ -62,6 +59,15 @@ local ok, err = pcall(function()
   local training_zones = dfh_arr()
   local cages = dfh_arr()
   local cage_of = {}
+  -- Restraints (R2-21 work/restraint leg): a built Chain
+  -- building carries assigned/chained UNIT pointers (not an
+  -- assigned_units vector — live 2026-12-14, Chain #22: the
+  -- field does not exist; setting assigned made a dwarf lead
+  -- the dog in, then chained + flags1.chained set by the
+  -- game). jail = is_room + flags.justice (R2-16): a jail
+  -- restraint is for prisoners, never a guard animal.
+  local restraints = dfh_arr()
+  local restraint_of = {}
   for _, b in ipairs(df.global.world.buildings.all) do
     if b:getType() == df.building_type.Cage then
       local assigned = dfh_arr()
@@ -75,6 +81,27 @@ local ok, err = pcall(function()
         stage = dfh_try(function()
           return b.construction_stage end, nil),
         assigned = assigned,
+      }
+    end
+    if b:getType() == df.building_type.Chain then
+      local assigned = dfh_arr()
+      local au = dfh_try(function() return b.assigned end, nil)
+      if au ~= nil then
+        assigned[#assigned + 1] = au.id
+        restraint_of[au.id] = b.id
+      end
+      local cu = dfh_try(function() return b.chained end, nil)
+      restraints[#restraints + 1] = {
+        id = b.id,
+        pos = dfh_arr({b.centerx, b.centery, b.z}),
+        stage = dfh_try(function()
+          return b.construction_stage end, nil),
+        assigned = assigned,
+        chained_id = cu ~= nil and cu.id or nil,
+        jail = (dfh_try(function()
+            return b.is_room end, false) == true)
+          and (dfh_try(function()
+            return b.flags.justice end, false) == true),
       }
     end
     if b:getType() == df.building_type.Civzone
@@ -181,7 +208,9 @@ local ok, err = pcall(function()
         age = dfh_try(function()
           return dfhack.units.getAge(u) end, nil),
         pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
-        owner = owners[u.id],
+        owner = (u.relationship_ids.Pet ~= nil
+          and u.relationship_ids.Pet >= 0)
+          and u.relationship_ids.Pet or nil,
         -- misc.grazer is 32767 for non-grazers (live: dog);
         -- the GRAZER caste flag decides.
         grazer = caste.flags.GRAZER and caste.misc.grazer or 0,
@@ -209,6 +238,8 @@ local ok, err = pcall(function()
         profession = tostring(df.profession[u.profession]),
         caged = u.flags1.caged == true,
         cage = cage_of[u.id],
+        chained = u.flags1.chained == true,
+        restraint = restraint_of[u.id],
         training_mode = asg and asg.mode or nil,
         trainer_id = asg and asg.trainer_id or nil,
         wound_count = #u.body.wounds,
@@ -243,6 +274,7 @@ local ok, err = pcall(function()
   result = {ok = true, probe = 'animals', animals = animals,
             pastures = pastures, nest_boxes = nest_boxes,
             training_zones = training_zones, cages = cages,
+            restraints = restraints,
             wild_caged = wild_caged}
 end)
 if not ok then

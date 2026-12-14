@@ -485,7 +485,14 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # and default:null entries, and ensure_ascii=False (62
 # \uXXXX escapes). Full 56,975 -> 50,427 / live 56,152 ->
 # 49,609, nothing omitted; cap lowered 57,100 -> 51,000.
-CATALOG_MAX_CHARS = 51000
+# R2-21 work/restraint (2026-12-14) added assign_restraint +
+# unassign_restraint + assign_work_animal (prose tightened):
+# full 51,734 / live 50,916, nothing omitted. Re-derived
+# against the budget, not just moved: cap 51,800 = 17,267
+# accountant tokens, inside CATALOG_BUDGET_TOKENS 18,000
+# (57.6% of the 30,000 snapshot target); system + catalog +
+# target snapshot = ~48,900, inside WARNING 60,000.
+CATALOG_MAX_CHARS = 51800
 CATALOG_BUDGET_TOKENS = TARGET_TOKENS * 3 // 5
 PROMPT_BUDGET_TOKENS = WARNING_TOKENS
 
@@ -744,6 +751,9 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "assign_training": ("needs", 3),
     "assign_cage": ("needs", 3),
     "unassign_cage": ("needs", 3),
+    "assign_restraint": ("threat", 3),
+    "unassign_restraint": ("needs", 3),
+    "assign_work_animal": ("threat", 3),
     "forbid_clutch": ("needs", 3),
     "set_fertilize": ("needs", 3),
     # G1/VG-37: enabling burial is ghost prevention (needs).
@@ -1031,6 +1041,7 @@ _BUILDING_ID_CHECKS: dict[str, list[tuple[str, str | None]]] = {
     "set_farm_crop": [("building_id", "FarmPlot")],
     "assign_pasture": [("building_id", "Civzone")],
     "assign_cage": [("building_id", "Cage")],
+    "assign_restraint": [("building_id", "Chain")],
     "forbid_clutch": [("building_id", "NestBox")],
     "set_fertilize": [("building_id", "FarmPlot")],
     "deconstruct_building": [("building_id", None)],

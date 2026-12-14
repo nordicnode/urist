@@ -120,6 +120,9 @@ __all__ = [
     "assign_training",
     "assign_cage",
     "unassign_cage",
+    "assign_restraint",
+    "unassign_restraint",
+    "assign_work_animal",
     "forbid_clutch",
     "set_fertilize",
     "irrigate",
@@ -8320,7 +8323,7 @@ def create_zone(client: DFHackClient, zone_type: str,
 def _animal_op(client: DFHackClient, action: str, op: str,
                unit_id: int, building_id: Any = None,
                enable: Any = None, mode: Any = None,
-               trainer_id: Any = None,
+               trainer_id: Any = None, owner_id: Any = None,
                timeout: float = 30.0) -> ActionResult:
     """Shared body for the R2-21 animal actions: validate ids,
     run act_animal.lua (which validates in-game state before
@@ -8332,8 +8335,8 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                     f"bad unit_id: {unit_id!r} "
                     f"(want a non-negative int)")
     params: dict[str, Any] = {"op": op, "unit_id": unit_id}
-    if op in ("assign_pasture", "assign_cage") \
-            and building_id is None:
+    if op in ("assign_pasture", "assign_cage",
+              "assign_restraint") and building_id is None:
         raise _Fail("precondition",
                     f"{op} needs a building_id, got None")
     if building_id is not None:
@@ -8365,6 +8368,17 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                         f"(want a citizen unit id, or -1/omit "
                         f"for any available trainer)")
         params["trainer_id"] = trainer_id
+    if op == "assign_work_animal" and owner_id is None:
+        raise _Fail("precondition",
+                    "assign_work_animal needs an owner_id "
+                    "(the citizen the animal will follow)")
+    if owner_id is not None:
+        if (not isinstance(owner_id, int)
+                or isinstance(owner_id, bool) or owner_id < 0):
+            raise _Fail("precondition",
+                        f"bad owner_id: {owner_id!r} "
+                        f"(want a citizen unit id)")
+        params["owner_id"] = owner_id
     out = _helper_or_fail(client, "act_animal.lua", params,
                           timeout=timeout)
     race = str(out.get("race") or "animal").lower()
@@ -8422,6 +8436,38 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                   f"path, breed or adopt")
         before = {"cage": out.get("before_cage")}
         after = {"cage": out.get("building_id")}
+    elif op == "assign_restraint":
+        reason = (f"{race} unit_{unit_id} assigned to "
+                  f"restraint #{out.get('building_id')} at "
+                  f"{out.get('restraint_pos')}; a HAUL_ANIMALS "
+                  f"dwarf leads it in and it stays chained "
+                  f"there (guard post: it spots ambushers and "
+                  f"thieves); pasture cleared"
+                  + ("; it is a grazer, so the chain needs "
+                     "grass in reach or it starves"
+                     if out.get("grazer") else ""))
+        before = {"restraint": out.get("before_restraint"),
+                  "pasture": out.get("before_pasture")}
+        after = {"restraint": out.get("building_id"),
+                 "pasture": None}
+    elif op == "unassign_restraint":
+        reason = (f"{race} unit_{unit_id} unassigned from "
+                  f"restraint (was "
+                  f"#{out.get('before_restraint')}); a dwarf "
+                  f"releases it")
+        before = {"restraint": out.get("before_restraint")}
+        after = {"restraint": None}
+    elif op == "assign_work_animal":
+        reason = (f"{race} unit_{unit_id} assigned as work "
+                  f"animal to citizen unit_"
+                  f"{out.get('owner_id')}; it follows that "
+                  f"dwarf (hunting dogs target what the owner "
+                  f"targets). IRREVERSIBLE: it cannot be "
+                  f"unassigned or caged, only pastured")
+        before = {"owner": None,
+                  "pasture": out.get("before_pasture")}
+        after = {"owner": out.get("owner_id"),
+                 "pasture": None}
     elif op == "unassign_cage":
         reason = (f"{race} unit_{unit_id} unassigned from "
                   f"cage (was #{out.get('before_cage')}); a "
@@ -8451,7 +8497,9 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                  "pos", "marked", "mode", "before_mode",
                  "trainer_id", "profession",
                  "training_level", "caged", "before_cage",
-                 "cage_pos") if k in out})
+                 "cage_pos", "before_restraint", "chained",
+                 "grazer", "restraint_pos", "owner_id",
+                 "histfig_link_added") if k in out})
 
 
 def assign_pasture(client: DFHackClient, unit_id: int,
@@ -8553,6 +8601,52 @@ def unassign_cage(client: DFHackClient, unit_id: int,
     return _animal_op(client, "unassign_cage",
                       "unassign_cage", unit_id,
                       timeout=timeout)
+
+
+def assign_restraint(client: DFHackClient, unit_id: int,
+                     building_id: int,
+                     timeout: float = 30.0) -> ActionResult:
+    """Assign a tame animal to a built Chain restraint.
+
+    The Chain's assigned unit pointer is the assignment the
+    game acts on (live 2026-12-14: a HAUL_ANIMALS dwarf led
+    the dog in, chained + flags1.chained set by the game).
+    Pasture is cleared first (a pastured dog was led back to
+    its pasture and released). Jail restraints and owned
+    (pet/work) animals are refused. A trained dog on a
+    restraint is a guard post. Build one with build_furniture
+    kind=Chain from a chain/rope item.
+    """
+    return _animal_op(client, "assign_restraint",
+                      "assign_restraint", unit_id,
+                      building_id=building_id, timeout=timeout)
+
+
+def unassign_restraint(client: DFHackClient, unit_id: int,
+                       timeout: float = 30.0) -> ActionResult:
+    """Remove a tame animal's restraint assignment; a dwarf
+    releases it from the chain."""
+    return _animal_op(client, "unassign_restraint",
+                      "unassign_restraint", unit_id,
+                      timeout=timeout)
+
+
+def assign_work_animal(client: DFHackClient, unit_id: int,
+                       owner_id: int,
+                       timeout: float = 30.0) -> ActionResult:
+    """Assign a trained animal to a dwarf as a work animal.
+
+    IRREVERSIBLE, matching the game: there is no unassign.
+    The animal must be TRAINED_WAR/TRAINED_HUNTER with no
+    owner; the write is its relationship_ids.Pet slot plus
+    the histfig pet_owner link (live 2026-12-14: the dog
+    followed its owner once pasture was cleared — a pastured
+    work dog never follows). Afterwards it cannot be caged
+    or slaughtered, only pastured.
+    """
+    return _animal_op(client, "assign_work_animal",
+                      "assign_work_animal", unit_id,
+                      owner_id=owner_id, timeout=timeout)
 
 
 def forbid_clutch(client: DFHackClient, building_id: int,
@@ -10018,6 +10112,9 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "assign_training": assign_training,
     "assign_cage": assign_cage,
     "unassign_cage": unassign_cage,
+    "assign_restraint": assign_restraint,
+    "unassign_restraint": unassign_restraint,
+    "assign_work_animal": assign_work_animal,
     "forbid_clutch": forbid_clutch,
     "set_fertilize": set_fertilize,
     "irrigate": irrigate,

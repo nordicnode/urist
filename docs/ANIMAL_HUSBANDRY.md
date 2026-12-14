@@ -128,6 +128,34 @@ at food critical). War/hunting dogs are excluded from
 slaughter candidates. Still open: per-animal history,
 work-animal assignment to a dwarf, restraint assignment,
 irrigation and seed-reserve (FARMING_PLAN).
+Update 2026-12-14 (R2-21 work/restraint + history,
+`proof/r2-21-animal-history/PROOF.md`): per-animal history,
+work-animal assignment, and restraint assignment landed.
+Owner read corrected first: the animal's OWN
+`relationship_ids.Pet` slot holds the owner unit id (adopted
+cat 10206 Pet=10205, owner's slot -1) — the old reverse scan
+read every owner as nil, so pets were slaughter/cage
+candidates and the pet refusals never fired; probe, unit
+probe, and the slaughter/cage refusals now read the slot.
+`assign_restraint`/`unassign_restraint` write a built Chain's
+`assigned` unit pointer (no assigned_units vector exists on
+Chain; a dwarf leads the animal in, the game sets `chained`
++ flags1.chained; pasture cleared first or the animal is led
+back and released; jail restraints and owned animals
+refused). The planner posts a trained unowned animal on an
+empty non-jail restraint (guard duty, reversible).
+`assign_work_animal` writes the Pet slot + histfig pet_owner
+link for a TRAINED_WAR/TRAINED_HUNTER animal, pasture
+cleared (a pastured work dog never follows); irreversible,
+so the planner never proposes it — guidance names it and
+the model decides. Per-animal history: the daemon samples
+the herd daily into the Store's `animal_history` (citizens'
+cadence; owner, pasture/cage/restraint, profession,
+training, pregnancy, marks, wounds), and
+`GET /v1/animals/history?unit_id=` returns samples plus
+derived life events. `GET /v1/animals` now also returns
+nest_boxes/training_zones/cages/restraints/wild_caged rows
+(the guidance already pointed at them).
 Planner/snapshot wiring landed 2026-12-12 (animal-planner,
 `proof/animal-planner/PROOF.md`): the daemon probes the herd
 per tick, the snapshot carries an Animals section with the
@@ -999,9 +1027,11 @@ carries a cost estimate. The model decides.
   label as adoption) is the error §3 records: the label means
   "tame", not "adopted". The presentation never guesses.
 - **Per-animal history.** A dwarf's wounds, needs, and
-  relations are tracked per day; an animal's life is not
-  tracked at all (§3). Until the store keeps per-animal
-  history, there is nothing to push, and the snapshot says so.
+  relations are tracked per day; an animal's life is now
+  tracked the same way (Store `animal_history`, daily,
+  `GET /v1/animals/history`). The snapshot still does not
+  push it: a life history is pull detail behind the route,
+  not a per-tick line.
 - **The whole job queue.** The snapshot says how many animals
   are being milked or shorn. The full queue, with job ids and
   positions, is behind the route. A queue dump would grow with

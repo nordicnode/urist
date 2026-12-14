@@ -204,7 +204,74 @@ def animals(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str
     _json(handler, 200, {
         "animals": normalized["animals"],
         "pastures": normalized["pastures"],
+        "nest_boxes": normalized["nest_boxes"],
+        "training_zones": normalized["training_zones"],
+        "cages": normalized["cages"],
+        "restraints": normalized["restraints"],
+        "wild_caged": normalized["wild_caged"],
         "summary": animals_mod.summarize(normalized),
+    })
+
+
+def animals_history(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[str, list[str]], path: str, body: Optional[dict[str, Any]]) -> None:
+    # GET /v1/animals/history?unit_id=<id>&limit=<n> (R2-21):
+    # per-animal history from the Store's daily samples —
+    # samples plus derived life events (animals.history_events).
+    # No unit_id lists every sampled animal with its first/last
+    # tick and sample count. No game read.
+    unknown = sorted(set(query) - {"unit_id", "limit"})
+    if unknown:
+        _error(handler, 400, "BAD_REQUEST",
+               f"unknown animals/history filters {unknown}")
+        return
+    store = ctx.daemon.store if ctx.daemon is not None \
+        else ctx.default_store()
+    raw_id = (query.get("unit_id") or [None])[0]
+    if raw_id is None:
+        latest = store.latest_animal_tick()
+        rows = []
+        for row in store.animal_history_index():
+            last = row.get("last_tick")
+            rows.append({
+                **row,
+                "gone": latest is not None
+                and isinstance(last, int)
+                and latest - last > 1200,
+            })
+        _json(handler, 200, {"animals": rows,
+                             "latest_tick": latest})
+        return
+    try:
+        unit_id = int(raw_id)
+    except (TypeError, ValueError):
+        _error(handler, 400, "BAD_REQUEST",
+               f"unit_id must be an integer, got {raw_id!r}")
+        return
+    try:
+        limit = int(query.get("limit", ["365"])[0])
+    except ValueError:
+        _error(handler, 400, "BAD_REQUEST",
+               "limit must be an integer")
+        return
+    limit = max(1, min(limit, 5000))
+    samples = store.animal_history(unit_id, limit=limit)
+    if not samples:
+        _error(handler, 404, "NOT_FOUND",
+               f"no animal history sampled for unit {unit_id} "
+               f"(the daemon samples the herd daily; a new or "
+               f"never-tame animal has no record yet)")
+        return
+    from .. import animals as animals_mod
+    latest = store.latest_animal_tick()
+    gone = latest is not None \
+        and latest - samples[-1]["tick"] > 1200
+    _json(handler, 200, {
+        "unit_id": unit_id,
+        "race": samples[-1].get("race"),
+        "samples": samples,
+        "events": animals_mod.history_events(samples),
+        "gone": gone,
+        "latest_tick": latest,
     })
 
 

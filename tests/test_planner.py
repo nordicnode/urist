@@ -27,6 +27,7 @@ from dfagent_harness.planner import (  # noqa: E402
     _brew_short_on_plants,
     _cook_affordable,
     _distressed,
+    _first_free_site,
     _safety_net_decisions,
     decide,
     rebuild_craft_futility,
@@ -12334,6 +12335,47 @@ class TestPlannerIndustries(unittest.TestCase):
         # product (Ore page) — the rule never picks it.
         state = self._smelt_state(ore=(("PYROLUSITE", 5),))
         self.assertEqual(self._smelt_decision(state), [])
+
+
+class TestFirstFreeSiteOverlap(unittest.TestCase):
+    """Claimed footprints, not just origins (live scratch
+    2026-12-14, vg49-lp26-claim-mood): derived workshop sites
+    (97,104,175) and (97,103,175) are overlapping 3x3 origins;
+    craft relief took the first, meal relief the second in
+    the same tick, and the kitchen build failed site-not-free
+    on the craftsdwarf workshop's tiles."""
+
+    def _build(self, pos, action="build_workshop", **kw):
+        return Decision(4, "needs", "build", "why", action,
+                        {"pos": list(pos), **kw},
+                        goal_key="needs:test")
+
+    def test_overlapping_origin_is_taken(self):
+        sites = [(97, 104, 175), (97, 103, 175), (95, 108, 175)]
+        claimed = [self._build((97, 104, 175))]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (95, 108, 175))
+
+    def test_adjacent_non_overlapping_is_free(self):
+        sites = [(100, 104, 175), (97, 107, 175)]
+        claimed = [self._build((97, 104, 175))]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (100, 104, 175))
+
+    def test_zone_footprint_claims_its_tiles(self):
+        sites = [(95, 109, 175), (90, 90, 175)]
+        claimed = [self._build((95, 108, 175),
+                               action="create_zone",
+                               width=3, height=3)]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (90, 90, 175))
+
+    def test_other_z_is_free_and_malformed_skipped(self):
+        sites = [("x", 1, 175), (97, 104, 176)]
+        claimed = [self._build((97, 104, 175))]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (97, 104, 176))
+        self.assertIsNone(_first_free_site("nope", claimed))
 
 
 if __name__ == "__main__":

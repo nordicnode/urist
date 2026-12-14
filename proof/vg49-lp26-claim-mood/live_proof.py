@@ -131,7 +131,9 @@ print("staged: 5411+5407 stress 100000, labors "
     # Labor strip via decide() (regression leg).
     stripped = []
     for tick in range(12):
-        state = collect(c)
+        state = collect(c, sections=("status", "units",
+                                     "stocks", "buildings",
+                                     "jobs"))
         strips = [d for d in decide(state)
                   if d.goal_key.startswith("needs:labor-strip:")]
         log(f"decide tick {tick}: strips="
@@ -143,16 +145,17 @@ print("staged: 5411+5407 stress 100000, labors "
             log(f" {d.goal_key}: ok={r.ok} {r.reason}")
             assert r.ok, r.reason
             stripped.append(d.goal_key)
-    state = collect(c)
+    state = collect(c, sections=("status", "units"))
     for cid in BREAKING:
         assert citizen(state, cid)["labors"] == ["COOK"]
     assert len(stripped) == 6, stripped
     # Claim leg: unpause in slices; the toggled able dwarf must
     # claim one of the waiting GatherPlants jobs himself.
     claimed = None
-    for i in range(30):
-        unpause_slice(c, 4)
-        state = collect(c)
+    for i in range(40):
+        unpause_slice(c, 2)
+        state = collect(c, sections=("status", "units"),
+                        lite_units=True)
         cit = citizen(state, able_id)
         job = cit.get("job") or {}
         holders = [(x["id"], (x.get("job") or {}).get("type"),
@@ -283,7 +286,8 @@ print("staged cohort stress LEVEL, Socialize/CraftObject/"
     samples = []
 
     def sample(state, tag):
-        row = {"tag": tag, "tick": state["status"].get("tick"),
+        row = {"tag": tag,
+               "tick": state["status"].get("year_tick"),
                "crimes": len(crimes(state)), "cohort": {}}
         for cid in cohort:
             cit = citizen(state, cid)
@@ -303,19 +307,22 @@ print("staged cohort stress LEVEL, Socialize/CraftObject/"
     # Sites the way daemon._derive_sites derives them, so
     # decide() can build (kitchen/craftsdwarf/meeting area);
     # without sites decide() deliberately does not build.
-    centre, surface_z, from_pos = placement.placement_anchor(
-        state, None)
-    ws = placement.find_sites(c, "workshop", 3, 3, centre,
-                              surface_z, from_pos, limit=8)
-    workshop_sites = [tuple(x["pos"])
-                      for x in ws.get("sites") or []]
-    sites = {"workshop_sites": workshop_sites,
-             "bed_sites": [], "farm_site": None,
-             "surface_z": surface_z,
-             "food_stockpile_box": None}
-    log(f"sites centre={centre} surface_z={surface_z} "
-        f"workshop_sites={workshop_sites}")
-    assert workshop_sites, "no workshop sites derived"
+    def derive_sites(state):
+        centre, surface_z, from_pos = \
+            placement.placement_anchor(state, None)
+        ws = placement.find_sites(c, "workshop", 3, 3, centre,
+                                  surface_z, from_pos, limit=8)
+        workshop_sites = [tuple(x["pos"])
+                          for x in ws.get("sites") or []]
+        log(f"sites centre={centre} surface_z={surface_z} "
+            f"workshop_sites={workshop_sites}")
+        return {"workshop_sites": workshop_sites,
+                "bed_sites": [], "farm_site": None,
+                "surface_z": surface_z,
+                "food_stockpile_box": None}
+
+    sites = derive_sites(state)
+    assert sites["workshop_sites"], "no workshop sites derived"
     executed = []
     deadline = time.monotonic() + minutes * 60
     i = 0
@@ -324,6 +331,11 @@ print("staged cohort stress LEVEL, Socialize/CraftObject/"
         # decide on paused state, execute relief/survival rows,
         # then let the game run a slice.
         state = collect(c)
+        # Re-derive per slice like the daemon: a site list
+        # derived once goes stale the moment a build lands
+        # on it (kitchen kept ordering onto the craftsdwarf
+        # workshop's tiles, live 2026-12-14).
+        sites = derive_sites(state)
         try:
             decisions = decide(state, sites=sites)
         except Exception as exc:  # noqa: BLE001

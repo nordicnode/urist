@@ -1093,22 +1093,43 @@ def _first_free_site(workshop_sites: Any,
     # occupies its tiles, so a later workshop build on the
     # same origin would overlap it (the meeting-area rule 1h
     # claims through here too).
-    claimed = {tuple(d.kwargs["pos"])
-               for d in decisions
-               if d.action in ("build_workshop", "create_zone")
-               and isinstance(d.kwargs.get("pos"), (list, tuple))
-               and len(d.kwargs["pos"]) == 3
-               and all(isinstance(v, int)
-                       and not isinstance(v, bool)
-                       for v in d.kwargs["pos"])}
+    # Claimed footprints, not just origins: workshop sites are
+    # overlapping 3x3 origins (live scratch 2026-12-14: sites
+    # (97,104,175) and (97,103,175) both derived free, craft
+    # relief took the first and meal relief the second in the
+    # same tick, and the kitchen build failed site-not-free
+    # on the craftsdwarf workshop's tiles). A site whose 3x3
+    # footprint overlaps a claimed footprint is taken.
+    claimed: list[tuple[int, int, int, int, int]] = []
+    for d in decisions:
+        if d.action not in ("build_workshop", "create_zone"):
+            continue
+        pos = d.kwargs.get("pos")
+        if not (isinstance(pos, (list, tuple)) and len(pos) == 3
+                and all(isinstance(v, int)
+                        and not isinstance(v, bool)
+                        for v in pos)):
+            continue
+        width = d.kwargs.get("width")
+        height = d.kwargs.get("height")
+        claimed.append((
+            pos[0], pos[1], pos[2],
+            width if isinstance(width, int)
+            and not isinstance(width, bool) and width > 0 else 3,
+            height if isinstance(height, int)
+            and not isinstance(height, bool) and height > 0 else 3))
     for site in workshop_sites:
         if not isinstance(site, (list, tuple)) or len(site) != 3:
             continue
         if any(not isinstance(v, int) or isinstance(v, bool)
                for v in site):
             continue
-        if tuple(site) not in claimed:
-            return tuple(site)
+        x, y, z = site
+        if any(z == cz and x < cx + cw and cx < x + 3
+               and y < cy + ch and cy < y + 3
+               for cx, cy, cz, cw, ch in claimed):
+            continue
+        return tuple(site)
     return None
 
 

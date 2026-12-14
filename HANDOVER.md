@@ -24,6 +24,37 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-21-animal-history` (R2-21 per-animal history + work-animal/restraint, UNMERGED; coordinator gates)
+
+Owner-slot direction root-caused and fixed: an animal's
+OWN relationship_ids.Pet holds the owner id (cat 10206
+Pet=10205, owner slot -1); the harness reverse-scanned,
+so every owner read nil and pet refusals never fired
+(remainder2 caged the pet cat). Fixed probe_animals/
+probe_unit/act_animal. New actions assign_restraint/
+unassign_restraint (Chain assigned pointer; pasture
+cleared first; jail/occupied/owned/caged refused;
+unassign clears ONLY assigned — clearing chained too
+orphans the animal, hit live and re-proved) and
+assign_work_animal (trained only, Pet slot + histfig
+pet_owner link, irreversible, planner never proposes).
+Planner guard-post rule posts a trained unowned animal
+on an empty non-jail restraint (P3, reversible).
+Per-animal history: Store animal_history daily samples
+in _derive_animals, GET /v1/animals/history (list +
+samples/derived events); live event diff pasture 6->none,
+restraint none->25 (dog 10297, ticks 424240356 ->
+424311201). GET /v1/animals now returns all sections.
+Catalog cap 51,000 -> 51,800 (measured full 51,734 /
+live 50,916; 17,267 accountant tokens < 18,000 budget).
+Proof proof/r2-21-animal-history/PROOF.md; scratch
+:190/5090/8890 torn down rc=0 (first stack killed by VM
+restart, verified DOWN). R2-21 stays OPEN
+(milk-completion). Follow-ups: json.lua pet relation
+direction, diary pet-death owner naming, guard-post
+restraint reachability (chain #25 boxed in never drew a
+haul job in ~60k ticks).
+
 ## 2026-12-14 — branch `track/r2-21-yield-unverified` (R2-21 yield + UNVERIFIED audit, UNMERGED; coordinator gates)
 
 Yield-stack MEASURED live scratch :187/5087 (gen2

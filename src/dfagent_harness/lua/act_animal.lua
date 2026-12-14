@@ -40,6 +40,28 @@
 --     by the game; unassigning released it). Pets refused
 --     (a pet cannot be caged). Grazers refused: they starve
 --     in a cage with no grass.
+--   assign_restraint / unassign_restraint (work/restraint
+--     leg): a built Chain building's assigned unit pointer
+--     (live 2026-12-14: Chain has no assigned_units vector;
+--     setting assigned, a HAUL_ANIMALS dwarf leads the animal
+--     in and the game sets chained + flags1.chained +
+--     BUILDING_CHAIN ref). Pasture assignment is cleared
+--     first — a pastured dog chained once was led back to
+--     its pasture and released (live). Jail restraints
+--     (is_room + flags.justice, R2-16) and owned animals
+--     (pet/work) are refused. Unassign clears both pointers;
+--     a dwarf releases it.
+--   assign_work_animal (work/restraint leg): owner_id is a
+--     citizen; the animal must be TRAINED_WAR/TRAINED_HUNTER
+--     with no owner. The write is the animal's own
+--     relationship_ids.Pet slot = owner unit id (live
+--     2026-12-14: adopted cat 10206 Pet=10205, owner's slot
+--     -1 — the old reverse-scan pet checks never fired) plus
+--     a histfig pet_owner link (strength 100, the adopted
+--     cat's shape) when both histfigs exist. Pasture is
+--     cleared first: a pastured work dog stays in its
+--     pasture and never follows (live). IRREVERSIBLE: there
+--     is no unassign op, matching the game.
 --   forbid_clutch (remainder2): set/clear flags.forbid on
 --     the EGG items contained in a built NestBox building —
 --     a forbidden clutch is not collected, so a fertilized
@@ -124,6 +146,14 @@ local ok, err = pcall(function()
   end
   local race = df.global.world.raws.creatures.all[u.race]
     .creature_id
+  -- The animal's own Pet slot holds its owner (pet adoption
+  -- or work-animal assignment); -1 = unowned.
+  local function owner_id()
+    local pet = dfh_try(
+      function() return u.relationship_ids.Pet end, nil)
+    if pet ~= nil and pet >= 0 then return pet end
+    return nil
+  end
   local function clear_assignment()
     for _, b in ipairs(df.global.world.buildings.all) do
       if b:getType() == df.building_type.Civzone then
@@ -212,16 +242,11 @@ local ok, err = pcall(function()
       before_pasture = before_ref or before_listed}
   elseif PARAMS.op == 'mark_slaughter' then
     local enable = PARAMS.enable == true
-    if enable then
-      for _, other in ipairs(df.global.world.units.active) do
-        local pet = dfh_try(function()
-          return other.relationship_ids.Pet end, nil)
-        if pet == u.id then
-          refuse(race .. ' ' .. u.id .. ' is the pet of unit '
-            .. other.id .. '; pets cannot be slaughtered')
-          return
-        end
-      end
+    if enable and owner_id() ~= nil then
+      refuse(race .. ' ' .. u.id .. ' is owned by unit '
+        .. owner_id() .. ' (pet or work animal); owned '
+        .. 'animals cannot be slaughtered')
+      return
     end
     local before = u.flags2.slaughter == true
     u.flags2.slaughter = enable
@@ -435,14 +460,11 @@ local ok, err = pcall(function()
         .. ' construction (stage ' .. stage .. ')')
       return
     end
-    for _, other in ipairs(df.global.world.units.active) do
-      local pet = dfh_try(function()
-        return other.relationship_ids.Pet end, nil)
-      if pet == u.id then
-        refuse(race .. ' ' .. u.id .. ' is the pet of unit '
-          .. other.id .. '; pets cannot be caged')
-        return
-      end
+    if owner_id() ~= nil then
+      refuse(race .. ' ' .. u.id .. ' is owned by unit '
+        .. owner_id() .. ' (pet or work animal); owned '
+        .. 'animals cannot be caged')
+      return
     end
     local caste = df.global.world.raws.creatures.all[u.race]
       .caste[u.caste]
@@ -465,6 +487,218 @@ local ok, err = pcall(function()
       caged = u.flags1.caged == true,
       pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
       cage_pos = dfh_arr({b.centerx, b.centery, b.z})}
+  elseif PARAMS.op == 'assign_restraint'
+      or PARAMS.op == 'unassign_restraint' then
+    local function restraint_listing()
+      local listed = nil
+      for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Chain then
+          local au = dfh_try(function()
+            return b.assigned end, nil)
+          local cu = dfh_try(function()
+            return b.chained end, nil)
+          if (au ~= nil and au.id == u.id)
+              or (cu ~= nil and cu.id == u.id) then
+            listed = b.id
+          end
+        end
+      end
+      return listed
+    end
+    local function clear_restraints()
+      -- Assigned pointers only: the chained pointer is the
+      -- game's release record (see header).
+      for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Chain then
+          local au = dfh_try(function()
+            return b.assigned end, nil)
+          if au ~= nil and au.id == u.id then
+            b.assigned = nil
+          end
+        end
+      end
+    end
+    local function assigned_listing()
+      for _, b in ipairs(df.global.world.buildings.all) do
+        if b:getType() == df.building_type.Chain then
+          local au = dfh_try(function()
+            return b.assigned end, nil)
+          if au ~= nil and au.id == u.id then
+            return b.id
+          end
+        end
+      end
+      return nil
+    end
+    local before_restraint = restraint_listing()
+    if PARAMS.op == 'unassign_restraint' then
+      clear_restraints()
+      if assigned_listing() ~= nil then
+        result = {ok = false, kind = 'verification',
+          error = 'unassign_restraint read-back still '
+            .. 'assigned'}
+        return
+      end
+      result = {ok = true, op = PARAMS.op, unit_id = u.id,
+        race = race, before_restraint = before_restraint,
+        chained = u.flags1.chained == true}
+      return
+    end
+    local b = df.building.find(PARAMS.building_id)
+    if b == nil then
+      refuse('no building with id '
+        .. tostring(PARAMS.building_id))
+      return
+    end
+    if b:getType() ~= df.building_type.Chain then
+      refuse('building ' .. b.id .. ' is not a built Chain '
+        .. 'restraint (build_furniture kind=Chain from a '
+        .. 'chain/rope item; GET /v1/animals restraints '
+        .. 'lists built restraints)')
+      return
+    end
+    local stage = dfh_try(function()
+      return b.construction_stage end, nil)
+    if stage ~= nil and stage < 1 then
+      refuse('restraint #' .. b.id .. ' is still under '
+        .. 'construction (stage ' .. stage .. ')')
+      return
+    end
+    if dfh_try(function() return b.is_room end, false)
+        and dfh_try(function()
+          return b.flags.justice end, false) then
+      refuse('restraint #' .. b.id .. ' is a jail cell '
+        .. '(is_room + justice); prisoners go there, not a '
+        .. 'guard animal — build another Chain')
+      return
+    end
+    local occupant = dfh_try(function()
+      return b.assigned end, nil)
+    local chained_u = dfh_try(function()
+      return b.chained end, nil)
+    if (occupant ~= nil and occupant.id ~= u.id)
+        or (chained_u ~= nil and chained_u.id ~= u.id) then
+      local occ = occupant ~= nil and occupant.id
+        or chained_u.id
+      refuse('restraint #' .. b.id .. ' already holds unit '
+        .. occ .. '; unassign it first or build another '
+        .. 'Chain')
+      return
+    end
+    if owner_id() ~= nil then
+      refuse(race .. ' ' .. u.id .. ' is owned by unit '
+        .. owner_id() .. ' (pet or work animal); owned '
+        .. 'animals cannot be chained')
+      return
+    end
+    if u.flags1.caged then
+      refuse(race .. ' ' .. u.id .. ' is caged; release it '
+        .. 'first (unassign_cage)')
+      return
+    end
+    if u.flags1.chained
+        and before_restraint ~= b.id then
+      refuse(race .. ' ' .. u.id .. ' is chained to '
+        .. 'restraint #' .. tostring(before_restraint)
+        .. '; unassign_restraint and let a dwarf release '
+        .. 'it before reposting')
+      return
+    end
+    local caste = df.global.world.raws.creatures.all[u.race]
+      .caste[u.caste]
+    local before_listed, before_ref = read_assignment()
+    clear_assignment()
+    clear_restraints()
+    b.assigned = u
+    local au = dfh_try(function() return b.assigned end, nil)
+    if au == nil or au.id ~= u.id then
+      result = {ok = false, kind = 'verification',
+        error = 'restraint assignment read-back mismatch'}
+      return
+    end
+    result = {ok = true, op = PARAMS.op, unit_id = u.id,
+      race = race, building_id = b.id,
+      before_restraint = before_restraint,
+      before_pasture = before_ref or before_listed,
+      chained = u.flags1.chained == true,
+      grazer = caste.flags.GRAZER == true,
+      pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z}),
+      restraint_pos = dfh_arr({b.centerx, b.centery, b.z})}
+  elseif PARAMS.op == 'assign_work_animal' then
+    local profession = tostring(df.profession[u.profession])
+    if profession ~= 'TRAINED_WAR'
+        and profession ~= 'TRAINED_HUNTER' then
+      refuse(race .. ' ' .. u.id .. ' is ' .. profession
+        .. ', not TRAINED_WAR/TRAINED_HUNTER; only a trained '
+        .. 'animal can be assigned as a work animal '
+        .. '(assign_training first)')
+      return
+    end
+    if owner_id() ~= nil then
+      refuse(race .. ' ' .. u.id .. ' is already owned by '
+        .. 'unit ' .. owner_id() .. '; work-animal '
+        .. 'assignment is irreversible and cannot be moved')
+      return
+    end
+    if u.flags1.caged then
+      refuse(race .. ' ' .. u.id .. ' is caged; release it '
+        .. 'first (unassign_cage)')
+      return
+    end
+    if u.flags1.chained then
+      refuse(race .. ' ' .. u.id .. ' is chained to a '
+        .. 'restraint; unassign_restraint first')
+      return
+    end
+    local owner = df.unit.find(PARAMS.owner_id)
+    if owner == nil or not dfh_try(function()
+        return dfhack.units.isCitizen(owner) end, false) then
+      refuse('owner_id ' .. tostring(PARAMS.owner_id)
+        .. ' is not a citizen of this fort')
+      return
+    end
+    local before_listed, before_ref = read_assignment()
+    clear_assignment()
+    u.relationship_ids.Pet = owner.id
+    -- Histfig pet_owner link (the adopted animal's shape:
+    -- target_hf = owner histfig, link_strength 100), when
+    -- both histfigs exist and the link is absent. The Pet
+    -- slot alone drives following; the link is the history /
+    -- offload record.
+    local link_added = false
+    local ahf = dfh_try(function()
+      return df.historical_figure.find(u.hist_figure_id)
+    end, nil)
+    local ohf_id = dfh_try(function()
+      return owner.hist_figure_id end, nil)
+    if ahf ~= nil and ohf_id ~= nil and ohf_id >= 0 then
+      local have = false
+      for _, l in ipairs(ahf.histfig_links) do
+        if l._type == df.histfig_hf_link_pet_ownerst
+            and l.target_hf == ohf_id then
+          have = true
+        end
+      end
+      if not have then
+        local link = df.histfig_hf_link_pet_ownerst:new()
+        link.target_hf = ohf_id
+        link.link_strength = 100
+        ahf.histfig_links:insert('#', link)
+        link_added = true
+      end
+    end
+    if owner_id() ~= owner.id then
+      result = {ok = false, kind = 'verification',
+        error = 'work-animal owner read-back mismatch: '
+          .. tostring(owner_id()) .. ', want ' .. owner.id}
+      return
+    end
+    result = {ok = true, op = PARAMS.op, unit_id = u.id,
+      race = race, owner_id = owner.id,
+      profession = profession,
+      before_pasture = before_ref or before_listed,
+      histfig_link_added = link_added,
+      pos = dfh_arr({u.pos.x, u.pos.y, u.pos.z})}
   else
     refuse('unknown animal op ' .. tostring(PARAMS.op))
   end

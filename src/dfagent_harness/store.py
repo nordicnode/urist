@@ -17,6 +17,10 @@ Tables (design §9):
   are computed here, never from a single snapshot.
 - ``unit_history``: per-citizen daily samples — what the death
   investigation loop reads.
+- ``animal_history``: per-animal daily samples (R2-21) — the
+  herd's life over time (owner, pasture/cage/restraint,
+  training, pregnancy, marks, wounds), same daily cadence as
+  citizens; GET /v1/animals/history derives its events.
 - ``deaths``: death records with the harness's diagnosis (from the
   unit's history + the reports), not the game's text.
 - ``building_history``: one row per building id — subtype, centre,
@@ -121,6 +125,38 @@ CREATE TABLE IF NOT EXISTS unit_history (
     relations_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (unit_id, tick)
 );
+
+-- Per-animal history (R2-21): one daily sample per tame animal
+-- from the daemon's probe_animals read. Booleans are 0/1 ints;
+-- owner/pasture/cage/restraint are unit/building ids or NULL.
+-- A dead/sold animal simply stops appearing: its last sample
+-- stands, and the history route names it gone once later herd
+-- samples exist without it.
+CREATE TABLE IF NOT EXISTS animal_history (
+    unit_id INTEGER NOT NULL,
+    tick INTEGER NOT NULL,
+    race TEXT NOT NULL DEFAULT '',
+    sex INTEGER NOT NULL DEFAULT 0,
+    age REAL,
+    owner INTEGER,
+    pasture INTEGER,
+    cage INTEGER,
+    restraint INTEGER,
+    chained INTEGER NOT NULL DEFAULT 0,
+    caged INTEGER NOT NULL DEFAULT 0,
+    profession TEXT NOT NULL DEFAULT '',
+    training_level INTEGER NOT NULL DEFAULT 7,
+    pregnant INTEGER NOT NULL DEFAULT 0,
+    marked_slaughter INTEGER NOT NULL DEFAULT 0,
+    gelded INTEGER NOT NULL DEFAULT 0,
+    marked_gelding INTEGER NOT NULL DEFAULT 0,
+    milk_ready INTEGER NOT NULL DEFAULT 0,
+    shear_ready INTEGER NOT NULL DEFAULT 0,
+    wound_count INTEGER NOT NULL DEFAULT 0,
+    pos_json TEXT NOT NULL DEFAULT '[]',
+    job TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (unit_id, tick)
+);
 CREATE TABLE IF NOT EXISTS deaths (
     unit_id INTEGER NOT NULL,
     tick INTEGER NOT NULL,
@@ -193,6 +229,8 @@ CREATE TABLE IF NOT EXISTS job_accounting (
 CREATE INDEX IF NOT EXISTS trends_tick ON trends(tick);
 CREATE INDEX IF NOT EXISTS unit_history_tick
     ON unit_history(tick);
+CREATE INDEX IF NOT EXISTS animal_history_tick
+    ON animal_history(tick);
 CREATE INDEX IF NOT EXISTS deaths_tick ON deaths(tick);
 CREATE INDEX IF NOT EXISTS building_history_first_seen
     ON building_history(first_seen_tick);
@@ -599,6 +637,7 @@ class Store:
         are diff state, not history."""
         self.conn.execute("DELETE FROM trends")
         self.conn.execute("DELETE FROM unit_history")
+        self.conn.execute("DELETE FROM animal_history")
         self.conn.execute("DELETE FROM deaths")
         self.conn.execute("DELETE FROM building_history")
         self.conn.commit()
@@ -638,13 +677,15 @@ class Store:
         row = self.conn.execute(
             "SELECT EXISTS(SELECT 1 FROM trends WHERE tick > ?) "
             "OR EXISTS(SELECT 1 FROM unit_history WHERE tick > ?) "
+            "OR EXISTS(SELECT 1 FROM animal_history "
+            "          WHERE tick > ?) "
             "OR EXISTS(SELECT 1 FROM deaths WHERE tick > ?) "
             "OR EXISTS(SELECT 1 FROM building_history "
             "          WHERE first_seen_tick > ? "
             "             OR last_seen_tick > ?) "
             "OR EXISTS(SELECT 1 FROM job_first_seen "
             "          WHERE first_tick > ?)",
-            (tick, tick, tick, tick, tick, tick)).fetchone()
+            (tick, tick, tick, tick, tick, tick, tick)).fetchone()
         return bool(row[0]) if row is not None else False
 
     @_locked
@@ -691,6 +732,7 @@ class Store:
         for table, where in (
                 ("trends", "tick > ?"),
                 ("unit_history", "tick > ?"),
+                ("animal_history", "tick > ?"),
                 ("deaths", "tick > ?"),
                 ("building_history", "first_seen_tick > ?"),
                 ("job_first_seen", "first_tick > ?")):
@@ -908,6 +950,162 @@ class Store:
                 d.pop("emotions_json") or "[]")
             d["goal"] = json.loads(d.pop("goal_json") or "{}")
             d["skills"] = json.loads(d.pop("skills_json") or "[]")
+            out.append(d)
+        out.reverse()
+        return out
+
+
+    # -- animal history (R2-21) -------------------------------------
+    @_locked
+    def record_animal_history(self, tick: int,
+                              rows: Any) -> int:
+        """Record one daily herd sample: ``rows`` are normalised
+        probe_animals animal dicts (animals.normalize_probe
+        output). Malformed rows are skipped, never raise — a bad
+        row must not kill the planner tick; the count recorded
+        is returned. ``tick`` is an ABSOLUTE tick (LP-14)."""
+        if not isinstance(rows, list):
+            return 0
+        recorded = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            uid = row.get("id")
+            if not isinstance(uid, int) \
+                    or isinstance(uid, bool) or uid < 0:
+                continue
+            def _int_or_none(key: str) -> Optional[int]:
+                value = row.get(key)
+                return value if isinstance(value, int) \
+                    and not isinstance(value, bool) else None
+            def _flag(key: str) -> int:
+                return 1 if row.get(key) is True else 0
+            age = row.get("age")
+            if not isinstance(age, (int, float)) \
+                    or isinstance(age, bool):
+                age = None
+            pos = row.get("pos")
+            if not (isinstance(pos, list) and len(pos) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in pos)):
+                pos = []
+            race = row.get("race")
+            profession = row.get("profession")
+            job = row.get("job")
+            sex = row.get("sex")
+            training = row.get("training_level")
+            wounds = row.get("wound_count")
+            self.conn.execute(
+                "INSERT INTO animal_history (unit_id, tick, race,"
+                " sex, age, owner, pasture, cage, restraint,"
+                " chained, caged, profession, training_level,"
+                " pregnant, marked_slaughter, gelded,"
+                " marked_gelding, milk_ready, shear_ready,"
+                " wound_count, pos_json, job) VALUES"
+                " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                " ?, ?, ?, ?, ?, ?) ON CONFLICT(unit_id, tick)"
+                " DO UPDATE SET race=excluded.race,"
+                " sex=excluded.sex, age=excluded.age,"
+                " owner=excluded.owner,"
+                " pasture=excluded.pasture, cage=excluded.cage,"
+                " restraint=excluded.restraint,"
+                " chained=excluded.chained,"
+                " caged=excluded.caged,"
+                " profession=excluded.profession,"
+                " training_level=excluded.training_level,"
+                " pregnant=excluded.pregnant,"
+                " marked_slaughter=excluded.marked_slaughter,"
+                " gelded=excluded.gelded,"
+                " marked_gelding=excluded.marked_gelding,"
+                " milk_ready=excluded.milk_ready,"
+                " shear_ready=excluded.shear_ready,"
+                " wound_count=excluded.wound_count,"
+                " pos_json=excluded.pos_json, job=excluded.job",
+                (uid, tick,
+                 race if isinstance(race, str) else "",
+                 sex if sex in (0, 1) else 0, age,
+                 _int_or_none("owner"), _int_or_none("pasture"),
+                 _int_or_none("cage"), _int_or_none("restraint"),
+                 _flag("chained"), _flag("caged"),
+                 profession if isinstance(profession, str)
+                 else "",
+                 training if isinstance(training, int)
+                 and not isinstance(training, bool) else 7,
+                 _flag("pregnant"), _flag("marked_slaughter"),
+                 _flag("gelded"), _flag("marked_gelding"),
+                 _flag("milk_ready"), _flag("shear_ready"),
+                 wounds if isinstance(wounds, int)
+                 and not isinstance(wounds, bool) else 0,
+                 json.dumps(pos),
+                 job if isinstance(job, str) else ""))
+            recorded += 1
+        self.conn.commit()
+        return recorded
+
+    @_locked
+    def animal_ids(self) -> list[int]:
+        """Distinct unit ids with any animal_history sample."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT unit_id FROM animal_history"
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    @_locked
+    def animal_history_index(self) -> list[dict[str, Any]]:
+        """One row per sampled animal: unit_id, race (latest
+        sample), sample count, first/last tick — the history
+        route's list shape, one aggregate query."""
+        rows = self.conn.execute(
+            "SELECT unit_id, COUNT(*) AS samples,"
+            " MIN(tick) AS first_tick, MAX(tick) AS last_tick"
+            " FROM animal_history GROUP BY unit_id"
+            " ORDER BY unit_id").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            race = self.conn.execute(
+                "SELECT race FROM animal_history"
+                " WHERE unit_id=? ORDER BY tick DESC LIMIT 1",
+                (d["unit_id"],)).fetchone()
+            d["race"] = race[0] if race else ""
+            out.append(d)
+        return out
+
+    @_locked
+    def latest_animal_tick(self) -> Optional[int]:
+        """The latest animal_history sample tick, None when the
+        herd has never been sampled."""
+        row = self.conn.execute(
+            "SELECT MAX(tick) FROM animal_history").fetchone()
+        return row[0] if row and row[0] is not None else None
+
+    @_locked
+    def animal_history(self, unit_id: int,
+                       limit: Optional[int] = None
+                       ) -> list[dict[str, Any]]:
+        """One animal's daily samples, oldest first. A limit
+        means the most recent N (the unit_history rule).
+        Boolean columns read back as bools, pos as a list."""
+        q = ("SELECT * FROM animal_history WHERE unit_id=? "
+             "ORDER BY tick DESC")
+        args: tuple = (unit_id,)
+        if limit is not None:
+            q += " LIMIT ?"
+            args = (unit_id, limit)
+        rows = self.conn.execute(q, args).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["pos"] = json.loads(d.pop("pos_json") or "[]")
+            except (ValueError, TypeError):
+                d["pos"] = []
+            for key in ("chained", "caged", "pregnant",
+                        "marked_slaughter", "gelded",
+                        "marked_gelding", "milk_ready",
+                        "shear_ready"):
+                d[key] = bool(d.get(key))
             out.append(d)
         out.reverse()
         return out

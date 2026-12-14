@@ -270,6 +270,9 @@ _ENABLING_ACTIONS = frozenset({
     "assign_training",
     "assign_cage",
     "unassign_cage",
+    "assign_restraint",
+    "unassign_restraint",
+    "assign_work_animal",
     "forbid_clutch",
     "set_fertilize",
     # Muddying moves no stock/building metric itself; the

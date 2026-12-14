@@ -3271,6 +3271,18 @@ _CHECKS: dict[str, Any] = {
         "the observe state carries no per-animal cage "
         "assignment; the action's cleared-listing read-back "
         "is the evidence (GET /v1/animals re-reads it)"),
+    "assign_restraint": _make_unobservable_check(
+        "the observe state carries no per-animal restraint "
+        "assignment; the action's assigned-pointer read-back "
+        "is the evidence (GET /v1/animals re-reads it)"),
+    "unassign_restraint": _make_unobservable_check(
+        "the observe state carries no per-animal restraint "
+        "assignment; the action's cleared-pointer read-back "
+        "is the evidence (GET /v1/animals re-reads it)"),
+    "assign_work_animal": _make_unobservable_check(
+        "the observe state carries no per-animal owner; the "
+        "action's Pet-slot read-back is the evidence "
+        "(GET /v1/animals re-reads it)"),
     "forbid_clutch": _make_unobservable_check(
         "the observe state carries no nest-box clutch "
         "forbidden count; the action's egg-flag read-back "

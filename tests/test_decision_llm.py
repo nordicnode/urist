@@ -391,7 +391,10 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # RR4-7 2026-12-14: budget guard + safe trims (wait-
         # bound params, required:false/default:null, UTF-8);
         # full 50,427, cap lowered to 51,000.
-        self.assertLess(len(text), 51000)
+        # R2-21 work/restraint 2026-12-14: three actions;
+        # full 51,734, cap 51,800 (budget re-derived in
+        # decision_llm: 17,267 of 18,000 catalog tokens).
+        self.assertLess(len(text), 51800)
         self.assertGreater(len(text), 20000)
 
 

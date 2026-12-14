@@ -134,6 +134,11 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     "assign_cage": {"unit_id": "unit",
                     "building_id": "bldg"},
     "unassign_cage": {"unit_id": "unit"},
+    "assign_restraint": {"unit_id": "unit",
+                         "building_id": "bldg"},
+    "unassign_restraint": {"unit_id": "unit"},
+    "assign_work_animal": {"unit_id": "unit",
+                           "owner_id": "unit"},
     "forbid_clutch": {"building_id": "bldg"},
     "set_fertilize": {"building_id": "bldg"},
 }

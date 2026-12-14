@@ -1,8 +1,9 @@
 -- probe_unit.lua — full record for one unit by id, any class.
 -- PARAMS: id. Returns the citizen record (same fields as units.lua),
 -- or, for a non-citizen, the compact record plus wounds, job and
--- owner (for livestock, found by a reverse scan: the owner is the
--- unit whose relationship_ids.Pet is this unit's id). Prints one
+-- owner (for livestock: the animal's own relationship_ids.Pet
+-- slot holds the owner unit id — live 2026-12-14; the owner's
+-- own Pet slot stays -1). Prints one
 -- JSON object. A unit that does not exist returns ok=false with
 -- kind 'not_found'.
 local ok, err = pcall(function()
@@ -53,15 +54,13 @@ local ok, err = pcall(function()
       pos = dfh_arr({cur.pos.x, cur.pos.y, cur.pos.z}),
     }
   end
-  -- Owner (livestock only): the unit whose relationship_ids.Pet is
-  -- this unit's id. A stray tame animal has no owner (nil).
+  -- Owner (livestock only): the animal's own
+  -- relationship_ids.Pet slot. A stray tame animal has -1.
   local owner = nil
   if is_an and is_tame then
-    for _, other in ipairs(df.global.world.units.active) do
-      local pet = dfh_try(
-        function() return other.relationship_ids.Pet end, nil)
-      if pet == u.id then owner = other.id break end
-    end
+    local pet = dfh_try(
+      function() return u.relationship_ids.Pet end, nil)
+    if pet ~= nil and pet >= 0 then owner = pet end
   end
   local rec = {
     id = u.id,

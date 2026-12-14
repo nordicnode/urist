@@ -441,6 +441,43 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
                      "height": 3},
                     "food:training-zone"))
                 _claim(site)
+    # Guard post (R2-21 work/restraint): an empty non-jail
+    # restraint standing in the fort is a deliberate guard
+    # post; a trained animal with no owner and no post fills
+    # it (reversible — unassign_restraint). The planner never
+    # assigns a work animal: that is irreversible and the
+    # animal follows its owner into danger, so it stays a
+    # model decision (guidance names it).
+    empty_restraints = [
+        r for r in _animals._rows(animals, "restraints")
+        if _is_int(r.get("id")) and not r.get("assigned")
+        and r.get("jail") is not True
+        and (r.get("stage") is None
+             or (_is_int(r.get("stage")) and r["stage"] >= 1))]
+    if empty_restraints:
+        guard = next(
+            (a for a in sorted(
+                rows, key=lambda a: a.get("id") or 0)
+             if _is_int(a.get("id"))
+             and a.get("owner") is None
+             and a.get("restraint") is None
+             and a.get("caged") is not True
+             and a.get("chained") is not True
+             and a.get("profession") in (
+                 "TRAINED_WAR", "TRAINED_HUNTER")), None)
+        if guard is not None:
+            out.append(_decision(
+                3, f"post the {_name(guard)} on guard duty",
+                f"{_name(guard)} is trained with no owner and "
+                f"restraint #{empty_restraints[0]['id']} "
+                f"stands empty — assign_restraint posts it as "
+                f"a guard (spots ambushers/thieves, cannot "
+                f"wander; reversible)",
+                "assign_restraint",
+                {"unit_id": guard["id"],
+                 "building_id": empty_restraints[0]["id"]},
+                f"food:guard:{guard['id']}"))
+
     wild_tamable = [w for w in _animals._rows(
         animals, "wild_caged")
         if w.get("tamable") is True

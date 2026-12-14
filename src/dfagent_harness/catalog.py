@@ -761,6 +761,41 @@ NOTES: dict[str, dict[str, Any]] = {
         ],
         "example": {"unit_id": "unit_10206"},
     },
+    "assign_restraint": {
+        "params": {
+            "unit_id": "Tame animal unit_<n>.",
+            "building_id": "Built Chain bldg_<n> "
+                           "(GET /v1/animals restraints).",
+        },
+        "constraints": [
+            "Led in and chained there: a trained dog is a "
+            "guard post. Pasture cleared; jail restraints "
+            "and owned animals refused. Build: "
+            "build_furniture kind=Chain.",
+        ],
+        "example": {"unit_id": "unit_10295",
+                    "building_id": "bldg_22"},
+    },
+    "unassign_restraint": {
+        "params": {"unit_id": "Tame animal unit_<n>."},
+        "constraints": ["A dwarf releases it from the chain."],
+        "example": {"unit_id": "unit_10295"},
+    },
+    "assign_work_animal": {
+        "params": {
+            "unit_id": "TRAINED_WAR/HUNTER animal unit_<n> "
+                       "unowned.",
+            "owner_id": "Citizen unit_<n> it will follow.",
+        },
+        "constraints": [
+            "IRREVERSIBLE: no unassign; cannot be caged or "
+            "slaughtered after, only pastured. Follows the "
+            "owner into danger. Prefer a restraint guard "
+            "post when it need not follow anyone.",
+        ],
+        "example": {"unit_id": "unit_10294",
+                    "owner_id": "unit_10122"},
+    },
     "forbid_clutch": {
         "params": {
             "building_id": "Built nest box id bldg_<n> "

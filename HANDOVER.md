@@ -24,6 +24,28 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-1-m1-day` (R2-1 full M1 day attempt, UNMERGED; coordinator gates merge/deploy)
+
+R2-1 remainder NOT closed. Five scratch attempts
+(:182/5082/8812, brew-warn-base copy, decider llm, disclosed
+forbid staging) ran full model-driven days; every time the
+model changed course after a single failure (farm/cook) —
+failure-memory surfacing + snapshot guidance prevent the
+loop reaching the block, and wall-bounded task waits
+(120 s cook/brew) at ~100 t/s collapse a 1200-tick day to
+2-6 decision ticks. Root cause found + fixed: detector
+keyed on full kwargs, so model count jitter (cook x3 then
+x2 scratch; live cook/brew x3-x6) split one loop into
+sub-threshold keys — failed attempts now drop `count` from
+the loop key (succeeding keep it; 5 tests grounded in
+live/scratch values, suite in proof). Fix not live-verified
+by a firing block. Block mechanism itself already
+live-proven (live journal loop_blocked farm/gather/craft).
+Proof: `proof/r2-1-m1-day/PROOF.md`; scratch torn down
+rc=0, check rc=0. Register R2-1 stays IN PROGRESS;
+remainder refined in proof (multi-day run, combined-evidence
+call, or game-tick-bounded task waits as own track).
+
 ## 2026-12-13 — branch `track/rr3-11-barrel-refill` (RR3-11 live leg + parallel barrel refill, UNMERGED; coordinator gates merge/deploy)
 
 RR3-11: live leg verified — standing barrel floor

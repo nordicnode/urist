@@ -21,12 +21,16 @@
 -- FARM (2026-11-27): when PARAMS.farm is true, each tile also
 -- reports its floor material (SOIL/STONE/...), its light flag and
 -- its biome, and the result carries a farm summary: soil_tiles,
--- stone_tiles, light ("all" = every tile lit, "dark" = none lit,
+-- stone_tiles, mud_tiles (stone tiles carrying mud spatter —
+-- material_spatter mat_type 12, live 2026-12-14; mud IS readable,
+-- the designation struct just has no flag for it), light
+-- ("all" = every tile lit, "dark" = none lit,
 -- "mixed" = some lit), biomes (the tile biomes, as names). The
 -- material/light/biome facts are what decide whether a crop can
--- grow there (wiki "Farming"): a plot needs soil (or muddied
--- stone — mud itself is not readable, so stone tiles are reported
--- as "may be muddied", never as ready); above-ground crops need
+-- grow there (wiki "Farming"): a plot needs soil or muddied
+-- stone (mud_tiles counts the muddied stone; dry stone needs
+-- the irrigate action before a plot can build); above-ground
+-- crops need
 -- all-light tiles, subterranean crops need all-dark tiles, and a
 -- mixed plot will never be fully planted. The farm facts are
 -- informational here — this probe never refuses on them; the
@@ -58,10 +62,33 @@ local ok, err = pcall(function()
     or PARAMS.z < 0 or PARAMS.z >= m.z_count then
     problems[#problems+1] = 'site out of map bounds'
   else
+    local mud = {}
     if PARAMS.farm then
-      farm = {soil_tiles = 0, stone_tiles = 0, other_tiles = 0,
+      farm = {soil_tiles = 0, stone_tiles = 0, mud_tiles = 0,
+              other_tiles = 0,
               light_tiles = 0, total_tiles = 0, biomes = dfh_arr()}
       seen_biome = {}
+      for _, blk in ipairs(m.map_blocks) do
+        if blk.map_pos.z == PARAMS.z
+            and blk.map_pos.x + 15 >= PARAMS.x
+            and blk.map_pos.x < PARAMS.x + PARAMS.width
+            and blk.map_pos.y + 15 >= PARAMS.y
+            and blk.map_pos.y < PARAMS.y + PARAMS.height then
+          for _, ev in ipairs(blk.block_events) do
+            if tostring(ev._type):find('material_spatter')
+                and ev.mat_type == 12 then
+              for lx = 0, 15 do
+                for ly = 0, 15 do
+                  if ev.amount[lx][ly] > 0 then
+                    mud[(blk.map_pos.x + lx) .. ','
+                      .. (blk.map_pos.y + ly)] = true
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
     end
     for x = PARAMS.x, PARAMS.x + PARAMS.width - 1 do
       for y = PARAMS.y, PARAMS.y + PARAMS.height - 1 do
@@ -99,6 +126,9 @@ local ok, err = pcall(function()
               farm.soil_tiles = farm.soil_tiles + 1
             elseif mat == 'STONE' or mat == 'MINERAL' then
               farm.stone_tiles = farm.stone_tiles + 1
+              if mud[x .. ',' .. y] then
+                farm.mud_tiles = farm.mud_tiles + 1
+              end
             else
               farm.other_tiles = farm.other_tiles + 1
             end

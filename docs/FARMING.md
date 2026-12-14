@@ -31,7 +31,8 @@ is a failure the harness must **prevent**, not just report (Mikey,
   beats no harvest).
 - Planting needs the Farming (Fields) labor / Planter skill.
 - Fertilizer is potash, floor(plot_size/4)+1 per plot (verified
-  live: a 3x3 plot has max_fertilization 3). Not yet implemented.
+  live: a 3x3 plot has max_fertilization 3; set_fertilize,
+  R2-21 remainder).
 - Plump helmets are the beginning cave crop (any season, quick).
   Rope reed and longland grass grow on swampy ground.
   (Strawberry has no plant raw in DF 0.47.05 — verified live
@@ -88,17 +89,37 @@ here (seeds reachable, a planter exists); jobs finishing proves
 only that the dwarves worked them — it is not proof a plant
 grew, and the task fails honestly when none did.
 
-## What the harness cannot verify
+## Irrigation (verified live 2026-12-14, R2-21)
 
-- **Mud.** The map-block designation struct has no mud flag
-  (fields: flow_size, pile, dig, smooth, hidden, geolayer_index,
-  light, subterranean, outside, biome, liquid_type, water_table,
-  rained, traffic, flow_forbid, liquid_static, feature_local,
-  feature_global, water_stagnant, water_salt). The harness verifies
-  SOIL directly (material == SOIL); stone tiles are reported as
-  "may be muddied" and the game's own construction cancellation is
-  the backstop. Underground soil exists (no muddying needed).
-- **Fertilization.** Potash mechanics are not implemented yet.
+Stone floor is muddied by bucket brigade: the `irrigate`
+action puts a 1x1 pond zone (pit_pond + `pit_flags.is_pond`)
+over the open tile above one target tile at a time; dwarves
+claim FillPond, fetch a bucket from an active water_source
+zone, and pour. The pour lands at 1/7, spreads, and
+evaporates, leaving mud. Facts that cost live time to learn:
+
+- A pond zone on the floor itself cancels FillPond
+  ("Inappropriate building") — it must sit over open space
+  above the target (channel the level above; a dug room up
+  there keeps the farm room dark).
+- Without an active water_source zone over real water,
+  FillPond is never claimed (4500 ticks unclaimed; claimed
+  within ~200 ticks of the zone existing). The water source
+  sits on the water tiles themselves, not the bank.
+- A multi-tile pond zone pours wherever the dwarf's edge is:
+  a 3x3 zone muddied 6/9 tiles in ~27000 ticks and never
+  reached the south row. One tile at a time is the route.
+- **Mud is readable**: `block_square_event_material_spatterst`
+  with mat_type 12, mat_index -1, amount per tile in 25-unit
+  dustings (first pour 25, repeated pours to 150). The
+  designation struct has no mud flag — the spatter event is
+  the read (probe_irrigation.lua; probe_site.lua's farm
+  summary carries mud_tiles).
+- Deepest water under a live brigade was 2/7; the action
+  aborts and removes the pond zone at 3/7 anywhere in or
+  around the rect, and always removes the zone when a tile
+  muddies, on timeout, and on error — nothing is left
+  pouring unattended.
 
 ## Digging the underground room (verified live 2026-11-27)
 
@@ -488,10 +509,9 @@ population.
 The farm query route is specified in FARMING_PLAN.md §19.2. This
 doc's verification rules are what the route's answers must
 respect: per-plot crop, season, and fertilization state only as
-verified; mud state only as the route can verify it (the
-map-block designation struct has no mud flag, so mud cannot be
-verified directly today, and the route lists it as unverified,
-never guessed).
+verified; mud state from the material-spatter read
+(mat_type 12 amount, verified live 2026-12-14), never
+guessed.
 
 ### Briefing: none from this layer
 

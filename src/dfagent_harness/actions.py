@@ -122,6 +122,7 @@ __all__ = [
     "unassign_cage",
     "forbid_clutch",
     "set_fertilize",
+    "irrigate",
     "set_coffin_burial",
     "designate_jail",
     "build_well",
@@ -8156,6 +8157,7 @@ def create_stockpile(client: DFHackClient, category: str,
 def create_zone(client: DFHackClient, zone_type: str,
                 pos: tuple[int, int, int],
                 width: int = 5, height: int = 5,
+                is_pond: bool = False,
                 timeout: float = 30.0,
                 placement: Optional[dict[str, Any]] = None,
                 from_pos: Optional[tuple[int, int, int]] = None
@@ -8170,6 +8172,16 @@ def create_zone(client: DFHackClient, zone_type: str,
     A civzone is abstract — it exists at once, no construction
     job. The site is verified first; on a site-not-free failure
     the error names a verified alternative site.
+
+    water_source and pit_pond zones do NOT sit on open floor:
+    a water source sits on the water itself (ramp/floor tiles
+    under a murky pool — the floor site probe refused every
+    tile, live 2026-12-14) and a pond (is_pond=true, the
+    FillPond bucket route) sits over open space above the
+    floor to be muddied. Those two kinds get their own site
+    check from probe_irrigation.lua: water_source needs a wet
+    water tile in the rect (magma refused), a pond needs every
+    tile open space. is_pond on any other kind is refused.
     """
     started = time.monotonic()
     zone_type = str(zone_type).strip().lower()
@@ -8177,11 +8189,90 @@ def create_zone(client: DFHackClient, zone_type: str,
         raise _Fail("precondition",
                     f"unknown zone kind {zone_type!r} (choose from "
                     f"{', '.join(sorted(ZONE_KINDS))})")
+    if not isinstance(is_pond, bool):
+        raise _Fail("precondition",
+                    f"is_pond must be true/false, got {is_pond!r}")
+    if is_pond and zone_type != "pit_pond":
+        raise _Fail("precondition",
+                    f"is_pond needs zone_type pit_pond, got "
+                    f"{zone_type!r}")
     if len(pos) != 3 or not all(isinstance(v, int) for v in pos):
         raise _Fail("precondition", f"bad pos: {pos!r} (want 3 ints)")
     if width < 1 or height < 1 or width > 31 or height > 31:
         raise _Fail("precondition",
                     f"bad zone size {width}x{height} (want 1..31)")
+    if zone_type in ("water_source", "pit_pond"):
+        probe = _run_helper(
+            client, "probe_irrigation.lua",
+            {"x": pos[0], "y": pos[1], "z": pos[2],
+             "width": width, "height": height}, timeout=timeout)
+        tiles = _irrigation_tiles(probe, width, height)
+        if zone_type == "water_source":
+            wet = [t for t in tiles
+                   if t["flow"] > 0 and not t["liquid"]]
+            magma = [t for t in tiles
+                     if t["flow"] > 0 and t["liquid"]]
+            if magma and not wet:
+                raise _Fail(
+                    "precondition",
+                    "water_source rect holds magma, not water — "
+                    "never irrigate or drink from magma; pick a "
+                    "water tile")
+            if not wet:
+                raise _Fail(
+                    "precondition",
+                    f"water_source rect at {list(pos)} "
+                    f"({width}x{height}) holds no water tile — "
+                    f"designate it over the pool/river water "
+                    f"itself, not the bank")
+        elif is_pond:
+            solid = [t for t in tiles if t["shape"] != "EMPTY"]
+            if solid:
+                t = solid[0]
+                raise _Fail(
+                    "precondition",
+                    f"pond tile ({t['x']},{t['y']},{pos[2]}) is "
+                    f"{t['shape']}, not open space — a pond zone "
+                    f"on a floor cancels FillPond "
+                    f"('Inappropriate building'); channel the "
+                    f"tile above the floor to be muddied and "
+                    f"designate the pond over the hole")
+        before = _read_section(client, "buildings",
+                               timeout=timeout)
+        out = _helper_or_fail(
+            client, "act_zone.lua",
+            {"x": pos[0], "y": pos[1], "z": pos[2],
+             "width": width, "height": height,
+             "zone_type": zone_type, "is_pond": is_pond},
+            timeout=timeout)
+        building_id = out["building_id"]
+        if is_pond and out.get("is_pond") is not True:
+            raise _Fail(
+                "verification",
+                f"pond zone #{building_id} placed but is_pond "
+                f"did not stick — it would be a pit, and no "
+                f"dwarf would fill it")
+        after_place = _read_section(client, "buildings",
+                                    timeout=timeout)
+        placed = next((b for b in after_place.get("list") or []
+                       if b.get("id") == building_id), None)
+        if placed is None:
+            raise _Fail("verification",
+                        f"zone #{building_id} placed but not "
+                        f"found in buildings on re-read")
+        return ActionResult(
+            ok=True, action="create_zone",
+            before={"building_count": before.get("count")},
+            after={"building_count": after_place.get("count"),
+                   "building": placed},
+            reason=(f"{'pond' if is_pond else zone_type} zone "
+                    f"#{building_id} created at "
+                    f"({pos[0]},{pos[1]},{pos[2]}) "
+                    f"({width}x{height})"),
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={"zone_type": zone_type, "is_pond": is_pond,
+                    "pos": list(pos), "size": [width, height],
+                    "building_id": building_id})
     site = _run_helper(client, "probe_site.lua",
                        {"x": pos[0], "y": pos[1], "z": pos[2],
                         "width": width, "height": height,
@@ -8563,6 +8654,375 @@ def set_fertilize(client: DFHackClient, building_id: int,
                  "current_fertilization",
                  "max_fertilization", "tiles", "pos")
                 if k in out})
+
+
+def _irrigation_tiles(probe: Any, width: int,
+                      height: int) -> list[dict[str, Any]]:
+    """The validated tile rows of a probe_irrigation payload.
+
+    The probe JSON is untrusted input (Lua over RPC): every row
+    must carry the exact fields with the exact types, or the
+    caller fails transport — a malformed tile read as dry stone
+    could start a pour on a guess. Raises _Fail.
+    """
+    if not isinstance(probe, dict) or probe.get("ok") is not True:
+        err = probe.get("error") if isinstance(probe, dict) \
+            else probe
+        kind = probe.get("kind") if isinstance(probe, dict) \
+            else None
+        raise _Fail(kind if kind in ("precondition",)
+                    else "transport",
+                    f"irrigation probe failed: {err}")
+    tiles = probe.get("tiles")
+    if not isinstance(tiles, list) \
+            or len(tiles) != width * height:
+        raise _Fail("transport",
+                    f"irrigation probe returned "
+                    f"{len(tiles) if isinstance(tiles, list) else tiles!r} "
+                    f"tiles for a {width}x{height} rect")
+    for t in tiles:
+        if not isinstance(t, dict) \
+                or not _is_int(t.get("x")) \
+                or not _is_int(t.get("y")) \
+                or not isinstance(t.get("shape"), str) \
+                or not isinstance(t.get("material"), str) \
+                or not isinstance(t.get("above_shape"), str) \
+                or not _is_int(t.get("flow")) \
+                or not 0 <= t["flow"] <= 7 \
+                or not _is_int(t.get("mud")) or t["mud"] < 0 \
+                or not isinstance(t.get("light"), bool) \
+                or not isinstance(t.get("liquid"), bool) \
+                or not isinstance(t.get("building"), bool):
+            raise _Fail("transport",
+                        f"irrigation probe tile malformed: "
+                        f"{t!r:.200}")
+    return tiles
+
+
+#: Flood safeguard: pouring stops (pond zone removed at once)
+#: when any tile in the rect or its ring reaches this depth.
+#: Bucket pours land at 1/7 and spread; 2/7 was the deepest
+#: observed under a live brigade (2026-12-14). 3/7 means water
+#: is accumulating faster than it spreads/evaporates — that is
+#: a flood starting, not irrigation.
+IRRIGATION_FLOOD_DEPTH = 3
+
+
+def irrigate(client: DFHackClient, x: int, y: int, z: int,
+             width: int = 3, height: int = 3,
+             wait: float = 900.0,
+             timeout: float = 30.0) -> ActionResult:
+    """Muddy a stone floor rect by bucket brigade (R2-21).
+
+    The route (live 2026-12-14, scratch copy of Zokunthob):
+    a 1x1 pond zone (pit_pond + pit_flags.is_pond) over the
+    open tile above ONE target tile at a time; dwarves claim
+    FillPond, fetch a bucket from the water_source zone, and
+    pour. The pour lands at 1/7, spreads, and evaporates,
+    leaving mud (material spatter mat_type 12, read directly
+    by probe_irrigation.lua). Soil tiles in the rect are
+    already farmable and skipped; the action succeeds when
+    every stone tile carries mud, so build_farm_plot can then
+    build on it at full (non-poor) yield.
+
+    Preconditions, all refused before anything is written,
+    each naming the fix: every tile FLOOR of STONE or SOIL
+    with no building on it; open space above every stone tile
+    still needing mud (channel it first — a pond on the floor
+    cancels FillPond "Inappropriate building"); a standable
+    pour edge one level up; no magma and no depth >= 2
+    already standing; at least one free bucket; an active
+    water_source zone holding water (without one FillPond is
+    never claimed — 4500 ticks unclaimed live). Already-muddy
+    rects succeed idempotently.
+
+    Flood safeguards: one tile pours at a time, the pond zone
+    is removed the moment its tile is muddy (and on timeout,
+    flood, or error — verified gone, never left pouring
+    unattended), and pouring aborts at depth
+    IRRIGATION_FLOOD_DEPTH anywhere in the rect or its ring,
+    naming the tile and depth. The wait is wall-bounded
+    (``wait`` seconds total, burst pattern, reads only while
+    paused); a timeout reports mud progress honestly.
+    """
+    started = time.monotonic()
+    for name, v in (("x", x), ("y", y), ("z", z),
+                    ("width", width), ("height", height)):
+        if not _is_int(v):
+            raise _Fail("precondition",
+                        f"bad {name}: {v!r} (want an int)")
+    if not 1 <= width <= 10 or not 1 <= height <= 10:
+        raise _Fail("precondition",
+                    f"bad irrigation size {width}x{height} "
+                    f"(want 1..10 each — a farm plot is at "
+                    f"most 10x10)")
+    if not isinstance(wait, (int, float)) \
+            or isinstance(wait, bool) or not 10 <= wait <= 3600:
+        raise _Fail("precondition",
+                    f"bad wait: {wait!r} (want 10..3600 "
+                    f"seconds)")
+    params = {"x": x, "y": y, "z": z,
+              "width": width, "height": height}
+
+    def probe() -> dict[str, Any]:
+        return _run_helper(client, "probe_irrigation.lua",
+                           params, timeout=timeout)
+
+    first = probe()
+    tiles = _irrigation_tiles(first, width, height)
+    problems: list[str] = []
+    stone = [t for t in tiles
+             if t["material"] in ("STONE", "MINERAL")]
+    soil = [t for t in tiles if t["material"] == "SOIL"]
+    for t in tiles:
+        if t["shape"] != "FLOOR":
+            problems.append(
+                f"tile ({t['x']},{t['y']},{z}) is "
+                f"{t['shape']}, not a floor")
+        elif t["material"] not in ("STONE", "MINERAL",
+                                     "SOIL"):
+            problems.append(
+                f"tile ({t['x']},{t['y']},{z}) is "
+                f"{t['material']} floor — irrigation muddies "
+                f"stone; soil needs none")
+        if t["building"]:
+            problems.append(
+                f"tile ({t['x']},{t['y']},{z}) has a building "
+                f"on it")
+        if t["liquid"] and t["flow"] > 0:
+            problems.append(
+                f"tile ({t['x']},{t['y']},{z}) holds magma — "
+                f"never irrigate with magma, it leaves no mud")
+        elif t["flow"] >= 2:
+            problems.append(
+                f"tile ({t['x']},{t['y']},{z}) already stands "
+                f"{t['flow']}/7 deep — let it evaporate or "
+                f"drain before pouring more")
+    if not stone and not problems:
+        problems.append(
+            "every tile is soil — soil farms with no "
+            "irrigation; build_farm_plot directly")
+    dry = [t for t in stone if t["mud"] <= 0]
+    for t in dry:
+        if t["above_shape"] != "EMPTY":
+            problems.append(
+                f"tile ({t['x']},{t['y']},{z}) has "
+                f"{t['above_shape']} above it, not open space "
+                f"— channel the tile above "
+                f"({t['x']},{t['y']},{z + 1}) so the pond "
+                f"zone can sit over the hole")
+    if problems:
+        raise _Fail("precondition",
+                    "irrigation refused: "
+                    + "; ".join(problems[:6]))
+    mud_before = len(stone) - len(dry)
+    base_detail: dict[str, Any] = {
+        "pos": [x, y, z], "size": [width, height],
+        "stone_tiles": len(stone), "soil_tiles": len(soil),
+        "mud_tiles_before": mud_before}
+    if not dry:
+        return ActionResult(
+            ok=True, action="irrigate",
+            before={"mud_tiles": mud_before},
+            after={"mud_tiles": len(stone)},
+            reason=(f"rect at ({x},{y},{z}) already muddy "
+                    f"({len(stone)}/{len(stone)} stone tiles) "
+                    f"— build_farm_plot can build on it"),
+            took_ms=round((time.monotonic() - started) * 1000),
+            detail={**base_detail, "mud_tiles": len(stone),
+                    "pours": 0, "zone_ids": []})
+    edge = first.get("edge_standable")
+    if not _is_int(edge) or edge < 1:
+        raise _Fail(
+            "precondition",
+            f"no standable pour edge one level up around "
+            f"({x},{y},{z + 1}) — dwarves need floor beside "
+            f"the holes to pour from; dig the room above the "
+            f"rect first")
+    buckets = first.get("buckets")
+    if not _is_int(buckets) or buckets < 1:
+        raise _Fail(
+            "precondition",
+            "no free bucket — the brigade carries water in "
+            "buckets; make_bucket at a carpenter's workshop "
+            "first")
+    sources = first.get("water_sources")
+    wet_sources = [s for s in sources
+                   if isinstance(s, dict)
+                   and _is_int(s.get("wet_tiles"))
+                   and s["wet_tiles"] > 0] \
+        if isinstance(sources, list) else []
+    if not wet_sources:
+        raise _Fail(
+            "precondition",
+            "no active water_source zone holding water — "
+            "FillPond is never claimed without one; "
+            "create_zone water_source over the pool/river "
+            "water itself first")
+    deadline = started + wait
+    zone_ids: list[int] = []
+    pour_jobs: set[int] = set()
+    max_flow = max((t["flow"] for t in tiles), default=0)
+    mud_now = mud_before
+    for target in dry:
+        remaining = deadline - time.monotonic()
+        if remaining <= 5:
+            return ActionResult(
+                ok=False, action="irrigate",
+                before={"mud_tiles": mud_before},
+                after={"mud_tiles": mud_now},
+                reason=(f"irrigation timed out after "
+                        f"{wait_bound_text(wait)}: "
+                        f"{mud_now}/{len(stone)} stone tiles "
+                        f"muddy; pond zone removed, nothing "
+                        f"left pouring — re-run to continue"),
+                error_kind="timeout",
+                took_ms=round((time.monotonic() - started)
+                              * 1000),
+                detail={**base_detail, "mud_tiles": mud_now,
+                        "pours": len(pour_jobs),
+                        "zone_ids": zone_ids,
+                        "max_flow": max_flow})
+        out = _helper_or_fail(
+            client, "act_irrigation.lua",
+            {"op": "create_pond", "x": target["x"],
+             "y": target["y"], "z": z + 1}, timeout=timeout)
+        zone_id = out.get("building_id")
+        if not _is_int(zone_id):
+            raise _Fail("transport",
+                        f"pond zone create returned no id: "
+                        f"{out!r:.200}")
+        zone_ids.append(zone_id)
+        state: dict[str, Any] = {}
+
+        def predicate(target: dict[str, Any] = target,
+                      state: dict[str, Any] = state) -> Any:
+            p = probe()
+            rows = _irrigation_tiles(p, width, height)
+            for jid in p.get("fillpond_jobs") or []:
+                if _is_int(jid):
+                    pour_jobs.add(jid)
+            state["rows"] = rows
+            state["ring_max"] = p.get("ring_max_flow") \
+                if _is_int(p.get("ring_max_flow")) else 0
+            state["ring_wet"] = p.get("ring_wet") or []
+            deep = [t for t in rows
+                    if t["flow"] >= IRRIGATION_FLOOD_DEPTH]
+            if deep or state["ring_max"] \
+                    >= IRRIGATION_FLOOD_DEPTH:
+                state["flood"] = deep
+                return state
+            mine = next((t for t in rows
+                         if t["x"] == target["x"]
+                         and t["y"] == target["y"]), None)
+            if mine is not None and mine["mud"] > 0:
+                state["muddy"] = mine
+                return state
+            return None
+
+        try:
+            got = _wait_for_paused(
+                client, predicate, timeout=remaining,
+                burst=1.0, tick_budget=None)
+        finally:
+            removed = _helper_or_fail(
+                client, "act_irrigation.lua",
+                {"op": "remove_zone", "building_id": zone_id},
+                timeout=timeout)
+            if removed.get("ok") is not True:
+                raise _Fail(
+                    "verification",
+                    f"pond zone #{zone_id} could not be "
+                    f"removed after pouring at "
+                    f"({target['x']},{target['y']},{z}) — "
+                    f"it may still be pouring; remove it "
+                    f"before anything else")
+        rows = state.get("rows") or []
+        if rows:
+            max_flow = max(max_flow,
+                           max(t["flow"] for t in rows),
+                           state.get("ring_max") or 0)
+            mud_now = sum(1 for t in rows
+                          if t["material"] in ("STONE",
+                                               "MINERAL")
+                          and t["mud"] > 0)
+        if state.get("flood") is not None \
+                or (state.get("ring_max") or 0) \
+                >= IRRIGATION_FLOOD_DEPTH:
+            deep = state.get("flood") or []
+            where = (f"({deep[0]['x']},{deep[0]['y']},{z}) "
+                     f"at {deep[0]['flow']}/7" if deep else
+                     f"the ring around the rect at "
+                     f"{state.get('ring_max')}/7")
+            return ActionResult(
+                ok=False, action="irrigate",
+                before={"mud_tiles": mud_before},
+                after={"mud_tiles": mud_now},
+                reason=(f"irrigation aborted: water reached "
+                        f"{where} (flood safeguard depth "
+                        f"{IRRIGATION_FLOOD_DEPTH}/7); pond "
+                        f"zone #{zone_id} removed, "
+                        f"{mud_now}/{len(stone)} stone tiles "
+                        f"muddy — let it evaporate/drain "
+                        f"before re-running"),
+                error_kind="verification",
+                took_ms=round((time.monotonic() - started)
+                              * 1000),
+                detail={**base_detail, "mud_tiles": mud_now,
+                        "pours": len(pour_jobs),
+                        "zone_ids": zone_ids,
+                        "max_flow": max_flow})
+        if got is None:
+            return ActionResult(
+                ok=False, action="irrigate",
+                before={"mud_tiles": mud_before},
+                after={"mud_tiles": mud_now},
+                reason=(f"irrigation timed out after "
+                        f"{wait_bound_text(wait)}: "
+                        f"{mud_now}/{len(stone)} stone tiles "
+                        f"muddy (tile ({target['x']},"
+                        f"{target['y']},{z}) never muddied — "
+                        f"check buckets, the water source, and "
+                        f"the pour edge); pond zone removed, "
+                        f"nothing left pouring"),
+                error_kind="timeout",
+                took_ms=round((time.monotonic() - started)
+                              * 1000),
+                detail={**base_detail, "mud_tiles": mud_now,
+                        "pours": len(pour_jobs),
+                        "zone_ids": zone_ids,
+                        "max_flow": max_flow})
+    final = probe()
+    rows = _irrigation_tiles(final, width, height)
+    mud_now = sum(1 for t in rows
+                  if t["material"] in ("STONE", "MINERAL")
+                  and t["mud"] > 0)
+    max_flow = max(max_flow,
+                   max((t["flow"] for t in rows), default=0))
+    if mud_now < len(stone):
+        raise _Fail(
+            "verification",
+            f"irrigation poured every dry tile but the final "
+            f"read shows {mud_now}/{len(stone)} stone tiles "
+            f"muddy — mud read-back disagrees with the pour "
+            f"waits")
+    return ActionResult(
+        ok=True, action="irrigate",
+        before={"mud_tiles": mud_before},
+        after={"mud_tiles": mud_now},
+        reason=(f"irrigated ({x},{y},{z}) {width}x{height}: "
+                f"{mud_now}/{len(stone)} stone tiles muddy "
+                f"({len(pour_jobs)} FillPond job(s), deepest "
+                f"water {max_flow}/7, pond zones removed) — "
+                f"build_farm_plot can build on the mud at "
+                f"full yield once standing water is <= 1/7"),
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={**base_detail, "mud_tiles": mud_now,
+                "pours": len(pour_jobs), "zone_ids": zone_ids,
+                "max_flow": max_flow,
+                "buckets": buckets,
+                "water_source_ids": [s.get("id")
+                                     for s in wet_sources]})
 
 
 def set_coffin_burial(client: DFHackClient, building_id: int,
@@ -9560,6 +10020,7 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "unassign_cage": unassign_cage,
     "forbid_clutch": forbid_clutch,
     "set_fertilize": set_fertilize,
+    "irrigate": irrigate,
     "set_coffin_burial": set_coffin_burial,
     "designate_jail": designate_jail,
     "build_well": build_well,

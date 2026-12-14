@@ -3348,16 +3348,37 @@ def _farm_decisions(s: dict[str, Any],
                 f"{s['seeds']} seeds in stock and no "
                 f"underground plot — the plump-helmet staple "
                 f"goes in the dug room")
-            out.append(Decision(
-                2 if _staple_urgent else 5,
-                "needs" if _staple_urgent else "expansion",
-                "build an underground farm plot", _why,
-                "build_farm_plot",
-                {"x": underground_farm_site[0],
-                 "y": underground_farm_site[1],
-                 "z": underground_farm_site[2],
-                 "width": 3, "height": 3},
-                goal_key="expansion:farm-underground"))
+            if _site_needs_irrigation(sites):
+                # Stone rect: a plot build would cancel on dry
+                # stone. Irrigate first — the action refuses
+                # fast with the named fix (channel above, water
+                # source, bucket) when the site is not ready,
+                # and muddies it when it is; the derivation's
+                # mud_tiles then flips this branch to the build.
+                out.append(Decision(
+                    2 if _staple_urgent else 5,
+                    "needs" if _staple_urgent else "expansion",
+                    "irrigate the underground farm site",
+                    _why + " — the dug-room rect is stone, so "
+                    "it must be muddied by bucket brigade "
+                    "before a plot can build on it",
+                    "irrigate",
+                    {"x": underground_farm_site[0],
+                     "y": underground_farm_site[1],
+                     "z": underground_farm_site[2],
+                     "width": 3, "height": 3},
+                    goal_key="expansion:farm-underground"))
+            else:
+                out.append(Decision(
+                    2 if _staple_urgent else 5,
+                    "needs" if _staple_urgent else "expansion",
+                    "build an underground farm plot", _why,
+                    "build_farm_plot",
+                    {"x": underground_farm_site[0],
+                     "y": underground_farm_site[1],
+                     "z": underground_farm_site[2],
+                     "width": 3, "height": 3},
+                    goal_key="expansion:farm-underground"))
         elif underground_plots == 0 and _staple_urgent:
             _held = (
                 f"no underground farm plot and no verified "
@@ -3488,7 +3509,8 @@ def _farm_decisions(s: dict[str, Any],
         out = [d for d in out
                if d.priority == 2 and d.domain == "needs"
                and d.action in ("set_farm_crop",
-                                "build_farm_plot")]
+                                "build_farm_plot",
+                                "irrigate")]
     # Crop set before plot build: the crop set is instant and
     # ripen-windowed (growdur 300 = 25 days left or the season
     # plan names no crop), the underground build is slow and
@@ -4528,6 +4550,34 @@ def _model_suppresses_survival(claimed: list[Decision],
                 kw.get("kind") == "still":
             return True
     return False
+
+
+def _site_needs_irrigation(sites: Any) -> bool:
+    """True when the derived underground farm rect is stone
+    that must be muddied before a plot can build on it.
+
+    The daemon carries the rect's farm summary
+    (underground_farm_farm: soil_tiles/stone_tiles/mud_tiles
+    from probe_site.lua; mud is material spatter, read live).
+    Dry stone (stone_tiles > mud_tiles) means build_farm_plot
+    would be cancelled by the game — irrigate first (soil
+    tiles in a mixed rect are skipped by the action). Once
+    every stone tile is muddy this returns False and the
+    build proposal follows. Absent/malformed summary =
+    unknown: False, the pre-existing build proposal stands.
+    """
+    if not isinstance(sites, dict):
+        return False
+    farm = sites.get("underground_farm_farm")
+    if not isinstance(farm, dict):
+        return False
+    stone = farm.get("stone_tiles")
+    mud = farm.get("mud_tiles")
+    if not isinstance(stone, int) or isinstance(stone, bool):
+        return False
+    if not isinstance(mud, int) or isinstance(mud, bool):
+        mud = 0
+    return stone > mud
 
 
 def decide(state: dict[str, Any],
@@ -13404,6 +13454,19 @@ class Planner:
                 return None, ("farm: no verified underground/"
                               "surface farm site")
             kind = "underground " if underground else ""
+            if underground and _site_needs_irrigation(sites):
+                return Decision(
+                    1, "needs",
+                    f"escalate {need} route to {kind}farm",
+                    f"{why} — the {kind}rect is dry stone, so "
+                    f"irrigating it by bucket brigade (the slow "
+                    f"staple's first step) instead of repeating "
+                    f"the failed route",
+                    "irrigate",
+                    {"x": site[0], "y": site[1], "z": site[2],
+                     "width": 3, "height": 3},
+                    goal_key=goal, decider="rule",
+                    fallback_reason=SAFETY_NET_REASON), ""
             return Decision(
                 1, "needs",
                 f"escalate {need} route to {kind}farm",

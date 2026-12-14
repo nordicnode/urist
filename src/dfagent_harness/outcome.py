@@ -272,6 +272,11 @@ _ENABLING_ACTIONS = frozenset({
     "unassign_cage",
     "forbid_clutch",
     "set_fertilize",
+    # Muddying moves no stock/building metric itself; the
+    # plot build + planting on the mud are the yield steps.
+    # Dropping it under a farm-route ban would block the very
+    # remedy for a stone-floor site.
+    "irrigate",
 })
 
 #: How long a failed route stays banned, as a multiple of its
@@ -542,7 +547,7 @@ def classify(action: Any, kwargs: Any,
             return (need or "food", "farm")
         return None
     if action in ("build_farm_plot", "set_farm_crop", "task:farm",
-                  "set_fertilize"):
+                  "set_fertilize", "irrigate"):
         return (need or "food", "farm")
     # Production routes (RR4-3): verification-only, no ladder.
     if action == "designate_chop":

@@ -1,43 +1,56 @@
-"""Textile reachability from the fort (RR3-1).
+"""Stock reachability from the fort (RR3-1 textiles, RR4-4 general).
 
-Stocks counts every usable THREAD/CLOTH item in the fort,
-including cavern webs no dwarf can walk to — the live census
-(thread headline 1164u, all cavern webs z2-42) while the
-snapshot read as weaveable stock, and the earlier
-clothing-chain finding (2,345 thread at z=27-43, zero at the
-fort level) while the snapshot said "chain clear". The weave
-rule was gated on this probe; every other consumer (snapshot
-gloss, attention, hospital, moods, trading, materials
-preconditions, affordances, suspended-job diagnosis) still
-read the headline. This module is the one place that turns
-the probe into stock semantics: **usable thread/cloth is
-reachable thread/cloth when the probe has run**; unknown
-reach falls back to the headline (transient — the probe runs
-every planner tick), never to a guessed zero.
+Stocks counts every usable item in the fort, including cavern
+stock no dwarf can walk to — the live census (thread headline
+1164u, all cavern webs z2-42) while the snapshot read as
+weaveable stock. RR3-1 wired reachable stock for thread/cloth
+only; wood/stone/gems/corpses/garments stayed headline-counted
+(the thread-reachability HANDOVER limit): a cavern log read as
+carpenter stock and suppressed felling, a cavern boulder
+suppressed the dig-for-stone route, rough gems in the caverns
+read as jeweller stock, a stranded corpse ordered coffins
+nobody could fill, a cavern shirt read as clothing on hand.
+This module is the one place that turns the probe into stock
+semantics for every probed kind: **usable stock is reachable
+stock when the probe has run**; unknown reach falls back to
+the headline (transient — the probe runs every planner tick),
+never to a guessed zero.
 
-The probe (``probe_thread_reach.lua``) walks from an anchor:
-the loom when one stands (where the weaver works), else the
-clothier's, else any fort building, else a citizen — so the
-reach is known even before a loom exists and the loom-build
-rule cannot fire for cavern thread. Its population matches
-stocks.lua (IN_PLAY, usable, not trader/wagon-held), so its
-totals agree with the headlines and
-``headline - reachable`` is exactly the unreachable stock
-the snapshot names separately.
+The probe (``probe_thread_reach.lua``, name kept) walks from
+an anchor: the loom when one stands, else the clothier's,
+else any fort building, else a citizen — so the reach is
+known even before a loom exists. Its population matches
+stocks.lua per kind (IN_PLAY, usable, not trader/wagon-held;
+stone = BOULDER+ROUGH+BLOCKS with blocks/boulder/rough-gem
+subsets bucketed separately; corpses loose only; garments
+loose only by slot, worn excluded), so its totals agree with
+the headlines and ``headline - reachable`` is exactly the
+unreachable stock the snapshot names separately. Garments
+are the one shape difference: the headline includes worn
+garments, so the probe reports loose totals/reachable per
+slot and clothing reads reachable loose as on-hand.
+``rough_gem_units`` / ``boulder_units`` have no stocks
+headline; apply_to_stocks synthesises them from the probe
+total so reachable_stock has a headline to clamp against —
+absent probe, absent key, consumers keep their by_material
+fallback.
 
 Semantics (deliberate, see the Lua header): a z-level counts
 as reachable when ANY sample is reachable, so
 ``reachable_units`` is the sum of units on reachable levels.
 The overcount direction (a level with mixed pockets counts
-all its units) cannot fake weaveability — the weaver takes a
-thread from the reachable pocket. The undercount direction
+all its units) cannot fake a >0 gate — the worker takes an
+item from the reachable pocket. The undercount direction
 (a level whose sampled items all sit on tree tiles) reads
-pessimistic: the chain line names the strand and the planner
-may dig unnecessarily, but it never claims a weave is
-possible when it is not.
+pessimistic: the planner may chop/dig unnecessarily, but it
+never claims stock is usable when it is not. Contained/held
+items resolve their spot through container/holder, so stock
+in a bin at the fort reads reachable.
 
 ``measure_thread_reach`` never raises: a failed probe returns
 None and the callers render "unknown", never a guessed count.
+A malformed kind half degrades to that kind unknown, never
+to a failed whole read (the cloth rule, generalised).
 """
 from __future__ import annotations
 
@@ -46,12 +59,66 @@ from typing import Any, Optional
 from .observe import DFHackClient
 
 #: Stocks headline key -> (reachable units key, known key).
+#: Every probed kind; materials.stock_count routes these keys
+#: through reachable_stock, so job preconditions, affordances
+#: and suspended-job diagnosis inherit the semantics.
 REACH_KEYS: dict[str, tuple[str, str]] = {
     "thread_units": ("thread_reachable_units",
                      "thread_reachable_known"),
     "cloth_units": ("cloth_reachable_units",
                     "cloth_reachable_known"),
+    "wood_units": ("wood_reachable_units",
+                   "wood_reachable_known"),
+    "stone_units": ("stone_reachable_units",
+                    "stone_reachable_known"),
+    "blocks_units": ("blocks_reachable_units",
+                     "blocks_reachable_known"),
+    "boulder_units": ("boulder_reachable_units",
+                      "boulder_reachable_known"),
+    "rough_gem_units": ("rough_gem_reachable_units",
+                        "rough_gem_reachable_known"),
+    "corpse_units": ("corpse_reachable_units",
+                     "corpse_reachable_known"),
 }
+
+#: Probe kind -> (headline key, probe reachable field,
+#: probe total field, probe levels field, stocks levels key).
+#: Thread keeps its original field names.
+_PROBE_KINDS: dict[str, tuple[str, str, str, str, str]] = {
+    "thread": ("thread_units", "reachable_units",
+               "total_units", "levels", "thread_reach_levels"),
+    "cloth": ("cloth_units", "cloth_reachable_units",
+              "cloth_total_units", "cloth_levels",
+              "cloth_reach_levels"),
+    "wood": ("wood_units", "wood_reachable_units",
+             "wood_total_units", "wood_levels",
+             "wood_reach_levels"),
+    "stone": ("stone_units", "stone_reachable_units",
+              "stone_total_units", "stone_levels",
+              "stone_reach_levels"),
+    "blocks": ("blocks_units", "blocks_reachable_units",
+               "blocks_total_units", "blocks_levels",
+               "blocks_reach_levels"),
+    "boulder": ("boulder_units", "boulder_reachable_units",
+                "boulder_total_units", "boulder_levels",
+                "boulder_reach_levels"),
+    "rough_gem": ("rough_gem_units",
+                  "rough_gem_reachable_units",
+                  "rough_gem_total_units", "rough_gem_levels",
+                  "rough_gem_reach_levels"),
+    "corpse": ("corpse_units", "corpse_reachable_units",
+               "corpse_total_units", "corpse_levels",
+               "corpse_reach_levels"),
+}
+
+#: Garment slots the probe buckets (stocks.lua garments split).
+GARMENT_SLOTS = ("upper_clothes", "upper_armor", "lower",
+                 "footwear", "hand", "head")
+
+
+def _is_count(value: Any) -> bool:
+    return (isinstance(value, int)
+            and not isinstance(value, bool) and value >= 0)
 
 
 def _pos3(value: Any) -> Optional[tuple[int, int, int]]:
@@ -97,7 +164,8 @@ def anchor_position(
     position. The pre-loom anchors are what make the reach
     known before a loom stands (RR3-1): without them the
     loom-build rule and the snapshot had only the headline,
-    cavern webs included.
+    cavern webs included. RR4-4: the same anchor serves every
+    kind — reachability is from the fort, not per-workshop.
     """
     centres = _building_centres(state)
     for want in ("Loom", "Clothiers"):
@@ -124,11 +192,13 @@ def measure_thread_reach(
 ) -> Optional[dict[str, Any]]:
     """Run the reach probe from ``anchor``; None when it fails.
 
-    Returns the probe result dict (thread ``reachable_units`` /
-    ``total_units`` / ``levels``, cloth ``cloth_*`` alongside)
-    on success, None on any failure. Never raises. A malformed
-    cloth half degrades to cloth-unknown, never to a failed
-    thread read.
+    Returns the probe result dict (thread ``reachable_units``
+    / ``total_units`` / ``levels``, every other kind as
+    ``<kind>_*`` alongside, garments as per-slot tables) on
+    success, None on any failure. Never raises. A malformed
+    kind half degrades to that kind unknown (its fields
+    dropped), never to a failed whole read; a malformed
+    thread half fails the probe, as before.
     """
     try:
         from .actions import _run_helper
@@ -140,15 +210,28 @@ def measure_thread_reach(
         return None
     if not isinstance(out, dict) or not out.get("ok"):
         return None
-    reach = out.get("reachable_units")
-    if not isinstance(reach, int) or isinstance(reach, bool) \
-            or reach < 0:
+    if not _is_count(out.get("reachable_units")):
         return None
-    cloth = out.get("cloth_reachable_units")
-    if not isinstance(cloth, int) or isinstance(cloth, bool) \
-            or cloth < 0:
-        out.pop("cloth_reachable_units", None)
-        out.pop("cloth_levels", None)
+    for kind, (_headline, reach_field, total_field,
+               levels_field, _stocks_levels) in \
+            _PROBE_KINDS.items():
+        if kind == "thread":
+            continue
+        if not _is_count(out.get(reach_field)):
+            out.pop(reach_field, None)
+            out.pop(total_field, None)
+            out.pop(levels_field, None)
+    garments = out.get("garments_reachable")
+    loose = out.get("garments_loose_total")
+    if not (isinstance(garments, dict)
+            and isinstance(loose, dict)
+            and all(_is_count(garments.get(slot))
+                    and _is_count(loose.get(slot))
+                    for slot in GARMENT_SLOTS)):
+        out.pop("garments_reachable", None)
+        out.pop("garments_loose_total", None)
+        out.pop("garments_reachable_units", None)
+        out.pop("garments_loose_total_units", None)
     return out
 
 
@@ -156,52 +239,104 @@ def apply_to_stocks(stocks: Any, probe: Any) -> None:
     """Ride one probe result on a stocks dict (in place).
 
     The single injection every reader shares (daemon tick,
-    snapshot route, clothing route): thread and cloth
-    reachable units + known flags + per-level evidence. A
-    malformed probe leaves the keys absent (unknown), never a
-    guessed count.
+    snapshot route, clothing route): per-kind reachable units
+    + known flags + per-level evidence, garment per-slot
+    reachable/loose tables, and the synthesised
+    ``rough_gem_units`` / ``boulder_units`` headlines (probe
+    totals; stocks.lua has no such headline). A malformed
+    kind leaves its keys absent (unknown), never a guessed
+    count.
     """
     if not isinstance(stocks, dict) or not isinstance(probe, dict):
         return
-    reach = probe.get("reachable_units")
-    if isinstance(reach, int) and not isinstance(reach, bool):
-        stocks["thread_reachable_units"] = reach
-        stocks["thread_reachable_known"] = True
-        levels = probe.get("levels")
-        stocks["thread_reach_levels"] = \
+    for _kind, (headline, reach_field, total_field,
+                levels_field, stocks_levels) in \
+            _PROBE_KINDS.items():
+        reach = probe.get(reach_field)
+        if not _is_count(reach):
+            continue
+        reach_key, known_key = REACH_KEYS[headline]
+        stocks[reach_key] = reach
+        stocks[known_key] = True
+        levels = probe.get(levels_field)
+        stocks[stocks_levels] = \
             levels if isinstance(levels, list) else []
-    cloth = probe.get("cloth_reachable_units")
-    if isinstance(cloth, int) and not isinstance(cloth, bool):
-        stocks["cloth_reachable_units"] = cloth
-        stocks["cloth_reachable_known"] = True
-        levels = probe.get("cloth_levels")
-        stocks["cloth_reach_levels"] = \
-            levels if isinstance(levels, list) else []
+        if headline in ("rough_gem_units", "boulder_units"):
+            total = probe.get(total_field)
+            if _is_count(total):
+                stocks[headline] = total
+    garments = probe.get("garments_reachable")
+    loose = probe.get("garments_loose_total")
+    if (isinstance(garments, dict) and isinstance(loose, dict)
+            and all(_is_count(garments.get(slot))
+                    and _is_count(loose.get(slot))
+                    for slot in GARMENT_SLOTS)):
+        stocks["garments_reachable"] = {
+            slot: garments[slot] for slot in GARMENT_SLOTS}
+        stocks["garments_loose_total"] = {
+            slot: loose[slot] for slot in GARMENT_SLOTS}
+        stocks["garments_reachable_known"] = True
+
+
+def mark_unknown(stocks: Any) -> None:
+    """Mark every probed kind's reach unknown on a stocks dict.
+
+    The daemon's probe-failed path: known flags False (never
+    absent-with-stale-values), so consumers fall back to the
+    headline for this tick instead of reading last tick's
+    reachable count as current.
+    """
+    if not isinstance(stocks, dict):
+        return
+    for _reach_key, known_key in REACH_KEYS.values():
+        stocks[known_key] = False
+    stocks["garments_reachable_known"] = False
 
 
 def reachable_stock(stocks: Any, headline_key: str) -> Optional[int]:
-    """Usable units of a textile headline: reachable when known.
+    """Usable units of a headline: reachable when known.
 
-    ``headline_key`` is ``thread_units`` or ``cloth_units``.
-    Returns the probe's reachable count when the reach is
-    known (cavern stock excluded — RR3-1), else the headline,
-    else None when neither is readable (unknown, never zero).
+    ``headline_key`` is any REACH_KEYS key (thread/cloth/wood/
+    stone/blocks/boulder/rough_gem/corpse units). Returns the
+    probe's reachable count when the reach is known (cavern
+    stock excluded — RR3-1/RR4-4), else the headline, else
+    None when neither is readable (unknown, never zero).
     Reachable is clamped to the headline when both are known:
-    the probe and the collect are two reads, and a weave
+    the probe and the collect are two reads, and a job
     landing between them must not read as more reachable
-    thread than the fort holds.
+    stock than the fort holds. A non-probed key reads its
+    headline (the stock_count contract).
     """
     if not isinstance(stocks, dict):
         return None
     headline = stocks.get(headline_key)
-    if not isinstance(headline, int) or isinstance(headline, bool):
+    if not _is_count(headline):
         headline = None
     keys = REACH_KEYS.get(headline_key)
     if keys is not None and stocks.get(keys[1]) is True:
         reach = stocks.get(keys[0])
-        if isinstance(reach, int) and not isinstance(reach, bool) \
-                and reach >= 0:
+        if _is_count(reach):
             if headline is not None:
                 return min(reach, headline)
             return reach
     return headline
+
+
+def unreachable_stock(stocks: Any,
+                      headline_key: str) -> Optional[int]:
+    """Headline units out of reach, or None when unknown.
+
+    Known reach + readable headline only; clamped at 0 (the
+    two-reads race reachable_stock clamps). The snapshot
+    names this separately — never silently dropped.
+    """
+    if not isinstance(stocks, dict):
+        return None
+    keys = REACH_KEYS.get(headline_key)
+    if keys is None or stocks.get(keys[1]) is not True:
+        return None
+    headline = stocks.get(headline_key)
+    reach = stocks.get(keys[0])
+    if not _is_count(headline) or not _is_count(reach):
+        return None
+    return max(0, headline - reach)

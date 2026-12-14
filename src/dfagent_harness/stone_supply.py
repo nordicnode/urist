@@ -254,6 +254,10 @@ def stone_supply_steps(summary: Any, dig_site: Any,
            f"slab/mechanisms/shelter wall all draw on the same "
            f"boulders)" if below_floor else
            f"stone {stone}u in stock")
+    _stranded = summary.get("stone_unreachable")
+    if _is_int(_stranded) and _stranded > 0:
+        why += (f"; {_stranded}u more stranded out of reach "
+                f"(not usable stock)")
     steps: list[dict[str, Any]] = []
 
     # Miners: want two holders while a dig is planned (rule

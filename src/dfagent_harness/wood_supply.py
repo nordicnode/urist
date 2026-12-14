@@ -198,6 +198,12 @@ def wood_supply_steps(summary: Any, chop_box: Any,
            f"floor (barrels/beds/door/shelter wall all draw on "
            f"the same logs)" if below_floor else
            f"wood {wood}u in stock")
+    # RR4-4: summary wood is reachable; name the stranded
+    # remainder so felling against a rich headline is legible.
+    _stranded = summary.get("wood_unreachable")
+    if _is_int(_stranded) and _stranded > 0:
+        why += (f"; {_stranded}u more stranded out of reach "
+                f"(not usable stock)")
     steps: list[dict[str, Any]] = []
 
     jobs = summary.get("jobs")

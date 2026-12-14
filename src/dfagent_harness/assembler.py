@@ -896,7 +896,13 @@ def trends_dict(store: Optional[Store], tick: Optional[int],
                         ("stone", "stone_units")):
         try:
             rate = store.burn_rate(metric, tick)
-            current = stocks.get(key)
+            # RR4-4: days-left from REACHABLE wood/stone —
+            # stranded stock does not extend the runway.
+            # (Trend sampling stays headline: history series.)
+            from .thread_reach import REACH_KEYS, reachable_stock
+            current = (reachable_stock(stocks, key)
+                       if key in REACH_KEYS
+                       else stocks.get(key))
             current = (float(current)
                        if isinstance(current, (int, float))
                        and not isinstance(current, bool) else None)
@@ -945,6 +951,18 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
             if edible_raw is not None:
                 entry += f" (edible raw {edible_raw})"
             head.append(entry)
+        elif label in ("wood", "stone"):
+            # RR4-4: name stranded stock separately — the
+            # bare headline read as usable reserve.
+            from .thread_reach import unreachable_stock
+            _unreach = unreachable_stock(
+                stocks, f"{label}_units")
+            if _unreach:
+                head.append(
+                    f"{label} {val} ({val - _unreach} "
+                    f"reachable, {_unreach} unreachable)")
+            else:
+                head.append(f"{label} {val}")
         else:
             head.append(f"{label} {val}")
     # Brewable plants, in the head line so it survives compaction:
@@ -1098,7 +1116,11 @@ def _stocks(state: dict[str, Any], store: Optional[Store],
                               ("wood", "wood"),
                               ("stone", "stone")):
             rate = store.burn_rate(metric, tick)
-            current = stocks.get(stock_keys[metric])
+            from .thread_reach import REACH_KEYS, reachable_stock
+            _skey = stock_keys[metric]
+            current = (reachable_stock(stocks, _skey)
+                       if _skey in REACH_KEYS
+                       else stocks.get(_skey))
             current = (float(current)
                        if isinstance(current, (int, float)) else None)
             days = store.days_remaining(metric, tick, current=current)
@@ -1265,13 +1287,20 @@ def _units(state: dict[str, Any]) -> tuple[str, str]:
     # degrades to no line, never a dead snapshot.
     try:
         from .burial import burial_snapshot_line
+        from .thread_reach import (reachable_stock,
+                                   unreachable_stock)
         _stocks = state.get("stocks")
         _stocks = _stocks if isinstance(_stocks, dict) else {}
         _bldgs = state.get("buildings")
         _jobs = state.get("jobs")
         _burial_line = burial_snapshot_line({
             "dead_count": len(dead),
-            "corpse_units": _stocks.get("corpse_units"),
+            # RR4-4 reachable corpses + stranded named.
+            "corpse_units": reachable_stock(
+                _stocks, "corpse_units"),
+            "corpse_total": _stocks.get("corpse_units"),
+            "corpse_unreachable": unreachable_stock(
+                _stocks, "corpse_units"),
             "coffin_units": _stocks.get("coffin_units"),
             "buildings": (_bldgs.get("list")
                           if isinstance(_bldgs, dict) else []),

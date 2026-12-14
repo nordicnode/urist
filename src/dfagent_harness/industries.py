@@ -437,9 +437,12 @@ def chain_status(state: Any) -> dict[str, Any]:
             return {"available": False}
     present = _workshops_present(state)
     fuel = _fuel_have(stocks)
-    wood = _stock_int(stocks, "wood_units")
+    # RR4-4: chain inputs are REACHABLE stock when known —
+    # cavern logs/blocks cannot feed a workshop.
+    from .thread_reach import reachable_stock as _reach
+    wood = _reach(stocks, "wood_units")
     ash = _stock_int(stocks, "ash_units")
-    blocks = _stock_int(stocks, "blocks_units")
+    blocks = _reach(stocks, "blocks_units")
     bars = _stock_int(stocks, "metal_bar_units")
     leather = _stock_int(stocks, "leather_units")
     anvil = _stock_int(stocks, "anvil_units")
@@ -472,6 +475,11 @@ def chain_status(state: Any) -> dict[str, Any]:
     # unknown on a fort with no ore boulders. A named token still
     # goes through ore_have_need.
     _ore_total = ore_on_hand(stocks).get("total")
+    # RR4-4: cap ore at reachable boulders — cavern ore
+    # cannot feed the smelter (by_material has no reach).
+    _boulder_cap = _reach(stocks, "boulder_units")
+    if isinstance(_ore_total, int) and _boulder_cap is not None:
+        _ore_total = min(_ore_total, _boulder_cap)
     _ore = _ore_total if isinstance(_ore_total, int) and _ore_total > 0 else None
     chains["metal"] = _chain(
         "Smelter",
@@ -534,11 +542,19 @@ def chain_status(state: Any) -> dict[str, Any]:
         "hide: no hide headline; CORPSEPIECE split unverified",
     )
     # Gems: jeweler's workshop + rough gems. Rough gems have no
-    # headline; read them from by_material (see gem_floor).
+    # stocks headline; read them from by_material (see
+    # gem_floor), capped at REACHABLE rough gems when the
+    # probe has run (RR4-4: cavern gems are not jeweller
+    # stock; a known reachable 0 reads 0, not unknown).
     rough = _by_material_prefix_units(stocks, "ROUGH|")
+    _gem_reach = _reach(stocks, "rough_gem_units")
+    if _gem_reach is not None:
+        _rough_gems = _gem_reach
+    else:
+        _rough_gems = sum(rough.values()) if rough else None
     chains["gems"] = _chain(
         "Jewelers",
-        {"rough_gems": sum(rough.values()) if rough else None},
+        {"rough_gems": _rough_gems},
         "rough gems: no ROUGH rows in by_material"
         if not rough else None,
     )
@@ -935,7 +951,8 @@ def wood_ledger(stocks: Any, jobs: Any = None,
     """
     if not isinstance(stocks, dict):
         return {"available": False}
-    wood = _stock_int(stocks, "wood_units")
+    from .thread_reach import reachable_stock as _reach
+    wood = _reach(stocks, "wood_units")
     charcoal_jobs = 0
     bed_jobs = 0
     barrel_jobs = 0
@@ -1022,6 +1039,12 @@ def gem_floor(stocks: Any, reserved: Any,
                 "reason": "use must be a non-negative int"}
     rough = _by_material_prefix_units(stocks, "ROUGH|")
     total: int | None = sum(rough.values()) if rough else None
+    # RR4-4: the floor ledger counts REACHABLE rough gems —
+    # a mood reserve held in the caverns reserves nothing.
+    from .thread_reach import reachable_stock as _reach
+    _gem_reach = _reach(stocks, "rough_gem_units")
+    if _gem_reach is not None:
+        total = _gem_reach
     usable: int | None = None
     if total is not None:
         usable = max(0, total - reserve)

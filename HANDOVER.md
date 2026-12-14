@@ -24,6 +24,34 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/rr4-4-stock-reachability` (general stock reachability, UNMERGED; coordinator gates merge/deploy)
+
+RR4-4: reachable stock generalised beyond textiles
+(RR3-1 limit). Probe per-type over stocks usable
+population: wood, stone (BOULDER+ROUGH+BLOCKS) with
+blocks/boulder/rough-gem subsets, loose corpses, loose
+garments by slot; container/holder spot resolution.
+Every decision consumer reads reachable when known:
+planner summary/seal/supply reasons, materials/
+affordances, suspended-job, clothing on-hand, burial
+need, industries chains/gem floor/ore cap, moods,
+trading, traps/diagnose, daemon chop-box + probe cache
+key/zero-shortcut/failure-unknown, snapshot/observe
+gloss naming stranded (incl. gems/corpses/garments).
+Postcondition/diary/history keep headline. Live scratch
+(:184/5084, torn down rc=0, check rc=0): baseline wood
+40/38 reachable; +5 wood/5 boulder/3 rough/4 blocks/
+3 pants cavern-staged → headlines rose, reachable did
+not, planner/materials/industries/mood/clothing all
+excluded stranded; make_barrel consumed reachable wood
+(headline 45→43, reachable 38→36, stranded 7 untouched);
+corpse fort need 1 → cavern need 0 stranded named →
+fort need 1. Suite 9213 passed (rebased b47d036), ruff clean. Proof:
+`proof/rr4-4-stock-reachability/PROOF.md`. Limits:
+per-material reach capped at aggregate only;
+drink/food/bars etc still headline-only. Register
+RR4-4 added CLOSED (pending merge/deploy).
+
 ## 2026-12-14 — branch `track/rr4-2-metal-cage` (metal-cage production route, UNMERGED; coordinator gates merge/deploy)
 
 Metal-cage production CLOSED (R2-16 remainder). Jail cage

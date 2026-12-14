@@ -5782,16 +5782,11 @@ class Daemon:
                     state.get("stocks"), _probe)
                 self._thread_reach_cache = _probe
             else:
-                _stocks = state.get("stocks")
-                if isinstance(_stocks, dict):
-                    _stocks["thread_reachable_known"] = False
-                    _stocks["cloth_reachable_known"] = False
+                _thread_reach.mark_unknown(state.get("stocks"))
                 self._thread_reach_cache = None
         except Exception as exc:  # noqa: BLE001 - never kill the tick
-            _stocks = state.get("stocks")
-            if isinstance(_stocks, dict):
-                _stocks["thread_reachable_known"] = False
-                _stocks["cloth_reachable_known"] = False
+            from . import thread_reach as _tr_unknown
+            _tr_unknown.mark_unknown(state.get("stocks"))
             self._thread_reach_cache = None
             self.journal.log_event(
                 "thread_reach_error", f"thread reach probe raised: {exc}")
@@ -10920,7 +10915,11 @@ class Daemon:
         from .wood_supply import WOOD_FLOOR, score_chop_field
         stocks = state.get("stocks") if isinstance(state, dict) \
             else None
-        wood = stocks.get("wood_units") \
+        # RR4-4: reachable wood — cavern logs must not
+        # suppress the chop box (planner wood is reachable;
+        # the box derivation must agree or felling stalls).
+        from .thread_reach import reachable_stock as _reach
+        wood = _reach(stocks, "wood_units") \
             if isinstance(stocks, dict) else None
         if not _cache_int(wood) or wood >= WOOD_FLOOR:
             return None
@@ -11011,50 +11010,92 @@ class Daemon:
             self, state: dict[str, Any],
             anchor: tuple[int, int, int]
             ) -> Optional[dict[str, Any]]:
-        """Textile reach from the anchor, cached across ticks
+        """Stock reach from the anchor, cached across ticks
         (pre-snapshot-latency; see THREAD_REACH_CACHE_*).
 
-        Key: (anchor, stocks thread_units, cloth_units,
-        buildings fingerprint) -- textile stock, anchor
+        Key: (anchor, every probed headline, garment slot
+        totals, buildings fingerprint) -- stock, anchor
         position, or layout changing misses at once; digging a
-        new path is bounded by the tick/wall TTL. Zero thread
-        AND zero cloth in stocks needs no probe at all:
-        reachable is 0 with no levels, exactly what the Lua
-        returns for an empty set (an absent cloth headline
-        leaves the cloth half unknown, never a guessed zero).
-        A failed probe is never cached (unknown stays unknown
-        and the next tick retries -- one probe per tick, not
-        per reader). A malformed key (no thread_units,
-        malformed buildings) derives fresh and does not store,
-        the fail-open shape of the sites/gather caches. Returns
-        a copy so callers cannot mutate the cached entry."""
+        new path is bounded by the tick/wall TTL. RR4-4: the
+        key covers wood/stone/blocks/corpse/garments too — a
+        felled log or a new corpse must miss at once, not ride
+        a textile-only key. All-zero probed stock needs no
+        probe at all: reachable is 0 with no levels, exactly
+        what the Lua returns for an empty set (an absent
+        headline leaves that half unknown, never a guessed
+        zero). A failed probe is never cached (unknown stays
+        unknown and the next tick retries -- one probe per
+        tick, not per reader). A malformed key derives fresh
+        and does not store, the fail-open shape of the
+        sites/gather caches. Returns a copy so callers cannot
+        mutate the cached entry."""
         from . import thread_reach as _thread_reach
         stocks = state.get("stocks") if isinstance(state, dict) \
             else None
-        thread_units = stocks.get("thread_units") \
-            if isinstance(stocks, dict) else None
-        cloth_units = stocks.get("cloth_units") \
-            if isinstance(stocks, dict) else None
-        if _cache_int(thread_units) and thread_units == 0 \
-                and (_cache_int(cloth_units) and cloth_units == 0
-                     or cloth_units is None):
+        if not isinstance(stocks, dict):
+            stocks = {}
+        # (headline key, probe kind prefix) — thread fields
+        # keep their original unprefixed names.
+        _kinds = (("thread_units", ""), ("cloth_units", "cloth"),
+                  ("wood_units", "wood"),
+                  ("stone_units", "stone"),
+                  ("blocks_units", "blocks"),
+                  ("corpse_units", "corpse"))
+        _vals = {key: stocks.get(key) for key, _p in _kinds}
+        _garments = stocks.get("garments")
+        _garment_vals = None
+        if isinstance(_garments, dict) and all(
+                _cache_int(_garments.get(slot))
+                for slot in _thread_reach.GARMENT_SLOTS):
+            _garment_vals = tuple(
+                _garments[slot]
+                for slot in _thread_reach.GARMENT_SLOTS)
+        if _cache_int(_vals["thread_units"]) \
+                and _vals["thread_units"] == 0 and all(
+                    _vals[key] is None
+                    or (_cache_int(_vals[key])
+                        and _vals[key] == 0)
+                    for key, _p in _kinds) and (
+                    _garment_vals is None
+                    or sum(_garment_vals) == 0):
             probe = {"ok": True, "probe": "thread_reach",
                      "loom": list(anchor), "anchor": list(anchor),
                      "total_units": 0, "reachable_units": 0,
                      "levels": []}
-            if _cache_int(cloth_units):
-                probe["cloth_total_units"] = 0
-                probe["cloth_reachable_units"] = 0
-                probe["cloth_levels"] = []
+            for key, prefix in _kinds[1:]:
+                if _cache_int(_vals[key]):
+                    probe[f"{prefix}_total_units"] = 0
+                    probe[f"{prefix}_reachable_units"] = 0
+                    probe[f"{prefix}_levels"] = []
+            # Boulder/rough-gem subsets of a zero stone
+            # headline are zero by construction.
+            if _cache_int(_vals["stone_units"]):
+                for prefix in ("boulder", "rough_gem"):
+                    probe[f"{prefix}_total_units"] = 0
+                    probe[f"{prefix}_reachable_units"] = 0
+                    probe[f"{prefix}_levels"] = []
+            if _garment_vals is not None:
+                probe["garments_reachable"] = {
+                    slot: 0
+                    for slot in _thread_reach.GARMENT_SLOTS}
+                probe["garments_loose_total"] = {
+                    slot: 0
+                    for slot in _thread_reach.GARMENT_SLOTS}
+                probe["garments_reachable_units"] = 0
+                probe["garments_loose_total_units"] = 0
             return probe
         key = None
         buildings_fp = _buildings_fingerprint(state)
-        if buildings_fp is not None and (
-                (_cache_int(thread_units) and thread_units > 0)
-                or (_cache_int(cloth_units) and cloth_units > 0)):
+        _any_stock = any(
+            _cache_int(_vals[k]) and _vals[k] > 0
+            for k, _p in _kinds) or (
+                _garment_vals is not None
+                and sum(_garment_vals) > 0)
+        if buildings_fp is not None and _any_stock:
             key = (tuple(anchor),
-                   thread_units if _cache_int(thread_units) else None,
-                   cloth_units if _cache_int(cloth_units) else None,
+                   tuple(_vals[k] if _cache_int(_vals[k])
+                         else None for k, _p in _kinds),
+                   _garment_vals,
                    buildings_fp)
         planner_tick = self._planner_tick_count()
         entry = getattr(self, "_thread_reach_entry", None)

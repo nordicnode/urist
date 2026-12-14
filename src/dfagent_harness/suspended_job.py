@@ -1641,14 +1641,16 @@ def diagnose_job(job: dict[str, Any], state: dict[str, Any],
                 checks.append(f"material {stock_key}: not in stocks")
                 _set_covered = False
                 continue
-            # Textile rows read REACHABLE stock when known
-            # (RR3-1, materials.stock_count), so a weave
-            # suspended for cavern thread diagnoses
-            # no_material instead of queue_wait. Other rows
-            # keep the raw headline: stock_count derives
-            # brewable/cookable from by_material and would
-            # read a directly-carried headline as unknown.
-            if stock_key in ("thread_units", "cloth_units"):
+            # Reach-probed rows read REACHABLE stock when
+            # known (RR3-1 textiles, RR4-4 wood/stone/...,
+            # materials.stock_count), so a job suspended for
+            # cavern stock diagnoses no_material instead of
+            # queue_wait. Other rows keep the raw headline:
+            # stock_count derives brewable/cookable from
+            # by_material and would read a directly-carried
+            # headline as unknown.
+            from .thread_reach import REACH_KEYS as _REACH_KEYS
+            if stock_key in _REACH_KEYS:
                 have = _materials_mod.stock_count(stocks, stock_key)
             else:
                 have = stocks.get(stock_key)

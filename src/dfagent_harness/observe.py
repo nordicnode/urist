@@ -977,10 +977,11 @@ def render_text(state: dict[str, Any]) -> str:
                 f"food {stocks.get('food_units')}u total "
                 f"in {stocks.get('food_stacks')} stacks"
             )
-        # Textile headlines name unreachable stock separately
-        # when the reach probe has run (RR3-1): "thread 1164
-        # (0 reachable, 1164 unreachable)" — the bare headline
-        # read as weaveable stock.
+        # Headlines name unreachable stock separately when
+        # the reach probe has run (RR3-1 textiles, RR4-4
+        # wood/stone/gems/corpses): "thread 1164 (0 reachable,
+        # 1164 unreachable)" — the bare headline read as
+        # usable stock.
         def _textile_txt(label: str, key: str) -> str:
             total = stocks.get(key)
             from .thread_reach import REACH_KEYS
@@ -1000,12 +1001,39 @@ def render_text(state: dict[str, Any]) -> str:
             f"in {stocks.get('drink_stacks')} stacks, "
             f"{food_txt}, "
             f"seeds {stocks.get('seeds_units')}, "
-            f"wood {stocks.get('wood_units')}, "
-            f"stone {stocks.get('stone_units')}u, "
+            f"{_textile_txt('wood', 'wood_units')}, "
+            f"{_textile_txt('stone', 'stone_units')}, "
             f"{_textile_txt('cloth', 'cloth_units')}, "
             f"{_textile_txt('thread', 'thread_units')}, "
             f"metal bars {stocks.get('metal_bar_units')}, "
             f"barrels {stocks.get('barrels')}, bins {stocks.get('bins')}")
+        # RR4-4: stranded gems/corpses/garments named when
+        # known — these have no headline in the line above,
+        # so unreachable stock would otherwise vanish.
+        from .thread_reach import unreachable_stock as _unreach
+        _stranded = []
+        for _label, _key in (("rough gem(s)", "rough_gem_units"),
+                             ("corpse(s)", "corpse_units")):
+            _n = _unreach(stocks, _key)
+            if _n:
+                _stranded.append(f"{_n} {_label}")
+        _g_reach = stocks.get("garments_reachable")
+        _g_loose = stocks.get("garments_loose_total")
+        if stocks.get("garments_reachable_known") is True \
+                and isinstance(_g_reach, dict) \
+                and isinstance(_g_loose, dict):
+            _g_n = sum(
+                max(0, _g_loose[s] - _g_reach[s])
+                for s in _g_loose
+                if isinstance(_g_loose.get(s), int)
+                and isinstance(_g_reach.get(s), int))
+            if _g_n:
+                _stranded.append(f"{_g_n} garment(s)")
+        if _stranded:
+            lines.append(
+                "  Stranded out of reach: "
+                + ", ".join(_stranded)
+                + " (counted in headlines, not usable).")
         mats = stocks.get("by_material") or []
         if mats:
             lines.append("  by material: " + ", ".join(

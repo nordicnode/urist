@@ -548,7 +548,8 @@ def have_need(design: Any, state: Any) -> dict[str, Any]:
             raise ValueError(f"malformed component {comp!r}")
         need[kind] = want
         if kind == "stone":
-            stone = stocks.get("stone_units")
+            from .thread_reach import reachable_stock
+            stone = reachable_stock(stocks, "stone_units")
             if stone is None:
                 unknown.append({
                     "kind": "stone",

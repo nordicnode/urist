@@ -242,6 +242,14 @@ def _stock_count(stocks: dict[str, Any], key: str) -> int | None:
     value = stocks.get(key)
     if value is None:
         return None
+    # RR4-4: probed kinds read REACHABLE stock (depot
+    # material, trade-good routes, survival floors) — cavern
+    # wood/stone cannot build a depot or feed a craft.
+    from .thread_reach import REACH_KEYS, reachable_stock
+    if key in REACH_KEYS:
+        reach = reachable_stock(stocks, key)
+        if reach is not None:
+            return reach
     return _require_int(value, f"stock {key!r}")
 
 
@@ -675,10 +683,11 @@ def _survival_needs(stocks: dict[str, Any],
             ("food", "food_units", FOOD_PER_DWARF),
             ("wood", "wood_units", WOOD_PER_DWARF),
             ("cloth", "cloth_units", CLOTH_PER_DWARF)):
-        # Cloth survival floor reads REACHABLE cloth when
-        # known (RR3-1): cavern cloth does not clothe anyone,
-        # so the caravan need must not be suppressed by it.
-        if key == "cloth_units":
+        # Survival floors read REACHABLE stock when known
+        # (RR3-1 cloth, RR4-4 wood): cavern stock does not
+        # clothe or build for anyone, so the caravan need
+        # must not be suppressed by it.
+        if key in ("cloth_units", "wood_units"):
             from .thread_reach import reachable_stock
             have = reachable_stock(stocks, key)
         else:

@@ -867,7 +867,13 @@ def industries(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[
         "ash_units": stocks.get("ash_units"),
         "anvil_units": stocks.get("anvil_units"),
         "blocks_units": stocks.get("blocks_units"),
+        "blocks_reachable_units":
+            stocks.get("blocks_reachable_units"),
         "wood_units": stocks.get("wood_units"),
+        "wood_reachable_units":
+            stocks.get("wood_reachable_units"),
+        "rough_gem_reachable_units":
+            stocks.get("rough_gem_reachable_units"),
         "metal_bar_units": stocks.get("metal_bar_units"),
     }
     _json(handler, 200, summary)

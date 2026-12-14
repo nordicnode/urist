@@ -472,6 +472,54 @@ it is seen. An event with no usable tick never trips.
   first suspect the tick-window basis (the event tick vs the
   snapshot tick).
 
+### 2.7 Labor strip + holder exclusion (LP-26/VG-49)
+
+VG-49: a breaking-point (category 0) dwarf takes no work
+jobs at all — Logem idle/mobile 68k+ ticks claiming zero
+work while holding CARPENTER/STONE_CRAFT/COOK/HERBALIST/
+BREWER/PLANT; need jobs (Sleep/Drink) still fire. Every
+queued-work relief (craft 1f, meal 1g, slab 4a) therefore
+cannot execute on him, and his held labors actively harm:
+holder counts excluded insane holders (LP-21) but counted
+sane category-0 holders, so labor wants read as met while
+queued work sat handless, and idle-hands stayed silent.
+
+Two general fixes (`idle.labor_strip_step`, planner rule
+1h2, rides the safety net, guard-boosted like 1f/1g):
+
+- Holder counting excludes category 0 everywhere it
+  decides hands (idle-hands `_holders`, planner
+  `_able_holder` at the PLANT/labor-want/MINE/§11/forge
+  sites). Category 1 still counts — a highly stressed
+  dwarf works. Unreadable stress fails closed.
+- Rule 1h2 toggles a sane category-0 adult's non-relief
+  labors off, one per tick, deterministic order. The
+  toggle is instant and needs nothing from the dwarf —
+  the relief lever executable on a non-working dwarf.
+  Relief labors (STONE_CRAFT/WOOD_CRAFT/COOK/CARPENTER/
+  MASON/DETAIL) are exempt: the relief routes toggle
+  those deliberately and stripping would fight them.
+  Category 1 is not stripped (early-band relief instead);
+  insane dwarves are not stripped (already no-holder);
+  nor is a breaking dwarf stripped with no other able
+  adult — sole-citizen labors are the survival route
+  (LP-21 gather).
+
+PrayOrMeditate (Logem's deepest need, focus -140660 x2)
+has no working route: hand-building a temple location
+(`df.abstract_building_templest` on a meeting-area zone,
+deity/religion variants, flags/name/pos/owner copied from
+worldgen temples) was live-refuted on scratch 2026-12-13 —
+zero Prayer activities in ~110k ticks, focus fell
+monotonically, and the all-in variant killed the scratch
+DF on unpause (the INTEGRATION-LP26 crash-class risk).
+Do not retry hand-built locations. Needs now carry
+`deity_id` and civzones carry `location_id`/
+`location_type`/`location_deity`, so the intervention
+line names the deity honestly and recognizes a temple
+that already exists (e.g. made in the UI), where prayer
+is the dwarf's own need job.
+
 ## 3. Honest limits (what this does NOT do)
 
 - No cure for a 1-dwarf fort at max stress. The protocol keeps

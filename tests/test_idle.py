@@ -551,6 +551,112 @@ class TestMeetingAreaStep(unittest.TestCase):
                     idle.meeting_area_step(bad_summary, bad_site))
 
 
+class TestLaborStripStep(unittest.TestCase):
+    # Live grounding (VG-49, 2026-12-01): Logem, sole
+    # citizen, stress 100000 category 0, held CARPENTER,
+    # STONE_CRAFT, COOK, HERBALIST, BREWER, PLANT and claimed
+    # zero work jobs in 68k+ ticks; need jobs still fired.
+    def _breaking(self, labors=("BREWER", "HERBALIST", "PLANT"),
+                  category=0, **over):
+        c = _citizen(5073, idle=True, category=category,
+                     labors=labors)
+        c.update(over)
+        return c
+
+    def _able(self):
+        return _citizen(6000, idle=True, category=3)
+
+    def test_strips_first_non_relief_labor(self):
+        step = idle.labor_strip_step(
+            _summary([self._breaking(), self._able()]))
+        self.assertIsNotNone(step)
+        self.assertEqual(step["action"], "labor_toggle")
+        self.assertEqual(step["kwargs"],
+                         {"unit": 5073, "labor": "BREWER",
+                          "on": False})
+        self.assertEqual(step["goal_key"],
+                         "needs:labor-strip:5073:BREWER")
+        self.assertEqual(step["priority"], 2)
+        self.assertIn("at breaking point", step["reason"])
+
+    def test_relief_labors_exempt(self):
+        c = self._breaking(labors=("STONE_CRAFT", "COOK",
+                                   "CARPENTER", "MASON",
+                                   "DETAIL", "WOOD_CRAFT"))
+        self.assertIsNone(
+            idle.labor_strip_step(_summary([c])))
+
+    def test_silent_for_highly_stressed_dwarf(self):
+        # Category 1 still works — early-band relief, not
+        # stripping.
+        c = self._breaking(category=1)
+        self.assertIsNone(
+            idle.labor_strip_step(_summary([c])))
+
+    def test_silent_for_calm_dwarf(self):
+        c = self._breaking(category=3)
+        self.assertIsNone(
+            idle.labor_strip_step(_summary([c])))
+
+    def test_silent_for_insane_dwarf(self):
+        c = self._breaking(mood=6, mood_name="Raving")
+        self.assertIsNone(
+            idle.labor_strip_step(_summary([c])))
+
+    def test_silent_without_labors(self):
+        c = self._breaking(labors=())
+        self.assertIsNone(
+            idle.labor_strip_step(_summary([c])))
+
+    def test_silent_when_no_able_adult(self):
+        # Sole-citizen fort: his labors are the survival
+        # route (LP-21 gather); nobody to free work to.
+        self.assertIsNone(idle.labor_strip_step(
+            _summary([self._breaking()])))
+
+    def test_lowest_citizen_then_labor_name(self):
+        other = self._breaking(labors=("PLANT",))
+        other["id"] = 4000
+        step = idle.labor_strip_step(
+            _summary([self._breaking(), other, self._able()]))
+        self.assertEqual(step["kwargs"]["unit"], 4000)
+        self.assertEqual(step["kwargs"]["labor"], "PLANT")
+
+    def test_malformed_never_raises(self):
+        bad_labors = self._breaking()
+        bad_labors["labors"] = "BREWER"
+        bad_id = self._breaking()
+        bad_id["id"] = "5073"
+        for bad in (None, "x", {}, {"citizen_list": "x"},
+                    {"citizen_list": [None, "x"]},
+                    _summary([bad_labors]),
+                    _summary([self._breaking(
+                        labors=(None, 3, ""))]),
+                    _summary([bad_id])):
+            with self.subTest(bad=repr(bad)[:40]):
+                self.assertIsNone(idle.labor_strip_step(bad))
+
+
+class TestHoldersExcludeBreaking(unittest.TestCase):
+    # VG-49: a category-0 holder is no hands. Mass idleness
+    # + a waiting brew whose only BREWER holder is breaking
+    # must toggle an able idle dwarf, not read want met.
+    def test_breaking_holder_does_not_meet_want(self):
+        citizens = [_citizen(i, idle=True) for i in range(1, 7)]
+        breaking = _citizen(5073, idle=True, category=0,
+                            labors=["BREWER"])
+        citizens.append(breaking)
+        still = _workshop(8, "Still")
+        jobs = [{"type": "CustomReaction", "id": 1,
+                 "pos": [91, 91, 174]}]
+        summary = _summary(citizens, jobs=jobs,
+                           buildings=[still])
+        step = idle.idle_hands_step(summary)
+        self.assertIsNotNone(step)
+        self.assertEqual(step["kwargs"]["labor"], "BREWER")
+        self.assertNotEqual(step["kwargs"]["unit"], 5073)
+
+
 class TestHasMeetingArea(unittest.TestCase):
     def test_meeting_area_kind_counts(self):
         self.assertTrue(has_meeting_area(
@@ -618,10 +724,33 @@ class TestBreakingInterventions(unittest.TestCase):
         text = idle.breaking_interventions(
             _summary([c], buildings=buildings), c)
         self.assertIn("queue a stone craft", text)
-        # Prayer has no route — named honestly, not invented.
+        # Prayer has no working route — named honestly.
         self.assertIn("PrayOrMeditate unmet", text)
-        self.assertIn("no route", text)
-        self.assertIn("temple is a location", text)
+        self.assertIn("no harness route", text)
+
+    def test_pray_route_names_deity_and_no_route(self):
+        # Live shape: need carries deity_id (Zulban, deity
+        # 96, focus -13810 live / staged deeper on scratch).
+        c = self._breaking([{"need": "PrayOrMeditate",
+                             "level": 10, "focus": -100000,
+                             "deity_id": 96}])
+        text = idle.breaking_interventions(_summary([c]), c)
+        self.assertIn("PrayOrMeditate unmet", text)
+        self.assertIn("deity 96", text)
+        self.assertIn("no harness route", text)
+
+    def test_pray_route_names_existing_temple(self):
+        c = self._breaking([{"need": "PrayOrMeditate",
+                             "level": 10, "focus": -100000,
+                             "deity_id": 96}])
+        buildings = [{"id": 8, "type": "Civzone",
+                      "zone_kind": "meeting_area",
+                      "location_id": 0,
+                      "location_type": "temple",
+                      "location_deity": 96}]
+        text = idle.breaking_interventions(
+            _summary([c], buildings=buildings), c)
+        self.assertIn("a temple to his deity", text)
 
     def test_meal_route_names_kitchen_and_stacks(self):
         c = self._breaking([{"need": "EatGoodMeal", "level": 5,

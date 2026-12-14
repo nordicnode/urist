@@ -47,6 +47,28 @@ isolated), ruff clean. Proof: `proof/rr4-1-ages/PROOF.md`;
 scratch torn down rc=0, check rc=0. Register RR4-1 row added
 CLOSED (pending merge/deploy).
 
+## 2026-12-13 — branch `track/lp26-vg49-relief` (LP-26/VG-49 relief lever, UNMERGED; coordinator gates merge/deploy)
+
+LP-26/VG-49 stay OPEN. Landed: holder counting excludes
+category-0 holders everywhere it decides hands (idle-hands
++ planner `_able_holder` PLANT/labor-want/MINE/§11/forge;
+category 1 counts, unreadable fails closed) and rule 1h2
+labor strip (`idle.labor_strip_step`, safety net, guard
+boost): a sane breaking dwarf's non-relief labors toggled
+off one per tick — instant, needs nothing from him, the
+relief lever executable on a non-working dwarf. Relief
+labors exempt. Temple/prayer route live-refuted on
+scratch (~110k ticks, zero Prayer activities, all-in
+variant killed scratch DF; do not hand-build locations);
+needs carry `deity_id`, civzones carry location fields,
+intervention line honest. Live proof :180/5080 (staged
+category-0 pair, disclosed): idle-hands read 0 HERBALIST
+holders and toggled able dwarf; decide() stripped 6
+labors via act(), read back COOK only. Claim leg cut by
+scratch DF death under memory pressure — stated limit.
+Proof: `proof/lp26-vg49-relief/PROOF.md`. Remainder:
+PrayOrMeditate route, able-dwarf halves.
+
 ## 2026-12-13 — branch `track/thr-b-live-obs` (THR-B live observation + RR3-6/7/9 flips, UNMERGED; coordinator gates merge)
 
 THR-B CLOSED: merged-main (`c9656ef`, incl. `47b719c`)

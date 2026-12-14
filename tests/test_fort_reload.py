@@ -1009,7 +1009,11 @@ class TestResetAndStatusCommands(unittest.TestCase):
         args = execstart.split()[2:]  # drop interpreter + script
         parsed = fw.build_parser().parse_args(args)
         self.assertEqual(parsed.command, "run")
-        self.assertEqual(parsed.save, "gen2-region7-00332-01-15")
+        # No --save pin (2026-12-14): the lineage anchor
+        # derives from the live-save pointer; the old pin
+        # named the retired region7 base while the live
+        # lineage was region6.
+        self.assertIsNone(parsed.save)
         self.assertFalse(parsed.user)
         self.assertEqual(parsed.df_unit,
                          "urist-df-main.service")

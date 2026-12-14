@@ -1,0 +1,73 @@
+
+
+live pointer: {'save': 'gen2-region6-01050-0-01052-11-06', 'source': 'daemon-quicksave', 'date': [1052, 11, 6], 'updated_at': 1797232332.1802208}
+copied gen2-region6-01050-01-15 world.sav=34993789
+copied gen2-region6-01050-0-01052-10-20 world.sav=35638295
+copied gen2-region6-01050-0-01052-11-06 world.sav=35638295
+OLD anchor gen2-region7-00332-01-15: newest_intact_backup=None
+install-supervisor rc= 0
+save-pointer: save pointer: gen2-region6-01050-0-01052-11-06 (01052-11-06, source=daemon-quicksave)
+save-pointer: lineage anchor derived from pointer: gen2-region6-01050-01-15
+save-pointer: journal date check skipped (no readable journal.db)
+save-pointer: resolved gen2-region6-01050-0-01052-11-06
+install-supervisor: units installed, urist-stack.target enabled
+install-supervisor: --install-only, leaving running processes alone
+
+urist-df-main.service ExecStart has no save pin: True
+urist-fort-watch.service ExecStart has no save pin: True
+fort_watch status rc= 0
+fort_watch: lineage anchor derived from live-save pointer: gen2-region6-01050-01-15 (pointer save gen2-region6-01050-0-01052-11-06)
+{
+  "state": {
+    "version": 1,
+    "save": "gen2-region6-01050-01-15",
+    "resurrections": 0,
+    "last_handled_event_id": null,
+    "guard_tripped": false,
+    "guard_tripped_at": null,
+    "pending_event_id": null,
+    "last_restart_attempt_at": null,
+    "last_resurrected_at": null,
+    "fall_history": [],
+    "escalation_tripped": false,
+    "escalated_at": null
+  },
+  "state_error": null,
+  "unhandled_game_over": [],
+  "stale_game_over": [],
+  "max_resurrections": 3,
+  "crash": {
+    "continuity": {
+      "version": 1,
+      "save": "gen2-region6-01050-01-15",
+      "last_live_at": null,
+      "last_live_tick": null,
+      "df_absent_since": null,
+      "pending_crash": null,
+      "last_handled_crash_signature": null,
+      "last_handled_crash_at": null
+    },
+    "continuity_error": null,
+    "base_save_state": "loadable",
+    "newest_backup": "gen2-region6-01050-0-01052-11-06",
+    "newest_dated": "gen2-region6-01050-0-01052-11-06",
+    "denied_saves": [],
+    "df_unit_state": "active",
+    "daemon_unit_state": "active"
+  }
+}
+
+STAGED crash shape: pointer folder world.dat-only, base loadable-but-stale (live signature)
+fort_watch: lineage anchor follows live-save pointer: gen2-region7-00332-01-15 -> gen2-region6-01050-01-15 (pointer save gen2-region6-01050-0-01052-11-06)
+
+refresh_lineage_anchor: gen2-region7-00332-01-15 -> gen2-region6-01050-01-15
+restore: backup=gen2-region6-01050-0-01052-10-20 error=None
+pointer after restore: {'save': 'gen2-region6-01050-01-15', 'source': 'fort-watch-restore', 'date': (1052, 10, 20)}
+restored base world.sav sha256=b09df6a9b9b59ecae9c7ca67adff34b08f94bd098b794e3d0a94ed15a3810271
+backup gen2-region6-01050-0-01052-10-20 world.sav sha256=b09df6a9b9b59ecae9c7ca67adff34b08f94bd098b794e3d0a94ed15a3810271
+prune_backups rc= 0
+lineage anchor derived from live-save pointer: gen2-region6-01050-01-15 (pointer save gen2-region6-01050-01-15)
+KEEP gen2-region6-01050-0-01052-10-20 (newest, newest-N, weekly, young)
+save gen2-region6-01050-01-15: 1 dated backups, 1 kept, 0 to delete, would free 0 bytes; disk free 64988389376 bytes (OK)
+
+RIG-OK

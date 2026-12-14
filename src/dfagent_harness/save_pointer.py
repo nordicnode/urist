@@ -29,6 +29,21 @@ state it just verified):
 - run_df itself, when it resolves a missing/stale pointer to
   a newer dated backup, so the next restart is deterministic.
 
+Lineage anchor (2026-12-14): the base folder a fort's dated
+backups belong to is DERIVED from the pointer save
+(``derive_lineage_anchor``), never hardcoded in a unit or
+script. The hardcoded anchor went stale exactly like the old
+folder pin: the units/install script/pruner still named the
+retired Mörulethad base ``gen2-region7-00332-01-15`` while the
+live pointer lineage was ``gen2-region6-*``, so a crash
+restore would have searched a lineage with no backups in it.
+Derivation: a dated-backup pointer names its base by the
+backup-stem rule (stem = base name, or its first 20 chars);
+the unique on-disk base folder matching that stem is the
+anchor. A base-folder pointer is its own anchor. Ambiguity
+(two bases sharing a truncated stem) refuses unless an
+explicitly pinned save disambiguates — never a guess.
+
 Resolution (``resolve_live_save``, run by run_df before every
 supervised reload, and by install-supervisor as a pre-flight):
 
@@ -48,11 +63,15 @@ supervised reload, and by install-supervisor as a pre-flight):
    ``manual-install`` pointer is exempt: an operator rollback
    is respected, loudly logged, never silently overridden.
 3. Pointer missing (first install, pre-pointer state dir):
-   the unit's fallback save is the lineage anchor, not a
-   blind pin. Resolution advances to the newest intact dated
-   backup of that lineage when it is newer than the fallback
-   folder's own date (the 341-vs-332 case above); otherwise
-   the fallback folder itself must exist and load.
+   with no pointer there is no lineage to derive, so
+   resolution REFUSES unless the operator passes an explicit
+   fallback save (bootstrap override, not shipped in any
+   unit); with one, it advances to the newest intact dated
+   backup of that lineage when newer than the fallback
+   folder's own date, otherwise the fallback itself loads.
+   The normal bootstrap is ``install-supervisor.sh --save``,
+   which writes the pointer every consumer then derives
+   from.
 4. Journal check: ``journal.db``'s latest (year, year_tick)
    is read offline. It never refuses a load by itself — the
    journal is normally ahead of the last save (unsaved play
@@ -349,6 +368,69 @@ def _sav_size(save_dir: Path, folder: str) -> Optional[int]:
         return None
 
 
+#: Crash-evidence aside markers (fort_watch restore asides are
+#: ``<save>-dead-<ts>``); an aside is never a lineage anchor.
+_ASIDE_MARKERS = ("-dead", "-crash", "-damaged")
+
+
+def derive_lineage_anchor(save_dir: Path | str, save: str,
+                          pinned: str | None = None) -> str:
+    """Base/lineage folder for ``save`` (usually the pointer
+    save), derived from the folders on disk — see the module
+    docstring. Returns ``save`` itself when it is a base
+    folder, or when its base folder is gone (restoring into
+    the loaded folder is then the only anchor left). Raises
+    SavePointerError when two base folders share the
+    truncated backup stem and ``pinned`` does not
+    disambiguate: restoring/pruning the wrong lineage is
+    worse than refusing."""
+    save = validate_save_name(save)
+    if pinned is not None:
+        pinned = validate_save_name(pinned)
+    m = _DATE_RE.match(save)
+    date = parse_save_date(save)
+    if m is None or date is None:
+        return save
+    stem = m.group(1)
+    save_dir = Path(save_dir)
+    try:
+        folders = [e.name for e in save_dir.iterdir()
+                   if e.is_dir()]
+    except OSError:
+        return save
+    candidates: list[str] = []
+    for folder in folders:
+        if folder == save:
+            continue
+        if any(marker in folder for marker in _ASIDE_MARKERS):
+            continue
+        folder_date = parse_save_date(folder)
+        if folder_date is None or folder_date > date:
+            continue
+        if stem == folder:
+            pass  # full-name backup stem (base <= 20 chars)
+        elif (len(stem) == BACKUP_STEM_MAX_LEN
+                and len(folder) > BACKUP_STEM_MAX_LEN
+                and folder[:BACKUP_STEM_MAX_LEN] == stem):
+            pass  # truncated backup stem (base > 20 chars)
+        else:
+            continue
+        fm = _DATE_RE.match(folder)
+        if fm is not None and fm.group(1) == stem:
+            continue  # a dated backup of the same lineage
+        candidates.append(folder)
+    if pinned is not None and pinned in candidates:
+        return pinned
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        raise SavePointerError(
+            f"lineage of {save!r} is ambiguous: base folders "
+            f"{sorted(candidates)} share its backup stem "
+            f"{stem!r}; pass an explicit save to disambiguate")
+    return save
+
+
 def newest_intact_backup(save_dir: Path | str, save: str,
                          denied: frozenset[str] = frozenset()
                          ) -> Optional[tuple[Date, str]]:
@@ -387,7 +469,7 @@ def _require_loadable(save_dir: Path, save: str, what: str) -> None:
 
 def resolve_live_save(save_dir: Path | str,
                       pointer_path: Path | str,
-                      fallback_save: str,
+                      fallback_save: str | None = None,
                       journal_db: Path | str | None = None,
                       dead_saves: Path | str | None = None,
                       ) -> tuple[str, list[str]]:
@@ -399,7 +481,8 @@ def resolve_live_save(save_dir: Path | str,
     job (run_df writes the pointer back).
     """
     save_dir = Path(save_dir)
-    fallback_save = validate_save_name(fallback_save)
+    if fallback_save is not None:
+        fallback_save = validate_save_name(fallback_save)
     pointer = read_pointer(pointer_path)
     journal_date = journal_latest_date(journal_db)
     denied = read_dead_saves(dead_saves)
@@ -421,11 +504,25 @@ def resolve_live_save(save_dir: Path | str,
         log.append(
             f"save pointer: {candidate} "
             f"({format_date(cand_date)}, source={source})")
-        # Advance check against the lineage anchored at the
-        # fallback (base) save: backups of the fort are named
-        # from the base stem even when the loaded folder is
-        # itself a dated backup.
-        newest = newest_intact_backup(save_dir, fallback_save,
+        # Advance check against the lineage DERIVED from the
+        # pointer save (2026-12-14): backups are named from
+        # the base stem even when the loaded folder is itself
+        # a dated backup, and a hardcoded anchor goes stale
+        # when the fort changes (region7 anchor, region6
+        # pointer). An ambiguous lineage skips the advance
+        # loudly — loading the pointer save is still safe,
+        # guessing a lineage is not.
+        try:
+            anchor = derive_lineage_anchor(
+                save_dir, candidate, pinned=fallback_save)
+        except SavePointerError as exc:
+            log.append(f"WARNING: {exc}; not advancing")
+            anchor = candidate
+        if anchor != candidate:
+            log.append(
+                f"lineage anchor derived from pointer: "
+                f"{anchor}")
+        newest = newest_intact_backup(save_dir, anchor,
                                       denied)
         if (newest is not None and cand_date is not None
                 and newest[0] > cand_date
@@ -453,6 +550,12 @@ def resolve_live_save(save_dir: Path | str,
                     f"({format_date(newest[0])})")
                 candidate, cand_date = newest[1], newest[0]
     else:
+        if fallback_save is None:
+            raise SavePointerError(
+                "no save pointer present and no explicit "
+                "fallback save given; refusing to guess the "
+                "fort's lineage — set the pointer with "
+                "install-supervisor.sh --save <folder>")
         log.append("save pointer: none present; resolving "
                    f"from fallback lineage {fallback_save}")
         fallback_date = parse_save_date(fallback_save)
@@ -507,7 +610,7 @@ def resolve_live_save(save_dir: Path | str,
 
 
 def check_manual_save(save_dir: Path | str, save: str,
-                      fallback_save: str,
+                      fallback_save: str | None = None,
                       journal_db: Path | str | None = None,
                       dead_saves: Path | str | None = None,
                       allow_older: bool = False) -> list[str]:
@@ -525,9 +628,17 @@ def check_manual_save(save_dir: Path | str, save: str,
         log.append("older-save rollback explicitly allowed")
         return log
     save_date = parse_save_date(save)
+    # Rollback check against the requested save's OWN lineage
+    # (derived), not a hardcoded anchor: a newer backup of a
+    # retired fort must not block choosing the live one, and
+    # a newer backup of the chosen fort must not be missed
+    # because the anchor named another fort.
+    anchor = derive_lineage_anchor(
+        save_dir, save,
+        pinned=(validate_save_name(fallback_save)
+                if fallback_save is not None else None))
     newest = newest_intact_backup(
-        save_dir, validate_save_name(fallback_save),
-        read_dead_saves(dead_saves))
+        save_dir, anchor, read_dead_saves(dead_saves))
     if (newest is not None and save_date is not None
             and newest[0] > save_date and newest[1] != save):
         raise SavePointerError(
@@ -558,7 +669,10 @@ def _main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--pointer", required=True)
         p.add_argument("--save-dir", required=True)
-        p.add_argument("--fallback-save", required=True)
+        p.add_argument("--fallback-save", default=None,
+                       help="explicit bootstrap anchor "
+                       "(default: derive from the "
+                       "pointer lineage)")
         p.add_argument("--journal-db", default=None)
         p.add_argument("--dead-saves", default=None)
         if name == "set":

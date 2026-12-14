@@ -24,6 +24,34 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/fort-watch-lineage-anchor` (stale anchor fixed generally, UNMERGED; coordinator merges + deploys)
+
+SURVIVAL: live fort-watch/df-main/install/prune anchors all
+pinned retired gen2-region7-00332-01-15 while pointer
+lineage is gen2-region6-* (pointer
+gen2-region6-01050-0-01052-11-06) — a crash restore would
+find no backup. Fix: anchor DERIVED from pointer lineage
+(save_pointer.derive_lineage_anchor; unique on-disk base
+matching backup stem, ambiguity refuses, explicit --save
+still pins for scratch/operator). Units/install/prune carry
+no save pin; fort_watch re-derives every poll; missing
+pointer refuses naming install-supervisor.sh --save
+(bootstrap). Scratch proof on real region6 save copies:
+old anchor newest backup None, install-supervisor scratch
+pre-flight derives region6 + installed units pin-free,
+fort_watch status derives base + finds 11-06 backup,
+staged crash restore via derived anchor restores base from
+10-20 backup (sha256 match, aside kept, pointer
+repointed), pruner derives. No DF load leg (restore
+mechanics unchanged; disclosed in proof). Suite
+suite 9188 passed, ruff clean, no scratch stack started,
+scratch copies removed, live units untouched.
+DEPLOY OWED: merge, then reinstall supervisor / restart
+fort-watch + df-main so live units drop the pin — until
+then the live watcher still anchors on region7.
+Proof: `proof/fort-watch-lineage-anchor/PROOF.md` +
+`rig.py`/`rig-log.txt`. Register ANCHOR-1.
+
 ## 2026-12-14 — branch `track/vg12-backoff-fall` (VG-12 pointer-folder variant fixed + scratch live proof, UNMERGED; coordinator gates merge/deploy)
 
 VG-12 closable pending coordinator gate. The 2026-11-30 fix

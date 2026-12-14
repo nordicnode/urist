@@ -291,8 +291,9 @@ deletions authorized under that policy only):
 
 - **The pruner** (`scripts/prune_backups.py`, dry-run by
   default, `--delete` to actually delete). Guards are IN CODE,
-  not policy: never the base save folder
-  (`gen2-region7-00332-01-15`), never the live-save pointer's
+  not policy: never the base save folder (derived from the
+  live-save pointer's lineage — no hardcoded save; the old
+  default named a retired fort), never the pointer's
   folder (`--save-pointer`), never the newest dated backup,
   never anything younger than `--min-age-days` (default 7, wall
   clock age of `world.sav`), never `dead-*` / `crash*` /
@@ -300,7 +301,7 @@ deletions authorized under that policy only):
   direct call). The delete path re-checks every guard at delete
   time. Backup matching reuses `fort_watch._dated_backups`, so
   the 20-char truncated-stem rule matches the restore path
-  exactly (S2 backs up as `gen2-region7-00332-0-<date>`).
+  exactly (a >20-char base backs up as `<first-20-chars>-<date>`).
 - **The disk-space guard** (in the daemon, see
   `min_free_disk_bytes` above): below 10 GiB free the daemon
   skips the quicksave and journals a `daemon_error` — the game

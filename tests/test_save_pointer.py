@@ -483,15 +483,24 @@ def test_install_preflight_refuses_broken_pointer(tmp_path):
     assert "REFUSING" in r.stderr or "refus" in r.stderr
 
 
-def test_install_preflight_advances_stale_base(tmp_path):
-    # No pointer, stale base, newer backup: install proceeds
-    # and reports the 341 resolution (run_df persists it).
+def test_install_preflight_no_pointer_refuses_to_guess(tmp_path):
+    # No pointer, dated backups on disk (2026-12-14): there
+    # is no lineage to derive and no hardcoded anchor to
+    # fall back on, so install REFUSES and names --save
+    # instead of guessing which fort is live. --save then
+    # bootstraps the pointer every consumer derives from.
     script, env, state, save_dir = _install_harness(tmp_path)
     _save(save_dir, BASE)
     _save(save_dir, BACKUP_341)
     r = _run_install(script, env, "--install-only")
+    assert r.returncode == 7
+    assert "--save" in r.stderr
+    assert not (state / sp.POINTER_FILENAME).exists()
+    r = _run_install(script, env, "--install-only",
+                     "--save", BACKUP_341)
     assert r.returncode == 0, r.stderr
-    assert BACKUP_341 in r.stdout
+    assert sp.read_pointer(
+        state / sp.POINTER_FILENAME)["save"] == BACKUP_341
 
 
 def test_install_unknown_arg_refused(tmp_path):
@@ -556,3 +565,172 @@ def test_daemon_checkpoint_refuses_traversal_save_name(layout):
     assert len(events) == 4
     assert all(k == "daemon_error" for k, _m in events)
     assert not (state / "checkpoints").exists()
+
+
+# -- lineage anchor derivation (2026-12-14) ---------------------
+# Live shape that day: pointer gen2-region6-01050-0-01052-11-06
+# (daemon-quicksave), base gen2-region6-01050-01-15 on disk,
+# while every hardcoded anchor still named the retired
+# gen2-region7-00332-01-15 — a crash restore would have
+# searched a lineage with no backups in it.
+
+LIVE_BASE = "gen2-region6-01050-01-15"
+LIVE_BACKUP = "gen2-region6-01050-0-01052-11-06"
+LIVE_BACKUP_NEWER = "gen2-region6-01050-0-01052-12-01"
+
+
+def test_derive_anchor_from_live_pointer_shape(layout):
+    save_dir, _state, _pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    # A stale pinned anchor from another lineage does not
+    # win over the derived one.
+    assert sp.derive_lineage_anchor(
+        save_dir, LIVE_BACKUP, pinned=BASE) == LIVE_BASE
+    # A base-folder pointer is its own anchor, even with a
+    # same-prefix raw region folder beside it.
+    (save_dir / "gen2-region6").mkdir()
+    assert sp.derive_lineage_anchor(
+        save_dir, LIVE_BASE) == LIVE_BASE
+    # Full-name stem (base <= 20 chars): region2 shape.
+    _save(save_dir, "region2-00125-04-12")
+    _save(save_dir, "region2-00125-04-12-00129-07-03")
+    assert sp.derive_lineage_anchor(
+        save_dir, "region2-00125-04-12-00129-07-03") == \
+        "region2-00125-04-12"
+
+
+def test_derive_anchor_asides_and_missing_base(layout):
+    save_dir, _state, _pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    # Crash-evidence asides share the truncated stem; they
+    # are never anchor candidates (no ambiguity from them).
+    _save(save_dir, f"{LIVE_BASE}-dead-20261214-000000")
+    _save(save_dir, f"{LIVE_BASE}-crash-01052-11-06")
+    assert sp.derive_lineage_anchor(
+        save_dir, LIVE_BACKUP) == LIVE_BASE
+    # Base gone: the loaded folder itself is the anchor
+    # (restore into it), never a different fort.
+    import shutil
+    shutil.rmtree(save_dir / LIVE_BASE)
+    assert sp.derive_lineage_anchor(
+        save_dir, LIVE_BACKUP) == LIVE_BACKUP
+
+
+def test_derive_anchor_ambiguous_refuses(layout):
+    save_dir, _state, _pointer = layout
+    # Two bases sharing the 20-char truncated stem.
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, "gen2-region6-01050-02-01")
+    _save(save_dir, LIVE_BACKUP)
+    with pytest.raises(sp.SavePointerError):
+        sp.derive_lineage_anchor(save_dir, LIVE_BACKUP)
+    # An explicit pin disambiguates.
+    assert sp.derive_lineage_anchor(
+        save_dir, LIVE_BACKUP, pinned=LIVE_BASE) == LIVE_BASE
+
+
+def test_resolve_derives_lineage_without_fallback(layout):
+    # Lagging region6 pointer + newer region6 backup, NO
+    # fallback anchor passed (the unit shape after the fix):
+    # resolution advances within the pointer's own lineage.
+    save_dir, state, pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    _save(save_dir, LIVE_BACKUP_NEWER)
+    _save(save_dir, BASE)  # retired fort also on disk
+    sp.write_pointer(pointer, LIVE_BACKUP,
+                     source="daemon-quicksave")
+    journal = _journal(state / "journal.db", 1052, 380_000)
+    save, log = sp.resolve_live_save(save_dir, pointer, None,
+                                     journal)
+    assert save == LIVE_BACKUP_NEWER
+    assert any(LIVE_BASE in line for line in log)
+
+
+def test_resolve_missing_pointer_no_fallback_refuses(layout):
+    save_dir, _state, pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    with pytest.raises(sp.SavePointerError) as exc:
+        sp.resolve_live_save(save_dir, pointer)
+    assert "--save" in str(exc.value)
+
+
+def test_check_manual_save_uses_own_lineage(layout):
+    # Choosing the live region6 base while a NEWER region7
+    # backup exists must not be blocked by the retired
+    # fort; choosing it while a newer region6 backup exists
+    # is a rollback and needs --allow-older-save.
+    save_dir, _state, _pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, BASE)
+    _save(save_dir, BACKUP_341)
+    sp.check_manual_save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    with pytest.raises(sp.SavePointerError):
+        sp.check_manual_save(save_dir, LIVE_BASE)
+
+
+def test_fort_watch_anchor_follows_pointer_lineage(layout):
+    import fort_watch as fw
+    save_dir, state, pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    sp.write_pointer(pointer, LIVE_BACKUP,
+                     source="daemon-quicksave")
+    # Watcher started with the stale retired anchor (the
+    # pre-fix unit pin): one refresh follows the pointer.
+    ctx = fw.WatchContext(state_dir=state, save=BASE,
+                          df_dir=state / "df",
+                          save_dir=save_dir)
+    assert fw.refresh_lineage_anchor(ctx) == LIVE_BASE
+    assert ctx.save == LIVE_BASE
+    # The restore search now finds the region6 backup.
+    assert fw.newest_intact_backup(
+        save_dir, ctx.save) == LIVE_BACKUP
+    # An explicitly pinned --save stays pinned.
+    ctx2 = fw.WatchContext(state_dir=state, save=BASE,
+                           save_pinned=True,
+                           df_dir=state / "df",
+                           save_dir=save_dir)
+    assert fw.refresh_lineage_anchor(ctx2) == BASE
+
+
+def test_fort_watch_main_derives_anchor(layout, capsys):
+    import fort_watch as fw
+    save_dir, state, pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    sp.write_pointer(pointer, LIVE_BACKUP,
+                     source="daemon-quicksave")
+    r = fw.main(["--state-dir", str(state),
+                 "--save-dir", str(save_dir), "status"])
+    assert r == 0
+    assert LIVE_BASE in capsys.readouterr().out
+    # No pointer and no --save: refuse, never guess.
+    pointer.unlink()
+    r = fw.main(["--state-dir", str(state),
+                 "--save-dir", str(save_dir), "status"])
+    assert r == 2
+
+
+def test_pruner_derives_anchor_from_pointer(layout):
+    import prune_backups as pb
+    save_dir, _state, pointer = layout
+    _save(save_dir, LIVE_BASE)
+    _save(save_dir, LIVE_BACKUP)
+    _save(save_dir, LIVE_BACKUP_NEWER)
+    sp.write_pointer(pointer, LIVE_BACKUP,
+                     source="daemon-quicksave")
+    plan = pb.run_prune(save_dir, None, keep_newest=24,
+                        min_age_days=7, delete=False,
+                        log=lambda *a: None,
+                        save_pointer=pointer)
+    assert plan["save"] == LIVE_BASE
+    assert {e["name"] for e in plan["backups"]} == \
+        {LIVE_BACKUP, LIVE_BACKUP_NEWER}
+    # Neither --save nor pointer: refuse.
+    with pytest.raises(sp.SavePointerError):
+        pb.run_prune(save_dir, None, log=lambda *a: None)

@@ -69,12 +69,16 @@ STACK_UNITS=(
 UNIT_DIR="${URIST_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 SYSTEMD_RUN_DIR="${URIST_SYSTEMD_RUN_DIR:-/run/systemd/system}"
 # Live-save pointer paths (test seams like the two above;
-# production defaults are the S2 stack's). FALLBACK_SAVE is
-# the lineage anchor the unit passes to run_df — keep the
-# two in sync (tests/test_supervisor_s2.py pins both).
+# production defaults are the S2 stack's). There is NO
+# hardcoded lineage anchor (2026-12-14): the old
+# FALLBACK_SAVE named the retired Mörulethad base while the
+# live pointer lineage was gen2-region6-*, so fort_watch
+# would have searched a lineage with no backups. Every
+# consumer derives the anchor from the pointer
+# (save_pointer.derive_lineage_anchor); bootstrap is
+# --save <folder>, which writes that pointer.
 STATE_DIR="${URIST_STATE_DIR:-/home/hatch/.config/df-agent-harness-scratch-s2}"
 SAVE_DIR="${URIST_SAVE_DIR:-$HARNESS/third_party/df_47_05/data/save}"
-FALLBACK_SAVE="gen2-region7-00332-01-15"
 INSTALL_ONLY=0
 REQUESTED_SAVE=""
 ALLOW_OLDER_SAVE=0
@@ -101,17 +105,20 @@ _pointer() {
   "$py" "$HARNESS/src/dfagent_harness/save_pointer.py" "$@" \
     --pointer "$STATE_DIR/live-save.json" \
     --save-dir "$SAVE_DIR" \
-    --fallback-save "$FALLBACK_SAVE" \
     --journal-db "$STATE_DIR/journal.db" \
     --dead-saves "$STATE_DIR/dead-saves.txt"
 }
 # Validate a deliberate --save up front (write deferred, see
 # header); without --save, pre-flight the resolve the unit
-# will perform. Skipped only when neither the fallback save
-# nor a pointer exists yet (fresh clone / partial save dir /
-# offline tests — nothing to resolve, and run_df still
-# refuses loudly at boot if it stays gone). A pointer file
-# with a missing save DOES pre-flight (and refuses).
+# will perform. With neither --save nor a pointer there is
+# no lineage to derive: if the save dir holds dated backups
+# (a real fort exists but none was chosen) REFUSE and name
+# --save, rather than install a supervisor that guesses or
+# rolls back; a save dir with no dated backups (fresh clone
+# / partial / offline tests) installs with a loud warning,
+# and run_df/fort_watch refuse at boot until --save sets
+# the pointer. A pointer file with a missing save DOES
+# pre-flight (and refuses).
 if [[ -n "$REQUESTED_SAVE" ]]; then
   _save_args=(set --save "$REQUESTED_SAVE" --check-only)
   [[ "$ALLOW_OLDER_SAVE" == "1" ]] && _save_args+=(--allow-older-save)
@@ -119,12 +126,16 @@ if [[ -n "$REQUESTED_SAVE" ]]; then
     echo "install-supervisor: refusing --save $REQUESTED_SAVE (see above); nothing installed" >&2
     exit 7
   fi
-elif [[ -d "$SAVE_DIR/$FALLBACK_SAVE" \
-     || -f "$STATE_DIR/live-save.json" ]]; then
+elif [[ -f "$STATE_DIR/live-save.json" ]]; then
   if ! _pointer resolve; then
     echo "install-supervisor: save resolution refuses (see above); fix the pointer with --save before installing" >&2
     exit 7
   fi
+elif compgen -G "$SAVE_DIR/*-[0-9][0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" >/dev/null; then
+  echo "install-supervisor: dated backups exist in $SAVE_DIR but no live-save pointer and no --save; refusing to guess the fort's lineage — re-run with --save <folder>" >&2
+  exit 7
+else
+  echo "install-supervisor: WARNING no live-save pointer yet; df-main/fort-watch will refuse until --save <folder> sets one" >&2
 fi
 _write_requested_pointer() {
   [[ -n "$REQUESTED_SAVE" ]] || return 0

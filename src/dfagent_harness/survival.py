@@ -2414,7 +2414,8 @@ def model_survival_families(decisions: Any) -> set[str]:
         elif action == "manager_order_create":
             # The cook route: a PrepareMeal manager order is the
             # meal the fort needs (live 2026-12-04).
-            if kwargs.get("job_type") == "PrepareMeal":
+            if kwargs.get("job_type") in (
+                    "PrepareMeal", "MakePotashFromLye"):
                 families.add("food")
         elif action == "designate_gather":
             families.add("both")

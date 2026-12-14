@@ -554,6 +554,13 @@ local ok, err = pcall(function()
   -- loose usable count like the corkscrew — the planner's
   -- build-vs-make read. Resolved by name, never an index.
   local nest_box_units = 0
+  -- R2-21 remainder3: lye / milk headlines. Both are
+  -- LIQUID_MISC stacks inside buckets; the material token
+  -- decides (lye token LYE, milk CREATURE:<race>:MILK —
+  -- buffalo milk token live 2026-12-12, lye verified in
+  -- proof/r2-21-remainder3). Usable stock only, like every
+  -- headline: a forbidden lye bucket is not potash input.
+  local lye_units, milk_units = 0, 0
   local nest_box_subtype = nil
   do
     local n = dfhack.items.getSubtypeCount(df.item_type.TOOL)
@@ -677,6 +684,20 @@ local ok, err = pcall(function()
           and nest_box_subtype ~= nil
           and it:getSubtype() == nest_box_subtype then
           nest_box_units = nest_box_units + qty
+        end
+      end
+      if t == df.item_type.LIQUID_MISC then
+        local tok = dfh_try(function()
+          local mi = dfhack.matinfo.decode(
+            it:getMaterial(), it:getMaterialIndex())
+          if mi == nil then return nil end
+          return dfhack.matinfo.getToken(mi)
+        end, nil)
+        if tok == 'LYE' then
+          lye_units = lye_units + qty
+        elseif type(tok) == 'string'
+            and string.sub(tok, -5) == ':MILK' then
+          milk_units = milk_units + qty
         end
       end
     end
@@ -961,6 +982,8 @@ local ok, err = pcall(function()
       fuel_by_kind = {charcoal = charcoal_units, coke = coke_units},
       ash_units = ash_units,
       potash_units = bar_mat_units('POTASH'),
+      lye_units = lye_units,
+      milk_units = milk_units,
       nest_box_units = nest_box_units,
       anvil_units = getu(df.item_type.ANVIL).units,
       barrels = getu(df.item_type.BARREL).stacks,

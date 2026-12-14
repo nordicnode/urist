@@ -8,9 +8,11 @@
 -- ALL Cook on SEEDS (item_type 52) — the vanilla seed-cooking ban;
 -- zero Brew exclusions by default (verified live 2026-12-01 on the
 -- scratch fort). The section carries the total, the seed-ban count,
--- and the brewable-relevant rows only (PLANT exclusions whose
--- plant raw defines a DRINK material — the only rows the planner's
--- kitchen rules act on); everything else is one reconciling
+-- and the planner-relevant PLANT rows (brewable plants, plus
+-- cook bans on non-brewable crops for the seed-reserve rule,
+-- R2-21 remainder3 — a ban the section cannot see re-fires
+-- every tick and can never be cleared); rows carry
+-- plant_brewable. Everything else is one reconciling
 -- `other` count, so the section stays small however many rows the
 -- fort accumulates. Prints one JSON object.
 local ok, err = pcall(function()
@@ -42,11 +44,13 @@ local ok, err = pcall(function()
           if m.id == 'DRINK' then is_brewable = true; break end
         end
       end
-      if is_brewable then
+      if raw ~= nil and (is_brewable
+          or exc == df.kitchen_exc_type.Cook) then
         local etype = 'cook'
         if exc == df.kitchen_exc_type.Brew then etype = 'brew' end
         brewable[#brewable+1] = {
           plant = tostring(raw.id), type = etype,
+          plant_brewable = is_brewable,
           item_type = tostring(df.item_type[itype]),
           item_subtype = isub, mat_type = mtype, mat_index = midx,
         }

@@ -200,16 +200,23 @@ cannot do yet is named here so the plan does not pretend otherwise.
   an ashery, BAR job_item stamped with the ASH material
   token; stocks carries potash_units), planner rule 2b3b
   sets the flag / queues potash / builds the ashery. The
-  lye potash route (MakePotashFromLye) is not wired — lye
-  stays for soap. Yield-stack comparison (fertilized vs
+  lye potash route landed 2026-12-13 (R2-21 remainder3,
+  proof/r2-21-remainder3): make_lye (MakeLye 188, ash bar +
+  empty bucket) + make_potash_from_lye (MakePotashFromLye
+  189); planner keeps one lye bucket for soap and spends
+  only surplus lye on potash. Yield-stack comparison
+  (fertilized vs
   control) not measured; current_fertilization rise is the
   live bar met.
 - Irrigation is not implemented. FARMING.md records that the
   map-block designation struct has no mud flag, so the harness
   cannot verify mud directly today.
-- There is no seed reserve policy, no seed stockpile placement,
-  no kitchen cook/brew permission control, no harvest monitoring,
-  and no sizing rule. The planner's farm site comes from the
+- Seed reserve policy landed 2026-12-13 (R2-21 remainder3):
+  reserve = plot tiles of the crop + 5 bank seeds
+  (seed_reserve.py); at/below reserve the planner forbids
+  cooking the crop plant (K-seed) and K3 never clears that
+  ban while breached. Still no seed stockpile placement,
+  no harvest monitoring, and no sizing rule. The planner's farm site comes from the
   scored site selection (docs/SITE_SELECTION.md — it exists now;
   the old hardcoded Athelunol offset in sites.py is gone, sites
   are derived from the areas).

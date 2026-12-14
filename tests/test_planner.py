@@ -12139,18 +12139,25 @@ class TestPlannerIndustries(unittest.TestCase):
                  and d.kwargs.get("labor") == "FORGE_WEAPON")],
             [])
 
-    def test_make_lye_never_fires_without_job_spec(self):
-        # Gate fix-up 2026-12-04: make_lye has no JOB_SPEC
-        # (never proven live), so the planner must not queue
-        # it — queue_job would fail "unknown job" every tick
-        # once an ashery stands with ash on hand. The rule
-        # stays dormant until a spec lands with live proof.
+    def test_make_lye_fires_only_with_ashery_ash_bucket(self):
+        # R2-21 remainder3: make_lye JOB_SPEC landed with live
+        # proof (proof/r2-21-remainder3), un-dormanting rule 6.
+        # It fires only with a built ashery, ash >= 2 (one bar
+        # stays for direct potash), an empty bucket, and lye
+        # known-zero — never on unknown lye stock.
         state = self._ind_state()
-        goals = self._goals(state)
-        self.assertNotIn("production:make_lye", goals)
+        _set_stock(state, ash_units=3, bucket_units=2,
+                   lye_units=0)
+        self.assertNotIn("production:make_lye",
+                         self._goals(state))
         _add_building(state, "Workshop", "Ashery", bid=15)
-        goals = self._goals(state)
-        self.assertNotIn("production:make_lye", goals)
+        self.assertIn("production:make_lye", self._goals(state))
+        _set_stock(state, lye_units=1)
+        self.assertNotIn("production:make_lye",
+                         self._goals(state))
+        _set_stock(state, lye_units=0, ash_units=1)
+        self.assertNotIn("production:make_lye",
+                         self._goals(state))
 
     def _smelt_state(self, ore=(("GALENA", 3),), fuel=2):
         # Smelter stands, fuel on hand, ore on hand — the

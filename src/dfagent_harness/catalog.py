@@ -1323,6 +1323,14 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
                   "on a plot)."),
         "needs": "an Ashery workshop; 1 ash bar",
     },
+    "make_lye": {
+        "about": ("Make lye at an ashery: 1 ash bar + 1 empty "
+                  "bucket makes a bucket of lye (soap input; "
+                  "surplus lye makes potash)."),
+        "needs": ("an Ashery workshop; 1 ash bar; 1 empty "
+                  "bucket. Potash from lye is a manager "
+                  "order (MakePotashFromLye), not queue_job"),
+    },
     "make_shoes_from_thread": {
         "about": "Weave cloth, then make shoes (verified steps).",
         "needs": ("a Loom workshop; 1 thread; a Clothiers "

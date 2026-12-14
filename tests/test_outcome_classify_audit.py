@@ -90,6 +90,9 @@ _NON_ROUTE_JOBS = frozenset({
     # milk_creature precedent); set_fertilize itself
     # classifies to food/farm as an enabling step.
     "make_nest_box", "geld_animal", "make_potash_from_ash",
+    # R2-21 remainder3: lye is state-guarded by the
+    # planner soap/fertilizer rules, no ladder route.
+    "make_lye",
 })
 
 _NON_ROUTE_TASKS = frozenset({

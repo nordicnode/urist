@@ -5549,9 +5549,21 @@ class Daemon:
                     else:
                         agr_text = ("agreement: no plan presented "
                                     "(the buy list is not computed)")
+                    # R2-31: stamp the journal row with the
+                    # year-local tick + year (the diary's day
+                    # filter); unstamped, the meeting could
+                    # never land in any day's observations.
                     self.journal.log_event(
                         "liaison_meeting",
-                        f"{liaison.get('summary')}; {agr_text}")
+                        f"{liaison.get('summary')}; {agr_text}",
+                        tick=(_game_tick % TICKS_PER_YEAR
+                              if isinstance(_game_tick, int)
+                              and not isinstance(_game_tick, bool)
+                              else None),
+                        year=(_game_tick // TICKS_PER_YEAR
+                              if isinstance(_game_tick, int)
+                              and not isinstance(_game_tick, bool)
+                              else None))
                     print(f"dfh planner: liaison meeting surfaced: "
                           f"{liaison.get('summary')}",
                           flush=True)
@@ -15099,12 +15111,21 @@ class Daemon:
                 else None)
         if not detection.get("flood"):
             if self._flood_known_clusters:
+                # R2-31: year-local tick + year, like arrivals —
+                # the absolute tick never matched the diary's
+                # day range, so the beat was invisible to it.
                 self.journal.log_event(
                     "flood_cleared",
                     "no water touching a lived room on the latest "
                     "scan — the flood is gone",
-                    tick=game_tick if isinstance(game_tick, int)
-                    else None)
+                    tick=(game_tick % TICKS_PER_YEAR
+                          if isinstance(game_tick, int)
+                          and not isinstance(game_tick, bool)
+                          else None),
+                    year=(game_tick // TICKS_PER_YEAR
+                          if isinstance(game_tick, int)
+                          and not isinstance(game_tick, bool)
+                          else None))
                 self._flood_known_clusters = set()
             self._flood_plan = None
             return
@@ -15151,7 +15172,12 @@ class Daemon:
             if isinstance(d, dict) and d.get("step"))
         self.journal.log_event(
             "flood_detected", detection.get("summary", ""),
-            tick=game_tick if isinstance(game_tick, int) else None)
+            tick=(game_tick % TICKS_PER_YEAR
+                  if isinstance(game_tick, int)
+                  and not isinstance(game_tick, bool) else None),
+            year=(game_tick // TICKS_PER_YEAR
+                  if isinstance(game_tick, int)
+                  and not isinstance(game_tick, bool) else None))
         self.journal.log_event(
             "flood_plan",
             (f"steps: {steps_txt}"

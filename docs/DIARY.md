@@ -290,6 +290,36 @@ with a summary of the day, a vow about tomorrow, an aphorism, or an
 aside about the writing. Never end an entry on the drink-zero fact:
 the ledger line already says it.
 
+## Observations channel: story beats (R10 design pass, R2-31)
+
+The audit found observations were distress-only: anything the
+game did that was not a decision or a distress diagnostic never
+reached the feed as an event. The design pass decides what a
+story beat is: a game-originated, edge-triggered event with a
+named actor or a fort-level consequence. Two sources, one
+channel each, never the same beat told twice:
+
+- Typed bus events -> `day_events.story_beats` sentences,
+  rendered "Noted: ..." in the feed prompt: strange mood,
+  caravan at depot / departed, invasion, crime, punishment,
+  mandate issued / expiring, flood. Excluded by design:
+  harness operations, job completions (volume), stock_low and
+  dwarf_distress (already rendered), arrivals/deaths (already
+  rendered), season_change (the ledger date says it), threat
+  (rendered as threats).
+- Journal daemon events -> daily-summary observations beside
+  the distress sentences: liaison meeting surfaced, flood
+  detected / cleared, world announcement captured (game text
+  only, harness framing stripped).
+
+A beat-only day is an event day: it lifts the quiet-day cap
+and counts in has_events. Malformed payloads degrade to the
+kind's generic sentence — never a raise, never an invented
+specific. Journal beats are stamped year-local tick + year so
+the day filter can place them (flood/liaison rows previously
+carried an absolute tick or none and were invisible to the
+diary).
+
 ## Files
 
 - The live diary: `~/.config/df-agent-harness/diary.md` (and

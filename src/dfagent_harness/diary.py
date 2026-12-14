@@ -171,6 +171,68 @@ LOG_ACTIONS = frozenset({"log"})
 #: later systems (mood, flood) go in this set when they land.
 RENDERABLE_EVENT_KINDS = frozenset()
 
+#: R2-31: journal daemon_event kinds that are fort story beats,
+#: rendered as diary observations (see build_daily_summary).
+#: Their details are daemon-written prose; journal_beat_sentence
+#: extracts the overseer-facing part and drops harness framing.
+JOURNAL_STORY_BEAT_KINDS = frozenset({
+    "liaison_meeting", "flood_detected", "flood_cleared",
+    "world_announcement",
+})
+
+
+#: Announcement phrasings for a strange mood starting. The same
+#: mood arrives twice: typed bus beat + world-announcement
+#: journal beat (live scratch 2026-12-14: "Rakust Alnistun was
+#: taken by a strange mood (Secretive)." beside "Rakust
+#: Alnistun, Armorer withdraws from society..."). The typed
+#: beat wins; the announcement echo is dropped.
+_MOOD_ANNOUNCEMENT_PHRASES = (
+    "withdraws from society", "taken by a fey mood",
+    "taken by a secretive mood", "taken by a fell mood",
+    "taken by a macabre mood", "possessed by",
+)
+
+
+def _observation_duplicated_by_beat(obs: Any,
+                                    beats: list[str]) -> bool:
+    """True when a journal observation is the announcement echo
+    of a typed story beat about the same named dwarf."""
+    if not isinstance(obs, str) or not beats:
+        return False
+    low = obs.lower()
+    if not any(ph in low for ph in _MOOD_ANNOUNCEMENT_PHRASES):
+        return False
+    name = obs.split(",")[0].strip()
+    return bool(name) and any(name in b for b in beats)
+
+
+def journal_beat_sentence(kind: Any, detail: Any) -> str | None:
+    """One observation sentence for a journal story beat, or
+    None. Malformed detail degrades to the kind's generic
+    sentence; harness framing (tick/year/source headers, the
+    agreement-options tail) never reaches the diary."""
+    if kind not in JOURNAL_STORY_BEAT_KINDS:
+        return None
+    text = detail if isinstance(detail, str) else ""
+    text = " ".join(text.split()).strip()
+    if kind == "world_announcement":
+        # "world announcement (tick N, year Y, time T, source S):
+        # <the game's text>" — only the game's text is story.
+        m = re.match(r"world announcement \([^)]*\): (.+)$", text)
+        body = clean_diary_text(m.group(1)) if m else ""
+        return body or None
+    if kind == "liaison_meeting":
+        body = clean_diary_text(text.split("; agreement:")[0])
+        return body or "The outpost liaison met with the fort."
+    if kind == "flood_detected":
+        body = clean_diary_text(text)
+        return (f"Water where it should not be: {body}"
+                if body else
+                "Water flooded part of the fort.")
+    # flood_cleared
+    return "The flood water was gone from the lived rooms."
+
 #: Markers of harness-internal text. A parenthetical carrying one
 #: is stripped; a bare one outside a parenthetical drops the whole
 #: piece (better to lose a sentence than print harness internals
@@ -891,6 +953,21 @@ def build_daily_summary(store: Any, journal: Any,
     decisions, observations = _finalize_decisions(
         summary["decisions"])
     summary["decisions"] = decisions
+    # R2-31: the observations channel is no longer distress-only.
+    # Journal story beats the daemon recorded for this day (a
+    # liaison meeting surfaced, a flood detected/cleared, a world
+    # announcement captured) join the distress observations, in
+    # journal order, deduplicated. Typed bus beats (mood,
+    # caravan, invasion, crime, mandate) reach the feed through
+    # day_events.story_beats instead — one channel per source,
+    # never the same beat told twice.
+    for ev in summary["events"]:
+        kind = ev.get("kind")
+        if kind not in JOURNAL_STORY_BEAT_KINDS:
+            continue
+        sentence = journal_beat_sentence(kind, ev.get("detail"))
+        if sentence and sentence not in observations:
+            observations.append(sentence)
     summary["observations"] = observations
     return summary
 
@@ -2829,7 +2906,8 @@ def build_diary_feed(store: Any, journal: Any,
             or _ev.get("completions") or _ev.get("cancellations")
             or _ev.get("arrivals") or _ev.get("departures")
             or _ev.get("deaths") or _ev.get("distress")
-            or _ev.get("stock_alerts") or _ev.get("threats"))
+            or _ev.get("stock_alerts") or _ev.get("threats")
+            or _ev.get("story_beats"))
     # Source coverage (P0-2): the feed states which sources were
     # live for the day. The events part (bus + watch log) comes
     # from read_day_events; the samples part is measured here from
@@ -3328,6 +3406,9 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
             what = t.get("name") or t.get("race") or t.get("detail") \
                 or "something hostile"
             elines.append(f"Threat: {what} came too close today.")
+        for beat in _as_list(ev.get("story_beats")):
+            if isinstance(beat, str) and beat:
+                elines.append(f"Noted: {beat}")
         noise = []
         if ev.get("wildlife_arrivals"):
             noise.append(f"{ev['wildlife_arrivals']} wild creatures "
@@ -3542,8 +3623,12 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         who = f"{name} died today" if name else "A dwarf died today"
         parts.append(
             f"{who}: {death.get('cause') or 'an unknown cause'}.")
+    _beats = [b for b in _as_list(
+        _as_dict(feed.get("events")).get("story_beats"))
+        if isinstance(b, str)]
     for obs in _as_list(summary.get("observations")):
-        if isinstance(obs, str):
+        if isinstance(obs, str) and not \
+                _observation_duplicated_by_beat(obs, _beats):
             parts.append("Noted: " + obs)
     # Queued jobs group by workshop, with counts per job type:
     # "Queued at the Carpenters workshop #7: make_bed x1,
@@ -5371,7 +5456,7 @@ def _day_is_quiet(feed: dict[str, Any]) -> bool:
         return False
     for key in ("reports", "cancellations", "arrivals",
                 "departures", "deaths", "distress",
-                "stock_alerts", "threats"):
+                "stock_alerts", "threats", "story_beats"):
         if _as_list(events.get(key)):
             return False
     for c in _as_list(events.get("completions")):

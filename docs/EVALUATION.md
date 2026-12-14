@@ -250,6 +250,33 @@ It scores the HARNESS (See/Target/Act/Verify), not the model. The
 evaluation in this doc scores the MODEL's play. Both are needed;
 they are not the same thing.
 
+### The dfkit scorecard, scored (R2-32, 2026-12-14)
+
+Scale per axis, dfkit-style: 0 absent, 1 read-only or manual,
+2 works with gaps, 3 works live-proved, 4 works live-proved
+with failure named and recovered. Scores cite proof; an axis
+with no live proof scores at most 2 however good the code looks.
+
+| System | See | Target | Act | Verify | Evidence |
+|--------|-----|--------|-----|--------|----------|
+| Digging / construction | 4 | 4 | 4 | 4 | dig designations + build completion read-back, live throughout HANDOVER |
+| Workshops / jobs / manager orders | 4 | 3 | 4 | 4 | queue_job + manager orders live; target = building choice still model-judged |
+| Farming / animals | 3 | 3 | 3 | 3 | proof/r2-21-* legs; yield-stack + milk-completion still open (R2-21) |
+| Military (squads, training, orders) | 3 | 3 | 3 | 3 | squad creation/training live (the dfkit 3/4 gap not repeated); natural siege UNVERIFIED |
+| Trade / liaison meeting | 3 | 3 | 3 | 3 | proof/trade-caravan-leg/ ten steps; meeting read proof/r2-31-r2-32/ |
+| Justice | 3 | 3 | 3 | 3 | jail chain live (proof/r2-16-dungeon/); interrogation/guild modes open |
+| Hospital | 3 | 2 | 2 | 2 | wounds read live; full treatment chain UNVERIFIED (USE_CASES #13) |
+| Zones / burrows / rooms | 3 | 3 | 3 | 3 | create_zone + burrow alerts live; room assignment partial |
+| Dialogs / modal screens | 4 | 4 | 3 | 4 | dialogs.advance allowlist + refusal naming, live; committing modals refused by design |
+| Events / attention / diary beats | 4 | 3 | 3 | 3 | bus + attention + story beats (R2-31); diary writer quality judged separately |
+| Save / checkpoint / recovery | 4 | 4 | 4 | 4 | checkpoints + supervisor pointer restore live-proved |
+| Knowledge (catalog / wiki / skills) | 3 | 3 | 2 | 3 | catalog + wiki RAG live; skill promotion live, synthesis open (R2-28) |
+
+Reading: no axis at 0-1 — the harness can see, target, act,
+and verify in every system it claims. The 2s are the honest
+frontier: hospital acting, knowledge acting. Re-score when a
+proof lands; never raise a score on code alone.
+
 ## What Urist evaluates that other benchmarks do not
 
 **The dkta.dev benchmark** ("Teaching a local model Dwarf Fortress

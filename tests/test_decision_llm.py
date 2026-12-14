@@ -31,8 +31,12 @@ from dfagent_harness.decision_llm import (  # noqa: E402
     ModelAttempt,
     ModelCallError,
     ModelDecider,
+    CATALOG_BUDGET_TOKENS,
+    CATALOG_MAX_CHARS,
+    PROMPT_BUDGET_TOKENS,
     compact_catalog_text,
     live_system_prompt,
+    prompt_budget_report,
     parse_model_reply,
 )
 from dfagent_harness.decisions import _row_view  # noqa: E402
@@ -384,8 +388,114 @@ class TestCompactCatalogCompleteness(unittest.TestCase):
         # full 55,042, cap 55,200.
         # R2-21 irrigation 2026-12-14: irrigate + zone notes;
         # full 56,975, cap 57,100.
-        self.assertLess(len(text), 57100)
+        # RR4-7 2026-12-14: budget guard + safe trims (wait-
+        # bound params, required:false/default:null, UTF-8);
+        # full 50,427, cap lowered to 51,000.
+        self.assertLess(len(text), 51000)
         self.assertGreater(len(text), 20000)
+
+
+class TestCatalogBudgetGuard(unittest.TestCase):
+    """RR4-7: catalog growth is tied to the snapshot token
+    ladder generally, not to a char cap raised by hand. The
+    static catalog may cost at most 60% of the snapshot
+    target in accountant tokens, the cap itself must fit
+    that budget, and system + catalog + a target-size
+    snapshot must stay under the warning threshold."""
+
+    def test_catalog_within_budget_both_scopes(self):
+        for kw in ({}, {"include_tasks": True,
+                        "include_query_routes": False}):
+            text, omitted = compact_catalog_text(**kw)
+            report = prompt_budget_report(text)
+            self.assertEqual(omitted, [])
+            self.assertTrue(report["within_catalog_budget"],
+                            report)
+            self.assertLessEqual(
+                report["catalog_share_of_snapshot_target"], 0.6)
+
+    def test_cap_itself_fits_catalog_budget(self):
+        # General guard: raising CATALOG_MAX_CHARS past the
+        # budget fails here even if the catalog has not grown
+        # into the raise yet.
+        from dfagent_harness.assembler import TokenAccountant
+        self.assertLessEqual(
+            TokenAccountant.count("x" * CATALOG_MAX_CHARS),
+            CATALOG_BUDGET_TOKENS)
+
+    def test_prompt_at_snapshot_target_within_budget(self):
+        from dfagent_harness.assembler import TARGET_TOKENS
+        text, _omitted = compact_catalog_text(
+            include_tasks=True, include_query_routes=False)
+        # Accountant tokens are chars // 3, so this snapshot
+        # text sits exactly at the assembler's target.
+        report = prompt_budget_report(
+            text, "x" * (TARGET_TOKENS * 3))
+        self.assertEqual(
+            report["parts"]["snapshot"]["accountant_tokens"],
+            TARGET_TOKENS)
+        self.assertTrue(report["within_prompt_budget"], report)
+        self.assertLessEqual(report["total_accountant_tokens"],
+                             PROMPT_BUDGET_TOKENS)
+
+    def test_safe_trims_compact_only(self):
+        text, _omitted = compact_catalog_text(
+            include_tasks=True, include_query_routes=False)
+        payload = json.loads(text)
+        for action in payload["actions"]:
+            for pname, param in action["params"].items():
+                self.assertNotEqual(pname, "timeout")
+                self.assertFalse(pname.endswith("_timeout"))
+                self.assertIsNot(param.get("required"), False)
+                if "default" in param:
+                    self.assertIsNotNone(param["default"])
+        # Required params and real defaults survive the trim.
+        params = [p for a in payload["actions"]
+                  for p in a["params"].values()]
+        self.assertTrue(any(p.get("required") is True
+                            for p in params))
+        self.assertTrue(any("default" in p for p in params))
+        self.assertIn("Params without 'required' are optional",
+                      payload["note"])
+        # The full catalog stays truthful: timeout is a real
+        # param there (GET /v1/catalog), only the model's
+        # compact rendering drops it.
+        from dfagent_harness import catalog as catalog_mod
+        full = catalog_mod.catalog()
+        self.assertTrue(any(
+            "timeout" in a["params"] for a in full["actions"]))
+
+    def test_report_malformed_input(self):
+        for bad in (None, 123, b"bytes", ["x"], {"x": 1}):
+            with self.assertRaises(TypeError):
+                prompt_budget_report(bad)
+            with self.assertRaises(TypeError):
+                prompt_budget_report("{}", bad)
+            if bad is not None:  # None = live system prompt
+                with self.assertRaises(TypeError):
+                    prompt_budget_report("{}", "", bad)
+
+    def test_over_budget_catalog_refuses_to_play(self):
+        journal = FakeJournal()
+        transport = FakeTransport(_reply())
+        decider = _decider(
+            journal, transport, FakeClock(),
+            catalog_text="x" * (CATALOG_BUDGET_TOKENS * 3 + 300),
+            catalog_omitted=[])
+        attempt = decider.decide(SNAPSHOT, tick=1)
+        self.assertEqual(attempt.fallback_reason,
+                         "catalog_over_budget")
+        self.assertEqual(transport.calls, [])
+
+    def test_over_budget_snapshot_refuses_to_play(self):
+        journal = FakeJournal()
+        transport = FakeTransport(_reply())
+        decider = _decider(journal, transport, FakeClock())
+        attempt = decider.decide(
+            "x" * (PROMPT_BUDGET_TOKENS * 3), tick=1)
+        self.assertEqual(attempt.fallback_reason,
+                         "catalog_over_budget")
+        self.assertEqual(transport.calls, [])
 
 
 class TestModelDeciderValidation(unittest.TestCase):
@@ -851,7 +961,9 @@ class TestLiveCatalogScoping(unittest.TestCase):
         # live 54,219, omitted []; pin 54,300, cap 55,200.
         # R2-21 irrigation 2026-12-14: irrigate + zone notes;
         # live 56,152, omitted []; cap 57,100.
-        self.assertLess(len(text), 57100)
+        # RR4-7 2026-12-14: live 49,609 after safe trims,
+        # omitted []; cap lowered to 51,000.
+        self.assertLess(len(text), 51000)
         self.assertGreater(len(text), 20000)
         self.assertEqual(omitted, [])
 

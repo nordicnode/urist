@@ -24,6 +24,32 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/thr-ade-throughput` (THR-A/D/E, UNMERGED; coordinator gates merge/deploy)
+
+Root cause of all three rows staying open was observability,
+not behaviour: batch/per-action verification and the rendered
+Work queue were never journaled. Fixed generally: planner
+journals one `verification` event per action tick (collects,
+collect_ms, batch/per_action verdicts, failed_not_verified);
+daemon journals `workqueue_render` per snapshot (pending,
+oldest age, per-domain; None=null). Stale driver cap-2 prose
+fixed to 6. Live scratch :176/5076/8876 brew-warn-base, torn
+down rc=0/check rc=0: THR-A batch 3 actions 1 collect
+(35072 ms) all pass, interfering pair per-action, failed-first
+frees slot + survivors batch (bar-3 postcondition-fail half
+unit-pinned only, no natural staging); THR-E deferred age
+0->1520 rendered + summary agree; THR-D cap-6 M1 day
+(qwen4-35b-a3b, $0.0071): turns 5/5/4/4, 15 executed 7 ok,
+5426 prompt tokens/action (cap-2 counterfactual >=10173),
+1.38/min wall (not better than cap-2 baseline; collect/task
+waits dominate), 53% failure by cross-turn repetition, 0
+drops. Verdicts: THR-A/E/D closable on merge/deploy with the
+stated remainders (proof/thr-ade/PROOF.md). Suite 9243 passed,
+2 skipped, 13 deselected, 1973 subtests; ruff clean.
+Pre-push self-review done, no issues (malformed verdict/queue
+rows pinned; ui/log/pause correctly uncounted; workqueue row
+bounded per snapshot).
+
 ## 2026-12-14 — branch `track/game-tick-waits` (game-tick-bounded task waits, UNMERGED; coordinator gates merge/deploy)
 
 R2-1 cadence collapse fixed generally; row stays IN

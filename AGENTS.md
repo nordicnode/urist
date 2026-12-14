@@ -279,7 +279,7 @@ drink), but it is still the workflow for every live run.
    with drink >= 10. GUARD 2 refuses a save with drink < 10 unless
    `--force` is passed. Re-verify the pause stuck shortly after load.
 3. **Run:** `.venv/bin/python scripts/m1_driver.py` (default: 1 day =
-   1200 ticks, 8 decision ticks, max 2 actions per tick). A failed model
+   1200 ticks, 8 decision ticks, max 6 actions per tick). A failed model
    call or action ends the TICK, never the run. Stall handling: sharper
    prompt at 3 idle ticks, run the snapshot's suggestion as fallback at 6.
 4. **Pre-flight guards** (in the driver, do not weaken them): game paused,

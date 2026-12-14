@@ -226,7 +226,7 @@ def cmd_plan(args) -> int:
                   else "UNVERIFIED — generate live twice first")
         print(f"  {sid} {s['name']}: {status}")
     print("fixed: tick budget 150 ticks/decision tick, 8 decision "
-          "ticks/day, max 2 actions/tick, protocol version "
+          "ticks/day, max 6 actions/tick, protocol version "
           f"{ev.PROTOCOL_VERSION}")
     return 0
 

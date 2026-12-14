@@ -11286,6 +11286,26 @@ class Planner:
         # (action, result, recorded reason, took_ms, now, record
         # position) for ok actions awaiting the batch collect.
         pending_batch: list[tuple] = []
+        # THR-A observability (2026-12-14): the batch/per-action
+        # split, the collect count, and every verdict were
+        # unjournaled, so bars (1) one collect, (2) interfering
+        # fallback, (3) failure defers, (5) nothing skipped were
+        # unprovable from the journal after the fact (the same
+        # gap thr-measure closed for deferred rows). Account
+        # here; journal one `verification` event at tick end.
+        self._verify_collects = 0
+        self._verify_collect_ms = 0
+        _verify_batch: list[dict[str, Any]] = []
+        _verify_per_action: list[dict[str, Any]] = []
+        _verify_failed = 0
+
+        def _verify_row(d: Decision, verdict: Any) -> dict:
+            outcome = getattr(verdict, "outcome", None)
+            return {"action": str(d.action),
+                    "goal_key": str(d.goal_key),
+                    "outcome": outcome if outcome in (
+                        "pass", "fail", "unverifiable")
+                    else "unverifiable"}
         # Throughput step E: the deferred queue for this tick.
         # The clock is the ABSOLUTE game tick (LP-14) so ages
         # are in game ticks, the same unit as the jobs section's
@@ -11519,6 +11539,10 @@ class Planner:
                 continue
             verdict = (self._verify_postcondition(d, state)
                        if result.ok else None)
+            if result.ok:
+                _verify_per_action.append(_verify_row(d, verdict))
+            else:
+                _verify_failed += 1
             _record, effective_ok = self._finish_action(
                 d, result, recorded, verdict, tick, year, now,
                 took_ms, s["citizen_list"])
@@ -11544,10 +11568,21 @@ class Planner:
                 _verdict = (self._verify_against(
                     _d, state, state_after)
                     if state_after is not None else None)
+                _verify_batch.append(_verify_row(_d, _verdict))
                 _record, _ = self._finish_action(
                     _d, _result, _recorded, _verdict, tick, year,
                     _now, _took_ms, s["citizen_list"])
                 records.insert(_pos + _n, _record)
+        if _verify_batch or _verify_per_action or _verify_failed:
+            self.journal.log_event(
+                "verification",
+                json.dumps({
+                    "collects": self._verify_collects,
+                    "collect_ms": self._verify_collect_ms,
+                    "batch": _verify_batch,
+                    "per_action": _verify_per_action,
+                    "failed_not_verified": _verify_failed}),
+                tick=tick, year=year)
         # Throughput step E: publish this tick's deferred queue
         # for the snapshot (daemon._record_snapshot / the
         # /v1/snapshot route read it via deferred_queue()), and
@@ -11886,6 +11921,9 @@ class Planner:
         """
         if self._lock is None:
             return None
+        _started = time.monotonic()
+        self._verify_collects = \
+            getattr(self, "_verify_collects", 0) + 1
         try:
             from . import observe
             from .read_safety import paused_read
@@ -11897,6 +11935,10 @@ class Planner:
             # not turn a good action bad, and a refused read means
             # the effect is simply unverifiable.
             return None
+        finally:
+            self._verify_collect_ms = \
+                getattr(self, "_verify_collect_ms", 0) + round(
+                    (time.monotonic() - _started) * 1000)
 
     def _verify_against(self, d: Decision,
                         state_before: dict[str, Any],

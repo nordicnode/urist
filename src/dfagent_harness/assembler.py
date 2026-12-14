@@ -2017,6 +2017,36 @@ def _work_queue(deferred: Optional[list[dict[str, Any]]]
     return "\n".join(lines), f"{total} pending"
 
 
+def work_queue_summary(
+        deferred: Optional[list[dict[str, Any]]]
+        ) -> Optional[dict[str, Any]]:
+    """The rendered Work queue's shape, for journaling (THR-E,
+    2026-12-14): pending total, oldest age, per-domain
+    count/oldest — exactly what _work_queue renders from the
+    same list, so a journal row can be cross-checked against
+    the deferred decision rows without a live snapshot read.
+    None (no queue on hand, renders unavailable) stays None,
+    never zero pending. Malformed rows age from 0 and an
+    unnamed domain reads "?", matching the renderer."""
+    if deferred is None:
+        return None
+    domains: dict[str, dict[str, int]] = {}
+    for row in deferred:
+        if not isinstance(row, dict):
+            continue
+        domain = row.get("domain")
+        domain = str(domain).strip() if domain is not None else ""
+        entry = domains.setdefault(
+            domain or "?", {"pending": 0, "oldest": 0})
+        entry["pending"] += 1
+        entry["oldest"] = max(entry["oldest"],
+                              _work_queue_age(row))
+    return {"pending": sum(e["pending"] for e in domains.values()),
+            "oldest_age_ticks": max(
+                (e["oldest"] for e in domains.values()), default=0),
+            "domains": domains}
+
+
 def _work_queue_age(entry: dict[str, Any]) -> int:
     """A deferred entry's age in game ticks, or 0 when it
     carries none (a malformed or hand-built row ages from now,

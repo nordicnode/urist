@@ -358,3 +358,81 @@ class TestOfferingBounds(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestProductionCapture(_Case):
+    """RR4-3: capture beyond food/drink. Journal shapes are
+    the live outcome detail strings with a production route
+    (production:coffins via queue_job: coffin_units 0 -> peak
+    1 ...); the deviation is from the same build_still
+    suggestion as the food fixture."""
+
+    def _deviate_coffin(self, tick, before, peak, verdict_tick):
+        self.journal.log_event(
+            "suggestion_offered",
+            json.dumps({
+                "suggestion": SUGGESTION,
+                "job": deviation.suggestion_job(SUGGESTION),
+                "fort": "Udibendok", "save_dir": "r228c-clean",
+                "abs_tick": absolute_tick(YEAR, tick)}),
+            tick=tick, year=YEAR)
+        self.journal.log_decision(
+            Decision(priority=2, domain="needs", decision="act",
+                     reason="coffins before the still: the dead "
+                            "are unburied",
+                     action="queue_job",
+                     kwargs={"job": "make_coffin", "count": 1,
+                            "building_id": "bldg_3"},
+                     goal_key="production:make_coffin"),
+            tick, YEAR, ok=True, decider="hal")
+        self.journal.log_event(
+            "outcome_expected",
+            "production:coffins via queue_job "
+            "(production:make_coffin): expect coffin_units > "
+            f"{before} by tick {absolute_tick(YEAR, tick) + 4800}",
+            tick=tick, year=YEAR)
+        self.journal.log_event(
+            "outcome_verified",
+            f"production:coffins via queue_job: coffin_units "
+            f"{before} -> peak {peak} within window (deadline "
+            f"{absolute_tick(YEAR, tick) + 4800})",
+            tick=verdict_tick, year=YEAR)
+
+    def test_production_deviation_mints_and_promotes(self):
+        self._deviate_coffin(101323, 0, 1, 102000)
+        out = reflection.reflect(self.dir, force=True)
+        self.assertEqual(len(out["capture"]["minted"]), 1,
+                         out["capture"])
+        record = skills.list_skills(self.dir)[0]
+        self.assertEqual(record["status"], "candidate")
+        self.assertEqual(record["sequence"], [{
+            "action": "queue_job",
+            "params": {"job": "make_coffin", "count": 1,
+                           "building_id": "bldg_3"}}])
+        self.assertEqual(record["events"], ["unburied_dead"])
+        self.assertEqual(
+            record["verification"]["metric"], "coffin_units")
+        self._deviate_coffin(103000, 1, 2, 104000)
+        out = reflection.reflect(self.dir, force=True)
+        self.assertEqual(len(out["capture"]["promoted"]), 1,
+                         out["capture"])
+        record = skills.list_skills(self.dir)[0]
+        self.assertEqual(record["status"], "skill")
+        offerings = reflection.briefing_offerings(self.dir)
+        self.assertEqual(
+            [x["name"] for x in
+             offerings["unburied_dead"]["skills"]],
+            [record["name"]])
+
+    def test_event_kinds_production(self):
+        self.assertEqual(
+            capture.event_kinds_for("production:coffins",
+                                    "coffin_units"),
+            ["unburied_dead"])
+        self.assertEqual(
+            capture.event_kinds_for("production:make_coffin",
+                                    "coffin_units"),
+            ["unburied_dead"])
+        self.assertEqual(
+            capture.event_kinds_for("production:beds",
+                                    "bed_items"), [])

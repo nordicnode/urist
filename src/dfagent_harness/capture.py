@@ -35,8 +35,11 @@ across passes.
 Event tags (which briefing kinds the skill is relevant to)
 are derived from the outcome route, never guessed from the
 reason text: food routes tag ``low_food``, drink routes tag
-``low_drink``; anything else tags nothing and is offered on
-demand only.
+``low_drink``, and the production routes that directly answer
+a briefing tag it (coffins/slabs/cages/charcoal); anything
+else tags nothing and is offered on demand only. Capture
+breadth is the outcome tracker's breadth: survival ladders
+plus the verification-only production routes (outcome.py).
 
 Capture is idempotent: re-running reflection over the same
 journal mints nothing twice and promotes nothing twice.
@@ -52,15 +55,26 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-# Outcome need -> briefing kind the tactic is relevant to.
-# The outcome tracker only judges food/drink routes today
-# (outcome.ROUTE_LADDERS); a future need with no briefing
-# kind tags nothing rather than guessing.
+# Outcome need/route -> briefing kind the tactic is relevant
+# to. Food/drink map by need; production routes (RR4-3) map
+# only where the tactic directly answers that briefing
+# (coffins for unburied dead, slabs for ghosts, cages for a
+# jail shortage, charcoal for no fuel) -- every other
+# production tactic tags nothing and is offered on demand,
+# never guessed from the reason text.
 _NEED_EVENTS = {"food": "low_food", "drink": "low_drink"}
+_ROUTE_EVENTS = {"production:coffins": "unburied_dead",
+                 "production:slabs": "ghost",
+                 "production:cages": "jail_short",
+                 "production:charcoal": "fuel_out"}
 _METRIC_EVENTS = {"eat_now": "low_food", "meals": "low_food",
                   "drink": "low_drink",
                   "brewable_units": "low_drink",
-                  "total_barrels": "low_drink"}
+                  "total_barrels": "low_drink",
+                  "coffin_units": "unburied_dead",
+                  "slab_items": "ghost",
+                  "cage_items": "jail_short",
+                  "charcoal_items": "fuel_out"}
 
 
 def event_kinds_for(goal_key: Any, metric: Any) -> list[str]:
@@ -68,7 +82,8 @@ def event_kinds_for(goal_key: Any, metric: Any) -> list[str]:
     its outcome route (``food:gather``) or metric (``eat_now``).
     Empty when neither names a known need."""
     if isinstance(goal_key, str) and ":" in goal_key:
-        kind = _NEED_EVENTS.get(goal_key.split(":", 1)[0])
+        kind = _ROUTE_EVENTS.get(goal_key) or _NEED_EVENTS.get(
+            goal_key.split(":", 1)[0])
         if kind:
             return [kind]
     if isinstance(metric, str):

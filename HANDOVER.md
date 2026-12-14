@@ -24,6 +24,39 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/rr4-3-r2-28-synthesis-capture` (R2-28 model synthesis + capture breadth, UNMERGED; coordinator gates merge/deploy)
+
+Model-written synthesis + production capture breadth built +
+live-proved; R2-28 stays OPEN (remainder: acted-where-no-
+suggestion / idle-tick capture, routes with no direct
+stock/building count). Reflection synthesis: one validated
+model call per run under llm decider (config
+reflection_model_synthesis, default on; rule/external never
+call a provider), strict shape/bounds/by_event-kind
+validation, counts/deviations carried from the deterministic
+record, any model failure falls back deterministic with
+model_error named. Outcome tracker gains verification-only
+production routes (beds/coffins/cages/slabs/charcoal/
+furniture/buckets/blocks/mechanisms/chains/parts/nest
+boxes/ash/potash/lye/cloth/garments/weapons/bars/
+millstones/querns/wood/workshop builds) judged on direct
+stock/building counts, deliberately no ladder/ban-drop;
+capture tags coffins/slabs/cages/charcoal to their
+briefings. Hot-journal root fix: reflection journal read is
+rw-connection (mode=ro refused crash-left hot journal).
+Live VM scratch :98/5001/8770, external decider: build_still
+suggestion, task:make_bed deviation x2, production:beds
+bed_items 0->1 and 1->2 distinct verdicts,
+dev-task-make-bed-cd5a88c6d7 promoted (Erushtathtat
+rr43-clean, abs ticks 50501323-50511028), tick
+101323->111236; real model synthesis llm:qwen4-35b-a3b over
+live lessons + raising-transport fallback named. Suite 9223
+passed (2 skipped, 13 deselected, exact AGENTS invocation),
+ruff clean. Proof:
+`proof/rr4-3-r2-28-synthesis-capture/PROOF.md`. Scratch
+torn down verified DOWN (teardown+check rc 0); main fort
+untouched (5000/8766 listening).
+
 ## 2026-12-14 — branch `track/rr4-4-stock-reachability` (general stock reachability, UNMERGED; coordinator gates merge/deploy)
 
 RR4-4: reachable stock generalised beyond textiles

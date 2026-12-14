@@ -251,5 +251,134 @@ class TestReflectionRoutes(unittest.TestCase):
             self.assertEqual(status, 400, (method, path, data))
 
 
+class TestModelSynthesis(unittest.TestCase):
+    """RR4-3: model-written synthesis, deterministic fallback.
+    The transport is injected; the live provider leg is in
+    proof/rr4-3-r2-28-synthesis-capture/PROOF.md."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _det(self):
+        return reflection.synthesize(
+            [{"kind": "deviation_worked", "count": 1,
+              "key": "k", "summary": "gather worked",
+              "evidence": {"events": ["low_food"]}}],
+            {}, {"deviated": 1}, [], 3)
+
+    def test_model_synthesis_accepted_counts_carried(self):
+        det = self._det()
+        seen = {}
+
+        def fn(prompt):
+            seen["prompt"] = prompt
+            return (json.dumps({
+                "headline": "Gathering beat the still plan.",
+                "lines": ["Gather first when food is short."],
+                "by_event": {"low_food": [
+                    "Gathering raised edible stock."]}}),
+                "llm:test-model")
+
+        out = reflection.model_synthesize(det, [], fn)
+        self.assertEqual(out["method"], "model")
+        self.assertEqual(out["model"], "llm:test-model")
+        self.assertEqual(out["counts"], det["counts"])
+        self.assertEqual(out["deviations"], det["deviations"])
+        self.assertEqual(out["run"], 3)
+        self.assertIn("low_food", seen["prompt"])
+        self.assertIn("gather worked", seen["prompt"])
+
+    def test_model_failure_falls_back_named(self):
+        det = self._det()
+
+        def boom(prompt):
+            raise RuntimeError("provider down")
+
+        out = reflection.model_synthesize(det, [], boom)
+        self.assertEqual(out["method"], "deterministic")
+        self.assertIn("provider down", out["model_error"])
+        self.assertEqual(out["lines"], det["lines"])
+
+    def test_malformed_model_replies_fall_back(self):
+        det = self._det()
+        replies = [
+            "not json",
+            json.dumps({"headline": "x"}),
+            json.dumps({"headline": "x", "lines": [],
+                        "by_event": {}}),
+            json.dumps({"headline": "x", "lines": ["y" * 301],
+                        "by_event": {}}),
+            json.dumps({"headline": "x", "lines": ["y"],
+                        "by_event": {"invented_kind": ["z"]}}),
+            json.dumps({"headline": "x", "lines": ["y"],
+                        "by_event": {"low_food": ["z"] * 5}}),
+            json.dumps({"headline": 7, "lines": ["y"],
+                        "by_event": {}}),
+        ]
+        for reply in replies:
+            out = reflection.model_synthesize(
+                det, [], lambda p, r=reply: (r, "llm:test"))
+            self.assertEqual(out["method"], "deterministic",
+                             reply)
+            self.assertTrue(out["model_error"], reply)
+        # Malformed transport returns fall back too.
+        for bad in (lambda p: "text only",
+                    lambda p: ("{}", ""),
+                    lambda p: None):
+            out = reflection.model_synthesize(det, [], bad)
+            self.assertEqual(out["method"], "deterministic")
+
+
+    def test_read_journal_recovers_hot_journal(self):
+        # RR4-3 scratch proof: daemon SIGKILL left a hot
+        # -journal; a mode=ro open refused it. _read_journal
+        # must recover (rollback) and read the committed rows.
+        import sqlite3
+        import subprocess
+        db = sqlite3.connect(self.dir / "journal.db")
+        db.execute("CREATE TABLE decisions (id INTEGER, at REAL,"
+                   " tick INTEGER, year INTEGER, domain TEXT,"
+                   " reason TEXT, action TEXT, goal_key TEXT,"
+                   " ok INTEGER, result TEXT, kwargs TEXT,"
+                   " decider TEXT)")
+        db.execute("INSERT INTO decisions VALUES (1, 0, 10,"
+                   " 125, 'needs', 'r', 'task:gather', 'g', 1,"
+                   " 'ok', '{}', 'hal')")
+        db.commit()
+        db.close()
+        # Child opens a write transaction and dies without
+        # committing, leaving the hot journal behind.
+        subprocess.run(
+            [sys.executable, "-c",
+             "import sqlite3, os, sys;"
+             "db = sqlite3.connect(sys.argv[1]);"
+             "db.execute('BEGIN IMMEDIATE');"
+             "db.execute('INSERT INTO decisions (id) VALUES (2)');"
+             "os._exit(1)",
+             str(self.dir / "journal.db")], check=False)
+        decisions, _events = reflection._read_journal(self.dir)
+        self.assertEqual([d["id"] for d in decisions], [1])
+
+    def test_reflect_wires_synthesize_fn_and_persists(self):
+        out = reflection.reflect(
+            self.dir, force=True,
+            synthesize_fn=lambda p: (json.dumps({
+                "headline": "Quiet fort.",
+                "lines": ["Nothing to distil yet."],
+                "by_event": {}}), "llm:test-model"))
+        self.assertEqual(out["synthesis"]["method"], "model")
+        read = reflection.read_reflection(self.dir)
+        self.assertEqual(read["synthesis"]["method"], "model")
+        self.assertEqual(read["synthesis"]["model"],
+                         "llm:test-model")
+        with self.assertRaises(reflection.ReflectionError):
+            reflection.reflect(self.dir, force=True,
+                               synthesize_fn="not callable")
+
+
 if __name__ == "__main__":
     unittest.main()

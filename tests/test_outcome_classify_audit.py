@@ -51,7 +51,7 @@ _NON_ROUTE_ACTIONS = frozenset({
     "build_wall", "build_well", "create_burrow",
     "create_stockpile", "create_zone", "deconstruct_building",
     "designate_jail",
-    "designate_chop", "designate_dig", "designate_engrave",
+    "designate_dig", "designate_engrave",
     "designate_smooth", "dig_to_completion",
     "ensure_manager_office", "link_lever", "lock_door",
     "mark_gelding",  # R2-21 remainder: enabling, no route
@@ -68,53 +68,30 @@ _NON_ROUTE_ACTIONS = frozenset({
     "unassign_pasture", "unlock_door",
 })
 
-# queue_job jobs with no survival route. "cook" is deliberate:
+# queue_job jobs with no outcome route. "cook" is deliberate:
 # a direct PrepareMeal job produces nothing (live 2026-12-04),
 # so crediting it as the cook route would ban the manager
 # order that works. "milk_creature" has no ladder route
 # (state-guarded by the animal planner).
 _NON_ROUTE_JOBS = frozenset({
-    "construct_blocks", "construct_blocks_wood",
-    "construct_mechanisms",
-    "construct_millstone", "construct_quern", "cook",
-    "engrave_slab", "make_ash", "make_bed", "make_bin",
-    "make_bucket", "make_cabinet", "make_cage", "make_casket",
-    "make_chain", "make_chair", "make_charcoal", "make_chest",
-    "make_coffin", "make_corkscrew", "make_craft", "make_door",
-    "make_metal_cage",
-    "make_stone_door",
-    "make_gloves", "make_helm", "make_pipe_section",
-    "make_shirt", "make_shoes", "make_slab", "make_table",
-    "make_trousers", "make_weapon", "milk_creature",
-    "pull_lever", "shear_creature", "smelt_ore", "weave_cloth",
-    # R2-21 remainder: eggs/geld/potash are state-guarded by
+    "cook",
+    "engrave_slab", "make_craft", "milk_creature",
+    "pull_lever", "shear_creature", # R2-21 remainder: eggs/geld/potash are state-guarded by
     # the animal/fertilizer planner, no ladder route (the
     # milk_creature precedent); set_fertilize itself
     # classifies to food/farm as an enabling step.
-    "make_nest_box", "geld_animal", "make_potash_from_ash",
-    # R2-21 remainder3: lye is state-guarded by the
+    "geld_animal", # R2-21 remainder3: lye is state-guarded by the
     # planner soap/fertilizer rules, no ladder route.
-    "make_lye",
-})
+    })
 
 _NON_ROUTE_TASKS = frozenset({
-    "construct_mechanisms", "construct_millstone",
-    "construct_quern", "drain_flood", "engrave_slab",
-    "make_ash", "make_bed", "make_charcoal", "make_gloves",
-    "make_helm", "make_shirt", "make_shoes",
-    "make_shoes_from_thread", "make_slab", "make_trousers",
-    "make_weapon", "smelt_ore", "weave_cloth",
-})
+    "drain_flood", "engrave_slab",
+    })
 
 # Workshop kinds with no survival route ("farmers" is the milk
 # route's shop — no ladder route, see milk_creature above;
 # "carpenter" classifies only under a drink goal).
-_NON_ROUTE_KINDS = frozenset({
-    "ashery", "bowyer", "clothier", "craftsdwarf", "dyer",
-    "farmers", "forge", "glassfurnace", "jeweler", "kiln",
-    "leatherworks", "loom", "magmaforge", "mason", "mechanic",
-    "millstone", "quern", "smelter", "tanner", "woodfurnace",
-})
+_NON_ROUTE_KINDS = frozenset()  # RR4-3: every kind classifies (survival or production workshops)
 
 _CLASSIFIED_LABORS = {
     "BREWER": ("drink", "brew"), "BUTCHER": ("food", "butcher"),
@@ -127,8 +104,10 @@ _CLASSIFIED_LABORS = {
 _MANAGER_JOB_TYPES = {
     "PrepareMeal": ("food", "cook"),
     "MakeBarrel": ("drink", "barrels"),
-    "SmeltOre": None, "MakeWeapon": None, "MakeChain": None,
-    "MakeCage": None,
+    "SmeltOre": ("production", "bars"),
+    "MakeWeapon": ("production", "weapons"),
+    "MakeChain": ("production", "chains"),
+    "MakeCage": ("production", "cages"),
 }
 
 
@@ -468,10 +447,93 @@ class TestClassifyAuditFixes(unittest.TestCase):
                      ("labor_toggle", {"labor": 7, "on": True}, ""),
                      ("labor_toggle", {"labor": "FISH"}, ""),
                      ("manager_order_create", {"job_type": 7}, ""),
-                     ("queue_job", {"job": ["brew"]}, "")]:
+                     ("queue_job", {"job": ["brew"]}, ""),
+                     ("manager_order_create",
+                      {"job_type": ["MakeCage"]}, ""),
+                     ("queue_job", {"job": {"x": 1}}, "")]:
             self.assertIsNone(outcome.classify(*args), args)
             self.assertFalse(outcome.records_expectation(*args))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestProductionRoutes(unittest.TestCase):
+    """RR4-3: verification-only production routes -- classify
+    + metric + rebuild, and NO ladder (escalation/ban-drop
+    never see them)."""
+
+    def test_production_classify_and_metrics(self):
+        cases = [
+            ("queue_job", {"job": "make_bed"}, "production:bed",
+             ("production", "beds"), "bed_items"),
+            ("task:make_bed", {}, "", ("production", "beds"),
+             "bed_items"),
+            ("queue_job", {"job": "make_coffin"}, "",
+             ("production", "coffins"), "coffin_units"),
+            ("designate_chop", {"box": [1] * 6}, "needs:wood",
+             ("production", "wood"), "wood"),
+            ("build_workshop", {"kind": "mason"}, "",
+             ("production", "workshops"), "mason_shops"),
+            ("build_workshop", {"kind": "carpenter"},
+             "production:beds", ("production", "workshops"),
+             "carpenter_shops"),
+            ("manager_order_create", {"job_type": "MakeCage"},
+             "", ("production", "cages"), "cage_items"),
+        ]
+        for action, kwargs, goal, route, metric in cases:
+            self.assertEqual(
+                outcome.classify(action, kwargs, goal), route,
+                (action, kwargs, goal))
+            self.assertEqual(
+                outcome.metric_for(action, kwargs, route),
+                metric, (action, kwargs, goal))
+            self.assertIn(metric, outcome.ROUTE_METRICS[route])
+        # Survival classification is untouched.
+        self.assertEqual(
+            outcome.classify("build_workshop",
+                             {"kind": "carpenter"},
+                             "drink:barrels"),
+            ("drink", "barrels"))
+        # No ladder: production never escalates or ban-drops.
+        self.assertNotIn("production", outcome.ROUTE_LADDERS)
+        # Subtype table stays in sync with the catalog shapes.
+        self.assertEqual(
+            outcome._WORKSHOP_SUBTYPES,
+            {k: v["subtype"] for k, v in WORKSHOP_CATALOG.items()
+             if k not in ("still", "kitchen", "butcher",
+                          "fishery")})
+
+    def test_production_metric_values_unknown_discipline(self):
+        m = outcome.metric_values({
+            "has_items": True, "items_by_type": {"CAGE": 2},
+            "has_buildings": True,
+            "buildings": [{"type": "Workshop",
+                           "subtype": "Masons"}],
+            "bed_items": 0, "wood": 5, "coffin_units": None})
+        self.assertEqual(
+            (m["cage_items"], m["slab_items"], m["mason_shops"],
+             m["bed_items"], m["wood"], m["coffin_units"]),
+            (2, 0, 1, 0, 5, None))
+        unknown = outcome.metric_values({})
+        for metric in ("cage_items", "mason_shops", "bed_items",
+                       "wood"):
+            self.assertIsNone(unknown[metric], metric)
+
+    def test_production_rebuild_round_trip(self):
+        rows = [{
+            "id": 1, "kind": "outcome_expected", "abs_tick": 100,
+            "detail": "production:beds via queue_job "
+                      "(production:make_bed): expect bed_items "
+                      "> 0 by tick 4900"}]
+        tr = outcome.rebuild_outcome(rows)
+        self.assertEqual(
+            [(e.need, e.route, e.metric) for e in tr.pending()],
+            [("production", "beds", "bed_items")])
+        rows[0]["detail"] = (
+            "production:beds via queue_job "
+            "(production:make_bed): expect meals > 0 by tick "
+            "4900")
+        self.assertEqual(outcome.rebuild_outcome(rows).pending(),
+                         [])

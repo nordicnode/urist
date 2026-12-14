@@ -62,6 +62,12 @@ def reflection_run(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
                "reflection run body must be an object with "
                "optional force/threshold")
         return
+    synthesize_fn = None
+    getter = getattr(ctx.daemon, "_reflection_synthesize_fn",
+                     None) if ctx.daemon is not None else None
+    if callable(getter):
+        synthesize_fn = getter()
     _call(handler, lambda: reflect(
         _state_dir(ctx), force=body.get("force", False),
-        threshold=body.get("threshold", DEFAULT_THRESHOLD)))
+        threshold=body.get("threshold", DEFAULT_THRESHOLD),
+        synthesize_fn=synthesize_fn))

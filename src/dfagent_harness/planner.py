@@ -13734,6 +13734,7 @@ class Planner:
                     self._outcome.pending()],
                 "outcome_failed_routes": sorted(
                     f"{need}:{route}"
-                    for need in ("food", "drink")
+                    for need in ("food", "drink",
+                                 "production")
                     for route in self._outcome.failed_routes(
                         need, self._outcome_tick or 0))}

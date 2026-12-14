@@ -141,8 +141,9 @@ HEALTHCARE_ROLES: dict[str, dict[str, Any]] = {
 
 #: Furniture a hospital needs, with the building_type names
 #: buildings.lua emits (case-insensitive match; "Box" counts as a
-#: container alongside "Chest"). The exact enum spellings are a
-#: live-proof check — see docs/integrations/INTEGRATION-R2-11.md.
+#: container alongside "Chest"). Spellings verified live
+#: 2026-12-14: building_type Box (not Chest) and
+#: TractionBench; item types BOX and TRACTION_BENCH.
 HOSPITAL_FURNITURE: dict[str, dict[str, Any]] = {
     "bed": {
         "types": {"bed"},
@@ -470,7 +471,28 @@ def triage_patient(citizen: Any) -> dict[str, Any]:
     if not isinstance(unit_id, int) or isinstance(unit_id, bool):
         raise ValueError(f"citizen id must be an int, got {unit_id!r}")
     wound_count, total_parts = _wound_totals(citizen)
-    if wound_count == 0:
+    # Healthcare request flags (units.lua health_flags, live
+    # 2026-12-14): a wound alone is not a patient. The two
+    # wounded citizens on r2212-zok carry syndrome wounds
+    # with every rq_* flag false — no diagnosis or treatment
+    # job will ever generate for them, yet wound-count triage
+    # called them patients and the hospital step fired
+    # forever. When the flags are present they decide: a
+    # patient is a citizen the game is requesting healthcare
+    # for. Absent flags (old collect) keep the wound
+    # heuristic — unknown is never read as healthy.
+    flags = citizen.get("health_flags")
+    flag_set = ({f for f in flags if isinstance(f, str)}
+                if isinstance(flags, list) else None)
+    if flag_set is not None and not (
+            flag_set & {"needs_healthcare", "rq_diagnosis",
+                        "needs_recovery"}):
+        return {"unit_id": unit_id, "name": name,
+                "is_patient": False,
+                "wound_count": wound_count,
+                "total_parts": total_parts,
+                "health_flags": sorted(flag_set)}
+    if wound_count == 0 and flag_set is None:
         return {"unit_id": unit_id, "name": name,
                 "is_patient": False, "wound_count": 0,
                 "total_parts": 0}
@@ -481,6 +503,24 @@ def triage_patient(citizen: Any) -> dict[str, Any]:
         possible = ["bone_setting", "suturing", "dressing"]
     else:
         possible = ["dressing"]
+    # Prescribed treatments from the rq_* flags, when the
+    # game has already diagnosed: rq_suture -> suturing etc.
+    # rq_diagnosis means diagnosis is still owed.
+    prescribed = []
+    if flag_set is not None:
+        for flag, treatment in (
+                ("rq_surgery", "surgery"),
+                ("rq_setting", "bone_setting"),
+                ("rq_suture", "suturing"),
+                ("rq_dressing", "dressing"),
+                ("rq_cleaning", "cleaning"),
+                ("rq_immobilize", "immobilize"),
+                ("rq_traction", "traction"),
+                ("rq_crutch", "crutch")):
+            if flag in flag_set:
+                prescribed.append(treatment)
+    needs_diagnosis = (flag_set is None
+                       or "rq_diagnosis" in flag_set)
     return {
         "unit_id": unit_id,
         "name": name,
@@ -488,13 +528,24 @@ def triage_patient(citizen: Any) -> dict[str, Any]:
         "wound_count": wound_count,
         "total_parts": total_parts,
         "severity": severity,
-        "next_step": "diagnose",
-        "needs_diagnosis": True,
+        "next_step": ("diagnose" if needs_diagnosis
+                      else (prescribed[0] if prescribed
+                            else "recover")),
+        "needs_diagnosis": needs_diagnosis,
         "possible_treatments": possible,
-        "may_need_immobilization": severity in ("serious", "critical"),
+        "prescribed_treatments": prescribed,
+        "health_flags": (sorted(flag_set)
+                         if flag_set is not None else None),
+        "may_need_immobilization": (
+            severity in ("serious", "critical")
+            or bool(flag_set and flag_set & {
+                "rq_immobilize", "rq_traction"})),
         "note": ("Treatment is unknown until a diagnostician "
                  "prescribes it; possible_treatments is what the "
-                 "severity suggests, not a prescription."),
+                 "severity suggests, not a prescription."
+                 if needs_diagnosis else
+                 "Diagnosed: prescribed_treatments is what the "
+                 "game requested (rq_* health flags)."),
     }
 
 
@@ -505,9 +556,9 @@ _SEVERITY_RANK = {"critical": 0, "serious": 1, "minor": 2}
 def triage_all(citizens: Any) -> dict[str, Any]:
     """Triage every citizen record. Returns patients worst-first
     plus counts. ``needs_hospital`` is True when any patient
-    exists; ``undiagnosed`` is the patient count (the observe
-    state carries no diagnosis field, so every patient is treated
-    as undiagnosed — see the module docstring).
+    exists; ``undiagnosed`` counts patients still owing a
+    diagnosis (rq_diagnosis, or every patient on an old
+    collect with no health flags).
     """
     citizens = _require_list(citizens, "citizens")
     patients = [triage_patient(c) for c in citizens]
@@ -522,7 +573,8 @@ def triage_all(citizens: Any) -> dict[str, Any]:
         "patients": patients,
         "counts": counts,
         "total": len(patients),
-        "undiagnosed": len(patients),
+        "undiagnosed": sum(1 for p in patients
+                           if p["needs_diagnosis"]),
         "needs_hospital": len(patients) > 0,
     }
 

@@ -2905,7 +2905,8 @@ def build_diary_feed(store: Any, journal: Any,
             _ev.get("reports") or _ev.get("weather")
             or _ev.get("completions") or _ev.get("cancellations")
             or _ev.get("arrivals") or _ev.get("departures")
-            or _ev.get("deaths") or _ev.get("distress")
+            or _ev.get("deaths") or _ev.get("pet_deaths")
+            or _ev.get("distress")
             or _ev.get("stock_alerts") or _ev.get("threats")
             or _ev.get("story_beats"))
     # Source coverage (P0-2): the feed states which sources were
@@ -3324,8 +3325,20 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
         parts.append("Record for this day:\n" + "\n".join(cov_lines))
     if ev.get("has_events"):
         elines = []
+        pet_death_names = {
+            d.get("name") for d in _as_list(ev.get("pet_deaths"))
+            if isinstance(d, dict) and d.get("name")}
         for text in _as_list(ev.get("reports")):
             if isinstance(text, str):
+                # The pet-death line below already tells this
+                # death with its owner; the raw announcement
+                # ("Stukos Uzolluslem, Cat (Tame) has been
+                # found dead.", live 2026-12-14) would
+                # double-tell it.
+                if any(name in text for name in pet_death_names) \
+                        and ("found dead" in text
+                             or "has died" in text):
+                    continue
                 elines.append(f"Announced: {text}")
         for text in _as_list(ev.get("weather")):
             if isinstance(text, str):
@@ -3385,6 +3398,24 @@ def diary_prompt(feed: dict[str, Any]) -> list[dict[str, str]]:
                 elines.append(
                     f"Died: {d.get('name') or ''} died today (the record "
                     "does not give the cause).")
+        for d in _as_list(ev.get("pet_deaths")):
+            if not isinstance(d, dict):
+                continue
+            # Pet death with its owner (pet_owner relation,
+            # resolved by the poller before the unit vanished):
+            # the entry may grieve with the owner by name, and
+            # must not invent a cause the record does not give.
+            pet = d.get("name") or d.get("race") or "a pet"
+            owner = d.get("owner") or ""
+            race = d.get("race")
+            what = (f"{pet} the {race}"
+                    if d.get("name") and race else str(pet))
+            elines.append(
+                f"Pet death: {what}, {owner}'s pet, died today "
+                "(the record does not give the cause)."
+                if owner else
+                f"Pet death: {what} died today "
+                "(the record does not give the cause).")
         for d in _as_list(ev.get("distress")):
             if not isinstance(d, dict):
                 continue
@@ -5279,6 +5310,68 @@ def _check_relationships(body: str, feed: dict[str, Any]) -> None:
             continue
 
 
+def _check_pet_owners(body: str, feed: dict[str, Any]) -> None:
+    """Raise ValueError when the entry gives a named pet the
+    wrong owner. Ground truth: the feed's pet_deaths (owner
+    from the pet_owner relation, resolved before the pet
+    vanished) plus living dwarves' pet relations. Only the
+    explicit "<Owner>'s pet" form naming a known pet in the
+    same sentence is checked; a pet the feed does not carry
+    is no signal, never a guess."""
+    known: dict[str, str] = {}
+    for d in _as_list(_as_dict(feed.get("events")).get(
+            "pet_deaths")):
+        if isinstance(d, dict) and d.get("name") \
+                and d.get("owner"):
+            known[str(d["name"]).lower()] = str(d["owner"])
+    dwarves = [r for r in _as_list(feed.get("dwarves"))
+               if isinstance(r, dict)]
+    for r in dwarves:
+        for rel in _as_list(r.get("relations")):
+            if isinstance(rel, dict) \
+                    and rel.get("type") == "pet" \
+                    and rel.get("name") and r.get("name"):
+                known.setdefault(str(rel["name"]).lower(),
+                                 str(r["name"]))
+    if not known or not isinstance(body, str):
+        return
+    # Owner candidates: every feed dwarf + every known owner,
+    # by full name and by unique first token.
+    candidates: dict[str, str] = {}
+    names = [str(r["name"]) for r in dwarves if r.get("name")]
+    names += list(known.values())
+    first_counts: dict[str, int] = {}
+    for n in names:
+        toks = _name_tokens(n)
+        if toks:
+            first_counts[toks[0].lower()] = \
+                first_counts.get(toks[0].lower(), 0) + 1
+    for n in names:
+        candidates[n.lower()] = n
+        toks = _name_tokens(n)
+        if toks and first_counts.get(toks[0].lower()) == 1:
+            candidates[toks[0].lower()] = n
+    for sentence in _split_sentences(body.lower()):
+        pets = [pet for pet in known if pet in sentence]
+        if not pets:
+            continue
+        for m in re.finditer(r"'s\s+pet\b", sentence):
+            before = sentence[:m.start()].rstrip()
+            claimed = None
+            for cand, full in candidates.items():
+                if before.endswith(cand):
+                    claimed = full
+                    break
+            if claimed is None:
+                continue
+            for pet in pets:
+                if known[pet].lower() != claimed.lower():
+                    raise ValueError(
+                        f"diary AI entry calls {pet} "
+                        f"{claimed}'s pet but the feed has "
+                        f"{known[pet]} as its owner")
+
+
 # A stock-change sentence ("Drink fell from nine to six") is
 # either a same-day change -- the day's events account for it --
 # or a ledger interval, which must carry both endpoint dates
@@ -5727,6 +5820,7 @@ def _validate_ai_entry(text: str, feed: dict[str, Any]) -> str:
     _check_group_claims(body, feed)
     _check_numbers(body, feed)
     _check_relationships(body, feed)
+    _check_pet_owners(body, feed)
     _check_stock_intervals(body, feed)
     _check_quiet_day_shape(body, feed)
     _check_entry_shape(body, feed)

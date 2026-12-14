@@ -49,7 +49,11 @@ and noise-filtered:
   (a "gone" whose unit has a later citizen_new is the poller
   re-baselining after a reload, not a departure).
 - deaths: citizen deaths only (unit_death resolved through the
-  name map); wildlife deaths counted only. VG-40: when the caller
+  name map); wildlife deaths counted only. A pet death (a
+  unit_death carrying owner_name from the pet_owner relation,
+  resolved by the poller against the previous snapshot) lands
+  in pet_deaths as {name, race, owner, owner_id, unit_id} —
+  the diary names whose pet died, never a wildlife count. VG-40: when the caller
   passes the Store, a unit_death for a unit with a Store sample
   AFTER the death tick is refuted — the same corroboration gate
   as death_backfill (a rewound-timeline / crash-day false death,
@@ -991,7 +995,8 @@ def read_day_events(events_path: str | Path | None,
     result: dict[str, Any] = {
         "reports": [], "weather": [], "completions": [],
         "cancellations": [], "arrivals": [], "departures": [],
-        "deaths": [], "deaths_refuted": [], "distress": [],
+        "deaths": [], "deaths_refuted": [], "pet_deaths": [],
+        "distress": [],
         "wildlife_arrivals": 0, "wildlife_deaths": 0,
         "dropped_reports": 0, "has_events": False,
         "known_names": {}, "stock_alerts": [], "threats": [],
@@ -1277,6 +1282,35 @@ def read_day_events(events_path: str | Path | None,
                 if entry not in result["deaths_refuted"]:
                     result["deaths_refuted"].append(entry)
                 continue
+            # Pet death: the bus row carries the owner (the
+            # poller resolved the pet_owner relation against
+            # the previous snapshot). Strict validation — a
+            # malformed owner is no owner, and the death falls
+            # through to the citizen/wildlife split below,
+            # never a guessed owner. The pet's own name may be
+            # empty (an unnamed work animal); race still names
+            # what died.
+            owner_name = udata.get("owner_name")
+            owner_id = udata.get("owner_id")
+            if (isinstance(owner_name, str)
+                    and owner_name.strip()
+                    and type(owner_id) is int):
+                pet_name = udata.get("name")
+                race = udata.get("race")
+                entry = {
+                    "name": (pet_name.strip()
+                             if isinstance(pet_name, str)
+                             and pet_name.strip() else None),
+                    "race": (race.strip()
+                             if isinstance(race, str)
+                             and race.strip() else None),
+                    "owner": owner_name.strip(),
+                    "owner_id": owner_id,
+                    "unit_id": uid,
+                }
+                if entry not in result["pet_deaths"]:
+                    result["pet_deaths"].append(entry)
+                continue
             nm = resolve(uid, tick)
             if nm:
                 result["deaths"].append({"name": nm})
@@ -1443,7 +1477,8 @@ def read_day_events(events_path: str | Path | None,
         result["reports"] or result["weather"]
         or result["completions"] or result["cancellations"]
         or result["arrivals"] or result["departures"]
-        or result["deaths"] or result["distress"]
+        or result["deaths"] or result["pet_deaths"]
+        or result["distress"]
         or result["stock_alerts"] or result["threats"]
         or result["story_beats"])
     return result

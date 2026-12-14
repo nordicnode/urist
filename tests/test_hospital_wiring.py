@@ -85,7 +85,11 @@ class TestResolveHospitalStep(unittest.TestCase):
         # The input is never mutated.
         self.assertNotIn("unit", step["kwargs"])
 
-    def test_unresolvable_candidate_leaves_kwargs(self):
+    def test_unskilled_fallback_toggles_a_sane_citizen(self):
+        # Live 2026-12-14 r2212-zok: no DIAGNOSE skill in the
+        # fort held the staffing step forever. An unskilled
+        # diagnostician still diagnoses, so the resolver
+        # falls back to a sane unwounded citizen.
         summary = {"staffing": {
             "gaps": ["diagnostician"],
             "roles": {"diagnostician": {
@@ -93,10 +97,10 @@ class TestResolveHospitalStep(unittest.TestCase):
         state = {"units": {"citizens": [
             {"id": 7, "name": "Mestthos"}]}}
         out = _resolve_hospital_step(_labor_step(), summary, state)
-        self.assertNotIn("unit", out["kwargs"])
-        self.assertNotIn("on", out["kwargs"])
+        self.assertEqual(out["kwargs"]["unit"], 7)
+        self.assertIs(out["kwargs"]["on"], True)
 
-    def test_name_with_no_matching_citizen_leaves_kwargs(self):
+    def test_name_with_no_matching_citizen_falls_back(self):
         summary = {"staffing": {
             "gaps": ["diagnostician"],
             "roles": {"diagnostician": {
@@ -104,6 +108,19 @@ class TestResolveHospitalStep(unittest.TestCase):
                 "best": {"name": "Gone", "rating_num": 1}}}}}
         state = {"units": {"citizens": [
             {"id": 7, "name": "Mestthos"}]}}
+        out = _resolve_hospital_step(_labor_step(), summary, state)
+        self.assertEqual(out["kwargs"]["unit"], 7)
+
+    def test_no_eligible_citizen_leaves_kwargs(self):
+        summary = {"staffing": {
+            "gaps": ["diagnostician"],
+            "roles": {"diagnostician": {
+                "labor": "DIAGNOSE", "best": None}}}}
+        state = {"units": {"citizens": [
+            {"id": 7, "name": "Mestthos", "wound_count": 2,
+             "mood_name": "none"},
+            {"id": 8, "name": "Urist", "wound_count": 0,
+             "mood_name": "Berserk"}]}}
         out = _resolve_hospital_step(_labor_step(), summary, state)
         self.assertNotIn("unit", out["kwargs"])
 

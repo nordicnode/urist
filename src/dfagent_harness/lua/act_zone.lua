@@ -37,6 +37,16 @@ local ok, err = pcall(function()
   b.type = df.civzone_type.ActivityZone
   b.zone_flags[zt] = true
   b.zone_flags.active = true
+  if zt == 'hospital' then
+    -- A UI-designated hospital has is_room=true (field diff
+    -- UI vs lua zone, live 2026-12-14); match it. NOTE: this
+    -- alone did not make the lua zone functional that day:
+    -- recovery/diagnosis happened at a UI-designated zone,
+    -- while the lua zone (is_room=true) still generated no
+    -- recovery/suture/supply jobs over ~30000 ticks. The
+    -- remaining registration difference is unidentified.
+    b.is_room = true
+  end
   if PARAMS.is_pond == true then
     if zt ~= 'pit_pond' then
       result = {ok = false, error = 'is_pond needs a pit_pond '

@@ -2498,6 +2498,53 @@ def _resolve_hospital_step(step: dict[str, Any],
     kwargs = step.get("kwargs")
     if not isinstance(kwargs, dict):
         return out
+    if step.get("action") == "build_furniture":
+        # Resolve a free tile inside the hospital zone rect:
+        # a rect tile no building centre occupies. The site
+        # probe re-verifies (Civzone overlap is exempt since
+        # 2026-12-14); a tile the probe refuses backs off
+        # like any failed build. No rect / no free tile
+        # leaves kwargs bare and the planner holds.
+        if not isinstance(summary, dict) \
+                or not isinstance(state, dict):
+            return out
+        hosp = summary.get("hospital")
+        zones = (hosp.get("hospital_zones")
+                 if isinstance(hosp, dict) else None)
+        if not isinstance(zones, list) or not zones:
+            return out
+        zone = zones[0] if isinstance(zones[0], dict) else {}
+        try:
+            x1, y1 = int(zone["x1"]), int(zone["y1"])
+            x2, y2 = int(zone["x2"]), int(zone["y2"])
+            z = int(zone["z"])
+        except (KeyError, TypeError, ValueError):
+            return out
+        buildings = state.get("buildings")
+        entries = (buildings.get("list")
+                   if isinstance(buildings, dict) else None)
+        occupied = set()
+        for e in entries or []:
+            if not isinstance(e, dict) \
+                    or e.get("type") == "Civzone":
+                continue
+            centre = e.get("center")
+            if isinstance(centre, (list, tuple)) \
+                    and len(centre) == 3:
+                occupied.add(tuple(centre))
+            elif all(type(e.get(k)) is int
+                     for k in ("x1", "y1", "x2", "y2", "z")):
+                for bx in range(e["x1"], e["x2"] + 1):
+                    for by in range(e["y1"], e["y2"] + 1):
+                        occupied.add((bx, by, e["z"]))
+        for ty in range(y1, y2 + 1):
+            for tx in range(x1, x2 + 1):
+                if (tx, ty, z) not in occupied:
+                    out_kwargs = dict(kwargs)
+                    out_kwargs["pos"] = [tx, ty, z]
+                    out["kwargs"] = out_kwargs
+                    return out
+        return out
     if step.get("action") != "labor_toggle":
         return out
     if not isinstance(summary, dict) or not isinstance(state, dict):
@@ -2523,12 +2570,12 @@ def _resolve_hospital_step(step: dict[str, Any],
                     if isinstance(candidate, str) and candidate:
                         name = candidate
                 break
+    units = state.get("units")
+    citizens = (units.get("citizens")
+                if isinstance(units, dict) else None)
+    if not isinstance(citizens, list):
+        citizens = []
     if name is not None:
-        units = state.get("units")
-        citizens = (units.get("citizens")
-                    if isinstance(units, dict) else None)
-        if not isinstance(citizens, list):
-            citizens = []
         for c in citizens:
             if (isinstance(c, dict) and c.get("name") == name
                     and isinstance(c.get("id"), int)
@@ -2536,6 +2583,33 @@ def _resolve_hospital_step(step: dict[str, Any],
                 out_kwargs["unit"] = c["id"]
                 out_kwargs["on"] = True
                 break
+    if "unit" not in out_kwargs:
+        # No skilled candidate (live 2026-12-14 r2212-zok:
+        # no DIAGNOSE/SUTURE skill in the fort, so the
+        # staffing step held forever and no patient could
+        # ever be diagnosed). An unskilled diagnostician
+        # still diagnoses — skill affects quality/speed, not
+        # whether the job generates. Fall back to a sane,
+        # unwounded citizen who does not already hold the
+        # labor; the patient themself is never their own
+        # doctor here.
+        for c in citizens:
+            if not isinstance(c, dict):
+                continue
+            cid = c.get("id")
+            if type(cid) is not int:
+                continue
+            if c.get("mood_name") not in (None, "none"):
+                continue
+            if type(c.get("wound_count")) is int \
+                    and c["wound_count"] > 0:
+                continue
+            labors = c.get("labors")
+            if isinstance(labors, list) and labor in labors:
+                continue
+            out_kwargs["unit"] = cid
+            out_kwargs["on"] = True
+            break
     out["kwargs"] = out_kwargs
     return out
 
@@ -13649,20 +13723,24 @@ class Daemon:
 
     def _find_hospital_zone_site(
             self) -> Optional[tuple[int, int, int, int, int]]:
-        """One underground hospital-zone search (R2-11).
+        """One hospital-zone search (R2-11).
 
         The placement cache's zone sites are surface 5x5s; a
         built-up fort has none, so the hospital step would hold
         forever. A hospital belongs indoors: search one level
-        below the surface, in the dug room (the same level the
-        underground farm search uses), tight radius. The search
-        tries 5x5 first, then 3x3 — the dug rooms are narrow
-        (verified live on Udibendok/region5: the z=49 rooms are
-        3-wide floor strips, so no 5x5 fits but two 3x3 sites
-        verify). Returns (x, y, z, width, height). Runs only
-        while a wounded dwarf needs a hospital and no surface
-        site exists; the caller caches the hit. Best-effort:
-        any failure reads as no site, never a dead tick.
+        below the surface first, in the dug room (the same
+        level the underground farm search uses), tight radius,
+        5x5 then 3x3 — the dug rooms are narrow (verified live
+        on Udibendok/region5: the z=49 rooms are 3-wide floor
+        strips, so no 5x5 fits but two 3x3 sites verify). Then
+        the surface itself at 3x3: a surface fort with no dug
+        room (r2212-zok, live 2026-12-14: no free 3x3 at z=54
+        near the wagon, verified 3x3s at z=55) otherwise holds
+        the zone step forever. Returns (x, y, z, width,
+        height). Runs only while a wounded dwarf needs a
+        hospital and no cached site exists; the caller caches
+        the hit. Best-effort: any failure reads as no site,
+        never a dead tick.
         """
         cache = self._placement_cache
         if not cache or self.client is None:
@@ -13680,30 +13758,33 @@ class Daemon:
                            and not isinstance(v, bool)
                            for v in from_pos[:3])):
             return None
-        for width, height in ((5, 5), (3, 3)):
-            try:
-                from . import placement as placement_mod
-                found = placement_mod.find_sites(
-                    self.client, "zone", width, height,
-                    (centre[0], centre[1]), centre[2],
-                    (from_pos[0], from_pos[1], from_pos[2]),
-                    limit=3, search_radius=10,
-                    z_levels=(centre[2] - 1,),
-                    ctx=getattr(self, "_score_ctx", None),
-                    subtype="hospital")
-            except Exception:  # noqa: BLE001 - try the next size
-                continue
-            if not isinstance(found, dict):
-                continue
-            sites = found.get("sites") or []
-            if not sites or not isinstance(sites[0], dict):
-                continue
-            pos = sites[0].get("pos")
-            if (isinstance(pos, (list, tuple)) and len(pos) == 3
-                    and all(isinstance(v, int)
-                            and not isinstance(v, bool)
-                            for v in pos)):
-                return (pos[0], pos[1], pos[2], width, height)
+        for z_level, sizes in (
+                (centre[2] - 1, ((5, 5), (3, 3))),
+                (centre[2], ((3, 3),))):
+            for width, height in sizes:
+                try:
+                    from . import placement as placement_mod
+                    found = placement_mod.find_sites(
+                        self.client, "zone", width, height,
+                        (centre[0], centre[1]), centre[2],
+                        (from_pos[0], from_pos[1], from_pos[2]),
+                        limit=3, search_radius=10,
+                        z_levels=(z_level,),
+                        ctx=getattr(self, "_score_ctx", None),
+                        subtype="hospital")
+                except Exception:  # noqa: BLE001 - try the next size
+                    continue
+                if not isinstance(found, dict):
+                    continue
+                sites = found.get("sites") or []
+                if not sites or not isinstance(sites[0], dict):
+                    continue
+                pos = sites[0].get("pos")
+                if (isinstance(pos, (list, tuple)) and len(pos) == 3
+                        and all(isinstance(v, int)
+                                and not isinstance(v, bool)
+                                for v in pos)):
+                    return (pos[0], pos[1], pos[2], width, height)
         return None
 
     def _diagnose_suspended_jobs(self, state: dict[str, Any],

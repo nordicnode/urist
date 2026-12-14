@@ -24,6 +24,27 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/hospital-chain` (hospital chain + diary pet-death owner, UNMERGED; coordinator gates)
+
+Diary pet-death owner naming PROVED live end-to-end
+(proof/hospital-chain): units.lua livestock carries owner
+(animal's Pet slot), poller resolves owner_name from the
+previous snapshot, day_events pet_deaths (not wildlife),
+diary prompt names "<owner>'s pet", validator rejects a
+wrong owner, found-dead announcement deduped. Hospital
+chain PARTIAL: health_flags triage (syndrome wounds are
+not patients), zone site surface fallback, Civzone
+furniture-overlap exemption, Bed/Table/Chest furnishing
+in-zone, unskilled staffing fallback, CMD appointment,
+and recovery+diagnosis at a UI-designated zone all
+live-proved; a lua-created hospital zone is inert even
+with is_room=true (UI parity), so treatment completion
+(suture/supply hauling) is UNVERIFIED and USE_CASES
+row 13 says so. Remainders: lua zone registration,
+traction-bench make spec, soap production, furniture
+item auto-production, CMD planner step, probe_depot
+Civzone overlap. Scratch torn down verified.
+
 ## 2026-12-14 — branch `track/r2-21-milk-completion` (R2-21 milk-completion + guard reachability + pet direction, UNMERGED; coordinator gates)
 
 Milk-completion closed live: direct MakeCheese job

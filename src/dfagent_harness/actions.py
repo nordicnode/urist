@@ -1235,7 +1235,17 @@ def repair_workshop_jobs(client: DFHackClient,
 #: (the Construct<kind> job consumes the item).
 FURNITURE_ITEMS: dict[str, str] = {
     "Bed": "BED", "Table": "TABLE", "Chair": "CHAIR", "Door": "DOOR",
-    "Coffin": "COFFIN", "Chest": "CHEST", "Cabinet": "CABINET",
+    "Coffin": "COFFIN",
+    # Chest: the building_type is Box and the item type is
+    # BOX in 0.47.05 (live 2026-12-14: building_type.Box,
+    # item_type.BOX, 11 BOX items in stock; there is no
+    # CHEST item type and no Chest building type, so the old
+    # mapping could never place one). act_furniture.lua maps
+    # the kind name Chest -> Box.
+    "Chest": "BOX", "Cabinet": "CABINET",
+    # TractionBench: hospital furniture (building_type 45,
+    # item_type TRACTION_BENCH 83, live 2026-12-14).
+    "TractionBench": "TRACTION_BENCH",
     "ArmorStand": "ARMORSTAND", "WeaponRack": "WEAPONRACK",
     "Statue": "STATUE", "Floodgate": "FLOODGATE", "Hatch": "HATCH",
     "Grate": "GRATE", "Slab": "SLAB",
@@ -7327,6 +7337,13 @@ def build_furniture(client: DFHackClient, kind: str,
             fix = (f"make one first: build a {shop_name} "
                    f"workshop, then queue_job job={make_job} "
                    f"at it")
+        elif kind == "TractionBench":
+            fix = ("make one first: a traction bench is built "
+                   "at a mechanic's workshop from a table, a "
+                   "mechanism and a rope/chain "
+                   "(ConstructTractionBench); the harness has "
+                   "no queue_job spec for it yet, so place it "
+                   "once a TRACTION_BENCH item is in stock")
         elif kind == "Chain":
             fix = ("make one first: manager order MakeChain at a "
                    "forge naming the metal (make_chain), then "

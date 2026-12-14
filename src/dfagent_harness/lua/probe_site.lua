@@ -191,7 +191,14 @@ local ok, err = pcall(function()
       end
     end
     for _, bd in ipairs(df.global.world.buildings.all) do
+      -- A Civzone is abstract: furniture and workshops are
+      -- built INSIDE zones by design (hospital beds in the
+      -- hospital zone, live 2026-12-14 scratch: every
+      -- build_furniture inside hospital zone #26 was refused
+      -- 'building Civzone #26 overlaps site', so no hospital
+      -- could ever be furnished). Zones never block a site.
       if bd.z == PARAMS.z
+        and tostring(df.building_type[bd:getType()]) ~= 'Civzone'
         and bd.x2 >= PARAMS.x and bd.x1 < PARAMS.x + PARAMS.width
         and bd.y2 >= PARAMS.y and bd.y1 < PARAMS.y + PARAMS.height then
         problems[#problems+1] = 'building ' .. tostring(df.building_type[bd:getType()])

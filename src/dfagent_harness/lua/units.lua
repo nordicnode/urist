@@ -210,6 +210,21 @@ local ok, err = pcall(function()
       for _, w in ipairs(u.body.wounds) do
         wounds[#wounds+1] = {id = w.id, parts = #w.parts}
       end
+      -- Healthcare request flags (unit_health_flags, live
+      -- 2026-12-14): a wound alone is NOT a patient — the
+      -- two wounded citizens on r2212-zok carry syndrome
+      -- wounds with every rq_* flag false, so no diagnosis
+      -- or treatment job will ever generate for them.
+      -- Triage reads these flags; only true flags ride.
+      local health_flags = dfh_arr()
+      if u.health then
+        for i = 0, 10 do
+          if u.health.flags[i] then
+            health_flags[#health_flags+1] =
+              tostring(df.unit_health_flags[i])
+          end
+        end
+      end
       local job = nil
       local cur = u.job.current_job
       if cur then
@@ -292,6 +307,7 @@ local ok, err = pcall(function()
         emotions = dfh_emotions(u),
         wounds = wounds,
         wound_count = #wounds,
+        health_flags = health_flags,
         goal = goal,
         clothing = clothing,
       }
@@ -314,7 +330,18 @@ local ok, err = pcall(function()
       if is_an then
         if dfh_try(function() return dfhack.units.isTame(u) end,
                    false) then
-          livestock[#livestock+1] = compact(u, 'livestock', 'pet')
+          local rec = compact(u, 'livestock', 'pet')
+          -- Owner: the animal's own Pet slot holds its owner's
+          -- unit id (live 2026-12-14, cat 10206 Pet=10205; a
+          -- stray tame animal has -1). Carried so a pet death
+          -- can name its owner (diary pet-death naming) — the
+          -- compact record otherwise drops the relation.
+          local owner = dfh_try(function()
+            return u.relationship_ids.Pet end, nil)
+          if owner ~= nil and owner >= 0 then
+            rec.owner = owner
+          end
+          livestock[#livestock+1] = rec
         else
           wildlife[#wildlife+1] = compact(u, 'wildlife', 'wild')
         end

@@ -24,6 +24,42 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-31-r2-32` (R2-31 observations + R2-32 step-11 remainder, UNMERGED; coordinator gates)
+
+R2-31 CLOSABLE: R10 design pass done (docs/DIARY.md) and built.
+Story beats (game-originated, edge-triggered, named actor or
+fort-level consequence) now reach the diary feed: typed bus
+beats (strange_mood, caravan/departed, invasion, crime,
+punishment, mandate/expiring, flood) via day_events.story_beats
+rendered "Noted: ..."; journal beats (liaison_meeting,
+flood_detected/cleared, world_announcement) join the daily
+summary observations beside distress. Root causes fixed:
+read_day_events had no branch for typed beats; flood journal
+rows carried absolute ticks and liaison rows none, so the
+diary day filter could never place them (now year-local tick
++ year). Beat-only day lifts the quiet-day cap. Live scratch
+:186/5086/8866 (gen2 1051-03-01): forced Secretive mood on
+Rakust Alnistun -> poller bus strange_mood evt-16 tick 67924
+-> feed story_beats + prompt Noted line; world_announcement
+beat ("withdraws from society...") in observations beside
+distress in the same feed. proof/r2-31-r2-32/PROOF.md,
+scratch torn down rc=0.
+
+R2-32 remainder: use-case enumeration written
+(docs/USE_CASES.md, 14 cases with detection/read/route/
+verify/proof; forgotten beast, mood-spiral recovery, hospital
+chain, natural siege honestly UNVERIFIED) and the dfkit
+See/Target/Act/Verify scorecard scored in docs/EVALUATION.md
+(no axis 0-1; hospital/knowledge Act = 2 frontier). Meeting
+read live on scratch: real focus dwarfmode/Default, depot
+False, leader True -> describe_liaison_meeting honest
+no-meeting; agreement presentation from the real planner tick
+(elf caravan, cloth/wood requests, warnings, options,
+recommendation drop_warned_items) and snapshot trade line
+read clean. Honest limit: no liaison was present on this
+fort/season, so a live in-meeting read is still unproven;
+row stays OPEN for that + the UNVERIFIED use cases.
+
 ## 2026-12-14 — branch `track/r2-21-irrigation` (R2-21 irrigation remainder, UNMERGED; coordinator gates merge/deploy)
 
 Irrigation built generally and live-proved; R2-21 stays OPEN

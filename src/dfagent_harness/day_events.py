@@ -67,6 +67,9 @@ and noise-filtered:
   its exact (unit_id, death_tick), so a later genuine death
   for the same unit at a different tick still lands.
 - distress: dwarf_distress events (named dwarf + kind).
+- story_beats: R2-31 typed beats (strange mood, caravan,
+  invasion, crime, punishment, mandate, flood) as overseer
+  sentences — see STORY_BEAT_TYPES.
 
 A missing or unreadable file yields an empty result
 (has_events False), never an error: the June/July diary dates have
@@ -90,6 +93,93 @@ from .death_backfill import RefutedDeath, refuting_sample_tick
 # Jobs a dwarf does every day without it being news. Counted with
 # their distinct workers; never narrated one by one.
 ROUTINE_JOBS = frozenset({"Drink2", "Eat", "Sleep"})
+
+#: R2-31 (R10 design pass): the observations channel's story
+#: beats. A beat is a game-originated, edge-triggered event with
+#: a named actor or a fort-level consequence — the things an
+#: overseer would write down that are neither a decision nor a
+#: distress diagnostic. Before this, read_day_events had no
+#: branch for these typed bus events, so a strange mood, a
+#: caravan at the depot, an invasion, a crime, a punishment, a
+#: mandate, or a flood never reached the diary feed at all
+#: (only their announcement-text shadows did, when the game
+#: happened to announce them). Deliberately excluded: harness
+#: operations (daemon/dialog/quicksave kinds), job completions
+#: (volume; completions above), stock_low and dwarf_distress
+#: (already rendered), arrivals/deaths (already rendered),
+#: season_change (the ledger date says it), and threat/
+#: hostile_spawn (rendered as threats above).
+STORY_BEAT_TYPES = frozenset({
+    "strange_mood", "caravan", "caravan_departed", "invasion",
+    "crime", "punishment", "mandate", "mandate_expiring",
+    "flood",
+})
+
+
+def _beat_text(value: Any) -> str:
+    """One clean string field of a beat payload, else "". A
+    malformed payload degrades to the kind's generic sentence,
+    never a raise and never an invented specific."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split()).strip()
+    return text[:160]
+
+
+def story_beat_sentence(etype: Any, data: Any) -> str | None:
+    """One overseer sentence for a story-beat bus event, or
+    None when ``etype`` is not a beat. Only fields the emitters
+    actually carry are read (events.py: strange_mood
+    dwarf_name/mood_type; caravan caravan.civ_name/race +
+    summary; invasion args; crime text; flood summary;
+    mandate mandate{...}); anything missing falls back to the
+    generic sentence for the kind."""
+    if etype not in STORY_BEAT_TYPES:
+        return None
+    d = data if isinstance(data, dict) else {}
+    if etype == "strange_mood":
+        name = _beat_text(d.get("dwarf_name"))
+        mood = _beat_text(d.get("mood_type"))
+        if name and mood:
+            return f"{name} was taken by a strange mood ({mood})."
+        if name:
+            return f"{name} was taken by a strange mood."
+        return "A dwarf was taken by a strange mood."
+    if etype in ("caravan", "caravan_departed"):
+        car = d.get("caravan") if isinstance(
+            d.get("caravan"), dict) else {}
+        who = (_beat_text(car.get("civ_name"))
+               or _beat_text(car.get("race")))
+        if etype == "caravan":
+            return (f"A caravan from {who} reached the depot."
+                    if who else
+                    "A caravan reached the depot.")
+        return (f"The caravan from {who} left."
+                if who else "The caravan left.")
+    if etype == "invasion":
+        return "An invasion came upon the fort."
+    if etype == "crime":
+        text = _beat_text(d.get("text"))
+        return (f"A crime was witnessed: {text}"
+                if text else
+                "A crime was recorded in the fort.")
+    if etype == "punishment":
+        return "A punishment was carried out under the justice system."
+    if etype in ("mandate", "mandate_expiring"):
+        m = d.get("mandate") if isinstance(
+            d.get("mandate"), dict) else {}
+        item = (_beat_text(m.get("item_name"))
+                or _beat_text(m.get("item")))
+        if etype == "mandate_expiring":
+            return ("A noble mandate was running out of time"
+                    + (f" ({item})." if item else "."))
+        return ("A noble mandate was issued"
+                + (f" for {item}." if item else "."))
+    # flood
+    summary = _beat_text(d.get("summary"))
+    return (f"Water where it should not be: {summary}"
+            if summary else
+            "Water flooded part of the fort.")
 
 # The watcher re-reports one completion many times, and — the
 # defect the first dedup rule missed — one real completion can
@@ -905,6 +995,7 @@ def read_day_events(events_path: str | Path | None,
         "wildlife_arrivals": 0, "wildlife_deaths": 0,
         "dropped_reports": 0, "has_events": False,
         "known_names": {}, "stock_alerts": [], "threats": [],
+        "story_beats": [],
         # Source coverage (P0-2): which event sources were live
         # for this day. The bus and the watch log end on different
         # days (the watch log ends 06-14, the bus runs to 07-08),
@@ -1214,6 +1305,10 @@ def read_day_events(events_path: str | Path | None,
                 entry = {"kind": kind, "units": units}
                 if entry not in result["stock_alerts"]:
                     result["stock_alerts"].append(entry)
+        elif etype in STORY_BEAT_TYPES:
+            sentence = story_beat_sentence(etype, data)
+            if sentence and sentence not in result["story_beats"]:
+                result["story_beats"].append(sentence)
         elif etype in ("hostile_spawn", "threat"):
             nm = data.get("name") or ""
             race = data.get("race") or ""
@@ -1349,5 +1444,6 @@ def read_day_events(events_path: str | Path | None,
         or result["completions"] or result["cancellations"]
         or result["arrivals"] or result["departures"]
         or result["deaths"] or result["distress"]
-        or result["stock_alerts"] or result["threats"])
+        or result["stock_alerts"] or result["threats"]
+        or result["story_beats"])
     return result

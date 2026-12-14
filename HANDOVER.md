@@ -24,6 +24,41 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/rr4-7-catalog-budget` (RR4-7 catalog cap growth guard, UNMERGED; coordinator gates merge/deploy)
+
+Catalog cap had been raised 51,400 -> 52,800 -> 55,200 ->
+57,100 with no tie to snapshot token cost. Measured:
+live catalog 56,152 chars = 18,717 accountant tokens
+(62% of the 30,000 snapshot target) / 14,038 wire;
+system + catalog + target-size snapshot = 50,352
+accountant tokens vs the 60,000 warning threshold.
+Guard general, in decision_llm: CATALOG_BUDGET_TOKENS =
+60% of TARGET_TOKENS (18,000; the cap itself must fit it,
+so a cap raise past the budget fails the test),
+PROMPT_BUDGET_TOKENS = WARNING_TOKENS for system +
+catalog + snapshot, prompt_budget_report() measures by
+part (accountant + wire), ModelDecider.decide and
+GET /v1/decider/prompt refuse catalog_over_budget loud
+(same as catalog_incomplete) and the prompt route carries
+prompt_budget on every served prompt. Safe trims, compact
+rendering only (full /v1/catalog truthful): harness
+wait-bound timeout/*_timeout params (all 57 actions),
+required:false / default:null, ensure_ascii=False.
+Full 56,975 -> 50,427 / live 56,152 -> 49,609 chars
+(16,536 accountant, 55.1% of target), nothing omitted;
+cap lowered 57,100 -> 51,000. Live scratch :188/5088
+(recorded HTTP 8818, no daemon) brew-warn-base Zokunthob
+tick 373492 paused: snapshot 9,375 chars / 3,125
+accountant tokens, prompt total 21,296 accountant /
+15,971 wire within both budgets; padded-catalog leg
+refused catalog_over_budget before any provider call.
+proof/rr4-7-catalog-budget/PROOF.md; teardown + check
+rc=0 (DF 4118, Xvfb 4099 gone, ports free). Honest
+limit: accountant/wire counts are the harness's own
+estimators, not a provider tokenizer; the 60% share is a
+stated policy bound, re-derivable only by changing the
+guard with its reason, never by moving the cap alone.
+
 ## 2026-12-14 — branch `track/r2-31-r2-32` (R2-31 observations + R2-32 step-11 remainder, UNMERGED; coordinator gates)
 
 R2-31 CLOSABLE: R10 design pass done (docs/DIARY.md) and built.

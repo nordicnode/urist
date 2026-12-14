@@ -53,14 +53,18 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .actions import ACTIONS
+from .assembler import (TARGET_TOKENS, WARNING_TOKENS,
+                        TokenAccountant)
 from .catalog import TASK_PARAMS, catalog
 from .freeinference import API_KEY_PATH, FREEINFERENCE_BASE, USER_AGENT
 from .freepi import MAX_COMPLETION_TOKENS
 from .planner import Decision
+from .spatial import estimate_tokens
 from .typed_ids import validate_kwargs
 
 __all__ = [
     "ACTION_DEFAULTS",
+    "CATALOG_BUDGET_TOKENS",
     "CATALOG_MAX_CHARS",
     "DIG_ACTIONS",
     "LIVE_PLAY_ADDENDUM",
@@ -79,7 +83,9 @@ __all__ = [
     "SYSTEM_PROMPT_KNOWLEDGE",
     "TASK_DEFAULTS",
     "_PARSE_RETRY_PROMPT",
+    "PROMPT_BUDGET_TOKENS",
     "compact_catalog_text",
+    "prompt_budget_report",
     "parse_model_reply",
     "system_prompt_for",
     "validate_decision_body",
@@ -449,7 +455,92 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # R2-21 irrigation (2026-12-14) added irrigate + create_zone
 # is_pond/water-source notes: full catalog 56,975 / live
 # 56,152, nothing omitted; cap 55,200 -> 57,100.
-CATALOG_MAX_CHARS = 57100
+# RR4-7 catalog budget guard (2026-12-14): the cap had been
+# raised repeatedly (51,400 -> 52,800 -> 55,200 -> 57,100)
+# with no tie to what the catalog costs in the prompt beside
+# the snapshot. Measured at 57,100: live catalog 56,152
+# chars = 18,717 accountant tokens (assembler.TokenAccountant,
+# ~3 chars/token) / 14,038 wire (~4 chars/token) — 62% of the
+# snapshot TARGET_TOKENS (30,000) before any snapshot text,
+# and system + catalog + a target-size snapshot = 50,352
+# accountant tokens against the 60,000 WARNING threshold.
+# The budget below ties catalog growth to the snapshot
+# ladder generally, so a future cap raise must re-derive
+# against it instead of just moving the number:
+# - CATALOG_BUDGET_TOKENS: the static catalog, repeated
+#   every tick, may cost at most 60% of the snapshot target
+#   (the state the model decides on stays the majority of
+#   the prompt). The cap itself must fit inside it — the
+#   test pins count("x" * CATALOG_MAX_CHARS), so raising the
+#   cap past the budget fails without touching this guard.
+# - PROMPT_BUDGET_TOKENS: system + catalog + snapshot
+#   accountant tokens must stay under the assembler's
+#   WARNING threshold; ModelDecider.decide and the decider
+#   prompt route refuse (catalog_over_budget) rather than
+#   silently sending an over-budget prompt, the same loud
+#   failure as an omitted action.
+# Safe trims in compact_catalog_text (full /v1/catalog stays
+# truthful): harness wait-bound params (timeout/*_timeout,
+# on all 57 actions — never a model lever), required:false
+# and default:null entries, and ensure_ascii=False (62
+# \uXXXX escapes). Full 56,975 -> 50,427 / live 56,152 ->
+# 49,609, nothing omitted; cap lowered 57,100 -> 51,000.
+CATALOG_MAX_CHARS = 51000
+CATALOG_BUDGET_TOKENS = TARGET_TOKENS * 3 // 5
+PROMPT_BUDGET_TOKENS = WARNING_TOKENS
+
+
+def prompt_budget_report(catalog_text: str,
+                         snapshot_text: str = "",
+                         system_text: str | None = None
+                         ) -> dict[str, Any]:
+    """Token cost of one decider prompt, by part (RR4-7).
+
+    Accountant tokens (assembler.TokenAccountant, ~3
+    chars/token, the conservative count the snapshot ladder
+    enforces) decide the budgets; wire tokens
+    (spatial.estimate_tokens, ~4 chars/token) are reported
+    alongside as the measured-cost estimate. ``system_text``
+    defaults to the live system prompt. Non-string input is
+    a TypeError — a budget computed on a coerced value would
+    be a silent lie."""
+    if system_text is None:
+        system_text = live_system_prompt()
+    for label, value in (("catalog_text", catalog_text),
+                         ("snapshot_text", snapshot_text),
+                         ("system_text", system_text)):
+        if not isinstance(value, str):
+            raise TypeError(
+                f"{label} must be str, got "
+                f"{type(value).__name__}")
+    parts = {}
+    for label, value in (("system", system_text),
+                         ("catalog", catalog_text),
+                         ("snapshot", snapshot_text)):
+        parts[label] = {
+            "chars": len(value),
+            "accountant_tokens": TokenAccountant.count(value)
+            if value else 0,
+            "wire_tokens": estimate_tokens(value) if value else 0,
+        }
+    total_acct = sum(p["accountant_tokens"]
+                     for p in parts.values())
+    catalog_acct = parts["catalog"]["accountant_tokens"]
+    return {
+        "parts": parts,
+        "total_accountant_tokens": total_acct,
+        "total_wire_tokens": sum(p["wire_tokens"]
+                                 for p in parts.values()),
+        "catalog_budget_tokens": CATALOG_BUDGET_TOKENS,
+        "prompt_budget_tokens": PROMPT_BUDGET_TOKENS,
+        "snapshot_target_tokens": TARGET_TOKENS,
+        "catalog_share_of_snapshot_target": round(
+            catalog_acct / TARGET_TOKENS, 4),
+        "within_catalog_budget":
+            catalog_acct <= CATALOG_BUDGET_TOKENS,
+        "within_prompt_budget":
+            total_acct <= PROMPT_BUDGET_TOKENS,
+    }
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -459,7 +550,9 @@ def compact_catalog_text(cat: dict[str, Any] | None = None, *,
     """The compact catalog text the model receives, plus the list
     of actions omitted for size (empty when the whole catalog
     fits). Compact: drop each action's full 'detail' docstring
-    (the 'about' first line + constraints carry the meaning).
+    (the 'about' first line + constraints carry the meaning)
+    and the RR4-7 safe trims (wait-bound params,
+    required:false / default:null).
     Truncation drops whole actions from the end, never mid-string,
     and the result is verified as closed JSON before returning.
     Mutates the passed catalog dict (drops 'detail'), like the
@@ -484,6 +577,22 @@ def compact_catalog_text(cat: dict[str, Any] | None = None, *,
         cat = catalog()
     for a in cat.get("actions", []):
         a.pop("detail", None)
+        # RR4-7 safe trims (compact rendering only; the full
+        # /v1/catalog keeps every param): harness wait-bound
+        # params are never a model lever, and required:false /
+        # default:null restate the absence the note names.
+        params = a.get("params")
+        if isinstance(params, dict):
+            for pname in list(params):
+                if pname == "timeout" or \
+                        pname.endswith("_timeout"):
+                    del params[pname]
+            for param in params.values():
+                if isinstance(param, dict):
+                    if param.get("required") is False:
+                        param.pop("required", None)
+                    if param.get("default") is None:
+                        param.pop("default", None)
     if not include_tasks:
         cat.pop("tasks", None)
         cat["note"] = (
@@ -502,12 +611,20 @@ def compact_catalog_text(cat: dict[str, Any] | None = None, *,
             "corrective action + what it needs.")
     if not include_query_routes:
         cat.pop("query_routes", None)
-    text = json.dumps(cat, separators=(",", ":"))
+    note = cat.get("note")
+    if isinstance(note, str):
+        cat["note"] = note + (
+            " Params without 'required' are optional; "
+            "harness wait-bound params (timeout) are not "
+            "listed.")
+    text = json.dumps(cat, separators=(",", ":"),
+                      ensure_ascii=False)
     omitted: list[str] = []
     actions = cat.get("actions", [])
     while actions and len(text) > CATALOG_MAX_CHARS:
         omitted.append(actions.pop()["name"])
-        text = json.dumps(cat, separators=(",", ":"))
+        text = json.dumps(cat, separators=(",", ":"),
+                          ensure_ascii=False)
     if omitted:
         cat["omitted_actions"] = sorted(omitted)
         # Live play has no query route, so the live omitted-note
@@ -519,7 +636,8 @@ def compact_catalog_text(cat: dict[str, Any] | None = None, *,
             if not include_query_routes else
             "These actions were omitted for size; query "
             "/v1/catalog for their details.")
-        text = json.dumps(cat, separators=(",", ":"))
+        text = json.dumps(cat, separators=(",", ":"),
+                          ensure_ascii=False)
     # The catalog the model receives must be valid, closed JSON —
     # verify before returning it.
     json.loads(text)
@@ -2164,6 +2282,20 @@ class ModelDecider:
                 ModelCallError(
                     "catalog_incomplete", "model",
                     f"catalog omits {', '.join(sorted(omitted))}"),
+                tick)
+        budget = prompt_budget_report(catalog_text,
+                                      snapshot_text)
+        if not (budget["within_catalog_budget"]
+                and budget["within_prompt_budget"]):
+            return self._fail(
+                ModelCallError(
+                    "catalog_over_budget", "model",
+                    "prompt over budget: catalog "
+                    f"{budget['parts']['catalog']['accountant_tokens']}"
+                    " accountant tokens "
+                    f"(budget {CATALOG_BUDGET_TOKENS}), total "
+                    f"{budget['total_accountant_tokens']} "
+                    f"(budget {PROMPT_BUDGET_TOKENS})"),
                 tick)
         messages = self._prompt(catalog_text, snapshot_text, tick)
         deadline = now + self.TOTAL_BUDGET_S

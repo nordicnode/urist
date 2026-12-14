@@ -23,6 +23,7 @@ from typing import Any, Optional
 from ..decision_llm import (
     EXTERNAL_DECIDER_INBOX,
     ModelDecider,
+    prompt_budget_report,
     validate_decision_body,
 )
 from .context import ServerContext
@@ -137,6 +138,16 @@ def decider_prompt(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
                "catalog omits actions; no prompt to serve",
                {"omitted": sorted(omitted)})
         return
+    # RR4-7 budget parity with ModelDecider.decide: an
+    # over-budget prompt is refused, not served, and every
+    # served prompt carries its measured token cost by part.
+    budget = prompt_budget_report(catalog_text, text)
+    if not (budget["within_catalog_budget"]
+            and budget["within_prompt_budget"]):
+        _error(handler, 503, "CATALOG_OVER_BUDGET",
+               "prompt over token budget; no prompt to serve",
+               {"prompt_budget": budget})
+        return
     messages = decider._prompt(catalog_text, text, tick)
     _json(handler, 200, {
         "messages": messages,
@@ -147,6 +158,7 @@ def decider_prompt(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: d
             _snapshot_cache_age_s(cached) or 0.0, 1),
         "loop_tick": cached.get("loop_tick"),
         "catalog_omitted": omitted,
+        "prompt_budget": budget,
         "inbox_waiting": EXTERNAL_DECIDER_INBOX.waiting(),
         "decider_loop_tick": EXTERNAL_DECIDER_INBOX.loop_tick,
     })

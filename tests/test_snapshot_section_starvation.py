@@ -448,6 +448,13 @@ class TestStaleCacheGuard(unittest.TestCase):
         self.assertGreaterEqual(
             handler.payload["snapshot_age_s"], 45.0)
         self.assertLess(handler.payload["snapshot_age_s"], 120.0)
+        # RR4-7: every served prompt carries its measured
+        # token budget by part, within both budgets.
+        budget = handler.payload["prompt_budget"]
+        self.assertTrue(budget["within_catalog_budget"])
+        self.assertTrue(budget["within_prompt_budget"])
+        self.assertGreater(
+            budget["parts"]["catalog"]["accountant_tokens"], 0)
 
 
 if __name__ == "__main__":

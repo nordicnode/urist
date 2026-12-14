@@ -85,6 +85,32 @@ stack started. Suite 9359 passed/3 skipped exact AGENTS
 invocation, ruff clean, pre-push self-review done, no
 findings.
 
+## 2026-12-14 — branch `track/rr3-5-remainder2` (safety-net extremis band, UNMERGED; coordinator gates)
+
+Rules 1d2 last-dwarf-insane, 1e0 imminent-break guard,
+1d no-able-worker, 1e2 construction boundary and 1e3
+game-suspended construction moved into the safety net:
+decide() blocks extracted verbatim into shared helpers
+(full-output parity vs origin/main scripted over 8
+staged states), net runs them in decide() order after
+threat, before the level chains; diagnosis logs journal
+on model ticks (distress precedent, 1e3 rate-limited by
+tick()'s logged set); ghost/slab/logged/reachable
+threaded to the net. Empty-model live scratch
+:197/5097/8897 brew-warn-base: 1e2 suspend executed
+id 5 tick 372321 (+ resume id 11), 1e3 resume executed
+id 21 tick 374474 (blocked log offline-pinned —
+reachable site produces the resume), 1e0 guard log
+id 24 tick 376372, 1d brew executed id 37 tick 378233
+at drink 0 all-category-0 (death re-key), 1d2 log
+id 51 tick 389351 sole Berserk citizen. Lua staging
+disclosed in proof. Suite 9428 passed, ruff clean,
+teardown+check rc=0. RR3-5 stays OPEN for
+animal/fishing/kitchen, mood, justice,
+production/clothing/beds/industries, expansion/farm
+scaling, trade depot. Proof
+`proof/rr3-5-remainder2/PROOF.md`.
+
 ## 2026-12-14 — branch `track/rr3-5-remainder` (safety-net trend/death/distress/hospital, UNMERGED; coordinator gates)
 
 Trend 2b2 (+ trend-warn barrel top-up), death-diagnosis

@@ -5154,6 +5154,454 @@ def _site_needs_irrigation(sites: Any) -> bool:
     return stone > mud
 
 
+def _effective_ghost_name(s: dict[str, Any],
+                          ghost_name: Any) -> Optional[str]:
+    """The ghost name for the slab route: the daemon's
+    cached name, or — when called without it — the first
+    named ghost in the state's structural ghosts list
+    (units.ghosts, VG-14 collect). One definition, so
+    decide() rule 1d2/4a and the safety net never
+    disagree about whether a ghost is known."""
+    if isinstance(ghost_name, str) and ghost_name:
+        return ghost_name
+    for _g in s["ghosts"]:
+        if isinstance(_g, dict) and isinstance(_g.get("name"),
+                                               str) \
+                and _g["name"]:
+            return _g["name"]
+    return None
+
+
+def _last_dwarf_insane_decisions(
+        s: dict[str, Any], ghost_name: Any,
+        workshop_sites: Any, engraved_slabs: Any,
+        slab_site: Any, dig_plan: Any, dig_ready: Any,
+        dig_hold_reason: Any, no_pick: Any) -> list[Decision]:
+    """Rule 1d2 (last dwarf insane), shared decide()/net.
+
+    The diagnosis log is the row: on model ticks it
+    journals exactly like rule ticks (the distress
+    precedent — the net filters held logs, but this log
+    IS the family, and a fort dying unjournaled while the
+    model answers empty is the gap RR3-5 names). The slab
+    step itself stays rule 4a's; this names whether that
+    route exists. Malformed slab inputs degrade inside
+    next_slab_step / the isinstance reads below.
+    """
+    out: list[Decision] = []
+    # -- 1d2. Survival: last dwarf insane (VG-14, LP-23) ---------
+    # The fort with exactly one living citizen, and he is insane:
+    # gathering food cannot save a dwarf who will not eat (live:
+    # Logem cancels Eat: "Went insane"), and no brew/cook/gather
+    # stands for a recovery that cannot come — the only levers
+    # are memorial slabs for the battering ghosts (the LP-13 slab
+    # chain, rule 4a below) and, failing that, accepting the fort
+    # is lost. This branch REPLACES rule 1d for this state and
+    # gates rules 2/2b/2b2 below: no survival rule queues food
+    # or drink for a dwarf who will not eat or drink, and no
+    # survival rule ever fires on ghost counts — the citizen
+    # list is living-only since the VG-14 collect (VG-15: the
+    # dead-not-risen are partitioned out the same way). A fort with
+    # two or more living citizens, or one sane citizen, never
+    # reaches this branch: rule 1d still covers them. (VG-14
+    # supersedes LP-21's "stands for the next migrant wave"
+    # rationale for this one state: the live 07-03 replay
+    # proved the gather jobs complete as the fort dies, useless
+    # to an insane dwarf, and no migrant wave came.)
+    _living = [c for c in s["citizen_list"]
+               if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_living) == 1 and _is_mood_insane(_living[0]))
+    if _last_dwarf_insane:
+        from .slab import count_jobs as _count_slab_jobs
+        from .slab import next_slab_step as _slab_step_fn
+        _slab_step = _slab_step_fn(
+            s, ghost_name, s["jobs"], s["items_by_type"],
+            workshop_sites, engraved_slabs=engraved_slabs,
+            place_site=slab_site,
+            dig_plan=dig_plan, dig_ready=dig_ready)
+        _last_name = _living[0].get("name") or "the last dwarf"
+        _mood = _living[0].get("mood_name")
+        _mood_txt = (f"{_mood} — insane"
+                     if isinstance(_mood, str) and _mood != "none"
+                     else "insane")
+        _ghost_n = len(s["ghosts"])
+        if _slab_step is not None:
+            _slab_txt = (f"the slab route is the lever: "
+                         f"{_slab_step['decision']} "
+                         f"({_slab_step['reason']}) — rule 4a queues "
+                         f"it this tick")
+        elif (_count_slab_jobs(s["jobs"], "ConstructSlab") > 0
+                or _count_slab_jobs(s["jobs"], "EngraveSlab") > 0):
+            _slab_txt = ("a slab is already being made/engraved — "
+                         "the route is in progress, not blocked")
+        else:
+            if not ghost_name:
+                _no_slab = "no ghost is known by name"
+            elif s["stone"] is not None and s["stone"] < 1:
+                # Stone 0 (ghost-slab-chain-stone-zero): the slab
+                # route is not "no mason's workshop" — the workshop
+                # cannot be built without stone either, and the
+                # unblock is the dig, so name the dig and the gate
+                # holding it (a passing gate never reaches this
+                # branch: the step above is the dig, or the held
+                # diagnosis, and the text names it instead).
+                _hold = dig_hold_reason or (
+                    "no pick in play" if no_pick else
+                    "no stone-bearing dig site could be named")
+                _no_slab = (f"stone {s['stone']}u — no slab can "
+                            f"be made until the fort digs down "
+                            f"for stone ({_hold})")
+            elif not workshop_sites:
+                _no_slab = ("no verified workshop site for a "
+                            "mason's workshop")
+            elif engraved_slabs > 0 and slab_site is None:
+                _no_slab = ("an engraved slab is in stock but no "
+                            "verified site to place the memorial")
+            else:
+                _no_slab = "the slab route is blocked"
+            _slab_txt = (f"no slab route: {_no_slab} — the fort "
+                         f"is lost; it falls when {_last_name} dies")
+        out.append(Decision(
+            1, "needs", "last dwarf insane (no food will save him)",
+            f"only 1 living citizen left: {_last_name} is "
+            f"{_mood_txt}, he will not eat or drink (cancels Eat: "
+            f"Went insane). {_ghost_n} ghost(s) haunt the fort; "
+            f"{_slab_txt}. No gather/brew/cook is queued: food "
+            f"cannot save a dwarf who will not eat.",
+            "log", {"message": (
+                f"last dwarf insane: {_last_name} ({_mood_txt}); "
+                f"{_ghost_n} ghost(s); {_slab_txt}")},
+            goal_key="survival:last-dwarf-insane"))
+    return out
+
+
+def _break_guard_decisions(
+        s: dict[str, Any], events: Any
+        ) -> tuple[Optional[str], list[Decision]]:
+    """Rule 1e0 (imminent-break guard), shared.
+
+    Returns (guard_reason, rows): decide() boosts relief/
+    slab on the reason; the net already computed the same
+    reason for its relief boost but never journaled the
+    guard log — now both paths emit it. The log is the
+    family (distress precedent), not a held log.
+    """
+    out: list[Decision] = []
+    # -- 1e0. LP-26 imminent-break guard ---------------------------
+    # A category-0 citizen plus a fresh trigger event (a
+    # cancellation, a tantrum-risk edge, a ghost battering him —
+    # stress_guard.break_imminent) means the breakdown is
+    # starting this tick: the relief (1f/1g) and slab (4a) steps
+    # are boosted to priority 1 below, so they take the 2-action
+    # budget ahead of brew/gather. The guard logs here (priority
+    # 1, so it executes first and the journal shows WHY the
+    # tick's posture changed) and stays silent otherwise — it
+    # does not trip on the level alone (a dwarf can sit at
+    # category 0 for years) and never trips once the dwarf is
+    # already insane (1d2 owns that state; the relief/slab
+    # rules are gated on it too).
+    _living = [c for c in s["citizen_list"]
+               if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_living) == 1
+        and _is_mood_insane(_living[0]))
+    _guard_reason: Optional[str] = None
+    if not _last_dwarf_insane:
+        from .stress_guard import break_imminent as _break_fn
+        _guard_reason = _break_fn(s["citizen_list"], events,
+                                  s["tick"])
+    if _guard_reason is not None:
+        out.append(Decision(
+            1, "needs", "breaking imminent — relief/slab first",
+            f"{_guard_reason} — the relief and slab steps run "
+            f"first this tick, ahead of brew/gather",
+            "log", {"message": _guard_reason},
+            goal_key="needs:break-guard"))
+    return _guard_reason, out
+
+
+def _no_able_worker_decisions(
+        s: dict[str, Any], gather: Any, manager: Any,
+        prior: list[Decision]) -> list[Decision]:
+    """Rule 1d (no able worker), shared decide()/net.
+
+    ``prior`` is the decisions already taken this tick
+    (decide()'s list; the net's claimed model+net rows):
+    the no-survival-action-yet check reads it exactly as
+    decide() read its own list. On model ticks the
+    cook/brew/gather now rides the net at P1 instead of
+    waiting for the escalation ladder — a fort with no
+    able worker has no later, better tick. The held log
+    (nothing to queue) journals like distress: it is the
+    diagnosis, once per tick the state holds, exactly as
+    rule ticks journal it.
+    """
+    out: list[Decision] = []
+    has_s = s["has_stocks"]
+    has_u = s["has_units"]
+    has_j = s["has_jobs"]
+    _citizens_present = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_citizens_present) == 1
+        and _is_mood_insane(_citizens_present[0]))
+    _drink = s["drink"]
+    _drink_crit = _drink is not None and _drink <= DRINK_CRITICAL
+    eat_now = s["eat_now"]
+    _eat_crit = eat_now is not None and eat_now <= FOOD_CRITICAL
+    _drink_txt = f"{_drink}u" if _drink is not None else "unknown"
+    _eat_txt = (f"{eat_now}u" if eat_now is not None else "unknown")
+    stills = _workshops(s, "Still")
+    still = stills[0] if stills else None
+    kitchen = _workshop(s, "Kitchen")
+    # -- 1d. Survival: no able worker (LP-21) -----------------------
+    # The fort with no able worker is already in extremis: every
+    # citizen is stress category <= 1 or mood-insane, so the labor
+    # rules (1b/1c) find no candidate, the stress protocol holds
+    # the dig, and the level/trend rules below fire only when
+    # their stock lines are crossed. But stocks only fall from
+    # here — there is no later tick at which the planner can act
+    # from a better position — so the gather/brew/cook goes out
+    # NOW, while the designation/job can still be placed: it
+    # stands for any recovery or lucid interval, and for the next
+    # migrant wave. This rule NEVER digs and NEVER toggles a labor
+    # (the stress hold is correctly scoped — H4 in the LP-21
+    # diagnosis — and this rule does not fight it): only
+    # designate_gather / queue_job. It runs before rules 2/2b/2b2
+    # so its brew/cook are live, not pre-empted by them (the
+    # level rules would emit the same actions on the same keys,
+    # and the sort-then-dedup would keep the first copy either
+    # way); the no-survival-action-yet check is belt-and-braces
+    # for a future rule move, since no survival decision can exist
+    # this early in the tick. A fort with nobody left at all stays
+    # silent — decide() must still return [] for a genuinely dead
+    # fort — and an unknown stocks section abstains, as everywhere
+    # else. VG-14: skipped when the last dwarf is insane (1d2
+    # above replaces it — food cannot save a dwarf who will not
+    # eat).
+    if (has_s and has_u and _citizens_present
+            and not _able_workers(_citizens_present)
+            and not _last_dwarf_insane
+            and not any(d.goal_key in _SURVIVAL_GOAL_KEYS
+                        for d in prior)):
+        _names = ", ".join(
+            (c.get("name") or f"#{c.get('id')}")
+            for c in _citizens_present[:3])
+        if len(_citizens_present) > 3:
+            _names += f" (+{len(_citizens_present) - 3} more)"
+        _why = (f"no citizen able to work ({_names} — stress "
+                f"category <= 1 or mood-insane); drink {_drink_txt}, "
+                f"edible food {_eat_txt}")
+        _idle_stills = [b for b in stills
+                        if _queued_at(s, b, "CustomReaction") == 0]
+        # VG-53: the cook stands for a recovery, but with no food
+        # stacks it can never run even after one — so the cook
+        # gates on _cook_affordable and falls through to the
+        # gather branch below when there is nothing to cook with.
+        _cookable = _cook_affordable(s)
+        if (has_j and kitchen is not None
+                and _eat_crit
+                and not _meal_in_flight(s)
+                and _cookable > 0
+                and manager is not False):
+            # Manager-order cook: a direct queue_job cook
+            # produces nothing (live 2026-12-04), and with no
+            # manager appointed the order would sit unvalidated
+            # — the appoint decision (rule 3) is the surfaced
+            # prerequisite instead of a doomed cook every tick.
+            out.append(_cook_decision(
+                1, "cook a meal (no able worker)",
+                f"{_why} — order the meal now, it stands for any "
+                f"recovery or the next migrant",
+                min(4, _cookable), "food:cook"))
+        elif (has_j and still is not None
+                and _drink_crit
+                and _brewable_plants(s) > 0
+                and s["barrels"] is not None and s["barrels"] > 0
+                and _brew_affordable(s) > 0
+                and _idle_stills):
+            out.append(Decision(
+                1, "needs", "brew drink now (no able worker)",
+                f"{_why} — brew at still #{_idle_stills[0]['id']} "
+                f"now, it stands for any recovery or the next "
+                f"migrant",
+                "queue_job",
+                {"building_id": _idle_stills[0]["id"], "job": "brew",
+                 "count": min(5, _brew_affordable(s))},
+                goal_key="drink:brew"))
+        elif gather is not None:
+            if (_drink_crit
+                    and _brewable_plants(s) == 0
+                    and eat_now is not None
+                    and eat_now > FOOD_CRITICAL
+                    and kitchen is not None):
+                out.append(Decision(
+                    1, "needs",
+                    "gather plants for brewing (no able worker)",
+                    f"{_why} — no brewable plants in stock, gather "
+                    f"surface shrubs now",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="drink:gather"))
+            else:
+                out.append(Decision(
+                    1, "needs",
+                    "gather plants for food (no able worker)",
+                    f"{_why} — gather surface shrubs for raw food "
+                    f"now",
+                    "designate_gather", {"box": list(gather)},
+                    goal_key="food:gather"))
+        else:
+            out.append(Decision(
+                1, "needs", "no able worker and nothing to queue",
+                f"{_why} — no kitchen, no idle still with brewable "
+                f"plants and barrels, no gather box; the fort "
+                f"cannot feed itself until a worker recovers or "
+                f"migrants arrive",
+                "log", {"message": _why},
+                goal_key="needs:no-able-worker"))
+    return out
+
+
+def _construction_boundary_decisions(
+        s: dict[str, Any], construction_suspended: Any = None,
+        eat_suspended: Any = None,
+        drink_suspended: Any = None) -> list[Decision]:
+    """Rule 1e2 (construction boundary), shared.
+
+    The resume map is the Planner's, threaded through
+    both paths; landed suspend/resume rows update it in
+    _finish_action by goal-key prefix, whichever path
+    proposed them (the boundary precedent), so a net
+    suspend resumes exactly like a rule-tick one.
+    """
+    out: list[Decision] = []
+    _citizens_present = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_citizens_present) == 1
+        and _is_mood_insane(_citizens_present[0]))
+    # -- 1e2. Construction boundary (VG-34) -------------------------
+    # The same starvation shape as 1e, generalized beyond hunger:
+    # DF jobs do not preempt, so a dwarf chained on long
+    # walk-carry-drop jobs never hits the idle boundary at which
+    # the game would assign him a pending ConstructBuilding job.
+    # Live (2026-11-30): workshop #22 placed with the CARPENTER
+    # labor held sat unbuilt ~16,000 ticks while Logem stayed on
+    # PickupEquipment — the job persisted, the material and site
+    # were fine, the labor was held; he simply never went idle.
+    # This rule suspends the current suspendable job of any sane
+    # citizen ABLE to take the pending construction (priority 2,
+    # needs domain — below the eat suspend at 1, so hunger still
+    # wins the tick, above the relief steps at 4, so the workshop
+    # gets built before the craft is queued) while a workshop
+    # construction is pending and no able sane citizen is idle,
+    # and resumes it (priority 2) once no workshop construction
+    # is pending. VG-55 scoped: no MATERIAL labor gates
+    # ConstructBuilding uptake (a labor-less dwarf built
+    # workshops #21-#24 live on Udibendok), so for the unmapped
+    # kinds the rule suspends whoever is on the long job and
+    # abstains whenever any dwarf is idle — but a workshop's OWN
+    # labor does gate its build (clothier needs CLOTHESMAKER,
+    # forge needs a forge labor), so for those kinds "able" is
+    # the own-labor holder and the rule suspends the holder's
+    # job only: non-holders are never suspended for a mapped
+    # construction, and an idle non-holder does not count as an
+    # idle boundary. VG-35: the resume map is
+    # unit ->
+    # SET of job ids, because the dwarf can take a NEW long job
+    # at the boundary the first suspend creates (live 2026-11-30:
+    # PickupEquipment #5830 suspended, #5846 taken instead of the
+    # construction) — the rule re-suspends each new job (one
+    # suspension per boundary, draining the competing pool) and
+    # resumes ALL of them when the construction clears, so no
+    # suspended job is ever lost. The Planner holds the map
+    # (``construction_suspended``) exactly like the eat map
+    # in 1e — decide() cannot tell our suspension from the
+    # game's from state alone, so without the map there is no
+    # resume decision. The two maps are separate because the
+    # resume triggers differ (construction cleared vs. fed); a
+    # same-tick double suspend of one job dedups to the eat copy
+    # (same action + kwargs, higher priority — the sort-then-dedup
+    # at the end of decide()), so the maps never double-claim one
+    # suspension, and each rule skips units the other suspended.
+    # Gated on not-_last_dwarf_insane like 1e/1f: an insane dwarf
+    # will not construct. Does not touch rank_candidates, the dig
+    # gate, or rules 1b/1c.
+    if not _last_dwarf_insane:
+        from .survival import construction_boundary_actions
+        for _cb in construction_boundary_actions(
+                _citizens_present, s["jobs"], s["buildings"],
+                construction_suspended=construction_suspended,
+                eat_suspended=_merge_suspended_maps(
+                    eat_suspended, drink_suspended)):
+            out.append(Decision(
+                _cb["priority"], _cb["domain"], _cb["decision"],
+                _cb["reason"], _cb["action"], _cb["kwargs"],
+                goal_key=_cb["goal_key"]))
+    return out
+
+
+def _suspended_construction_decisions(
+        s: dict[str, Any],
+        logged_suspended_constructions: Any = None,
+        suspended_reachable: Any = None) -> list[Decision]:
+    """Rule 1e3 (game-suspended construction), shared.
+
+    The blocked log journals on model ticks too: tick()
+    records it into the logged set off the merged list
+    whichever path proposed it (the distress shape), so
+    it fires once per suspension, not once per tick.
+    The resume fires only on the reachability probe's
+    verdict, threaded through both paths.
+    """
+    out: list[Decision] = []
+    _citizens_present = [c for c in s["citizen_list"]
+                         if isinstance(c, dict)]
+    _last_dwarf_insane = (
+        len(_citizens_present) == 1
+        and _is_mood_insane(_citizens_present[0]))
+    # -- 1e3. Game-suspended construction (VG-35b) ------------------
+    # Rule 1e2 is blind to a construction the GAME suspended:
+    # pending_workshop_constructions skips suspended jobs, so
+    # while #5953 was suspended (attempt 3, tick 246975) the
+    # rule, the resume map and the gather gate all stayed silent
+    # and the planner kept designating gather. This rule speaks
+    # for it, one decision per suspended construction job. A
+    # blocked decision (action "log": journaled, never executed,
+    # never an action slot) names the job, its building, its
+    # position and the cause, once per suspension — the loop is
+    # never silent about the block again. A resume fires only
+    # for a job in ``suspended_reachable`` (the reachability
+    # probe's verdict that a path exists again — the diagnoser's
+    # cause clearing; resuming without a path changes nothing,
+    # so unknown state never resumes). The daemon passes
+    # ``suspended_reachable`` from its per-tick probe_site
+    # wiring (``Daemon._suspended_construction_reachable``),
+    # so the live loop resumes once a path exists again; a tick
+    # with no probe verdict logs the block, and the resume stays
+    # available as a model decision via the diagnoser's
+    # suggestion. Gated on not-_last_dwarf_insane like
+    # 1e/1e2. Does not touch the gather gate: a suspended
+    # construction cannot be taken at any boundary, so gather
+    # jobs do not compete with it, and gating gather behind a
+    # suspension only an outside actor can clear would starve
+    # the fort in the rule-only loop — the gate re-engages the
+    # tick the flag clears (pending non-empty again).
+    if not _last_dwarf_insane:
+        from .survival import suspended_construction_actions
+        for _sc in suspended_construction_actions(
+                _citizens_present, s["jobs"], s["buildings"],
+                already_logged=logged_suspended_constructions,
+                reachable=suspended_reachable):
+            out.append(Decision(
+                _sc["priority"], _sc["domain"], _sc["decision"],
+                _sc["reason"], _sc["action"], _sc["kwargs"],
+                goal_key=_sc["goal_key"]))
+    return out
+
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
@@ -5300,13 +5748,7 @@ def decide(state: dict[str, Any],
     # ghosts list (units.ghosts, VG-14 collect). One effective
     # name, so the last-dwarf-insane branch (1d2) and rule 4a
     # never disagree about whether a ghost is known.
-    if not (isinstance(ghost_name, str) and ghost_name):
-        for _g in s["ghosts"]:
-            if isinstance(_g, dict) and isinstance(_g.get("name"),
-                                                   str) \
-                    and _g["name"]:
-                ghost_name = _g["name"]
-                break
+    ghost_name = _effective_ghost_name(s, ghost_name)
     # LP-21: the dig-HELD log is decoupled from the dig site (§5):
     # stone 0 with no miner able to dig logs the hold even when
     # dig_site is None — the hold is about the miner, not the site.
@@ -5509,222 +5951,31 @@ def decide(state: dict[str, Any],
         and _shelter_route.action == "dig_to_completion")
 
     # -- 1d2. Survival: last dwarf insane (VG-14, LP-23) ---------
-    # The fort with exactly one living citizen, and he is insane:
-    # gathering food cannot save a dwarf who will not eat (live:
-    # Logem cancels Eat: "Went insane"), and no brew/cook/gather
-    # stands for a recovery that cannot come — the only levers
-    # are memorial slabs for the battering ghosts (the LP-13 slab
-    # chain, rule 4a below) and, failing that, accepting the fort
-    # is lost. This branch REPLACES rule 1d for this state and
-    # gates rules 2/2b/2b2 below: no survival rule queues food
-    # or drink for a dwarf who will not eat or drink, and no
-    # survival rule ever fires on ghost counts — the citizen
-    # list is living-only since the VG-14 collect (VG-15: the
-    # dead-not-risen are partitioned out the same way). A fort with
-    # two or more living citizens, or one sane citizen, never
-    # reaches this branch: rule 1d still covers them. (VG-14
-    # supersedes LP-21's "stands for the next migrant wave"
-    # rationale for this one state: the live 07-03 replay
-    # proved the gather jobs complete as the fort dies, useless
-    # to an insane dwarf, and no migrant wave came.)
+    # Shared _last_dwarf_insane_decisions (RR3-5
+    # remainder2): decide() runs it whole; the safety net
+    # carries the diagnosis log on model ticks.
     _living = [c for c in s["citizen_list"] if isinstance(c, dict)]
     _last_dwarf_insane = (
         len(_living) == 1 and _is_mood_insane(_living[0]))
-    if _last_dwarf_insane:
-        from .slab import count_jobs as _count_slab_jobs
-        from .slab import next_slab_step as _slab_step_fn
-        _slab_step = _slab_step_fn(
-            s, ghost_name, s["jobs"], s["items_by_type"],
-            workshop_sites, engraved_slabs=engraved_slabs,
-            place_site=slab_site,
-            dig_plan=_slab_dig_plan, dig_ready=_slab_dig_ready)
-        _last_name = _living[0].get("name") or "the last dwarf"
-        _mood = _living[0].get("mood_name")
-        _mood_txt = (f"{_mood} — insane"
-                     if isinstance(_mood, str) and _mood != "none"
-                     else "insane")
-        _ghost_n = len(s["ghosts"])
-        if _slab_step is not None:
-            _slab_txt = (f"the slab route is the lever: "
-                         f"{_slab_step['decision']} "
-                         f"({_slab_step['reason']}) — rule 4a queues "
-                         f"it this tick")
-        elif (_count_slab_jobs(s["jobs"], "ConstructSlab") > 0
-                or _count_slab_jobs(s["jobs"], "EngraveSlab") > 0):
-            _slab_txt = ("a slab is already being made/engraved — "
-                         "the route is in progress, not blocked")
-        else:
-            if not ghost_name:
-                _no_slab = "no ghost is known by name"
-            elif s["stone"] is not None and s["stone"] < 1:
-                # Stone 0 (ghost-slab-chain-stone-zero): the slab
-                # route is not "no mason's workshop" — the workshop
-                # cannot be built without stone either, and the
-                # unblock is the dig, so name the dig and the gate
-                # holding it (a passing gate never reaches this
-                # branch: the step above is the dig, or the held
-                # diagnosis, and the text names it instead).
-                _hold = _dig_hold_reason or (
-                    "no pick in play" if _no_pick_at_all else
-                    "no stone-bearing dig site could be named")
-                _no_slab = (f"stone {s['stone']}u — no slab can "
-                            f"be made until the fort digs down "
-                            f"for stone ({_hold})")
-            elif not workshop_sites:
-                _no_slab = ("no verified workshop site for a "
-                            "mason's workshop")
-            elif engraved_slabs > 0 and slab_site is None:
-                _no_slab = ("an engraved slab is in stock but no "
-                            "verified site to place the memorial")
-            else:
-                _no_slab = "the slab route is blocked"
-            _slab_txt = (f"no slab route: {_no_slab} — the fort "
-                         f"is lost; it falls when {_last_name} dies")
-        decisions.append(Decision(
-            1, "needs", "last dwarf insane (no food will save him)",
-            f"only 1 living citizen left: {_last_name} is "
-            f"{_mood_txt}, he will not eat or drink (cancels Eat: "
-            f"Went insane). {_ghost_n} ghost(s) haunt the fort; "
-            f"{_slab_txt}. No gather/brew/cook is queued: food "
-            f"cannot save a dwarf who will not eat.",
-            "log", {"message": (
-                f"last dwarf insane: {_last_name} ({_mood_txt}); "
-                f"{_ghost_n} ghost(s); {_slab_txt}")},
-            goal_key="survival:last-dwarf-insane"))
+    decisions.extend(_last_dwarf_insane_decisions(
+        s, ghost_name, workshop_sites, engraved_slabs,
+        slab_site, _slab_dig_plan, _slab_dig_ready,
+        _dig_hold_reason, _no_pick_at_all))
 
     # -- 1e0. LP-26 imminent-break guard ---------------------------
-    # A category-0 citizen plus a fresh trigger event (a
-    # cancellation, a tantrum-risk edge, a ghost battering him —
-    # stress_guard.break_imminent) means the breakdown is
-    # starting this tick: the relief (1f/1g) and slab (4a) steps
-    # are boosted to priority 1 below, so they take the 2-action
-    # budget ahead of brew/gather. The guard logs here (priority
-    # 1, so it executes first and the journal shows WHY the
-    # tick's posture changed) and stays silent otherwise — it
-    # does not trip on the level alone (a dwarf can sit at
-    # category 0 for years) and never trips once the dwarf is
-    # already insane (1d2 owns that state; the relief/slab
-    # rules are gated on it too).
-    _guard_reason: Optional[str] = None
-    if not _last_dwarf_insane:
-        from .stress_guard import break_imminent as _break_fn
-        _guard_reason = _break_fn(s["citizen_list"], events,
-                                  s["tick"])
-    if _guard_reason is not None:
-        decisions.append(Decision(
-            1, "needs", "breaking imminent — relief/slab first",
-            f"{_guard_reason} — the relief and slab steps run "
-            f"first this tick, ahead of brew/gather",
-            "log", {"message": _guard_reason},
-            goal_key="needs:break-guard"))
+    # Shared _break_guard_decisions (RR3-5 remainder2).
+    _guard_reason, _guard_rows = _break_guard_decisions(s, events)
+    decisions.extend(_guard_rows)
 
     # -- 1d. Survival: no able worker (LP-21) -----------------------
-    # The fort with no able worker is already in extremis: every
-    # citizen is stress category <= 1 or mood-insane, so the labor
-    # rules (1b/1c) find no candidate, the stress protocol holds
-    # the dig, and the level/trend rules below fire only when
-    # their stock lines are crossed. But stocks only fall from
-    # here — there is no later tick at which the planner can act
-    # from a better position — so the gather/brew/cook goes out
-    # NOW, while the designation/job can still be placed: it
-    # stands for any recovery or lucid interval, and for the next
-    # migrant wave. This rule NEVER digs and NEVER toggles a labor
-    # (the stress hold is correctly scoped — H4 in the LP-21
-    # diagnosis — and this rule does not fight it): only
-    # designate_gather / queue_job. It runs before rules 2/2b/2b2
-    # so its brew/cook are live, not pre-empted by them (the
-    # level rules would emit the same actions on the same keys,
-    # and the sort-then-dedup would keep the first copy either
-    # way); the no-survival-action-yet check is belt-and-braces
-    # for a future rule move, since no survival decision can exist
-    # this early in the tick. A fort with nobody left at all stays
-    # silent — decide() must still return [] for a genuinely dead
-    # fort — and an unknown stocks section abstains, as everywhere
-    # else. VG-14: skipped when the last dwarf is insane (1d2
-    # above replaces it — food cannot save a dwarf who will not
-    # eat).
+    # Shared _no_able_worker_decisions (RR3-5 remainder2):
+    # decide() runs it whole; the net carries it at P1 on
+    # model ticks. _citizens_present stays defined here —
+    # rules below read it.
     _citizens_present = [c for c in s["citizen_list"]
                          if isinstance(c, dict)]
-    if (has_s and has_u and _citizens_present
-            and not _able_workers(_citizens_present)
-            and not _last_dwarf_insane
-            and not any(d.goal_key in _SURVIVAL_GOAL_KEYS
-                        for d in decisions)):
-        _names = ", ".join(
-            (c.get("name") or f"#{c.get('id')}")
-            for c in _citizens_present[:3])
-        if len(_citizens_present) > 3:
-            _names += f" (+{len(_citizens_present) - 3} more)"
-        _why = (f"no citizen able to work ({_names} — stress "
-                f"category <= 1 or mood-insane); drink {_drink_txt}, "
-                f"edible food {_eat_txt}")
-        _idle_stills = [b for b in stills
-                        if _queued_at(s, b, "CustomReaction") == 0]
-        # VG-53: the cook stands for a recovery, but with no food
-        # stacks it can never run even after one — so the cook
-        # gates on _cook_affordable and falls through to the
-        # gather branch below when there is nothing to cook with.
-        _cookable = _cook_affordable(s)
-        if (has_j and kitchen is not None
-                and _eat_crit
-                and not _meal_in_flight(s)
-                and _cookable > 0
-                and manager is not False):
-            # Manager-order cook: a direct queue_job cook
-            # produces nothing (live 2026-12-04), and with no
-            # manager appointed the order would sit unvalidated
-            # — the appoint decision (rule 3) is the surfaced
-            # prerequisite instead of a doomed cook every tick.
-            decisions.append(_cook_decision(
-                1, "cook a meal (no able worker)",
-                f"{_why} — order the meal now, it stands for any "
-                f"recovery or the next migrant",
-                min(4, _cookable), "food:cook"))
-        elif (has_j and still is not None
-                and _drink_crit
-                and _brewable_plants(s) > 0
-                and s["barrels"] is not None and s["barrels"] > 0
-                and _brew_affordable(s) > 0
-                and _idle_stills):
-            decisions.append(Decision(
-                1, "needs", "brew drink now (no able worker)",
-                f"{_why} — brew at still #{_idle_stills[0]['id']} "
-                f"now, it stands for any recovery or the next "
-                f"migrant",
-                "queue_job",
-                {"building_id": _idle_stills[0]["id"], "job": "brew",
-                 "count": min(5, _brew_affordable(s))},
-                goal_key="drink:brew"))
-        elif gather is not None:
-            if (_drink_crit
-                    and _brewable_plants(s) == 0
-                    and eat_now is not None
-                    and eat_now > FOOD_CRITICAL
-                    and kitchen is not None):
-                decisions.append(Decision(
-                    1, "needs",
-                    "gather plants for brewing (no able worker)",
-                    f"{_why} — no brewable plants in stock, gather "
-                    f"surface shrubs now",
-                    "designate_gather", {"box": list(gather)},
-                    goal_key="drink:gather"))
-            else:
-                decisions.append(Decision(
-                    1, "needs",
-                    "gather plants for food (no able worker)",
-                    f"{_why} — gather surface shrubs for raw food "
-                    f"now",
-                    "designate_gather", {"box": list(gather)},
-                    goal_key="food:gather"))
-        else:
-            decisions.append(Decision(
-                1, "needs", "no able worker and nothing to queue",
-                f"{_why} — no kitchen, no idle still with brewable "
-                f"plants and barrels, no gather box; the fort "
-                f"cannot feed itself until a worker recovers or "
-                f"migrants arrive",
-                "log", {"message": _why},
-                goal_key="needs:no-able-worker"))
+    decisions.extend(_no_able_worker_decisions(
+        s, gather, manager, decisions))
 
     # -- 1e. Survival: eat boundary (VG-23, widened VG-29) ----------
     # Eat fires ONLY at job boundaries (VG-18: Logem starved to
@@ -5760,101 +6011,21 @@ def decide(state: dict[str, Any],
         construction_suspended=construction_suspended))
 
     # -- 1e2. Construction boundary (VG-34) -------------------------
-    # The same starvation shape as 1e, generalized beyond hunger:
-    # DF jobs do not preempt, so a dwarf chained on long
-    # walk-carry-drop jobs never hits the idle boundary at which
-    # the game would assign him a pending ConstructBuilding job.
-    # Live (2026-11-30): workshop #22 placed with the CARPENTER
-    # labor held sat unbuilt ~16,000 ticks while Logem stayed on
-    # PickupEquipment — the job persisted, the material and site
-    # were fine, the labor was held; he simply never went idle.
-    # This rule suspends the current suspendable job of any sane
-    # citizen ABLE to take the pending construction (priority 2,
-    # needs domain — below the eat suspend at 1, so hunger still
-    # wins the tick, above the relief steps at 4, so the workshop
-    # gets built before the craft is queued) while a workshop
-    # construction is pending and no able sane citizen is idle,
-    # and resumes it (priority 2) once no workshop construction
-    # is pending. VG-55 scoped: no MATERIAL labor gates
-    # ConstructBuilding uptake (a labor-less dwarf built
-    # workshops #21-#24 live on Udibendok), so for the unmapped
-    # kinds the rule suspends whoever is on the long job and
-    # abstains whenever any dwarf is idle — but a workshop's OWN
-    # labor does gate its build (clothier needs CLOTHESMAKER,
-    # forge needs a forge labor), so for those kinds "able" is
-    # the own-labor holder and the rule suspends the holder's
-    # job only: non-holders are never suspended for a mapped
-    # construction, and an idle non-holder does not count as an
-    # idle boundary. VG-35: the resume map is
-    # unit ->
-    # SET of job ids, because the dwarf can take a NEW long job
-    # at the boundary the first suspend creates (live 2026-11-30:
-    # PickupEquipment #5830 suspended, #5846 taken instead of the
-    # construction) — the rule re-suspends each new job (one
-    # suspension per boundary, draining the competing pool) and
-    # resumes ALL of them when the construction clears, so no
-    # suspended job is ever lost. The Planner holds the map
-    # (``construction_suspended``) exactly like the eat map
-    # in 1e — decide() cannot tell our suspension from the
-    # game's from state alone, so without the map there is no
-    # resume decision. The two maps are separate because the
-    # resume triggers differ (construction cleared vs. fed); a
-    # same-tick double suspend of one job dedups to the eat copy
-    # (same action + kwargs, higher priority — the sort-then-dedup
-    # at the end of decide()), so the maps never double-claim one
-    # suspension, and each rule skips units the other suspended.
-    # Gated on not-_last_dwarf_insane like 1e/1f: an insane dwarf
-    # will not construct. Does not touch rank_candidates, the dig
-    # gate, or rules 1b/1c.
-    if not _last_dwarf_insane:
-        from .survival import construction_boundary_actions
-        for _cb in construction_boundary_actions(
-                _citizens_present, s["jobs"], s["buildings"],
-                construction_suspended=construction_suspended,
-                eat_suspended=_merge_suspended_maps(
-                    eat_suspended, drink_suspended)):
-            decisions.append(Decision(
-                _cb["priority"], _cb["domain"], _cb["decision"],
-                _cb["reason"], _cb["action"], _cb["kwargs"],
-                goal_key=_cb["goal_key"]))
+    # Shared _construction_boundary_decisions (RR3-5
+    # remainder2).
+    decisions.extend(_construction_boundary_decisions(
+        s, construction_suspended=construction_suspended,
+        eat_suspended=eat_suspended,
+        drink_suspended=drink_suspended))
 
     # -- 1e3. Game-suspended construction (VG-35b) ------------------
-    # Rule 1e2 is blind to a construction the GAME suspended:
-    # pending_workshop_constructions skips suspended jobs, so
-    # while #5953 was suspended (attempt 3, tick 246975) the
-    # rule, the resume map and the gather gate all stayed silent
-    # and the planner kept designating gather. This rule speaks
-    # for it, one decision per suspended construction job. A
-    # blocked decision (action "log": journaled, never executed,
-    # never an action slot) names the job, its building, its
-    # position and the cause, once per suspension — the loop is
-    # never silent about the block again. A resume fires only
-    # for a job in ``suspended_reachable`` (the reachability
-    # probe's verdict that a path exists again — the diagnoser's
-    # cause clearing; resuming without a path changes nothing,
-    # so unknown state never resumes). The daemon passes
-    # ``suspended_reachable`` from its per-tick probe_site
-    # wiring (``Daemon._suspended_construction_reachable``),
-    # so the live loop resumes once a path exists again; a tick
-    # with no probe verdict logs the block, and the resume stays
-    # available as a model decision via the diagnoser's
-    # suggestion. Gated on not-_last_dwarf_insane like
-    # 1e/1e2. Does not touch the gather gate: a suspended
-    # construction cannot be taken at any boundary, so gather
-    # jobs do not compete with it, and gating gather behind a
-    # suspension only an outside actor can clear would starve
-    # the fort in the rule-only loop — the gate re-engages the
-    # tick the flag clears (pending non-empty again).
-    if not _last_dwarf_insane:
-        from .survival import suspended_construction_actions
-        for _sc in suspended_construction_actions(
-                _citizens_present, s["jobs"], s["buildings"],
-                already_logged=logged_suspended_constructions,
-                reachable=suspended_reachable):
-            decisions.append(Decision(
-                _sc["priority"], _sc["domain"], _sc["decision"],
-                _sc["reason"], _sc["action"], _sc["kwargs"],
-                goal_key=_sc["goal_key"]))
+    # Shared _suspended_construction_decisions (RR3-5
+    # remainder2).
+    decisions.extend(_suspended_construction_decisions(
+        s,
+        logged_suspended_constructions=
+        logged_suspended_constructions,
+        suspended_reachable=suspended_reachable))
 
     # -- 1f/1g. Stress relief: craft + cooked meal (LP-26) ---------
     # A citizen whose CraftObject / EatGoodMeal need is deeply
@@ -9281,11 +9452,19 @@ def _safety_net_decisions(state: dict[str, Any],
                           fort_save_dir: str = "",
                           distress_sig: Any = None,
                           distress_tick: Any = None,
-                          now_tick: Any = None
+                          now_tick: Any = None,
+                          ghost_name: Any = None,
+                          engraved_slabs: Any = 0,
+                          slab_site: Any = None,
+                          logged_suspended_constructions:
+                          Any = None,
+                          suspended_reachable: Any = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
-    The rule engine's breaking-dwarf + idle-hands steps (1f/1g
+    The rule engine's extremis band (1d2/1e0/1d/1e2/1e3),
+    threat/seal, survival chains, trend/death/distress/
+    hospital, breaking-dwarf + idle-hands steps (1f/1g
     craft/meal relief, 1h meeting area, 1i idle hands) plus the
     rule 3 manager appoint, run even when the model decided
     the tick. The wiring before
@@ -9364,6 +9543,89 @@ def _safety_net_decisions(state: dict[str, Any],
             claimed.append(_threat_d)
     except Exception:  # noqa: BLE001 - threat stays out
         pass
+    # Extremis band (RR3-5 remainder2): rules 1d2
+    # (last-dwarf-insane diagnosis), 1e0 (imminent-break
+    # guard log), 1d (no able worker cook/brew/gather),
+    # 1e2 (construction boundary suspend/resume) and 1e3
+    # (game-suspended construction log/resume) lived in
+    # decide() only. On model ticks the guard reason
+    # boosted relief but never journaled, a no-able-worker
+    # fort's P1 cook/brew/gather waited for the escalation
+    # ladder, a pending workshop construction never got
+    # its boundary suspend, and a game-suspended
+    # construction stayed silent — the exact extremis
+    # states where a later tick is worse. The shared
+    # helpers run here in decide() order, after threat,
+    # before the level chains (1d's brew/cook/gather
+    # suppresses the level copy via
+    # _model_suppresses_survival, as decide()'s sort-dedup
+    # kept the 1d copy). Logs journal: 1d2/1e0/1d-held/
+    # 1e3-blocked are diagnoses, not held logs — 1e3's is
+    # rate-limited by tick()'s logged set off the merged
+    # list, the rest journal per tick exactly as rule
+    # ticks do. Gathers respect _gather_gate_open.
+    # Blocked keys skip; each family isolated. The slab
+    # dig gates recompute from the summary (stone_dig
+    # .dig_gate, decide()'s own read); malformed slab
+    # inputs fail closed inside the helper's reads.
+    guard_reason: Optional[str] = None
+    try:
+        from .stone_dig import dig_gate as _net_dig_gate
+        _net_gate = _net_dig_gate(s, dig_site)
+    except Exception:  # noqa: BLE001 - slab diagnosis degrades
+        _net_gate = {"plan": None, "ready": False,
+                     "hold_reason": None, "no_pick": False}
+    _extremis_families = (
+        lambda: _last_dwarf_insane_decisions(
+            s, _effective_ghost_name(s, ghost_name),
+            workshop_sites,
+            engraved_slabs
+            if type(engraved_slabs) is int else 0,
+            slab_site, _net_gate.get("plan"),
+            _net_gate.get("ready"),
+            _net_gate.get("hold_reason"),
+            _net_gate.get("no_pick")),
+        lambda: _no_able_worker_decisions(
+            s, gather_box, manager, claimed),
+        lambda: _construction_boundary_decisions(
+            s, construction_suspended=construction_suspended,
+            eat_suspended=eat_suspended,
+            drink_suspended=drink_suspended),
+        lambda: _suspended_construction_decisions(
+            s,
+            logged_suspended_constructions=
+            logged_suspended_constructions,
+            suspended_reachable=suspended_reachable))
+    # 1e0 runs between 1d2 and 1d (decide() order); its
+    # reason is captured for the relief boost below
+    # instead of recomputing break_imminent a second time.
+    _extremis_rows: list[Decision] = []
+    for _idx, _family in enumerate(_extremis_families):
+        if _idx == 1:
+            try:
+                guard_reason, _guard_rows = \
+                    _break_guard_decisions(s, events)
+                _extremis_rows.extend(_guard_rows)
+            except Exception:  # noqa: BLE001 - guard stays out
+                guard_reason = None
+        try:
+            _extremis_rows.extend(_family())
+        except Exception:  # noqa: BLE001 - family stays out
+            continue
+    try:
+        _gather_open = _gather_gate_open(s)
+    except Exception:  # noqa: BLE001 - fail closed
+        _gather_open = False
+    for _xd in _extremis_rows:
+        if _xd.goal_key in _blocked:
+            continue
+        if _xd.action == "designate_gather" \
+                and not _gather_open:
+            continue
+        if _model_suppresses_survival(claimed, _xd):
+            continue
+        net.append(_credit(_xd))
+        claimed.append(_xd)
     # Drink/food chains + survival labors + eat/drink
     # boundary (safety-net-drink, RR3-5 head): rules 1b
     # (HERBALIST/BREWER/COOK/MILK/BUTCHER; PLANT stays with
@@ -9515,14 +9777,9 @@ def _safety_net_decisions(state: dict[str, Any],
         # place; claimed must carry the escalated copies,
         # not the pre-escalation objects.
         claimed[:] = list(decisions) + net
-    guard_reason: Optional[str] = None
-    if not last_dwarf_insane:
-        try:
-            from .stress_guard import break_imminent as _break_fn
-            guard_reason = _break_fn(
-                s["citizen_list"], events, s["tick"])
-        except Exception:  # noqa: BLE001 - no boost, steps run on
-            guard_reason = None
+    # guard_reason was captured by the 1e0 family above
+    # (RR3-5 remainder2) — same break_imminent read the
+    # relief boost always used, now also journaled.
     if not last_dwarf_insane:
         from .stress_relief import cook_step as _cook_step_fn
         from .stress_relief import craft_step as _craft_step_fn
@@ -10561,7 +10818,13 @@ class Planner:
                     fort_save_dir=fort_save_dir,
                     distress_sig=self._distress_sig,
                     distress_tick=self._distress_tick,
-                    now_tick=now_tick)
+                    now_tick=now_tick,
+                    ghost_name=ghost_name,
+                    engraved_slabs=engraved_slabs,
+                    slab_site=slab_site,
+                    logged_suspended_constructions=
+                    self._suspended_construction_logged,
+                    suspended_reachable=suspended_reachable)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)

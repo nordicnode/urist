@@ -1,0 +1,45 @@
+[09:39:29]   threat:shelter_alert P1 threat -> executed
+[09:39:29]   idle:labor:CARPENTER:10123 P2 needs -> executed
+[09:39:29]   drink:barrels P2 needs -> deferred age=0
+[09:39:29]   needs:craft P4 needs -> executed
+[09:39:29] A1 verification={"collects": 1, "collect_ms": 35072, "batch": [{"action": "set_civilian_alert", "goal_key": "threat:shelter_alert", "outcome": "pass"}, {"action": "labor_toggle", "goal_key": "idle:labor:CARPENTER:10123", "outcome": "pass"}, {"action": "queue_job", "goal_key": "needs:craft", "outcome": "pass"}], "per_action": [], "failed_not_verified": 0}
+[09:39:29] A1 PASS: independent pair batch-verified, one collect for the pair
+[09:43:09]   needs:barrel P1 needs -> executed
+[09:43:09]   needs:cage P2 needs -> executed
+[09:43:09]   threat:shelter_stand_down P3 threat -> executed
+[09:43:09]   threat:unseal_wall:bldg_23 P3 threat -> deferred age=0
+[09:43:09] A2 verification={"collects": 3, "collect_ms": 115909, "batch": [{"action": "set_civilian_alert", "goal_key": "threat:shelter_stand_down", "outcome": "pass"}], "per_action": [{"action": "queue_job", "goal_key": "needs:barrel", "outcome": "pass"}, {"action": "queue_job", "goal_key": "needs:cage", "outcome": "pass"}], "failed_not_verified": 0}
+[09:43:09] A2 PASS: interfering pair fell back to per-action
+[09:45:44]   needs:nowhere P1 needs -> failed
+[09:45:44]   needs:barrel2 P1 needs -> executed
+[09:45:44]   needs:craft P4 needs -> executed
+[09:45:44] A3 verification={"collects": 1, "collect_ms": 42512, "batch": [{"action": "queue_job", "goal_key": "needs:barrel2", "outcome": "pass"}, {"action": "queue_job", "goal_key": "needs:craft", "outcome": "pass"}], "per_action": [], "failed_not_verified": 1}
+[09:45:44] A3 PASS: failed action freed its slot, survivors batch-verified, failure counted not verified
+[09:46:22] E1 tick=423751170 buildings=[(0, None), (1, None), (2, None), (3, None), (4, None), (5, None), (6, None), (8, None), (9, None), (10, None), (11, None), (12, None), (13, None), (14, None), (15, None)]
+[09:46:49]   production:order-barrel P1 production -> executed
+[09:46:49]   needs:craft P4 needs -> deferred age=0
+[09:46:49] E1 rendered:
+Work queue: 1 pending across 1 domains (oldest 0 ticks).
+  needs: 1 pending, oldest 0 ticks — make a wood craft (craft relief) (P4)
+[09:46:49] E1 summary={'pending': 1, 'oldest_age_ticks': 0, 'domains': {'needs': {'pending': 1, 'oldest': 0}}}
+dfh actions: set_paused Space fallback fired (wanted False; count 1)
+[09:46:50] unpaused readback=False t0=423751170
+[09:47:05] advance poll abs_tick=423752688
+[09:47:32] E2 tick=423752690 paused=True
+[09:48:38]   drink:barrels P2 needs -> executed
+[09:48:38]   production:order-barrel P1 production -> executed
+[09:48:38]   needs:craft P4 needs -> deferred age=1520
+[09:48:38] E2 rendered:
+Work queue: 1 pending across 1 domains (oldest 1520 ticks).
+  needs: 1 pending, oldest 1520 ticks — make a wood craft (craft relief) (P4)
+[09:48:38] E2 summary={'pending': 1, 'oldest_age_ticks': 1520, 'domains': {'needs': {'pending': 1, 'oldest': 1520}}}
+[09:48:38] E PASS: deferred age 0 -> 1520 game ticks, rendered queue + summary agree
+[09:49:12] burrows civ_alert_idx=0
+Traceback (most recent call last):
+  File "/home/hatch/workspace/df-agent-harness-worktrees/thr-ade/proof/thr-ade/live_proof.py", line 272, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/hatch/workspace/df-agent-harness-worktrees/thr-ade/proof/thr-ade/live_proof.py", line 259, in main
+    assert burrows.get("civ_alert_idx") not in (0, None)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError

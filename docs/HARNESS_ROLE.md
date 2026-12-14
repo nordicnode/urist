@@ -514,7 +514,7 @@ memory, by id, type, or region, through one pattern (the
 
 Rules:
 
-- A query never counts toward the 2-action limit. Thinking is
+- A query never counts toward the 6-action limit. Thinking is
   not acting, and the harness must not ration it.
 - A query-only tick must not count as an idle tick in scoring
   when the query was answered and the model used it, see

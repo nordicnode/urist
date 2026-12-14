@@ -223,7 +223,7 @@ reply). First mood resolved reads the snapshot mood lines.
 
 **The driver (scripts/m1_driver.py).** Defaults: 1 day (1200
 ticks), 150 ticks advanced per decision tick (8 decision ticks per
-day), max 2 actions per tick, model deepseek-v4.1-flash. A failed
+day), max 6 actions per tick, model deepseek-v4.1-flash. A failed
 model call or action ends the TICK, never the run. Stall handling:
 sharper prompt at 3 idle ticks, run the snapshot's suggestion as
 fallback at 6.
@@ -365,7 +365,7 @@ model cannot be tuned against every scenario it will ever meet.
 
 **What is fixed.** The scenario (seed, profile, site), the run
 length, the tick budget (150 ticks per decision tick, 8 decision
-ticks per day), the action budget (max 2 actions per tick), the
+ticks per day), the action budget (max 6 actions per tick), the
 model prompt (the harness protocol, versioned), the harness
 version, and the model call parameters. **What varies.** Only the
 model, and DF's own RNG inside a fixed scenario. DF's RNG means

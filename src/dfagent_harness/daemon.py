@@ -8537,7 +8537,8 @@ class Daemon:
         from .assembler import (LOOP_PATTERN_WINDOW, assemble,
                                 detect_loop_patterns,
                                 MODEL_EVENT_WINDOW,
-                                sample_daily_days)
+                                sample_daily_days,
+                                work_queue_summary)
         areas = None
         survey_data = None
         surface_z = None
@@ -9150,6 +9151,19 @@ class Daemon:
             "snapshot",
             f"tick {tick}: {snap['tokens']} tokens, "
             f"cuts={','.join(snap['cuts']) or 'none'}",
+            tick=tick if isinstance(tick, int) else None)
+        # THR-E observability (2026-12-14): the rendered Work
+        # queue was not journaled, so bar (1) counts-match and
+        # bar (2) ages-advance could only be checked by a live
+        # snapshot read on the right tick (thr-measure/thr-eb).
+        # Journal the rendered queue's shape with the snapshot:
+        # pending total, oldest age, per-domain count/oldest.
+        # `deferred` is exactly the list the assembler rendered
+        # (previous tick's queue); None renders unavailable and
+        # journals as null, never as zero pending.
+        _wq = work_queue_summary(deferred)
+        self.journal.log_event(
+            "workqueue_render", json.dumps(_wq),
             tick=tick if isinstance(tick, int) else None)
         # The assembled text, for the model decider (LLM live
         # play, step 2): _planner_tick passes it to planner.tick

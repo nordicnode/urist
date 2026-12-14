@@ -24,6 +24,44 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-21-irrigation` (R2-21 irrigation remainder, UNMERGED; coordinator gates merge/deploy)
+
+Irrigation built generally and live-proved; R2-21 stays OPEN
+(yield-stack, milk-completion, remaining UNVERIFIED marks,
+per-animal history, work-animal/restraint). Live facts first:
+pond zone on the floor cancels FillPond "Inappropriate
+building" (must sit over open space above the target);
+without a water_source zone over real water FillPond is
+never claimed (4500 ticks; claimed ~200 ticks after the zone
+existed — and create_zone could not place one on water);
+a 3x3 pond zone muddied only 6/9 tiles in ~27000 ticks
+(pours land at the dwarf's edge); mud IS readable as
+material spatter mat_type 12 amount (25-unit dustings),
+closing FARMING_PLAN 7.3. Landed: probe_irrigation.lua +
+act_irrigation.lua, actions.irrigate (preconditions refused
+unwritten with named fixes, soil skipped, idempotent,
+one tile at a time, pond zone always removed verified,
+3/7 flood abort in rect/ring, success = mud read back on
+every stone tile), create_zone water_source/pond site rules
++ is_pond, probe_site mud_tiles, daemon underground farm
+summary + ready-rank, planner/safety-net/outcome-escalation
+irrigate-before-build on dry stone, outcome enabling,
+catalog + cap 57,100 (full 56,975/live 56,152). Live scratch
+:184/5084/8864 fresh Zokunthob copy: dig stairs/rooms,
+refusals (no open above, no water source, pond on floor),
+water_source #14, irrigate 8/8 stone muddy (15 FillPond,
+max 1/7, zones gone), HTTP irrigate idempotent + catalog,
+plot #23 built on mud (mud_tiles 8, dark, poor_soil false),
+plump helmet summer crop planted grow_counter 2. Flood/
+timeout paths unit-pinned, not live-staged. Suite 9282 passed, 2 skipped, 13 deselected, 1973 subtests (exact AGENTS invocation);
+ruff clean; teardown rc=0/check rc=0 (daemon 7648, DF 7466,
+Xvfb 845 gone, ports free). Pre-push self-review done:
+probe payload strict-validated, zone removal restricted to
+pit_pond, malformed-input table pinned, no stale mud prose
+left in FARMING/FARMING_PLAN; one noted minor: pit_pond/
+water_source site probe needs a ring, so a zone flush to
+the map edge now refuses named instead of placing.
+
 ## 2026-12-14 — branch `track/thr-ade-throughput` (THR-A/D/E, UNMERGED; coordinator gates merge/deploy)
 
 Root cause of all three rows staying open was observability,

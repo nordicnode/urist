@@ -208,9 +208,12 @@ cannot do yet is named here so the plan does not pretend otherwise.
   (fertilized vs
   control) not measured; current_fertilization rise is the
   live bar met.
-- Irrigation is not implemented. FARMING.md records that the
-  map-block designation struct has no mud flag, so the harness
-  cannot verify mud directly today.
+- Irrigation landed 2026-12-14 (R2-21 irrigation,
+  proof/r2-21-irrigation/): irrigate action (per-tile pond
+  zone bucket brigade, 3/7 flood abort, zones always
+  removed), create_zone water_source/pond site rules, mud
+  read as material spatter mat_type 12, planner irrigates
+  dry-stone underground sites before proposing the plot.
 - Seed reserve policy landed 2026-12-13 (R2-21 remainder3):
   reserve = plot tiles of the crop + 5 bank seeds
   (seed_reserve.py); at/below reserve the planner forbids
@@ -460,8 +463,16 @@ the mud off, which destroys the farm plot on it).
    Any amount of water leaves at least a dusting of mud, which
    is enough. Farm plots cannot be built on water deeper than
    1/7, and more mud has no effect, so the minimum water is the
-   rule. This needs zone placement machinery the harness does not
-   have yet. UNVERIFIED as a harness route.
+   rule. VERIFIED as a harness route 2026-12-14 (R2-21
+   irrigation, proof/r2-21-irrigation/): the `irrigate` action
+   pours one tile at a time (a 3x3 pond zone muddied only 6/9
+   tiles in ~27000 ticks — pours land at the dwarf's edge),
+   requires an active water_source zone over real water
+   (without one FillPond is never claimed) and open space
+   above each target tile (a pond on the floor cancels
+   "Inappropriate building"), aborts at 3/7 depth in or around
+   the rect, and always removes its pond zone. Mud is read
+   back as material spatter (mat_type 12, 25-unit dustings).
 2. Murky pool drain. Dig into or around a murky pool and drain it
    across the farm room. The final water level must be under 2/7
    for the water to evaporate and leave mud. Use a small pool, or
@@ -504,17 +515,17 @@ carry its own safety:
   so, with the location and depth. It does not keep pouring.
 - Never irrigate with magma. It leaves no mud.
 
-### 7.3 The mud verification gap
+### 7.3 The mud verification gap — CLOSED 2026-12-14
 
-The harness cannot verify mud directly today: the map-block
-designation struct has no mud flag (FARMING.md lists the fields).
-So the irrigation phase must either find a mud read (probe the
-tile's material or plant growth state through DFHack and verify
-it live) or accept the game's own construction cancellation as
-the backstop: if the plot cannot be built, the room is not
-muddied, and the task reports that instead of claiming success.
-The phase does not claim mud it cannot see. UNVERIFIED until the
-probe is built and run live.
+The map-block designation struct has no mud flag, but mud is
+a material spatter: block_square_event_material_spatterst
+with mat_type 12, mat_index -1, amount[lx][ly] in 25-unit
+dustings (live: first pour 25 on the target tile, repeated
+pours to 150; water spreading 1/7 muddies where it flows).
+probe_irrigation.lua reads it per tile and probe_site.lua's
+farm summary carries mud_tiles, so the planner irrigates dry
+stone and builds once every stone tile is muddy. The phase
+claims only mud it can see.
 
 ## 8. Fertilizer
 
@@ -968,15 +979,15 @@ written.
 
 ## 16. Open questions
 
-- Mud verification. The map-block designation struct has no mud
-  flag. The irrigation phase must find a mud read or accept the
-  game's construction cancellation as the backstop. UNVERIFIED.
+- Mud verification. CLOSED 2026-12-14: material spatter
+  mat_type 12 amount is the read (section 7.3).
 - Kitchen permissions. Whether the harness can write the
   cook/brew allow list for plants and seeds is UNVERIFIED.
   Phase 5 probes it.
-- Pond zones for the bucket brigade. Whether the harness can
-  place a pit/pond zone and set it to pond is UNVERIFIED. The
-  zone machinery does not exist yet.
+- Pond zones for the bucket brigade. CLOSED 2026-12-14:
+  create_zone pit_pond is_pond=true (pit_flags.is_pond) over
+  open space, water_source over the water itself, and the
+  irrigate action manages per-tile pond zones (section 7.1).
 - Labor enum name. The exact name `labor_toggle` expects for
   Farming (Fields) is PLANT — resolved from the live runtime enum
   fixture (docs/LABOR.md, 2026-12-04); phase 6 still verifies the

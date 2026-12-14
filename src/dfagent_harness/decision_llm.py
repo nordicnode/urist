@@ -446,7 +446,10 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # 52,800 -> 55,200.
 # R2-21 remainder3 added make_lye job row: full catalog
 # 55,090 / live 54,267, nothing omitted; cap unchanged.
-CATALOG_MAX_CHARS = 55200
+# R2-21 irrigation (2026-12-14) added irrigate + create_zone
+# is_pond/water-source notes: full catalog 56,975 / live
+# 56,152, nothing omitted; cap 55,200 -> 57,100.
+CATALOG_MAX_CHARS = 57100
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -586,6 +589,11 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "dig_to_completion": ("needs", 2),
     "build_workshop": ("production", 4),
     "build_farm_plot": ("expansion", 5),
+    # Irrigation precedes the plot build on stone (planner:
+    # P2 needs when the staple is urgent, P5 expansion else;
+    # the model-omitted default is the expansion row, like
+    # the build it enables).
+    "irrigate": ("expansion", 5),
     "set_farm_crop": ("needs", 2),
     "set_kitchen_exclusion": ("needs", 3),
     "labor_toggle": ("needs", 2),

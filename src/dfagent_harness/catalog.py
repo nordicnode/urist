@@ -641,6 +641,9 @@ NOTES: dict[str, dict[str, Any]] = {
                    "never guess coordinates.",
             "width": "The zone's width in tiles (1..31).",
             "height": "The zone's height in tiles (1..31).",
+            "is_pond": "pit_pond only: true makes it a pond "
+                       "(dwarves fill it with buckets); omit "
+                       "for a pit.",
         },
         "constraints": [
             "A zone (civzone) is abstract — it exists at once, no "
@@ -648,7 +651,12 @@ NOTES: dict[str, dict[str, Any]] = {
             "reachable, and not overlap another zone or stockpile. "
             "On a site-not-free failure the error names a verified "
             "alternative site — use it, do not retry the blocked "
-            "one.",
+            "one. Two kinds sit elsewhere: water_source goes "
+            "over the pool/river water itself (not the bank), "
+            "and a pond (pit_pond + is_pond) goes over open "
+            "space above the floor to be muddied — on the floor "
+            "itself the fill job cancels. For muddying a whole "
+            "rect use irrigate, which manages pond zones itself.",
         ],
         "example": {"zone_type": "meeting_area",
                     "pos": [112, 101, 175], "width": 5, "height": 5},
@@ -779,6 +787,33 @@ NOTES: dict[str, dict[str, Any]] = {
             "larger harvest stacks. No potash = no effect.",
         ],
         "example": {"building_id": "bldg_5", "enable": True},
+    },
+    "irrigate": {
+        "params": {
+            "x": "The rect's left edge (stone floor to muddy).",
+            "y": "The rect's top edge.",
+            "z": "The floor's z-level.",
+            "width": "Rect width 1..10 (default 3).",
+            "height": "Rect height 1..10 (default 3).",
+            "wait": "Total seconds to wait for the brigade "
+                    "(default 900).",
+        },
+        "constraints": [
+            "Muddies stone floor by bucket brigade so a farm "
+            "plot can build on it at full yield (soil needs no "
+            "irrigation and is skipped). Needs, all checked "
+            "before anything is written: open space above every "
+            "dry stone tile (channel the level above — a pond "
+            "zone on the floor cancels), a standable pour edge "
+            "up there, a free bucket, and an active "
+            "water_source zone over real water. One tile pours "
+            "at a time; the pond zone is removed as each tile "
+            "muddies and pouring aborts at 3/7 depth anywhere "
+            "in or around the rect. Success is mud read back "
+            "on every stone tile; then build_farm_plot.",
+        ],
+        "example": {"x": 87, "y": 94, "z": 53,
+                    "width": 3, "height": 3},
     },
     "set_coffin_burial": {
         "params": {

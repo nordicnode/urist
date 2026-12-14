@@ -10248,6 +10248,7 @@ class Daemon:
         # keeps the search on the room). The probe carries the farm
         # summary (soil/light/biome) for the crop decision.
         underground_farm_site = None
+        underground_farm_farm = None
         plots = ((state.get("buildings") or {}).get("list")) or []
         has_underground_plot = any(
             isinstance(b, dict) and b.get("type") == "FarmPlot"
@@ -10264,9 +10265,13 @@ class Daemon:
             # surface (nearest first, capped) plus surface-1,
             # with the subterranean light gate on (a lit rect
             # grows no plump helmets), and prefer soil: a
-            # stone-floor rect may be muddied (mud is not
-            # readable) so it is the fallback, never the pick
-            # over soil.
+            # stone-floor rect needs irrigation before a plot
+            # can build on it (R2-21: irrigate muddies it by
+            # bucket brigade, mud read back as material
+            # spatter), so it is the fallback, never the pick
+            # over soil. The chosen rect's farm summary rides
+            # along so the planner irrigates stone instead of
+            # proposing a plot build the game would cancel.
             _dug_levels = sorted(
                 {b["z"] for b in plots
                  if isinstance(b, dict)
@@ -10292,10 +10297,17 @@ class Daemon:
                     if not isinstance(farm, dict):
                         return 2
                     soil = farm.get("soil_tiles")
+                    mud = farm.get("mud_tiles")
                     total = farm.get("total_tiles")
+                    if not isinstance(mud, int) \
+                            or isinstance(mud, bool):
+                        mud = 0
+                    # Ready to build: every tile soil or
+                    # muddied stone (mud read as spatter).
                     if isinstance(soil, int) \
                             and isinstance(total, int) \
-                            and total > 0 and soil == total:
+                            and total > 0 \
+                            and soil + mud >= total:
                         return 0
                     if isinstance(soil, int) and soil > 0:
                         return 1
@@ -10303,10 +10315,14 @@ class Daemon:
                 found.sort(key=_soil_rank)
                 if found:
                     underground_farm_site = tuple(found[0]["pos"])
+                    _farm = found[0].get("farm")
+                    underground_farm_farm = _farm \
+                        if isinstance(_farm, dict) else None
                 if farm_under.get("deadline_hit"):
                     _deadline_hit_kinds.append("farm_plot:underground")
             except Exception:  # noqa: BLE001 - no site is "no build"
                 underground_farm_site = None
+                underground_farm_farm = None
                 _search_failed = True
         # Pasture grass site (animal-planner): only while a
         # grazer has no pasture with room (the fresh herd from
@@ -10530,6 +10546,7 @@ class Daemon:
              sy + stockpile_size - 1, sz)
             for sx, sy, sz in stockpile_sites]
         out["underground_farm_site"] = underground_farm_site
+        out["underground_farm_farm"] = underground_farm_farm
         out["pasture_site"] = pasture_site
         out["surface_z"] = surface_z
         out["farm_site"] = surface_farm_site

@@ -10,7 +10,12 @@
 -- water_source), plus zone_flags.active = true. No construction
 -- job: a civzone is abstract, it exists at once.
 -- PARAMS: x,y,z,width,height,zone_type (a zone_flags kind name,
--- e.g. meeting_area, pen_pasture, pit_pond, hospital).
+-- e.g. meeting_area, pen_pasture, pit_pond, hospital)
+-- [,is_pond]. A pit_pond zone with is_pond=true is a pond:
+-- pit_flags.is_pond makes dwarves FillPond it with buckets
+-- (live 2026-12-14); without it the zone is a pit. The pond
+-- must sit over open space above the floor to be muddied — on
+-- the floor itself FillPond cancels "Inappropriate building".
 -- Prints JSON.
 local ok, err = pcall(function()
   local zt = PARAMS.zone_type or 'meeting_area'
@@ -32,9 +37,17 @@ local ok, err = pcall(function()
   b.type = df.civzone_type.ActivityZone
   b.zone_flags[zt] = true
   b.zone_flags.active = true
+  if PARAMS.is_pond == true then
+    if zt ~= 'pit_pond' then
+      result = {ok = false, error = 'is_pond needs a pit_pond '
+        .. 'zone, got ' .. zt, building_id = b.id}
+      return
+    end
+    b.pit_flags.is_pond = true
+  end
   dfhack.job.checkBuildingsNow()
   result = {ok = true, building_id = b.id,
-    zone_type = zt,
+    zone_type = zt, is_pond = b.pit_flags.is_pond == true,
     pos = {b.x1, b.y1, b.z},
     width = b.x2 - b.x1 + 1, height = b.y2 - b.y1 + 1}
 end)

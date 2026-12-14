@@ -2360,6 +2360,8 @@ class TestCoverage(unittest.TestCase):
         "mark_slaughter": {"unit_id": 5414, "enable": True},
         "mark_gelding": {"unit_id": 10235, "enable": True},
         "set_fertilize": {"building_id": 5, "enable": True},
+        "irrigate": {"x": 87, "y": 94, "z": 53,
+                     "width": 3, "height": 3},
         "build_well": {"pos": [95, 95, 175]},
         "build_pump": {"pos": [98, 109, 175],
                        "direction": "east"},

@@ -3279,6 +3279,12 @@ _CHECKS: dict[str, Any] = {
         "the buildings section carries seasonal_fertilize "
         "but the postcondition state shape does not compare "
         "it; the action's flag read-back is the evidence"),
+    "irrigate": _make_unobservable_check(
+        "the observe state carries no per-tile mud spatter, "
+        "so muddying cannot be re-read from state — the "
+        "action's own mud read-back (probe_irrigation.lua) "
+        "is the evidence; the plot build on the mud is the "
+        "state-visible follow-up"),
     "build_well": _check_build_well,
     "build_pump": _check_build_pump,
     # operate_pump: pump_manually is not in the observe

@@ -564,7 +564,20 @@ def _briefing_signature(briefing: Any) -> Optional[tuple[Any, ...]]:
         return None
     kind = briefing.get("kind")
     if isinstance(kind, str) and kind:
-        return ("kind", kind)
+        # Offerings ride the briefing; two briefings of one
+        # kind with different offerings must not dedupe away
+        # the second offering.
+        offering = briefing.get("offering")
+        names: tuple[Any, ...] = ()
+        if isinstance(offering, dict):
+            names = tuple(
+                x.get("name") for x in
+                (offering.get("skills") or [])
+                if isinstance(x, dict)) + tuple(
+                x.get("summary") for x in
+                (offering.get("lessons") or [])
+                if isinstance(x, dict))
+        return ("kind", kind, names)
     parts: list[Any] = []
     for key in ("what", "matters", "options", "cost"):
         value = briefing.get(key)
@@ -598,6 +611,37 @@ def _briefing_lines(briefing: Any,
         text = briefing.get(key)
         if isinstance(text, str) and text:
             out.append(f"    {label}: {text}")
+    offering = briefing.get("offering")
+    if isinstance(offering, dict):
+        for skill in offering.get("skills") or []:
+            if not isinstance(skill, dict):
+                continue
+            steps = ", ".join(
+                str(step.get("action"))
+                + (f" {step.get('params')}"
+                   if step.get("params") else "")
+                for step in skill.get("sequence") or []
+                if isinstance(step, dict))
+            evidence = ""
+            if skill.get("metric") and \
+                    skill.get("before") is not None and \
+                    skill.get("after") is not None:
+                evidence = (f"; {skill['metric']} "
+                            f"{skill['before']} -> "
+                            f"{skill['after']}")
+            out.append(
+                f"    Verified skill (option, not an "
+                f"instruction): {skill.get('name')} -- "
+                f"{steps[:200]}"
+                f" ({skill.get('successes')} live successes"
+                f"{evidence})")
+        for lesson in offering.get("lessons") or []:
+            if isinstance(lesson, dict) and isinstance(
+                    lesson.get("summary"), str):
+                out.append(f"    Lesson: {lesson['summary']}")
+        for line in offering.get("synthesis") or []:
+            if isinstance(line, str) and line:
+                out.append(f"    Synthesis: {line}")
     refs = briefing.get("wiki")
     slugs = [r.get("slug") for r in refs
              if isinstance(r, dict)
@@ -628,11 +672,12 @@ def _attention(state: dict[str, Any], detector: Any,
                loops: Optional[list[dict[str, Any]]] = None,
                trends: Optional[dict[str, Any]] = None,
                ghosts: Optional[list[dict[str, Any]]] = None,
-               live: bool = False
+               live: bool = False,
+               offerings: Optional[dict[str, Any]] = None
                ) -> tuple[str, str]:
     items = build_attention(state, detector, surface_z=surface_z,
                             loops=loops, trends=trends, ghosts=ghosts,
-                            live=live)
+                            live=live, offerings=offerings)
     return _attention_items(items, live=live)
 
 
@@ -4703,7 +4748,8 @@ def assemble(state: dict[str, Any],
              record_baselines: bool = True,
              farm_plan: Optional[dict[Any, Any]] = None,
              manager_present: Optional[bool] = None,
-             animals: Optional[dict[str, Any]] = None
+             animals: Optional[dict[str, Any]] = None,
+             offerings: Optional[dict[str, Any]] = None
              ) -> dict[str, Any]:
     """Build the per-tick snapshot (text first, diff + index).
 
@@ -5000,7 +5046,8 @@ def assemble(state: dict[str, Any],
             state, detector, surface_z=surface_z, loops=loops,
             trends=trends_dict(store, abs_tick, state.get("stocks")),
             ghosts=ghosts, deaths=_deaths_for_attention,
-            fort_save_dir=fort_save_dir, live=live)
+            fort_save_dir=fort_save_dir, live=live,
+            offerings=offerings)
         att_text, att_short = _attention_items(att_items, live=live)
     except Exception as exc:  # noqa: BLE001 - attention degrades, never kills
         _note("attention", exc)

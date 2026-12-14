@@ -10287,6 +10287,13 @@ class Planner:
         # journal nothing: the rule engine cannot deviate from
         # its own suggestion. A journal failure never kills the
         # tick; detection then reads the tick as unassigned.
+        # The record also carries fort identity + absolute tick
+        # (R2-28 capture): fort/save_dir from this tick's status
+        # collect (save_dir falls back to the daemon-derived
+        # fort_save_dir), abs_tick only on a real game clock --
+        # the planner-tick fallback is a different clock and
+        # journals null, so capture refuses rather than mints
+        # evidence on a fabricated tick.
         if self._model_decider is not None \
                 and snapshot_text is not None:
             try:
@@ -10294,11 +10301,27 @@ class Planner:
                 _offered = (suggestion_text
                             if isinstance(suggestion_text, str)
                             and suggestion_text.strip() else None)
+                _status = state.get("status") \
+                    if isinstance(state, dict) else None
+                _status = _status if isinstance(_status, dict) \
+                    else {}
+                def _identity(value: Any) -> Optional[str]:
+                    return (value.strip()[:200]
+                            if isinstance(value, str)
+                            and value.strip() else None)
                 self.journal.log_event(
                     "suggestion_offered",
                     json.dumps(
                         {"suggestion": _offered,
-                         "job": suggestion_job(_offered)}),
+                         "job": suggestion_job(_offered),
+                         "fort": _identity(
+                             _status.get("fort_name")),
+                         "save_dir": (_identity(
+                             _status.get("save_dir"))
+                             or _identity(fort_save_dir)),
+                         "abs_tick": (now_tick
+                                      if _outcome_clock_ok
+                                      else None)}),
                     tick=tick, year=year)
             except Exception as exc:  # noqa: BLE001 - advisory
                 self.journal.log_event(

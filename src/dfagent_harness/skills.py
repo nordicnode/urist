@@ -46,14 +46,17 @@ improve on the before value in the verification's direction.
 What the store cannot do is check that the caller really read
 those values from the game -- that honesty is the capture
 caller's, the same trust boundary as every other journal write.
-Automatic deviation detection is built (deviation.py +
-reflection's deviation_worked lessons); automatic candidate
-capture from a detected deviation and folding pre-fetched
-skills into attention briefings are the remaining R2-28 halves
-and are NOT built here.
-Reflection/dreaming lives in reflection.py: it proposes repeated
-successes as lessons but cannot capture them, because the journal
-holds no before/after metric read to mint evidence from.
+Automatic deviation detection + candidate capture are built
+(deviation.py + capture.py, driven by reflection): a worked
+deviation mints a candidate through record_candidate here, a
+second distinct verdict promotes through record_success, and
+promoted skills fold into attention briefings for their
+declared event kinds. This module stays the store and its
+rules; capture honesty (fort identity, absolute ticks, metric
+evidence, verbatim reason) is capture.py's gate.
+Reflection/dreaming lives in reflection.py: repeated-success
+proposals still cannot capture (the journal holds no
+before/after metric read for them), only worked deviations can.
 
 Persistence: ``<state_dir>/skills.json``, written atomically
 (temp sibling + rename). A missing file is an empty library; a

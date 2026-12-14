@@ -109,7 +109,12 @@ def attention(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[s
     surface_z = (cached_areas or {}).get("surface_z")
     items = attention_mod.build_attention(
         state, ctx.poller.detector, surface_z=surface_z,
-        ghosts=_route_ghosts(state, ctx.daemon))
+        ghosts=_route_ghosts(state, ctx.daemon),
+        offerings=(ctx.daemon._briefing_offerings()
+                   if ctx.daemon is not None
+                   and hasattr(ctx.daemon,
+                               "_briefing_offerings")
+                   else None))
     text = "\n".join(it["text"] for it in items)
     _json(handler, 200, {
         "attention": items,
@@ -722,7 +727,14 @@ def snapshot(ctx: ServerContext, handler: BaseHTTPRequestHandler, query: dict[st
             # families instead of claiming them ready.
             farm_plan=getattr(ctx.daemon, "_farm_plan", None)
             if ctx.daemon is not None else None,
-            manager_present=_cached_manager_present(ctx.daemon))
+            manager_present=_cached_manager_present(ctx.daemon),
+            # R2-28 briefing fold-in, same offerings the tick
+            # snapshot folds in.
+            offerings=(ctx.daemon._briefing_offerings()
+                       if ctx.daemon is not None
+                       and hasattr(ctx.daemon,
+                                   "_briefing_offerings")
+                       else None))
     except Exception as exc:  # noqa: BLE001
         _error(handler, 503, "SNAPSHOT_FAILED",
                "assembler failed", {"error": str(exc)})

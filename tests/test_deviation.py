@@ -263,9 +263,10 @@ class TestReflectionLesson(_JournalCase):
         self.assertEqual(lesson["evidence"]["reason"],
                          "shrubs first, still is busy")
         self.assertEqual(lesson["evidence"]["metric"]["peak"], 13)
-        self.assertIn("fort identity",
-                      lesson["evidence"]["capture"])
-        # No candidate minted into the skill library.
+        # Old-shape journal record (no fort/abs_tick): capture
+        # refuses by name, nothing minted on invented identity.
+        self.assertIn("not captured: journal records no fort "
+                      "identity", lesson["evidence"]["capture"])
         self.assertFalse((self.dir / "skills.json").exists())
         read = reflection.read_reflection(self.dir)
         self.assertEqual(read["deviations"]["worked"], 1)
@@ -311,9 +312,15 @@ class TestPlannerJournalsSuggestion(unittest.TestCase):
             offered = [e for e in events
                        if e["kind"] == "suggestion_offered"]
             self.assertEqual(len(offered), 1)
+            # Fort identity + absolute tick ride the record
+            # (fixture status: Athelunol / region1, year 306,
+            # year_tick 21290) so capture can mint evidence.
             self.assertEqual(json.loads(offered[0]["detail"]),
                              {"suggestion": BREW_SUGGESTION,
-                              "job": "brew"})
+                              "job": "brew",
+                              "fort": "Athelunol",
+                              "save_dir": "region1",
+                              "abs_tick": 306 * 403200 + 21290})
             journal.close()
 
     def test_rule_tick_and_no_snapshot_journal_nothing(self):

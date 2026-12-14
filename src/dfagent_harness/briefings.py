@@ -14,6 +14,11 @@ GET /v1/wiki/<slug> when it needs more than the briefing.
 
 Briefings attach to attention items (see attention.build_attention):
 an item whose kind has a briefing carries a ``briefing`` field.
+A briefing also folds in what the skill library / reflection
+offer for its kind (R2-28: promoted skills declared relevant,
+deviation lessons, synthesis lines -- reflection.
+briefing_offerings), attached by ``attach_offering`` as an
+option with its evidence, never as an instruction.
 """
 
 from __future__ import annotations
@@ -567,6 +572,77 @@ def brief_for(kind: str) -> dict[str, Any] | None:
         {"slug": r.get("slug"), "title": r.get("title")}
         for r in results[:3]]
     briefing["wiki"] = _wiki_cache[kind]
+    return briefing
+
+
+def attach_offering(briefing: Any, offering: Any) -> Any:
+    """Fold one kind's skill/lesson/synthesis offering into a
+    briefing dict (bounded, validated; malformed pieces are
+    dropped, never rendered). Returns the briefing unchanged
+    when there is nothing honest to attach. The offering is
+    an option with evidence -- the renderer words it so."""
+    if not isinstance(briefing, dict) \
+            or not isinstance(offering, dict):
+        return briefing
+    clean: dict[str, Any] = {"skills": [], "lessons": [],
+                             "synthesis": []}
+    for skill in (offering.get("skills") or [])[:2]:
+        if not isinstance(skill, dict) \
+                or not isinstance(skill.get("name"), str) \
+                or not isinstance(skill.get("sequence"), list):
+            continue
+        steps = []
+        for step in skill["sequence"][:5]:
+            if isinstance(step, dict) and isinstance(
+                    step.get("action"), str):
+                steps.append({
+                    "action": step["action"][:80],
+                    "params": (step.get("params")
+                               if isinstance(step.get("params"),
+                                             dict) else {})})
+        if not steps:
+            continue
+        verification = skill.get("verification") \
+            if isinstance(skill.get("verification"),
+                          dict) else {}
+        evidence = skill.get("evidence") \
+            if isinstance(skill.get("evidence"), dict) else {}
+        clean["skills"].append({
+            "name": skill["name"][:80], "sequence": steps,
+            "metric": (verification.get("metric")
+                       if isinstance(
+                           verification.get("metric"), str)
+                       else None),
+            "successes": (skill.get("successes")
+                          if isinstance(skill.get("successes"),
+                                        int)
+                          and not isinstance(
+                              skill.get("successes"), bool)
+                          else None),
+            "before": evidence.get("before"),
+            "after": evidence.get("after"),
+            "fort": (evidence.get("fort")
+                     if isinstance(evidence.get("fort"), str)
+                     else None)})
+    for lesson in (offering.get("lessons") or [])[:2]:
+        if isinstance(lesson, dict) and isinstance(
+                lesson.get("summary"), str) \
+                and lesson["summary"].strip():
+            clean["lessons"].append({
+                "summary": lesson["summary"].strip()[:300],
+                "count": (lesson.get("count")
+                          if isinstance(lesson.get("count"), int)
+                          and not isinstance(
+                              lesson.get("count"), bool)
+                          else None)})
+    for line in (offering.get("synthesis") or [])[:2]:
+        if isinstance(line, str) and line.strip():
+            clean["synthesis"].append(line.strip()[:300])
+    if not (clean["skills"] or clean["lessons"]
+            or clean["synthesis"]):
+        return briefing
+    briefing = dict(briefing)
+    briefing["offering"] = clean
     return briefing
 
 

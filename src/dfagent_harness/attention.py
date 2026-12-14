@@ -478,7 +478,8 @@ def build_attention(state: dict[str, Any],
                     ghosts: Optional[list[dict[str, Any]]] = None,
                     deaths: Optional[list[dict[str, Any]]] = None,
                     fort_save_dir: str = "",
-                    live: bool = False
+                    live: bool = False,
+                    offerings: Optional[dict[str, Any]] = None
                     ) -> list[dict[str, Any]]:
     """Build the attention list: threats first, then low stocks,
     then new arrivals.
@@ -1466,6 +1467,20 @@ def build_attention(state: dict[str, Any],
     # priority. (Python's sort is stable, so equal keys keep
     # insertion order: threats before arrivals, arrivals in
     # emission order.)
+    # R2-28 briefing fold-in: promoted skills / deviation
+    # lessons / synthesis lines declared relevant to a
+    # briefing kind ride that briefing (bounded in
+    # briefings.attach_offering). No offerings (the default)
+    # changes nothing; a malformed offering attaches nothing.
+    if isinstance(offerings, dict) and offerings:
+        from .briefings import attach_offering
+        for it in items:
+            briefing = it.get("briefing")
+            if isinstance(briefing, dict):
+                kind = briefing.get("kind") or it.get("kind")
+                if isinstance(kind, str):
+                    it["briefing"] = attach_offering(
+                        briefing, offerings.get(kind))
     items.sort(key=lambda it: (it["priority"],
                                -(it.get("tick")
                                  if type(it.get("tick")) is int

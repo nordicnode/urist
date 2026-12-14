@@ -24,6 +24,31 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/rr3-5-remainder` (safety-net trend/death/distress/hospital, UNMERGED; coordinator gates)
+
+Trend 2b2 (+ trend-warn barrel top-up), death-diagnosis
+2d, distress 2c and hospital 2e moved into the safety
+net: decide() blocks extracted verbatim into shared
+helpers, net runs them after the level chains at
+decide() priorities, held logs filtered except the
+rate-limited distress log, deaths/refuted/hospital/
+distress threaded to the net, family-level model
+suppression for trend/death variants, gather gate,
+hospital zone/staffing suppression. Empty-model live
+scratch :196/5096/8896 brew-warn-base: distress log id 1
+tick 372321, hospital zone executed id 17 tick 390609
+(zone deconstructed staging disclosed; staffing held —
+no DIAGNOSE candidate in fort), thirst-death brew
+executed id 22 tick 392544 at drink 32 (above warn),
+trend-warn barrel top-up id 24 + trend-critical brew
+id 26 tick 394285 at drink 45. Seeded death/trend
+samples disclosed in proof. Suite 9385 passed, ruff
+clean, teardown+check rc=0. RR3-5 stays OPEN for
+1d2/1d/1e2/1e3, animal/fishing/kitchen, mood, justice,
+production/clothing/beds/industries, expansion/farm
+scaling, trade depot. Proof
+`proof/rr3-5-remainder/PROOF.md`.
+
 ## 2026-12-14 — branch `track/mood-meal-siege` (meal satisfaction + siege use case, UNMERGED; coordinator gates)
 
 Meal leg completed live scratch :194/5094: decide() with the

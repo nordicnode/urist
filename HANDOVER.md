@@ -24,6 +24,21 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/thr-b-live-obs` (THR-B live observation + RR3-6/7/9 flips, UNMERGED; coordinator gates merge)
+
+THR-B CLOSED: merged-main (`c9656ef`, incl. `47b719c`)
+scratch observation — needs:craft at live age 26544 executed
+ahead of two fresh P1 production rows with threat P1 shelter
+alert first (MakeCrafts job 1438 + alert idx 2 verified);
+age 3215 leg still defers. Live journal read-only: starved
+rows only pre-fix (ids 971/1019), none since — ages reset on
+restart, stated limit. RR3-6/9 CLOSED on seal-hardening
+(`b259ada`) + seal-limits (`acc4c7c`) merged proof (straggler
+wall/admission 7/7, real migrant wave 11/11 re-walled;
+admission >25-tile limit deliberate); RR3-7 CLOSED merged
+(`c9656ef`). Proof: `proof/thr-b-live-obs/PROOF.md`.
+Register flipped in gap-register.md same change.
+
 ## 2026-12-13 — branch `track/seal-limits` (seal-hardening remainder limits, UNMERGED; coordinator gates merge/deploy)
 
 Destroyer flag now comes from the caste raw

@@ -195,6 +195,22 @@ class TestUnknownAction(unittest.TestCase):
         self.assertEqual(out.outcome, UNVERIFIABLE)
 
 
+class TestActivateJustice(unittest.TestCase):
+    def test_active_after_passes(self):
+        out = verify("activate_justice", {}, {},
+                     {"justice": {"justice_active": True}})
+        self.assertEqual(out.outcome, PASS)
+
+    def test_inactive_after_fails(self):
+        out = verify("activate_justice", {}, {},
+                     {"justice": {"justice_active": False}})
+        self.assertEqual(out.outcome, FAIL)
+
+    def test_missing_section_unverifiable(self):
+        out = verify("activate_justice", {}, {}, {})
+        self.assertEqual(out.outcome, UNVERIFIABLE)
+
+
 class TestBuildWorkshop(unittest.TestCase):
     def test_build_that_appears_passes(self):
         before = _state(buildings=[_still(id=7,
@@ -2383,6 +2399,8 @@ class TestCoverage(unittest.TestCase):
         "trade_confirm": {"sell": [{"item_id": 101}],
                           "offer_approved": True},
         "appoint_noble": {"noble": "manager", "unit": 15196},
+        "activate_justice": {},
+        "interrogate": {"unit": 5409},
         "task:brew": {},
         "task:cook": {},
         "task:smelt_ore": {"ore_token": "NATIVE_GOLD",

@@ -122,6 +122,7 @@ ID_PARAMS: dict[str, dict[str, str]] = {
     # for them; the action normalises them itself).
     "trade_enter": {"depot_id": "bldg"},
     "appoint_noble": {"unit": "unit"},
+    "interrogate": {"unit": "unit"},
     # R2-21 animal handling: the animal is a unit, the
     # pasture zone is a building.
     "assign_pasture": {"unit_id": "unit",

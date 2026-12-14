@@ -961,6 +961,27 @@ attention item.
   True/True/True, mandate criminal jailed chain=<cage>
   serving. R2-16 remainder: justice_active flip,
   interrogation, guild/export modes, literal Zokunthob crime.
+- **R2-16 remainder4 (2026-12-14, proof/r2-16-remainder4)**:
+  justice_active flip SOLVED — opening the z status screen
+  with a sheriff seated flips it in the same paused tick; no
+  officer, no flip; nobles-screen appointment alone, no flip
+  (reproduced twice, incl. after a VM restart). Built
+  `activate_justice` (planner rule 7 emits it when an officer
+  is seated and justice inactive) + `interrogate` (justice
+  screen closed-loop: page value 7 tab, 'i' choice list,
+  captain posts InterrogateSubject, meets subject, job
+  clears; non-conspiracy crime yields no counterintelligence
+  info). Guild mode SOLVED: mandate mode 2 = Guild, expiry
+  creates mode-2 crime screen-labelled "Violation of Job
+  Order" (mode field forced as recorded manufacture; natural
+  guild-mandate generation unobserved). Export-violation
+  crime mode still UNMAPPED (no live export crime produced;
+  stays raw, not inferred). Sheriff-only interrogation
+  UNVERIFIED (captain route proven; sheriff was dead in the
+  first attempt, tantrum staging did not re-fire in 50k
+  ticks for the retry). R2-16 remainder: export-violation
+  mode, natural guild mandate, sheriff-only interrogation,
+  literal Zokunthob crime.
 
 ## 9. Industries — production chains (R2-20)
 

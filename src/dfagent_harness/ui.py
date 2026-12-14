@@ -38,6 +38,7 @@ from .moods import (INSANE_MOOD_ID_TO_NAME, INSANE_MOOD_NAMES,
 
 __all__ = ["appoint_noble", "create_stockpile", "set_cursor", "get_cursor",
            "ensure_map_view", "get_focus", "df_window_id", "dismiss_dialog",
+           "activate_justice", "interrogate",
            "DIALOG_KEYS", "NO_FORT_FOCI", "fort_loaded", "fort_loaded_world"]
 
 log = logging.getLogger(__name__)
@@ -1155,6 +1156,382 @@ def appoint_noble(client: DFHackClient, position: str, unit_id: int,
                       f"no responsibility mapping to verify against",
             "appointed": {"unit_id": unit_id,
                           "name": target.get("name")}}
+
+
+
+# -- justice screen (R2-16 remainder, 2026-12-14) -------------------
+#
+# The flip, isolated live on a fresh fort (proof/r2-16-remainder4):
+# appointing a sheriff on the nobles screen does NOT set
+# df.global.ui.justice_active, and neither do lua row-fill
+# appointments + histfig links over ~35k ticks (r2-16-rest) — the
+# flag stayed false through every harness appointment, which is
+# why mandate violations produced no crime until earlier proofs
+# set the flag by lua. Opening the z status screen with a sheriff
+# seated flips it false->true in the same paused tick; opening z
+# with no officer leaves it false. The status screen recomputes
+# crimes_active from officer presence on open. In real play a
+# human opens z sooner or later; the harness never did.
+#
+# Interrogation, live the same track: with an open (discovered,
+# needs_trial) case, z -> Justice tab (page value 7) -> Enter ->
+# 'i' lists interrogate_choices (the accused first, then
+# citizens, then animals); Enter on a choice posts an
+# InterrogateSubject job (job_type 242) on the captain of the
+# guard, who meets the subject and the job clears; a
+# non-conspiracy crime yields no counterintelligence information
+# ('c' screen: "There is no counterintelligence information
+# yet"). Whether a sheriff alone (no captain) can interrogate is
+# UNVERIFIED — the sheriff in that fort was dead before the
+# first attempt, so only the captain route is proven.
+
+#: viewscreen_overallstatusst page value of the Justice tab
+#: (live enum: 0 Animals, 1 Kitchen, 2 Stone, 3 Stocks,
+#: 4 Health, 5 Prices, 6 Currency, 7 Justice).
+_JUSTICE_PAGE = 7
+
+#: viewscreen_justicest cur_column of the interrogate list
+#: (0 is the main case column; live after 'i').
+_JUSTICE_COLUMN_INTERROGATE = 3
+
+
+def _justice_screen(client: DFHackClient,
+                    timeout: float = 30.0) -> dict[str, Any]:
+    """Run probe_justice_screen.lua; return its parsed JSON."""
+    return _run_helper(client, "probe_justice_screen.lua", {},
+                       timeout=timeout)
+
+
+def _parse_justice_screen(out: dict[str, Any]) -> dict[str, Any]:
+    """Validate a probe_justice_screen.lua result.
+
+    Raises ValueError on any malformed shape: navigation is
+    closed-loop off this probe, so a guessed field could send
+    keys into the wrong screen. Lists arrive as dicts with
+    1-based string keys (the json.lua prelude) or, when empty
+    via dfh_arr, as lists — both are normalised here.
+    """
+    if not isinstance(out, dict) or out.get("ok") is not True:
+        raise ValueError(
+            f"justice screen probe refused: "
+            f"{(out or {}).get('error') if isinstance(out, dict) else out!r}")
+
+    def _int(field: str, *, required: bool = True) -> Optional[int]:
+        value = out.get(field)
+        if value is None and not required:
+            return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(
+                f"justice screen {field} not an int: {value!r}")
+        return value
+
+    def _int_list(field: str) -> list[int]:
+        raw = out.get(field)
+        if raw is None:
+            return []
+        if isinstance(raw, dict):
+            try:
+                raw = [raw[k] for k in sorted(raw, key=int)]
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"justice screen {field} keys not integers: "
+                    f"{list(raw)[:8]!r}") from None
+        if not isinstance(raw, list):
+            raise ValueError(
+                f"justice screen {field} not a list: {raw!r:.120}")
+        values = []
+        for value in raw:
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(
+                    f"justice screen {field} entry not an int: "
+                    f"{value!r}")
+            values.append(value)
+        return values
+
+    focus = out.get("focus")
+    if not isinstance(focus, str) or not focus:
+        raise ValueError(f"justice screen focus not a string: {focus!r}")
+    active = out.get("justice_active")
+    if not isinstance(active, bool):
+        raise ValueError(
+            f"justice screen justice_active not a bool: {active!r}")
+    on_justice = out.get("on_justice")
+    if not isinstance(on_justice, bool):
+        raise ValueError(
+            f"justice screen on_justice not a bool: {on_justice!r}")
+    cases_raw = out.get("cases")
+    if isinstance(cases_raw, dict):
+        try:
+            cases_raw = [cases_raw[k]
+                         for k in sorted(cases_raw, key=int)]
+        except (TypeError, ValueError):
+            raise ValueError(
+                "justice screen cases keys not integers") from None
+    cases: list[dict[str, int]] = []
+    if cases_raw is not None:
+        if not isinstance(cases_raw, list):
+            raise ValueError(
+                f"justice screen cases not a list: {cases_raw!r:.120}")
+        for row in cases_raw:
+            if not isinstance(row, dict):
+                raise ValueError(
+                    f"justice screen case not an object: {row!r:.120}")
+            case = {}
+            for field in ("id", "mode", "criminal"):
+                value = row.get(field)
+                if not isinstance(value, int) \
+                        or isinstance(value, bool):
+                    raise ValueError(
+                        f"justice screen case {field} not an int: "
+                        f"{value!r}")
+                case[field] = value
+            cases.append(case)
+    return {
+        "focus": focus,
+        "justice_active": active,
+        "on_justice": on_justice,
+        "page_cursor": _int("page_cursor", required=False),
+        "visible_pages": _int_list("visible_pages"),
+        "cur_column": _int("cur_column", required=False),
+        "cursor_right": _int("cursor_right", required=False),
+        "jails_present": _int("jails_present", required=False),
+        "jails_needed": _int("jails_needed", required=False),
+        "cases": cases,
+        "interrogate_choices": _int_list("interrogate_choices"),
+    }
+
+
+def _justice_state(client: DFHackClient,
+                   timeout: float) -> dict[str, Any]:
+    return _parse_justice_screen(
+        _justice_screen(client, timeout=timeout))
+
+
+def _open_status_screen(client: DFHackClient, wid: str,
+                        display: str,
+                        timeout: float) -> dict[str, Any]:
+    """Map view -> z status screen; return the parsed state.
+
+    Raises ValueError with the refusal reason on any mismatch —
+    callers turn it into their {ok: False} result and must not
+    send further menu keys.
+    """
+    on_map, focus = ensure_map_view(client, wid, display,
+                                    timeout=timeout)
+    if not on_map:
+        raise ValueError(
+            f"game is not on the main view (focus {focus!r}) — "
+            f"refusing to send menu keys")
+    _keys(wid, display, "z")
+    time.sleep(0.8)
+    state = _justice_state(client, timeout)
+    if state["focus"] != "dfhack/lua/status_overlay" \
+            or state["page_cursor"] is None:
+        raise ValueError(
+            f"'z' did not open the status screen (focus "
+            f"{state['focus']!r}) — refusing to send navigation keys")
+    return state
+
+
+def _open_justice_screen(client: DFHackClient, wid: str,
+                         display: str,
+                         timeout: float) -> dict[str, Any]:
+    """Map view -> z -> Justice tab -> justice screen.
+
+    The tab is found closed-loop: Right moves page_cursor
+    through visible_pages (wrapping), and navigation stops when
+    the selected page VALUE is Justice (7) — never a hardcoded
+    Right count, because the visible pages vary by fort and the
+    cursor persists between openings (live 2026-12-14: four
+    Rights opened Animals on one opening and Justice on the
+    next). Raises ValueError on any mismatch.
+    """
+    state = _open_status_screen(client, wid, display, timeout)
+    for _ in range(10):
+        pages = state["visible_pages"]
+        cursor = state["page_cursor"]
+        if cursor is not None and 0 <= cursor < len(pages) \
+                and pages[cursor] == _JUSTICE_PAGE:
+            break
+        if _JUSTICE_PAGE not in pages:
+            raise ValueError(
+                f"no Justice tab on the status screen (visible "
+                f"pages {pages}) — refusing to navigate blind")
+        _keys(wid, display, "Right")
+        time.sleep(0.5)
+        state = _justice_state(client, timeout)
+        if state["focus"] != "dfhack/lua/status_overlay":
+            raise ValueError(
+                f"status screen lost during tab navigation "
+                f"(focus {state['focus']!r})")
+    else:
+        raise ValueError(
+            "Justice tab never selected after 10 Rights — "
+            "refusing to press Enter blind")
+    _keys(wid, display, "Return")
+    time.sleep(0.8)
+    state = _justice_state(client, timeout)
+    if not state["on_justice"] or state["focus"] != "justice":
+        raise ValueError(
+            f"Enter did not open the justice screen (focus "
+            f"{state['focus']!r})")
+    return state
+
+
+def _leave_to_map(client: DFHackClient, wid: str, display: str,
+                  timeout: float) -> bool:
+    """Escape back to the map view; True iff it is reached."""
+    on_map, _focus = ensure_map_view(client, wid, display,
+                                     timeout=timeout)
+    return on_map
+
+
+def activate_justice(client: DFHackClient, display: str,
+                     timeout: float = 30.0) -> dict[str, Any]:
+    """Activate the justice system by opening the status screen.
+
+    justice_active flips when the z status screen opens with a
+    sheriff or captain seated (live 2026-12-14); appointment
+    alone never flips it. Already active is a no-op success
+    (no keys sent). With no officer seated the screen opens and
+    the flag stays false — reported as a refusal naming the
+    missing officer, never silently accepted.
+
+    Returns {"ok", "reason", "justice_active"}.
+    """
+    wid = df_window_id(display)
+    if wid is None:
+        return {"ok": False,
+                "reason": "no Dwarf Fortress window found on "
+                          f"display {display}",
+                "justice_active": None}
+    try:
+        state = _justice_state(client, timeout)
+    except Exception as exc:  # noqa: BLE001 - probe failure is a result
+        return {"ok": False,
+                "reason": f"justice screen probe failed: {exc}",
+                "justice_active": None}
+    if state["justice_active"]:
+        return {"ok": True,
+                "reason": "justice already active",
+                "justice_active": True}
+    try:
+        state = _open_status_screen(client, wid, display, timeout)
+    except Exception as exc:  # noqa: BLE001 - refusal is a result
+        return {"ok": False, "reason": str(exc),
+                "justice_active": False}
+    active = state["justice_active"]
+    if not _leave_to_map(client, wid, display, timeout):
+        return {"ok": False,
+                "reason": "status screen opened but the game did "
+                          "not return to the map view",
+                "justice_active": active}
+    if not active:
+        return {"ok": False,
+                "reason": "status screen opened and justice "
+                          "stayed inactive — no sheriff or "
+                          "captain of the guard is seated "
+                          "(appoint one first, then activate)",
+                "justice_active": False}
+    return {"ok": True,
+            "reason": "justice activated (status screen opened "
+                      "with an officer seated)",
+            "justice_active": True}
+
+
+def interrogate(client: DFHackClient, unit_id: int, display: str,
+                timeout: float = 30.0) -> dict[str, Any]:
+    """Order an interrogation of ``unit_id`` via the justice screen.
+
+    Needs an open case (the 'i' list only exists then) and, on
+    the proven route, a captain of the guard: Enter on the
+    choice posts the InterrogateSubject job on the captain.
+    The choice list is navigated closed-loop off cursor_right;
+    a target not in the list refuses before any Enter. Success
+    is the screen accepting the order (cur_column returns to
+    the main column) — the job itself runs on game time and
+    its outcome (confession / counterintelligence) is read
+    from the justice section and the 'c' screen afterwards,
+    never claimed here.
+
+    Returns {"ok", "reason", "target", "cases"}.
+    """
+    wid = df_window_id(display)
+    if wid is None:
+        return {"ok": False,
+                "reason": "no Dwarf Fortress window found on "
+                          f"display {display}",
+                "target": unit_id, "cases": []}
+    try:
+        state = _open_justice_screen(client, wid, display, timeout)
+    except Exception as exc:  # noqa: BLE001 - refusal is a result
+        return {"ok": False, "reason": str(exc),
+                "target": unit_id, "cases": []}
+    cases = state["cases"]
+    if not cases:
+        _leave_to_map(client, wid, display, timeout)
+        return {"ok": False,
+                "reason": "no open case on the justice screen — "
+                          "interrogation needs an open case first",
+                "target": unit_id, "cases": []}
+    try:
+        _keys(wid, display, "i")
+        time.sleep(0.8)
+        state = _justice_state(client, timeout)
+        if state["cur_column"] != _JUSTICE_COLUMN_INTERROGATE:
+            raise ValueError(
+                f"'i' did not open the interrogate list "
+                f"(cur_column {state['cur_column']!r})")
+        choices = state["interrogate_choices"]
+        if unit_id not in choices:
+            raise ValueError(
+                f"unit {unit_id} is not in the interrogate "
+                f"list ({len(choices)} choices) — refusing to "
+                f"select blind")
+        target_row = choices.index(unit_id)
+        for _ in range(len(choices) + 2):
+            cursor = state["cursor_right"]
+            if cursor == target_row:
+                break
+            if cursor is None:
+                raise ValueError(
+                    "interrogate cursor unreadable — refusing "
+                    "to navigate blind")
+            _keys(wid, display,
+                  "Down" if cursor < target_row else "Up")
+            time.sleep(0.4)
+            state = _justice_state(client, timeout)
+            if state["cur_column"] != _JUSTICE_COLUMN_INTERROGATE:
+                raise ValueError(
+                    "interrogate list lost during navigation "
+                    f"(cur_column {state['cur_column']!r})")
+        else:
+            raise ValueError(
+                f"interrogate cursor never reached row "
+                f"{target_row} — refusing to press Enter blind")
+        _keys(wid, display, "Return")
+        time.sleep(0.8)
+        state = _justice_state(client, timeout)
+        if not state["on_justice"] or state["cur_column"] != 0:
+            raise ValueError(
+                "Enter did not return to the main justice "
+                f"column (focus {state['focus']!r}, cur_column "
+                f"{state['cur_column']!r}) — the interrogation "
+                "order was not accepted")
+    except Exception as exc:  # noqa: BLE001 - refusal is a result
+        _leave_to_map(client, wid, display, timeout)
+        return {"ok": False, "reason": str(exc),
+                "target": unit_id, "cases": cases}
+    if not _leave_to_map(client, wid, display, timeout):
+        return {"ok": False,
+                "reason": "interrogation ordered but the game "
+                          "did not return to the map view",
+                "target": unit_id, "cases": cases}
+    return {"ok": True,
+            "reason": f"interrogation of unit {unit_id} ordered "
+                      f"({len(cases)} open case(s)); the captain "
+                      f"of the guard carries it out on game time",
+            "target": unit_id, "cases": cases}
 
 
 def create_stockpile(client: DFHackClient, box: tuple[int, ...],

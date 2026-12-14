@@ -230,6 +230,13 @@ CRIME_MODE_NAMES: dict[int, str] = {
     # Live mandate-violation crime (2026-12-12), not the enum's
     # "Bribery".
     0: "Violation of Production Order",
+    # Guild-mandate expiry crime + justice-screen label
+    # "Violation of Job Order" (live 2026-12-14,
+    # proof/r2-16-remainder4). Mode 1 (export prohibition) is
+    # still UNMAPPED: no live export-violation crime has been
+    # produced yet, so it stays raw rather than inferred from
+    # the wiki order.
+    2: "Violation of Job Order",
     # Screen label, not an enum value (live 2026-12-04).
     5: "Disorderly Conduct",
 }
@@ -248,11 +255,18 @@ MANDATE_EXPIRING_FRACTION = 0.25
 #: the NEW_MANDATE announcement "has imposed a ban on certain
 #: exports"; mode 1 is Make, same run, announcement "has
 #: mandated the construction of certain goods"; there is no
-#: df.mandate_mode enum in r8). Guild's number is still
-#: UNVERIFIED live and stays raw.
+#: df.mandate_mode enum in r8). Guild is mode 2 (live
+#: 2026-12-14, proof/r2-16-remainder4: a mode-2 mandate
+#: expiring unfulfilled created a mode-2 crime sentenced at
+#: creation, screen-labelled "Violation of Job Order" — the
+#: guild job-order violation; natural guild-mandate generation
+#: itself is still unobserved, the mode field was forced as
+#: recorded manufacture, the expiry/crime/sentence mechanics
+#: are the game's).
 MANDATE_MODE_NAMES: frozenset[str] = frozenset(
     {"Export", "Make", "Guild"})
-MANDATE_MODE_BY_INT: dict[int, str] = {0: "Export", 1: "Make"}
+MANDATE_MODE_BY_INT: dict[int, str] = {
+    0: "Export", 1: "Make", 2: "Guild"}
 
 #: Crime names on the wiki "Justice" page, in the page's order.
 CRIMES: tuple[str, ...] = (

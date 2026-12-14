@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dfagent_harness.ui import (DIALOG_KEYS, _parse_geometry_shell,
+                                _parse_justice_screen,
                                 _parse_noble_screen, _screenshot,
                                 appoint_noble, create_stockpile,
                                 df_window_id, dismiss_dialog,
@@ -1252,6 +1253,83 @@ class TestParseNobleScreen(unittest.TestCase):
         self.assertEqual(cursor, 0)
         self.assertEqual(rows[5]["code"], "MANAGER")
 
+
+
+class TestParseJusticeScreen(unittest.TestCase):
+    """Malformed-input table for _parse_justice_screen (AGENTS.md
+    rule). Fixtures are the live 2026-12-14 shapes: status screen
+    page_cursor/visible_pages, justice screen cases/choices."""
+
+    LIVE_STATUS = {"ok": True, "focus": "dfhack/lua/status_overlay",
+                   "justice_active": True, "on_justice": False,
+                   "page_cursor": 4,
+                   "visible_pages": {"1": 0, "2": 1, "3": 2,
+                                     "4": 3, "5": 7}}
+    LIVE_JUSTICE = {"ok": True, "focus": "justice",
+                    "justice_active": True, "on_justice": True,
+                    "cur_column": 3, "cursor_right": 0,
+                    "jails_present": 0, "jails_needed": 1,
+                    "cases": {"1": {"id": 0, "mode": 5,
+                                    "criminal": 5409}},
+                    "interrogate_choices": {"1": 5409, "2": 5407,
+                                            "3": 5408}}
+
+    def test_live_fixtures_parse(self):
+        out = _parse_justice_screen(dict(self.LIVE_STATUS))
+        self.assertEqual(out["page_cursor"], 4)
+        self.assertEqual(out["visible_pages"], [0, 1, 2, 3, 7])
+        self.assertTrue(out["justice_active"])
+        out = _parse_justice_screen(dict(self.LIVE_JUSTICE))
+        self.assertEqual(out["cases"],
+                         [{"id": 0, "mode": 5, "criminal": 5409}])
+        self.assertEqual(out["interrogate_choices"],
+                         [5409, 5407, 5408])
+        self.assertEqual(out["jails_needed"], 1)
+
+    def test_empty_lists_parse(self):
+        out = _parse_justice_screen(
+            {"ok": True, "focus": "dwarfmode/Default",
+             "justice_active": False, "on_justice": False,
+             "cases": [], "interrogate_choices": []})
+        self.assertEqual(out["cases"], [])
+        self.assertEqual(out["visible_pages"], [])
+        self.assertIsNone(out["page_cursor"])
+
+    CASES = [
+        ({"ok": False, "error": "boom"}, "refused"),
+        ({"focus": "justice"}, "refused"),  # ok missing
+        ({"ok": True, "focus": 7, "justice_active": True,
+          "on_justice": True}, "focus not a string"),
+        ({"ok": True, "focus": "justice",
+          "justice_active": "true", "on_justice": True},
+         "justice_active not a bool"),
+        ({"ok": True, "focus": "justice", "justice_active": True,
+          "on_justice": 1}, "on_justice not a bool"),
+        ({"ok": True, "focus": "justice", "justice_active": True,
+          "on_justice": True, "page_cursor": True},
+         "page_cursor not an int"),
+        ({"ok": True, "focus": "justice", "justice_active": True,
+          "on_justice": True,
+          "visible_pages": {"1": "7"}}, "entry not an int"),
+        ({"ok": True, "focus": "justice", "justice_active": True,
+          "on_justice": True,
+          "cases": {"1": {"id": 0, "mode": "5",
+                          "criminal": 5409}}},
+         "case mode not an int"),
+        ({"ok": True, "focus": "justice", "justice_active": True,
+          "on_justice": True, "cases": "none"},
+         "cases not a list"),
+        ({"ok": True, "focus": "justice", "justice_active": True,
+          "on_justice": True,
+          "interrogate_choices": {"1": True}},
+         "entry not an int"),
+    ]
+
+    def test_table(self):
+        for out, fragment in self.CASES:
+            with self.subTest(out=out):
+                with self.assertRaisesRegex(ValueError, fragment):
+                    _parse_justice_screen(out)
 
 class TestDisplayRequired(unittest.TestCase):
     """No UI function falls back to a display: the display is a

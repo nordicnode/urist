@@ -1330,6 +1330,29 @@ def _check_designate_jail(kwargs: dict[str, Any],
         f"want both True")
 
 
+def _check_activate_justice(kwargs: dict[str, Any],
+                            before: dict[str, Any],
+                            after: dict[str, Any]) -> Verdict:
+    """activate_justice verified from the justice section:
+    justice_active must read True after (the status-screen
+    flip, r2-16-remainder4 live). A state without the field
+    is unverifiable, never a pass on the action's word."""
+    section = _section(after, "justice")
+    if not isinstance(section, dict):
+        return _cannot("state_after has no justice section")
+    got = section.get("justice_active")
+    if got is True:
+        return _pass("justice_active=True after activate_justice")
+    if got is None:
+        return _cannot(
+            "the justice section carries no justice_active "
+            "field (old collect), so activation cannot be "
+            "re-verified")
+    return _fail(
+        f"justice_active={got!r} after activate_justice, "
+        f"want True")
+
+
 def _burrows(state: dict[str, Any]) -> dict[str, Any] | None:
     return _section(state, "burrows")
 
@@ -3344,6 +3367,12 @@ _CHECKS: dict[str, Any] = {
         "the observe state carries no nobles section, so the seat's "
         "holder cannot be re-read from state — ui.appoint_noble's "
         "own nobles-screen read-back is the evidence"),
+    "activate_justice": _check_activate_justice,
+    "interrogate": _make_unobservable_check(
+        "the observe state carries no interrogation state, so "
+        "the captain's InterrogateSubject job cannot be "
+        "re-read from state — ui.interrogate's justice-screen "
+        "read-back is the evidence"),
     "create_burrow": _check_create_burrow,
     "retarget_burrow": _check_retarget_burrow,
     "build_wall": _check_build_wall,

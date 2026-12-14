@@ -24,6 +24,24 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-16-remainder4` (justice flip/interrogation/guild, UNMERGED; coordinator gates)
+
+justice_active flip SOLVED: opening z status screen with a
+sheriff seated flips it same paused tick; no officer no flip;
+nobles appointment alone no flip (reproduced x2, incl. after
+VM restart). Built activate_justice + planner rule 7 +
+daemon wiring. Guild SOLVED: mandate mode 2=Guild, expiry
+crime mode 2 screen-labelled Violation of Job Order (mode
+forced, natural generation unobserved). Interrogation live:
+open tantrum case, justice screen i-list, captain
+InterrogateSubject job, no counterintel for non-conspiracy;
+built interrogate action (sheriff-only UNVERIFIED, captain
+required in catalog). Export-violation mode still unmapped.
+Live scratch :201/5101/8901, torn down rc=0 check rc=0.
+Proof `proof/r2-16-remainder4/PROOF.md`. R2-16 stays OPEN:
+export mode, natural guild mandate, sheriff-only
+interrogation, literal Zokunthob crime.
+
 ## 2026-12-14 — branch `track/r2-1-single-run` (R2-1 single-run block+change-course, UNMERGED; coordinator gates)
 
 Proof-only, no code change. One continuous model-driven

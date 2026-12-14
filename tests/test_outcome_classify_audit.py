@@ -47,6 +47,8 @@ SRC = Path(__file__).resolve().parent.parent / "src"
 # some kwargs/goal probe below.
 _NON_ROUTE_ACTIONS = frozenset({
     "appoint_noble", "assign_pasture", "build_depot",
+    "activate_justice", "interrogate",  # R2-16 remainder4:
+    # enabling/investigative, no ladder route
     "build_furniture", "build_lever", "build_pump", "build_trap",
     "build_wall", "build_well", "create_burrow",
     "create_stockpile", "create_zone", "deconstruct_building",

@@ -6742,7 +6742,7 @@ def decide(state: dict[str, Any],
                             goal_key="mood:material"))
 
     # -- 2g. Justice (R2-16) ----------------------------------------
-    # Planner rules 1-6 (docs/integrations/INTEGRATION-R2-16.md). Justice is mostly
+    # Planner rules 1-7 (docs/integrations/INTEGRATION-R2-16.md). Justice is mostly
     # observed, not executed: NO planner step appoints, convicts,
     # interrogates, or sentences — rule 1 (new crime) and rule 6
     # (needs_trial) are attention-only by design, and the
@@ -6982,6 +6982,28 @@ def decide(state: dict[str, Any],
                     3, "nobles", "appoint a sheriff",
                     _detail, "log", {"message": _detail},
                     goal_key="justice:no-sheriff"))
+            # Rule 7: an officer is seated but justice never
+            # activated (live 2026-12-14: appointment alone does
+            # not flip justice_active; opening the status screen
+            # with an officer seated does). Until activated,
+            # mandate violations produce no crime and no
+            # sentence runs — the fort looks policed and is not.
+            # The planner closes the gap directly; jail
+            # preparation is rule 5's job, and its log names the
+            # downgrade risk while cells are missing.
+            if (_officers.get("LAW_ENFORCEMENT") or []) \
+                    and _jparsed.get("justice_active") is False:
+                _detail = (
+                    "a sheriff or captain is seated but justice "
+                    "is inactive — appointment alone does not "
+                    "activate it, so mandate violations produce "
+                    "no crime and no sentence runs. Opening the "
+                    "status screen with an officer seated "
+                    "activates it (live 2026-12-14).")
+                decisions.append(Decision(
+                    2, "justice", "activate justice",
+                    _detail, "ui:activate_justice", {},
+                    goal_key="justice:activate"))
 
     # -- 3. Nobles (manager gates all manager orders) -------------------
     if manager is False:
@@ -10342,6 +10364,10 @@ class Planner:
                  # (tests, standalone use) means a task decision
                  # fails loud, never silently.
                  task_runner: Any = None,
+                 # R2-16: ui.activate_justice, appended last like
+                 # the others. None (tests, standalone) means a
+                 # ui:activate_justice decision fails loud.
+                 ui_justice: Optional[Callable[..., dict]] = None,
                  ) -> None:
         self.client = client
         self.journal = journal
@@ -10369,6 +10395,7 @@ class Planner:
         self.display = display
         self._ui_appoint = ui_appoint
         self._ui_stockpile = ui_stockpile
+        self._ui_justice = ui_justice
         # The daemon's RPC lock, for the postcondition verifier's
         # paused read (R2-2): paused_read requires the caller to
         # hold the lock so no other thread can unpause between the
@@ -14222,6 +14249,10 @@ class Planner:
                 out = self._ui_appoint(
                     self.client, d.kwargs["position"],
                     d.kwargs["unit_id"], display=self.display)
+                return bool(out.get("ok")), str(out.get("reason"))
+            if name == "activate_justice" and self._ui_justice is not None:
+                out = self._ui_justice(
+                    self.client, display=self.display)
                 return bool(out.get("ok")), str(out.get("reason"))
             if name == "create_stockpile" and self._ui_stockpile is not None:
                 out = self._ui_stockpile(

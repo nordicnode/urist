@@ -341,8 +341,17 @@ fort's physical preparation, not the verdicts.
   speculatively: appointing one activates punishments, and
   an unprepared fort (no jail) turns every sentence into a
   beating.
-- NO convict / interrogate action. Conviction and
-  interrogation are initiated on the justice screen (UI).
+- NO convict action; interrogate action ADDED 2026-12-14
+  (r2-16-remainder4, superseding the original design):
+  `interrogate` drives the justice screen closed-loop and
+  the captain posts InterrogateSubject — investigation is a
+  model lever, conviction stays the player's. Justice
+  activation likewise: appointment alone never flips
+  justice_active; opening the status screen with an officer
+  seated does, so `activate_justice` + planner rule 7 close
+  that gap. Original text: NO convict / interrogate action.
+  Conviction and interrogation are initiated on the justice
+  screen (UI).
   The InterrogateSubject job (job_type 242) is game-internal
   — the harness observes it in the jobs list, never queues
   it. A case with `needs_trial` is a decision owed to the

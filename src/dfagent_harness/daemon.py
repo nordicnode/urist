@@ -83,6 +83,7 @@ from .server import create_server
 from .store import TICKS_PER_DAY, TICKS_PER_YEAR, Store, diagnose_death
 from .suspended_job import SuspendedJobDiagnoser
 from .ui import appoint_noble as ui_appoint_noble
+from .ui import activate_justice as ui_activate_justice
 from .ui import create_stockpile as ui_create_stockpile
 from .watcher import WatcherContinuity
 
@@ -3695,6 +3696,7 @@ class Daemon:
             display=self.config.display,
             ui_appoint=self._ui_appoint_noble,
             ui_stockpile=ui_create_stockpile,
+            ui_justice=ui_activate_justice,
             lock=self.lock,
             # LLM live play (step 2): the model decider, only
             # when the flag says llm — with the flag on rule the

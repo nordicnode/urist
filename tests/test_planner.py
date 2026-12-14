@@ -11957,6 +11957,41 @@ class DecideJusticeTests(unittest.TestCase):
             [d for d in decisions if d.goal_key == "justice:jail"],
             [])
 
+    def test_officer_seated_inactive_justice_activates(self):
+        # R2-16 remainder (live 2026-12-14): appointment alone
+        # does not flip justice_active; the planner emits the
+        # status-screen activation when an officer is seated
+        # and justice is still inactive.
+        officers = {"LAW_ENFORCEMENT": [
+            {"id": 10, "unit_id": 5408, "name": "Rakust",
+             "histfig_id": 10612, "position_id": 6}]}
+        state = self._justice_state(officers=officers,
+                                    justice_active=False)
+        decisions = decide(state, sites=_sites())
+        act = [d for d in decisions
+               if d.goal_key == "justice:activate"]
+        self.assertEqual(len(act), 1)
+        self.assertEqual(act[0].action, "ui:activate_justice")
+        self.assertEqual(act[0].priority, 2)
+
+    def test_active_justice_no_activation_decision(self):
+        officers = {"LAW_ENFORCEMENT": [
+            {"id": 10, "unit_id": 5408, "name": "Rakust",
+             "histfig_id": 10612, "position_id": 6}]}
+        state = self._justice_state(officers=officers,
+                                    justice_active=True)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "justice:activate"], [])
+
+    def test_no_officer_no_activation_decision(self):
+        state = self._justice_state(justice_active=False)
+        decisions = decide(state, sites=_sites())
+        self.assertEqual(
+            [d for d in decisions
+             if d.goal_key == "justice:activate"], [])
+
     def test_expiring_mandate_surfaces_fulfilment(self):
         mandate = {"id": 3, "mode": "Make", "item_type": "CHAIR",
                    "amount_total": 2, "amount_remaining": 1,

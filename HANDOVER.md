@@ -24,6 +24,25 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-1-single-run` (R2-1 single-run block+change-course, UNMERGED; coordinator gates)
+
+Proof-only, no code change. One continuous model-driven
+scratch run (:182/5082/8812, staging v4 disclosed,
+qwen4-35b-a3b), 391170 -> 397558 (6388 ticks, 5.3 days,
+57 decisions): model repeated `task:stock_drink`
+(make_barrel step timeout) D37/D42/D46 -> severity-1
+detection E191, episode closed, D52 recurrence ->
+severity-2 E218 + `loop_blocked` E219 mid-run; snapshot
+P1 LOOP warning; post-block model built carpenter
+workshop #28, suspended eat job, enabled HERBALIST —
+no stock_drink retry. R2-1 single-run remainder proven,
+row closable on merge. Note: old `r2-1-base` save folder
+was overwritten by attempt-5 end state (1051-01-03,
+drink 0); pristine base is the dated
+`brew-warn-base-01050-12-18` copy. Suite 9379 passed,
+ruff clean. Proof proof/r2-1-single-run/PROOF.md.
+Scratch torn down rc=0, check rc=0.
+
 ## 2026-12-14 — branch `track/rr4-9-repeat-memory` (RR4-9 cross-turn repetition, UNMERGED; coordinator gates)
 
 Root cause of thr-ade's 53%-failure-by-repetition: M1 driver

@@ -5626,6 +5626,757 @@ def _suspended_construction_decisions(
 
 
 
+def _animal_route_decisions(s: dict[str, Any], animals: Any,
+                            sites: Any, workshop_sites: Any,
+                            claimed: list[Decision],
+                            last_dwarf_insane: bool
+                            ) -> list[Decision]:
+    """Rule 2b3 (animal routes), shared decide()/net
+    (RR3-5 remainder3). Held logs are filtered by the net;
+    decide() journals them whole."""
+    out: list[Decision] = []
+    eat_now = s["eat_now"]
+    _eat_crit = eat_now is not None and eat_now <= FOOD_CRITICAL
+    _food_warn = max(FOOD_WARN, max(s["citizens"], 1))
+    eat_warn_hit = eat_now is not None and eat_now <= _food_warn
+    _eat_txt = (f"{eat_now}u" if eat_now is not None else "unknown")
+    # -- 2b3. Survival: animal routes (animal-planner) -----------------
+    # Pasture / milk / slaughter (animal_planner.animal_decisions):
+    # a starving fort uses its livestock instead of repeating
+    # gather/cook while yak/sheep stand unused. Gated like rules
+    # 2/2b on the last-dwarf-insane read; the module validates
+    # the animals payload itself (None/malformed is silence).
+    if s["has_buildings"] and not last_dwarf_insane and animals is not None:
+        from .animal_planner import animal_decisions as _animal_dec
+        _claimed = {tuple(d.kwargs["pos"]) for d in claimed
+                    if d.action in ("build_workshop",
+                                    "create_zone")
+                    and isinstance(d.kwargs.get("pos"),
+                                   (list, tuple))
+                    and len(d.kwargs["pos"]) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in d.kwargs["pos"])}
+        for _ad in _animal_dec(
+                s, animals, sites, workshop_sites, _claimed,
+                _eat_crit, eat_warn_hit, _eat_txt):
+            out.append(Decision(
+                _ad["priority"], _ad["domain"], _ad["decision"],
+                _ad["reason"], _ad["action"], _ad["kwargs"],
+                goal_key=_ad["goal_key"]))
+
+    return out
+
+
+def _fertilizer_route_decisions(s: dict[str, Any],
+                                workshop_sites: Any,
+                                claimed: list[Decision],
+                                last_dwarf_insane: bool,
+                                manager: Any = None
+                                ) -> list[Decision]:
+    """Rule 2b3b (fertilizer), shared decide()/net."""
+    out: list[Decision] = []
+    eat_now = s["eat_now"]
+    _eat_crit = eat_now is not None and eat_now <= FOOD_CRITICAL
+    _food_warn = max(FOOD_WARN, max(s["citizens"], 1))
+    eat_warn_hit = eat_now is not None and eat_now <= _food_warn
+    _eat_txt = (f"{eat_now}u" if eat_now is not None else "unknown")
+    # -- 2b3b. Fertilizer (R2-21 remainder) ---------------------------
+    # Potash for cropped unfertilized plots
+    # (animal_planner.fertilizer_decisions); summary-based, so
+    # it fires with no animals too.
+    if s["has_buildings"] and not last_dwarf_insane:
+        from .animal_planner import fertilizer_decisions as _fert_dec
+        _claimed = {tuple(d.kwargs["pos"]) for d in claimed
+                    if d.action in ("build_workshop",
+                                    "create_zone",
+                                    "build_furniture")
+                    and isinstance(d.kwargs.get("pos"),
+                                   (list, tuple))
+                    and len(d.kwargs["pos"]) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in d.kwargs["pos"])}
+        for _fd2 in _fert_dec(
+                s, workshop_sites, _claimed,
+                _eat_crit, eat_warn_hit, _eat_txt,
+                manager=manager):
+            out.append(Decision(
+                _fd2["priority"], _fd2["domain"],
+                _fd2["decision"], _fd2["reason"],
+                _fd2["action"], _fd2["kwargs"],
+                goal_key=_fd2["goal_key"]))
+
+    return out
+
+
+def _fishing_route_decisions(s: dict[str, Any], fishing: Any,
+                             workshop_sites: Any,
+                             claimed: list[Decision],
+                             last_dwarf_insane: bool
+                             ) -> list[Decision]:
+    """Rule 2b4 (fishing route), shared decide()/net."""
+    out: list[Decision] = []
+    eat_now = s["eat_now"]
+    _eat_crit = eat_now is not None and eat_now <= FOOD_CRITICAL
+    _food_warn = max(FOOD_WARN, max(s["citizens"], 1))
+    eat_warn_hit = eat_now is not None and eat_now <= _food_warn
+    _eat_txt = (f"{eat_now}u" if eat_now is not None else "unknown")
+    # -- 2b4. Survival: fishing route (fishery-route) ------------------
+    # Fishery build / FISH + CLEAN_FISH labors / prepare raw fish
+    # (fishing.fish_decisions): the next missing link of the chain,
+    # only when the probe says the water actually holds fish for
+    # its kind — the embark pools hold none ("nothing to catch in
+    # the central swamps", live 2026-12-12), so there the rule
+    # names the missing population at critical instead of sending
+    # a fisher to stand at a fishless pool. Gated like 2b3; a
+    # missing/malformed payload is silence, except raw fish in
+    # stock still gets cleaned (that step needs no water).
+    if s["has_buildings"] and not last_dwarf_insane:
+        from .fishing import fish_decisions as _fish_dec
+        _claimed = {tuple(d.kwargs["pos"]) for d in claimed
+                    if d.action in ("build_workshop",
+                                    "create_zone")
+                    and isinstance(d.kwargs.get("pos"),
+                                   (list, tuple))
+                    and len(d.kwargs["pos"]) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in d.kwargs["pos"])}
+        for _fd in _fish_dec(
+                s, fishing, workshop_sites, _claimed,
+                _eat_crit, eat_warn_hit, _eat_txt):
+            out.append(Decision(
+                _fd["priority"], _fd["domain"], _fd["decision"],
+                _fd["reason"], _fd["action"], _fd["kwargs"],
+                goal_key=_fd["goal_key"]))
+
+    return out
+
+
+def _kitchen_exclusion_decisions(s: dict[str, Any],
+                                 gather: Any,
+                                 last_dwarf_insane: bool
+                                 ) -> list[Decision]:
+    """Rule 2b1 (kitchen exclusions K1/K2/K-seed/K3/K4),
+    shared decide()/net (RR3-5 remainder3)."""
+    out: list[Decision] = []
+    eat_now = s["eat_now"]
+    _eat_crit = eat_now is not None and eat_now <= FOOD_CRITICAL
+    _food_warn = max(FOOD_WARN, max(s["citizens"], 1))
+    _eat_txt = (f"{eat_now}u" if eat_now is not None else "unknown")
+    food_warn = _food_warn
+    drink = s["drink"]
+    drink_warn = max(DRINK_WARN, max(s["citizens"], 1))
+    drink_warn_hit = drink is not None and drink <= drink_warn
+    _drink_crit = drink is not None and drink <= DRINK_CRITICAL
+    _stills = _workshops(s, "Still")
+    still = _stills[0] if _stills else None
+    kitchen = _workshop(s, "Kitchen")
+    # -- 2b1. Survival: kitchen exclusions (VG-52) ---------------------
+    # The loop's kitchen lever: forbid cooking a brewable plant to
+    # protect the brew stock, forbid brewing a plant to protect the
+    # food stock, clear a ban once its emergency has passed, and
+    # keep the brewable buffer off zero. Policy, survival-first:
+    #   * Drink protection outranks meal protection when both are
+    #     critical — the brew-forbid (K2) never fires while drink
+    #     is critical, and the cook-forbid (K1) fires unless the
+    #     brewables ARE the last food (see the guard below).
+    #   * Never forbid cooking the last food when dwarves are
+    #     starving: K1 fires only when the edible pile WITHOUT the
+    #     brewables is still above critical — the plants are
+    #     protected only while other food exists.
+    #   * The raw-eating caveat: exclusions forbid COOKING and
+    #     BREWING, never raw eating. A hungry dwarf still eats a
+    #     brewable plant raw, so the lever alone cannot hold the
+    #     buffer — K4 gathers more plants while the buffer is thin,
+    #     and the farm crop rule (below) grows the staple. Without
+    #     the supply half, K1 only slows the drain.
+    # Gated on not-_last_dwarf_insane like rules 2/2b: no kitchen
+    # lever helps a dwarf who will not eat or drink. And on a
+    # living citizen at all: a genuinely dead fort (0 citizens)
+    # decides nothing (LP-21), so the kitchen rules stay silent
+    # there even when the stocks say drink/food are critical.
+    if (s["has_stocks"] and s["has_buildings"]
+                and s["citizens"] > 0
+            and not last_dwarf_insane):
+        _brewable_units = _brewable_plant_units(s)
+        _brewable_total = sum(_brewable_units.values())
+        _excluded = _kitchen_excluded(s)
+        # K1 — protect the brew stock: drink at/below warn, brewables
+        # in stock, a Kitchen that could cook them, and other food
+        # above critical (see the guard above). With no Kitchen
+        # nothing can cook the plants, so there is nothing to
+        # protect — the exclusion would spend a slot for no effect.
+        # Priority 2 at critical and warn alike (brew-warn-
+        # priority: the warn chain runs on the survival budget;
+        # a P3 forbid deferred behind aged production while the
+        # cook ate the brew stock).
+        if (drink_warn_hit and _brewable_total > 0
+                and kitchen is not None
+                and eat_now is not None
+                and eat_now - _brewable_total > FOOD_CRITICAL):
+            _k1_priority = 2
+            for _plant in sorted(_brewable_units):
+                if (_plant, "cook") in _excluded:
+                    continue
+                out.append(Decision(
+                    _k1_priority, "needs",
+                    f"forbid cooking {_plant} (protect the brew stock)",
+                    f"drink {drink}u (warn <= {drink_warn}) with "
+                    f"{_brewable_units[_plant]}u {_plant} in stock; "
+                    f"cooking would eat the brew stock (other food "
+                    f"{eat_now - _brewable_total}u stays above "
+                    f"critical)",
+                    "set_kitchen_exclusion",
+                    {"plant": _plant, "exc_type": "cook",
+                     "enable": True},
+                    goal_key=f"kitchen:cook:{_plant}"))
+        # K2 — protect the food stock: food critical, drink NOT
+        # critical (drink outranks meal when both are critical —
+        # brewing is the drink supply), and a Still that could brew
+        # the plants away. With no Still nothing can brew them, so
+        # there is nothing to protect. Forbid brewing each brewable
+        # species in stock so the cooks can use it.
+        if (_eat_crit and drink is not None
+                and drink > DRINK_CRITICAL
+                and still is not None):
+            # Only species that ARE food: banning the brew of an
+            # inedible brewable (RYE, QUINOA, millets) protects
+            # no food and only kills the drink supply (live
+            # Zokunthob 1051-11, decisions 560-561 then 572).
+            from . import materials as _k2_materials
+            _edible_units = \
+                _k2_materials.edible_brewable_plant_units(s)
+            for _plant in sorted(_edible_units):
+                if (_plant, "brew") in _excluded:
+                    continue
+                out.append(Decision(
+                    2, "needs",
+                    f"forbid brewing {_plant} (protect the food stock)",
+                    f"edible food {eat_now}u (critical <= "
+                    f"{FOOD_CRITICAL}) and drink {drink}u is not "
+                    f"critical — brewing would eat food the dwarves "
+                    f"need",
+                    "set_kitchen_exclusion",
+                    {"plant": _plant, "exc_type": "brew",
+                     "enable": True},
+                    goal_key=f"kitchen:brew:{_plant}"))
+        # K-seed — seed reserve (R2-21 remainder3,
+        # FARMING_PLAN 5.2): a crop a built plot is growing
+        # whose seeds are at/below reserve (plot tiles + 5
+        # bank) must not be cooked — cooking destroys the
+        # seed return and the next planting starves. The
+        # vanilla defaults already ban cooking the SEEDS;
+        # this bans cooking the PLANT. Same last-food guard
+        # as K1: never ban the plant when the edible pile
+        # without it is at/below critical (an inedible crop
+        # like RYE is not in eat_now, so it never blocks).
+        # P2: a breached reserve is a next-season famine
+        # being cooked today.
+        from .seed_reserve import breached_crops as _breached
+        _seed_breached = _breached(s)
+        if kitchen is not None and eat_now is not None:
+            for _crop in sorted(_seed_breached):
+                if (_crop, "cook") in _excluded:
+                    continue
+                _row = _seed_breached[_crop]
+                _edible_units = (_row["plant_units"]
+                                 if _row["edible"] else 0)
+                if eat_now - _edible_units <= FOOD_CRITICAL:
+                    continue
+                out.append(Decision(
+                    2, "needs",
+                    f"forbid cooking {_crop} "
+                    f"(seed reserve)",
+                    f"{_crop} seeds {_row['seeds']} at/below "
+                    f"the seed reserve {_row['reserve']} "
+                    f"({_row['tiles']} plot tiles + 5 bank) "
+                    f"with {_row['plant_units']}u plant in "
+                    f"stock — cooking destroys the seed "
+                    f"return and the next planting starves; "
+                    f"brew/eat raw instead (both return seed)",
+                    "set_kitchen_exclusion",
+                    {"plant": _crop, "exc_type": "cook",
+                     "enable": True},
+                    goal_key=f"kitchen:seed-reserve:{_crop}"))
+        # K3 — clear a stale exclusion once its condition has
+        # passed: a Cook ban outlives its drink emergency (and a
+        # seed-reserve cook ban is NOT cleared here while the
+        # reserve is still breached — drink recovering does
+        # not rebuild seeds; food-critical still clears it,
+        # cooking the last food outranks next season) (and a
+        # Brew ban its food emergency) and the kitchen then cannot
+        # use the plant at all. Only what the section actually
+        # reports is forbidden is cleared — an unknown section
+        # clears nothing.
+        if s.get("has_kitchen"):
+            # Inedible brew-banned species in stock: the ban
+            # protects no food at any level, clear it outright
+            # (the K2 mistake above, already on live forts).
+            _inedible_banned = {
+                str(e.get("material") or "").split(":")[1]
+                for e in s.get("by_material") or []
+                if isinstance(e, dict)
+                and e.get("edible") is False
+                and e.get("brew_excluded") is True
+                and len(str(e.get("material") or "")
+                        .split(":")) == 3}
+            for (_plant, _etype) in sorted(_excluded):
+                if (_etype == "brew"
+                        and _plant in _inedible_banned):
+                    out.append(Decision(
+                        2, "needs",
+                        f"allow brewing {_plant} again "
+                        "(not food)",
+                        f"{_plant} is brewable but inedible — "
+                        "the brew ban protects no food and only "
+                        "blocks the drink supply",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "brew",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:brew:{_plant}"))
+                elif (_etype == "brew" and _drink_crit):
+                    # Drink emergency outranks the food ban:
+                    # without this the ban only cleared when
+                    # food recovered, so a fort that went
+                    # food-critical then drink-critical could
+                    # never brew again (the K2/K3 deadlock).
+                    # K2 re-fires only above DRINK_CRITICAL, so
+                    # clear/re-ban cannot oscillate in one band.
+                    out.append(Decision(
+                        2, "needs",
+                        f"allow brewing {_plant} again "
+                        "(drink critical)",
+                        f"drink {drink}u is critical "
+                        f"(<= {DRINK_CRITICAL}) — brewing is "
+                        "the drink supply and outranks the "
+                        "food-protection ban",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "brew",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:brew:{_plant}"))
+                elif (_etype == "cook" and _eat_crit):
+                    out.append(Decision(
+                        2, "needs",
+                        f"allow cooking {_plant} again "
+                        "(food critical)",
+                        f"edible food {eat_now}u is critical "
+                        f"(<= {FOOD_CRITICAL}) — cooking is "
+                        "the food supply and outranks the "
+                        "brew-protection ban",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "cook",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:cook:{_plant}"))
+                elif (_etype == "cook" and drink is not None
+                        and drink > drink_warn
+                        and _plant not in _seed_breached):
+                    out.append(Decision(
+                        3, "needs",
+                        f"allow cooking {_plant} again (drink recovered)",
+                        f"drink {drink}u is above warn ({drink_warn}) "
+                        f"— the cook ban on {_plant} no longer "
+                        f"protects anything",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "cook",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:cook:{_plant}"))
+                elif (_etype == "brew" and eat_now is not None
+                        and eat_now > food_warn):
+                    out.append(Decision(
+                        3, "needs",
+                        f"allow brewing {_plant} again (food recovered)",
+                        f"edible food {eat_now}u is above warn "
+                        f"({food_warn}) — the brew ban on {_plant} no "
+                        f"longer protects anything",
+                        "set_kitchen_exclusion",
+                        {"plant": _plant, "exc_type": "brew",
+                         "enable": False},
+                        goal_key=f"kitchen:clear:brew:{_plant}"))
+        # K4 — buffer: do not let the brewable stock hit 0 while a
+        # still stands. A thin but nonzero buffer (<= KITCHEN_BUFFER)
+        # with drink at/below warn is gathered now, before the last
+        # plants are eaten raw or brewed away; zero is rule 2's
+        # gather, not this rule's. The farm half is the existing
+        # crop rule below (it plants the most-stocked brewable seed
+        # on any plot without a brewable crop) — K4 is the gather
+        # half for the thin-buffer case.
+        if (still is not None and gather is not None
+                and 0 < _brewable_total <= KITCHEN_BUFFER
+                and drink_warn_hit):
+            out.append(Decision(
+                2, "needs",
+                "gather plants to top up the brew buffer",
+                f"brewable plants {_brewable_total}u (buffer <= "
+                f"{KITCHEN_BUFFER}) with a still standing and drink "
+                f"{drink}u — gather before the stock hits 0",
+                "designate_gather", {"box": list(gather)},
+                goal_key="kitchen:buffer:gather"))
+
+    return out
+
+
+def _mood_decisions(state: dict[str, Any], s: dict[str, Any],
+                    workshop_sites: Any,
+                    claimed: list[Decision]) -> list[Decision]:
+    """Rule 2f (strange mood), shared decide()/net. The
+    material log is the diagnosis row and journals on
+    model ticks (distress precedent)."""
+    out: list[Decision] = []
+    # -- 2f. Strange mood (R2-17) ---------------------------------------
+    # A moody dwarf cannot build a workshop themselves — another
+    # dwarf must build it — and the harness never cheats items in:
+    # the planner builds the missing workshop and surfaces the next
+    # demanded item as a logged decision, so the model provides it
+    # through normal play. Demands come from state["moods"] (the
+    # daemon runs the mood probe when a mood is active); without
+    # them the plan waits for the probe instead of guessing.
+    # decide() is pure and must never raise on malformed state:
+    # detect_moods validates and raises ValueError on a malformed
+    # citizen, so a bad entry degrades to "no mood seen this
+    # tick", exactly like the distress section treats a malformed
+    # citizen.
+    if s["has_units"]:
+        try:
+            moods_now = detect_moods(s["citizen_list"])
+        except ValueError:
+            moods_now = []
+        if moods_now:
+            mood = moods_now[0]
+            buildings_section = state.get("buildings")
+            buildings_list = buildings_section.get("list") \
+                if isinstance(buildings_section, dict) else None
+            probe = state.get("moods")
+            demands = None
+            claimed_ws = None
+            if isinstance(probe, dict) and probe.get("active") \
+                    and probe.get("dwarf_id") == mood.get("dwarf_id"):
+                demands = probe.get("demands")
+                # The probe's claim (building job list) is the only
+                # claim signal the job pos cannot see — without it
+                # the plan would build a second workshop for a
+                # dwarf who already claimed one.
+                claimed_ws = probe.get("claimed_workshop")
+            stocks_section = state.get("stocks")
+            items_section = state.get("items")
+            try:
+                plan = plan_mood_response(
+                    mood, buildings=buildings_list,
+                    stocks=stocks_section
+                    if isinstance(stocks_section, dict) else None,
+                    items=items_section
+                    if isinstance(items_section, dict) else None,
+                    demands=demands,
+                    claimed_workshop=claimed_ws)
+            except ValueError:
+                plan = None
+            if plan is not None:
+                for step in plan["steps"]:
+                    if step.get("action") == "build_workshop" \
+                            and step.get("executable"):
+                        kind = step.get("kind")
+                        if kind is None or not workshop_sites:
+                            continue
+                        # First site not already claimed by an
+                        # earlier decision this tick (the still /
+                        # carpenter rules take sites[0]/[1]).
+                        taken = {tuple(d.kwargs.get("pos") or [])
+                                 for d in claimed
+                                 if isinstance(d.kwargs.get("pos"),
+                                              list)}
+                        pos = next(
+                            (list(ws) for ws in workshop_sites
+                             if tuple(ws) not in taken),
+                            None)
+                        if pos is None:
+                            continue
+                        out.append(Decision(
+                            2, "needs",
+                            f"build a {step.get('subtype')} for "
+                            f"{mood.get('name') or 'the moody dwarf'}"
+                            f"'s strange mood",
+                            step["detail"],
+                            "build_workshop",
+                            {"kind": kind, "pos": pos},
+                            goal_key="mood:workshop"))
+                    elif step.get("action") == "provide_material":
+                        # Surface the blocker plainly; the model
+                        # provides it through normal play. A
+                        # decision_owed step is surfaced the same
+                        # way — the log text carries the reason.
+                        detail = step["detail"]
+                        if step.get("reason"):
+                            detail += f" ({step['reason']})"
+                        blocking = plan.get("blocking_demand") or {}
+                        blabel = (blocking.get("demand") or {}).get(
+                            "label") or "the demanded material"
+                        out.append(Decision(
+                            2, "needs",
+                            f"provide {blabel} for "
+                            f"{mood.get('name') or 'the moody dwarf'}"
+                            f"'s strange mood",
+                            detail,
+                            "log",
+                            {"message": detail},
+                            goal_key="mood:material"))
+
+    return out
+
+
+def _justice_decisions(state: dict[str, Any],
+                       s: dict[str, Any],
+                       manager: Any = None) -> list[Decision]:
+    """Rule 2g (justice), shared decide()/net. Downgrade/
+    mandate/no-sheriff logs are the diagnosis rows and
+    journal on model ticks (distress precedent); the
+    designate/forge rows are the actionable half."""
+    out: list[Decision] = []
+    # -- 2g. Justice (R2-16) ----------------------------------------
+    # Planner rules 1-6 (docs/integrations/INTEGRATION-R2-16.md). Justice is mostly
+    # observed, not executed: NO planner step appoints, convicts,
+    # interrogates, or sentences — rule 1 (new crime) and rule 6
+    # (needs_trial) are attention-only by design, and the
+    # attention items carry them. What the planner does is close
+    # the preparation gap: an undesignated Chain/Cage is
+    # designated directly (designate_jail — 47.05 jail cell is
+    # is_room + flags.justice on the restraint, live-proven
+    # r2-16-dungeon), and a fort with no restraint to designate
+    # gets the log decision so the model builds one through
+    # normal play.
+    # A mandate expiring gets a log decision naming the
+    # fulfilment (a work order for the goods is the model's call —
+    # no order is queued here: the mandate item -> manager-order
+    # mapping is unproven); a banned export is never auto-traded
+    # back. decide() is pure and must never raise on malformed
+    # state: every justice call validates and raises
+    # ValueError/TypeError on a malformed section, so a bad entry
+    # degrades to "no justice seen this tick", like the mood rule.
+    _justice_section = state.get("justice") \
+        if isinstance(state, dict) else None
+    if isinstance(_justice_section, dict):
+        try:
+            _jparsed = parse_justice_probe(_justice_section)
+        except (ValueError, TypeError):
+            _jparsed = None
+        if _jparsed is not None:
+            _jcitizens = s["citizen_list"]
+            _jbuildings = state.get("buildings")
+            _jbuildings_list = _jbuildings.get("list") \
+                if isinstance(_jbuildings, dict) else None
+            try:
+                _jail = jail_inventory(
+                    _jbuildings_list or [], citizens=_jcitizens,
+                    occupied=occupied_from_punishments(
+                        _jparsed["punishments"]))
+                _ready = punishment_readiness(
+                    _jparsed["punishments"], _jail)
+            except (ValueError, TypeError):
+                _jail = None
+                _ready = {"punishments": []}
+            # Rule 2: active punishment with a downgrade (P1).
+            for _row in _ready["punishments"]:
+                if _row["downgrades_to"] is None:
+                    continue
+                _detail = (
+                    f"the {_row['sentence']} sentence for unit "
+                    f"{_row['criminal']} downgrades to a beating — "
+                    f"{_row['reason']}. Build the missing piece "
+                    f"({_row['missing']}) before the sentence "
+                    f"lands: build a Chain (rope works) or metal "
+                    f"Cage and designate_jail it.")
+                out.append(Decision(
+                    1, "needs",
+                    f"punishment for unit {_row['criminal']} "
+                    f"downgrades to a beating",
+                    _detail, "log", {"message": _detail},
+                    goal_key="justice:downgrade"))
+            # Rule 5: jail below the ~pop/10 request while justice
+            # is active (P2). An undesignated restraint is the
+            # cheap fix and is designated directly; with none to
+            # designate, surface the build gap as a log decision.
+            if _jail is not None \
+                    and _jparsed.get("justice_active") \
+                    and _jail.get("missing"):
+                _undesignated = _jail.get("undesignated") or []
+                if _undesignated:
+                    _bid = _undesignated[0]
+                    out.append(Decision(
+                        2, "needs",
+                        f"designate restraint #{_bid} as a jail cell",
+                        f"jail short {_jail['missing']} designated "
+                        f"cell(s) and restraint #{_bid} is built but "
+                        f"undesignated — it is not counted until "
+                        f"designated, and prison sentences downgrade "
+                        f"to beatings.",
+                        "designate_jail", {"building_id": _bid},
+                        goal_key="justice:jail"))
+                else:
+                    # RR4-2: no restraint to designate — forge
+                    # the metal cage directly when the route is
+                    # ready (forge stands, >=3 bars of one metal,
+                    # fuel, manager; named-metal MakeCage order,
+                    # the make_chain shape, live proof
+                    # proof/rr4-2-metal-cage). One cage order in
+                    # flight at a time. When the route is not
+                    # ready the log names the missing piece —
+                    # the smelt/charcoal rules close bars/fuel,
+                    # a rope Chain remains the no-metal path.
+                    _cage_order = None
+                    _cage_held = None
+                    try:
+                        from .industries import (
+                            METAL_CAGE_BARS as _CAGE_BARS,
+                            fuel_have_need as _fuel_read,
+                            metal_bars_on_hand as _bars_read,
+                            pick_cage_metal as _pick_metal)
+                        _stocks = state.get("stocks") or {}
+                        _forge = _workshop_or_furnace(
+                            s, "MetalsmithsForge") or \
+                            _workshop_or_furnace(s, "MagmaForge")
+                        _metal = _pick_metal(_stocks)
+                        _fuel = _fuel_read(_stocks, []).get("have")
+                        _in_flight = (
+                            _count_jobs(s, "MakeCage")
+                            + _pending_manager_order_amount(
+                                s, "MakeCage"))
+                        if _in_flight:
+                            _cage_held = (
+                                "a cage is already in production "
+                                "— build_furniture Cage and "
+                                "designate_jail it when it lands")
+                        elif manager is False:
+                            _cage_held = (
+                                "no manager appointed to validate "
+                                "the MakeCage order")
+                        elif _forge is None:
+                            _cage_held = "no forge built"
+                        elif _metal is None:
+                            _cage_held = (
+                                f"no metal holds {_CAGE_BARS} "
+                                f"bars (smelt ore first)")
+                        elif not isinstance(_fuel, int) \
+                                or _fuel < 1:
+                            _cage_held = (
+                                "no fuel (make charcoal first)")
+                        else:
+                            _amount = min(
+                                _jail["missing"],
+                                _bars_read(_stocks)[_metal]
+                                // _CAGE_BARS, _fuel)
+                            _cage_order = (_metal, _amount)
+                    except Exception:  # noqa: BLE001 - malformed
+                        _cage_order = None
+                        _cage_held = None
+                    if _cage_order is not None:
+                        _metal, _amount = _cage_order
+                        out.append(Decision(
+                            2, "needs",
+                            f"forge {_amount} {_metal.lower()} "
+                            f"cage(s) for the jail",
+                            f"jail short {_jail['missing']} "
+                            f"designated cell(s) and no restraint "
+                            f"to designate — a named-metal "
+                            f"MakeCage order forges the metal "
+                            f"cage a jail accepts (3 {_metal} bars "
+                            f"+ 1 fuel each at the forge; a wooden "
+                            f"cage is ineligible). "
+                            f"build_furniture Cage and "
+                            f"designate_jail it when it lands.",
+                            "manager_order_create",
+                            {"job_type": "MakeCage",
+                             "amount": _amount,
+                             "ore_token": _metal},
+                            goal_key="justice:jail"))
+                    else:
+                        _detail = (
+                            f"jail short {_jail['missing']} "
+                            f"designated cell(s) "
+                            f"({_jail['designated_cells']} "
+                            f"designated of {_jail['requested']} "
+                            f"requested, about one tenth of the "
+                            f"population, wiki rule). Build a "
+                            f"Chain (rope works) or metal Cage "
+                            f"and designate_jail it — a beating "
+                            f"is what an unprepared fort gets."
+                            + (f" Metal-cage route held: "
+                               f"{_cage_held}."
+                               if _cage_held else ""))
+                        out.append(Decision(
+                            2, "needs", "jail short of restraints",
+                            _detail, "log", {"message": _detail},
+                            goal_key="justice:jail"))
+            # Rule 3: mandate expiring unfulfilled (P2).
+            try:
+                _watched = mandate_watch(state.get("mandates") or [])
+            except (ValueError, TypeError):
+                _watched = []
+            for _mandate in _watched:
+                if not _mandate["expiring"]:
+                    continue
+                _remaining = _mandate["amount_remaining"]
+                _total = _mandate["amount_total"]
+                _amount = (f"{_remaining} of {_total} left"
+                           if _remaining is not None
+                           and _total is not None
+                           else "amount unknown")
+                _ticks = _mandate["ticks_left"]
+                _when = (f"{_ticks} ticks left"
+                         if _ticks is not None
+                         else "time left unknown")
+                _detail = (
+                    f"mandate expiring: "
+                    f"{_mandate['item'] or 'unknown item'} "
+                    f"({_amount}, {_when}). Fulfil it with a work "
+                    f"order for the goods; never trade a banned "
+                    f"good out while the ban stands, and never "
+                    f"auto-trade it back — that is a decision owed "
+                    f"to the model with the caravan-departure risk "
+                    f"stated.")
+                out.append(Decision(
+                    2, "needs",
+                    f"mandate expiring: "
+                    f"{_mandate['item'] or 'unknown item'}",
+                    _detail, "log", {"message": _detail},
+                    goal_key="justice:mandate-expiring"))
+            # Rule 4: no sheriff / captain AND (open cases exist
+            # OR a mandate is active) (P3). The harness never
+            # appoints — a human confirms on the nobles screen.
+            try:
+                # Undiscovered crimes are not cases yet (no
+                # witness report, nothing to convict): they do
+                # not by themselves demand a sheriff.
+                _open = [c for c in _jparsed["crimes"]
+                         if crime_is_open(c)
+                         and crime_discovered(c) is not False]
+            except (ValueError, TypeError):
+                _open = []
+            _officers = _jparsed["officers"]
+            if (_open or _watched) \
+                    and not (_officers.get("LAW_ENFORCEMENT") or []):
+                try:
+                    _pick = (staffing(_jcitizens)
+                             .get("recommended_sheriff") or {})
+                except (ValueError, TypeError):
+                    _pick = {}
+                _name = _pick.get("name")
+                _detail = (
+                    "cases open or a mandate active with no "
+                    "sheriff or captain of the guard appointed. "
+                    "Appoint one on the nobles screen — but build "
+                    "restraints first, or every sentence becomes "
+                    "a beating."
+                    + (f" Suggested candidate: {_name} (highest "
+                       f"observed combat skill)."
+                       if _name else ""))
+                out.append(Decision(
+                    3, "nobles", "appoint a sheriff",
+                    _detail, "log", {"message": _detail},
+                    goal_key="justice:no-sheriff"))
+
+    return out
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
@@ -5926,14 +6677,8 @@ def decide(state: dict[str, Any],
 
     # Shared reads for the survival rules (LP-21: rule 1d runs
     # before rules 2/2b, so these live here, not inside them).
-    citizens = max(s["citizens"], 1)
-    drink_warn = max(DRINK_WARN, citizens)
-    drink = s["drink"]
-    drink_warn_hit = drink is not None and drink <= drink_warn
     stills = _workshops(s, "Still")
     still = stills[0] if stills else None
-    food_warn = max(FOOD_WARN, citizens)
-    eat_warn_hit = eat_now is not None and eat_now <= food_warn
     kitchen = _workshop(s, "Kitchen")
 
     # -- Stone-dig gates (ghost-slab-stone-zero, chain) ------------
@@ -6306,325 +7051,28 @@ def decide(state: dict[str, Any],
     # leaving the tick empty while the fort starves.
     decisions.extend(_food_decisions(s, gather, manager))
 
-    # -- 2b3. Survival: animal routes (animal-planner) -----------------
-    # Pasture / milk / slaughter (animal_planner.animal_decisions):
-    # a starving fort uses its livestock instead of repeating
-    # gather/cook while yak/sheep stand unused. Gated like rules
-    # 2/2b on the last-dwarf-insane read; the module validates
-    # the animals payload itself (None/malformed is silence).
-    if has_b and not _last_dwarf_insane and animals is not None:
-        from .animal_planner import animal_decisions as _animal_dec
-        _claimed = {tuple(d.kwargs["pos"]) for d in decisions
-                    if d.action in ("build_workshop",
-                                    "create_zone")
-                    and isinstance(d.kwargs.get("pos"),
-                                   (list, tuple))
-                    and len(d.kwargs["pos"]) == 3
-                    and all(isinstance(v, int)
-                            and not isinstance(v, bool)
-                            for v in d.kwargs["pos"])}
-        for _ad in _animal_dec(
-                s, animals, sites, workshop_sites, _claimed,
-                _eat_crit, eat_warn_hit, _eat_txt):
-            decisions.append(Decision(
-                _ad["priority"], _ad["domain"], _ad["decision"],
-                _ad["reason"], _ad["action"], _ad["kwargs"],
-                goal_key=_ad["goal_key"]))
+    # -- 2b3. Animal routes: shared
+    # _animal_route_decisions (RR3-5 remainder3).
+    decisions.extend(_animal_route_decisions(
+        s, animals, sites, workshop_sites, decisions,
+        _last_dwarf_insane))
 
-    # -- 2b3b. Fertilizer (R2-21 remainder) ---------------------------
-    # Potash for cropped unfertilized plots
-    # (animal_planner.fertilizer_decisions); summary-based, so
-    # it fires with no animals too.
-    if has_b and not _last_dwarf_insane:
-        from .animal_planner import fertilizer_decisions as _fert_dec
-        _claimed = {tuple(d.kwargs["pos"]) for d in decisions
-                    if d.action in ("build_workshop",
-                                    "create_zone",
-                                    "build_furniture")
-                    and isinstance(d.kwargs.get("pos"),
-                                   (list, tuple))
-                    and len(d.kwargs["pos"]) == 3
-                    and all(isinstance(v, int)
-                            and not isinstance(v, bool)
-                            for v in d.kwargs["pos"])}
-        for _fd2 in _fert_dec(
-                s, workshop_sites, _claimed,
-                _eat_crit, eat_warn_hit, _eat_txt,
-                manager=manager):
-            decisions.append(Decision(
-                _fd2["priority"], _fd2["domain"],
-                _fd2["decision"], _fd2["reason"],
-                _fd2["action"], _fd2["kwargs"],
-                goal_key=_fd2["goal_key"]))
+    # -- 2b3b. Fertilizer: shared
+    # _fertilizer_route_decisions (RR3-5 remainder3).
+    decisions.extend(_fertilizer_route_decisions(
+        s, workshop_sites, decisions, _last_dwarf_insane,
+        manager=manager))
 
-    # -- 2b4. Survival: fishing route (fishery-route) ------------------
-    # Fishery build / FISH + CLEAN_FISH labors / prepare raw fish
-    # (fishing.fish_decisions): the next missing link of the chain,
-    # only when the probe says the water actually holds fish for
-    # its kind — the embark pools hold none ("nothing to catch in
-    # the central swamps", live 2026-12-12), so there the rule
-    # names the missing population at critical instead of sending
-    # a fisher to stand at a fishless pool. Gated like 2b3; a
-    # missing/malformed payload is silence, except raw fish in
-    # stock still gets cleaned (that step needs no water).
-    if has_b and not _last_dwarf_insane:
-        from .fishing import fish_decisions as _fish_dec
-        _claimed = {tuple(d.kwargs["pos"]) for d in decisions
-                    if d.action in ("build_workshop",
-                                    "create_zone")
-                    and isinstance(d.kwargs.get("pos"),
-                                   (list, tuple))
-                    and len(d.kwargs["pos"]) == 3
-                    and all(isinstance(v, int)
-                            and not isinstance(v, bool)
-                            for v in d.kwargs["pos"])}
-        for _fd in _fish_dec(
-                s, fishing, workshop_sites, _claimed,
-                _eat_crit, eat_warn_hit, _eat_txt):
-            decisions.append(Decision(
-                _fd["priority"], _fd["domain"], _fd["decision"],
-                _fd["reason"], _fd["action"], _fd["kwargs"],
-                goal_key=_fd["goal_key"]))
+    # -- 2b4. Fishing route: shared
+    # _fishing_route_decisions (RR3-5 remainder3).
+    decisions.extend(_fishing_route_decisions(
+        s, fishing, workshop_sites, decisions,
+        _last_dwarf_insane))
 
-    # -- 2b1. Survival: kitchen exclusions (VG-52) ---------------------
-    # The loop's kitchen lever: forbid cooking a brewable plant to
-    # protect the brew stock, forbid brewing a plant to protect the
-    # food stock, clear a ban once its emergency has passed, and
-    # keep the brewable buffer off zero. Policy, survival-first:
-    #   * Drink protection outranks meal protection when both are
-    #     critical — the brew-forbid (K2) never fires while drink
-    #     is critical, and the cook-forbid (K1) fires unless the
-    #     brewables ARE the last food (see the guard below).
-    #   * Never forbid cooking the last food when dwarves are
-    #     starving: K1 fires only when the edible pile WITHOUT the
-    #     brewables is still above critical — the plants are
-    #     protected only while other food exists.
-    #   * The raw-eating caveat: exclusions forbid COOKING and
-    #     BREWING, never raw eating. A hungry dwarf still eats a
-    #     brewable plant raw, so the lever alone cannot hold the
-    #     buffer — K4 gathers more plants while the buffer is thin,
-    #     and the farm crop rule (below) grows the staple. Without
-    #     the supply half, K1 only slows the drain.
-    # Gated on not-_last_dwarf_insane like rules 2/2b: no kitchen
-    # lever helps a dwarf who will not eat or drink. And on a
-    # living citizen at all: a genuinely dead fort (0 citizens)
-    # decides nothing (LP-21), so the kitchen rules stay silent
-    # there even when the stocks say drink/food are critical.
-    if (has_s and has_b and s["citizens"] > 0
-            and not _last_dwarf_insane):
-        _brewable_units = _brewable_plant_units(s)
-        _brewable_total = sum(_brewable_units.values())
-        _excluded = _kitchen_excluded(s)
-        # K1 — protect the brew stock: drink at/below warn, brewables
-        # in stock, a Kitchen that could cook them, and other food
-        # above critical (see the guard above). With no Kitchen
-        # nothing can cook the plants, so there is nothing to
-        # protect — the exclusion would spend a slot for no effect.
-        # Priority 2 at critical and warn alike (brew-warn-
-        # priority: the warn chain runs on the survival budget;
-        # a P3 forbid deferred behind aged production while the
-        # cook ate the brew stock).
-        if (drink_warn_hit and _brewable_total > 0
-                and kitchen is not None
-                and eat_now is not None
-                and eat_now - _brewable_total > FOOD_CRITICAL):
-            _k1_priority = 2
-            for _plant in sorted(_brewable_units):
-                if (_plant, "cook") in _excluded:
-                    continue
-                decisions.append(Decision(
-                    _k1_priority, "needs",
-                    f"forbid cooking {_plant} (protect the brew stock)",
-                    f"drink {drink}u (warn <= {drink_warn}) with "
-                    f"{_brewable_units[_plant]}u {_plant} in stock; "
-                    f"cooking would eat the brew stock (other food "
-                    f"{eat_now - _brewable_total}u stays above "
-                    f"critical)",
-                    "set_kitchen_exclusion",
-                    {"plant": _plant, "exc_type": "cook",
-                     "enable": True},
-                    goal_key=f"kitchen:cook:{_plant}"))
-        # K2 — protect the food stock: food critical, drink NOT
-        # critical (drink outranks meal when both are critical —
-        # brewing is the drink supply), and a Still that could brew
-        # the plants away. With no Still nothing can brew them, so
-        # there is nothing to protect. Forbid brewing each brewable
-        # species in stock so the cooks can use it.
-        if (_eat_crit and drink is not None
-                and drink > DRINK_CRITICAL
-                and still is not None):
-            # Only species that ARE food: banning the brew of an
-            # inedible brewable (RYE, QUINOA, millets) protects
-            # no food and only kills the drink supply (live
-            # Zokunthob 1051-11, decisions 560-561 then 572).
-            from . import materials as _k2_materials
-            _edible_units = \
-                _k2_materials.edible_brewable_plant_units(s)
-            for _plant in sorted(_edible_units):
-                if (_plant, "brew") in _excluded:
-                    continue
-                decisions.append(Decision(
-                    2, "needs",
-                    f"forbid brewing {_plant} (protect the food stock)",
-                    f"edible food {eat_now}u (critical <= "
-                    f"{FOOD_CRITICAL}) and drink {drink}u is not "
-                    f"critical — brewing would eat food the dwarves "
-                    f"need",
-                    "set_kitchen_exclusion",
-                    {"plant": _plant, "exc_type": "brew",
-                     "enable": True},
-                    goal_key=f"kitchen:brew:{_plant}"))
-        # K-seed — seed reserve (R2-21 remainder3,
-        # FARMING_PLAN 5.2): a crop a built plot is growing
-        # whose seeds are at/below reserve (plot tiles + 5
-        # bank) must not be cooked — cooking destroys the
-        # seed return and the next planting starves. The
-        # vanilla defaults already ban cooking the SEEDS;
-        # this bans cooking the PLANT. Same last-food guard
-        # as K1: never ban the plant when the edible pile
-        # without it is at/below critical (an inedible crop
-        # like RYE is not in eat_now, so it never blocks).
-        # P2: a breached reserve is a next-season famine
-        # being cooked today.
-        from .seed_reserve import breached_crops as _breached
-        _seed_breached = _breached(s)
-        if kitchen is not None and eat_now is not None:
-            for _crop in sorted(_seed_breached):
-                if (_crop, "cook") in _excluded:
-                    continue
-                _row = _seed_breached[_crop]
-                _edible_units = (_row["plant_units"]
-                                 if _row["edible"] else 0)
-                if eat_now - _edible_units <= FOOD_CRITICAL:
-                    continue
-                decisions.append(Decision(
-                    2, "needs",
-                    f"forbid cooking {_crop} "
-                    f"(seed reserve)",
-                    f"{_crop} seeds {_row['seeds']} at/below "
-                    f"the seed reserve {_row['reserve']} "
-                    f"({_row['tiles']} plot tiles + 5 bank) "
-                    f"with {_row['plant_units']}u plant in "
-                    f"stock — cooking destroys the seed "
-                    f"return and the next planting starves; "
-                    f"brew/eat raw instead (both return seed)",
-                    "set_kitchen_exclusion",
-                    {"plant": _crop, "exc_type": "cook",
-                     "enable": True},
-                    goal_key=f"kitchen:seed-reserve:{_crop}"))
-        # K3 — clear a stale exclusion once its condition has
-        # passed: a Cook ban outlives its drink emergency (and a
-        # seed-reserve cook ban is NOT cleared here while the
-        # reserve is still breached — drink recovering does
-        # not rebuild seeds; food-critical still clears it,
-        # cooking the last food outranks next season) (and a
-        # Brew ban its food emergency) and the kitchen then cannot
-        # use the plant at all. Only what the section actually
-        # reports is forbidden is cleared — an unknown section
-        # clears nothing.
-        if s.get("has_kitchen"):
-            # Inedible brew-banned species in stock: the ban
-            # protects no food at any level, clear it outright
-            # (the K2 mistake above, already on live forts).
-            _inedible_banned = {
-                str(e.get("material") or "").split(":")[1]
-                for e in s.get("by_material") or []
-                if isinstance(e, dict)
-                and e.get("edible") is False
-                and e.get("brew_excluded") is True
-                and len(str(e.get("material") or "")
-                        .split(":")) == 3}
-            for (_plant, _etype) in sorted(_excluded):
-                if (_etype == "brew"
-                        and _plant in _inedible_banned):
-                    decisions.append(Decision(
-                        2, "needs",
-                        f"allow brewing {_plant} again "
-                        "(not food)",
-                        f"{_plant} is brewable but inedible — "
-                        "the brew ban protects no food and only "
-                        "blocks the drink supply",
-                        "set_kitchen_exclusion",
-                        {"plant": _plant, "exc_type": "brew",
-                         "enable": False},
-                        goal_key=f"kitchen:clear:brew:{_plant}"))
-                elif (_etype == "brew" and _drink_crit):
-                    # Drink emergency outranks the food ban:
-                    # without this the ban only cleared when
-                    # food recovered, so a fort that went
-                    # food-critical then drink-critical could
-                    # never brew again (the K2/K3 deadlock).
-                    # K2 re-fires only above DRINK_CRITICAL, so
-                    # clear/re-ban cannot oscillate in one band.
-                    decisions.append(Decision(
-                        2, "needs",
-                        f"allow brewing {_plant} again "
-                        "(drink critical)",
-                        f"drink {drink}u is critical "
-                        f"(<= {DRINK_CRITICAL}) — brewing is "
-                        "the drink supply and outranks the "
-                        "food-protection ban",
-                        "set_kitchen_exclusion",
-                        {"plant": _plant, "exc_type": "brew",
-                         "enable": False},
-                        goal_key=f"kitchen:clear:brew:{_plant}"))
-                elif (_etype == "cook" and _eat_crit):
-                    decisions.append(Decision(
-                        2, "needs",
-                        f"allow cooking {_plant} again "
-                        "(food critical)",
-                        f"edible food {eat_now}u is critical "
-                        f"(<= {FOOD_CRITICAL}) — cooking is "
-                        "the food supply and outranks the "
-                        "brew-protection ban",
-                        "set_kitchen_exclusion",
-                        {"plant": _plant, "exc_type": "cook",
-                         "enable": False},
-                        goal_key=f"kitchen:clear:cook:{_plant}"))
-                elif (_etype == "cook" and drink is not None
-                        and drink > drink_warn
-                        and _plant not in _seed_breached):
-                    decisions.append(Decision(
-                        3, "needs",
-                        f"allow cooking {_plant} again (drink recovered)",
-                        f"drink {drink}u is above warn ({drink_warn}) "
-                        f"— the cook ban on {_plant} no longer "
-                        f"protects anything",
-                        "set_kitchen_exclusion",
-                        {"plant": _plant, "exc_type": "cook",
-                         "enable": False},
-                        goal_key=f"kitchen:clear:cook:{_plant}"))
-                elif (_etype == "brew" and eat_now is not None
-                        and eat_now > food_warn):
-                    decisions.append(Decision(
-                        3, "needs",
-                        f"allow brewing {_plant} again (food recovered)",
-                        f"edible food {eat_now}u is above warn "
-                        f"({food_warn}) — the brew ban on {_plant} no "
-                        f"longer protects anything",
-                        "set_kitchen_exclusion",
-                        {"plant": _plant, "exc_type": "brew",
-                         "enable": False},
-                        goal_key=f"kitchen:clear:brew:{_plant}"))
-        # K4 — buffer: do not let the brewable stock hit 0 while a
-        # still stands. A thin but nonzero buffer (<= KITCHEN_BUFFER)
-        # with drink at/below warn is gathered now, before the last
-        # plants are eaten raw or brewed away; zero is rule 2's
-        # gather, not this rule's. The farm half is the existing
-        # crop rule below (it plants the most-stocked brewable seed
-        # on any plot without a brewable crop) — K4 is the gather
-        # half for the thin-buffer case.
-        if (still is not None and gather is not None
-                and 0 < _brewable_total <= KITCHEN_BUFFER
-                and drink_warn_hit):
-            decisions.append(Decision(
-                2, "needs",
-                "gather plants to top up the brew buffer",
-                f"brewable plants {_brewable_total}u (buffer <= "
-                f"{KITCHEN_BUFFER}) with a still standing and drink "
-                f"{drink}u — gather before the stock hits 0",
-                "designate_gather", {"box": list(gather)},
-                goal_key="kitchen:buffer:gather"))
+    # -- 2b1. Kitchen exclusions: shared
+    # _kitchen_exclusion_decisions (RR3-5 remainder3).
+    decisions.extend(_kitchen_exclusion_decisions(
+        s, gather, _last_dwarf_insane))
 
     # -- 2b2/2d/2c/2e. Trends, death diagnoses, distress,
     # hospital (shared decide()/safety-net, RR3-5 remainder):
@@ -6644,344 +7092,14 @@ def decide(state: dict[str, Any],
     decisions.extend(_hospital_decisions(
         hospital_step, hospital_zone_site, blocked))
 
-    # -- 2f. Strange mood (R2-17) ---------------------------------------
-    # A moody dwarf cannot build a workshop themselves — another
-    # dwarf must build it — and the harness never cheats items in:
-    # the planner builds the missing workshop and surfaces the next
-    # demanded item as a logged decision, so the model provides it
-    # through normal play. Demands come from state["moods"] (the
-    # daemon runs the mood probe when a mood is active); without
-    # them the plan waits for the probe instead of guessing.
-    # decide() is pure and must never raise on malformed state:
-    # detect_moods validates and raises ValueError on a malformed
-    # citizen, so a bad entry degrades to "no mood seen this
-    # tick", exactly like the distress section treats a malformed
-    # citizen.
-    if has_u:
-        try:
-            moods_now = detect_moods(s["citizen_list"])
-        except ValueError:
-            moods_now = []
-        if moods_now:
-            mood = moods_now[0]
-            buildings_section = state.get("buildings")
-            buildings_list = buildings_section.get("list") \
-                if isinstance(buildings_section, dict) else None
-            probe = state.get("moods")
-            demands = None
-            claimed_ws = None
-            if isinstance(probe, dict) and probe.get("active") \
-                    and probe.get("dwarf_id") == mood.get("dwarf_id"):
-                demands = probe.get("demands")
-                # The probe's claim (building job list) is the only
-                # claim signal the job pos cannot see — without it
-                # the plan would build a second workshop for a
-                # dwarf who already claimed one.
-                claimed_ws = probe.get("claimed_workshop")
-            stocks_section = state.get("stocks")
-            items_section = state.get("items")
-            try:
-                plan = plan_mood_response(
-                    mood, buildings=buildings_list,
-                    stocks=stocks_section
-                    if isinstance(stocks_section, dict) else None,
-                    items=items_section
-                    if isinstance(items_section, dict) else None,
-                    demands=demands,
-                    claimed_workshop=claimed_ws)
-            except ValueError:
-                plan = None
-            if plan is not None:
-                for step in plan["steps"]:
-                    if step.get("action") == "build_workshop" \
-                            and step.get("executable"):
-                        kind = step.get("kind")
-                        if kind is None or not workshop_sites:
-                            continue
-                        # First site not already claimed by an
-                        # earlier decision this tick (the still /
-                        # carpenter rules take sites[0]/[1]).
-                        taken = {tuple(d.kwargs.get("pos") or [])
-                                 for d in decisions
-                                 if isinstance(d.kwargs.get("pos"),
-                                              list)}
-                        pos = next(
-                            (list(ws) for ws in workshop_sites
-                             if tuple(ws) not in taken),
-                            None)
-                        if pos is None:
-                            continue
-                        decisions.append(Decision(
-                            2, "needs",
-                            f"build a {step.get('subtype')} for "
-                            f"{mood.get('name') or 'the moody dwarf'}"
-                            f"'s strange mood",
-                            step["detail"],
-                            "build_workshop",
-                            {"kind": kind, "pos": pos},
-                            goal_key="mood:workshop"))
-                    elif step.get("action") == "provide_material":
-                        # Surface the blocker plainly; the model
-                        # provides it through normal play. A
-                        # decision_owed step is surfaced the same
-                        # way — the log text carries the reason.
-                        detail = step["detail"]
-                        if step.get("reason"):
-                            detail += f" ({step['reason']})"
-                        blocking = plan.get("blocking_demand") or {}
-                        blabel = (blocking.get("demand") or {}).get(
-                            "label") or "the demanded material"
-                        decisions.append(Decision(
-                            2, "needs",
-                            f"provide {blabel} for "
-                            f"{mood.get('name') or 'the moody dwarf'}"
-                            f"'s strange mood",
-                            detail,
-                            "log",
-                            {"message": detail},
-                            goal_key="mood:material"))
+    # -- 2f. Strange mood: shared _mood_decisions
+    # (RR3-5 remainder3).
+    decisions.extend(_mood_decisions(
+        state, s, workshop_sites, decisions))
 
-    # -- 2g. Justice (R2-16) ----------------------------------------
-    # Planner rules 1-6 (docs/integrations/INTEGRATION-R2-16.md). Justice is mostly
-    # observed, not executed: NO planner step appoints, convicts,
-    # interrogates, or sentences — rule 1 (new crime) and rule 6
-    # (needs_trial) are attention-only by design, and the
-    # attention items carry them. What the planner does is close
-    # the preparation gap: an undesignated Chain/Cage is
-    # designated directly (designate_jail — 47.05 jail cell is
-    # is_room + flags.justice on the restraint, live-proven
-    # r2-16-dungeon), and a fort with no restraint to designate
-    # gets the log decision so the model builds one through
-    # normal play.
-    # A mandate expiring gets a log decision naming the
-    # fulfilment (a work order for the goods is the model's call —
-    # no order is queued here: the mandate item -> manager-order
-    # mapping is unproven); a banned export is never auto-traded
-    # back. decide() is pure and must never raise on malformed
-    # state: every justice call validates and raises
-    # ValueError/TypeError on a malformed section, so a bad entry
-    # degrades to "no justice seen this tick", like the mood rule.
-    _justice_section = state.get("justice") \
-        if isinstance(state, dict) else None
-    if isinstance(_justice_section, dict):
-        try:
-            _jparsed = parse_justice_probe(_justice_section)
-        except (ValueError, TypeError):
-            _jparsed = None
-        if _jparsed is not None:
-            _jcitizens = s["citizen_list"]
-            _jbuildings = state.get("buildings")
-            _jbuildings_list = _jbuildings.get("list") \
-                if isinstance(_jbuildings, dict) else None
-            try:
-                _jail = jail_inventory(
-                    _jbuildings_list or [], citizens=_jcitizens,
-                    occupied=occupied_from_punishments(
-                        _jparsed["punishments"]))
-                _ready = punishment_readiness(
-                    _jparsed["punishments"], _jail)
-            except (ValueError, TypeError):
-                _jail = None
-                _ready = {"punishments": []}
-            # Rule 2: active punishment with a downgrade (P1).
-            for _row in _ready["punishments"]:
-                if _row["downgrades_to"] is None:
-                    continue
-                _detail = (
-                    f"the {_row['sentence']} sentence for unit "
-                    f"{_row['criminal']} downgrades to a beating — "
-                    f"{_row['reason']}. Build the missing piece "
-                    f"({_row['missing']}) before the sentence "
-                    f"lands: build a Chain (rope works) or metal "
-                    f"Cage and designate_jail it.")
-                decisions.append(Decision(
-                    1, "needs",
-                    f"punishment for unit {_row['criminal']} "
-                    f"downgrades to a beating",
-                    _detail, "log", {"message": _detail},
-                    goal_key="justice:downgrade"))
-            # Rule 5: jail below the ~pop/10 request while justice
-            # is active (P2). An undesignated restraint is the
-            # cheap fix and is designated directly; with none to
-            # designate, surface the build gap as a log decision.
-            if _jail is not None \
-                    and _jparsed.get("justice_active") \
-                    and _jail.get("missing"):
-                _undesignated = _jail.get("undesignated") or []
-                if _undesignated:
-                    _bid = _undesignated[0]
-                    decisions.append(Decision(
-                        2, "needs",
-                        f"designate restraint #{_bid} as a jail cell",
-                        f"jail short {_jail['missing']} designated "
-                        f"cell(s) and restraint #{_bid} is built but "
-                        f"undesignated — it is not counted until "
-                        f"designated, and prison sentences downgrade "
-                        f"to beatings.",
-                        "designate_jail", {"building_id": _bid},
-                        goal_key="justice:jail"))
-                else:
-                    # RR4-2: no restraint to designate — forge
-                    # the metal cage directly when the route is
-                    # ready (forge stands, >=3 bars of one metal,
-                    # fuel, manager; named-metal MakeCage order,
-                    # the make_chain shape, live proof
-                    # proof/rr4-2-metal-cage). One cage order in
-                    # flight at a time. When the route is not
-                    # ready the log names the missing piece —
-                    # the smelt/charcoal rules close bars/fuel,
-                    # a rope Chain remains the no-metal path.
-                    _cage_order = None
-                    _cage_held = None
-                    try:
-                        from .industries import (
-                            METAL_CAGE_BARS as _CAGE_BARS,
-                            fuel_have_need as _fuel_read,
-                            metal_bars_on_hand as _bars_read,
-                            pick_cage_metal as _pick_metal)
-                        _stocks = state.get("stocks") or {}
-                        _forge = _workshop_or_furnace(
-                            s, "MetalsmithsForge") or \
-                            _workshop_or_furnace(s, "MagmaForge")
-                        _metal = _pick_metal(_stocks)
-                        _fuel = _fuel_read(_stocks, []).get("have")
-                        _in_flight = (
-                            _count_jobs(s, "MakeCage")
-                            + _pending_manager_order_amount(
-                                s, "MakeCage"))
-                        if _in_flight:
-                            _cage_held = (
-                                "a cage is already in production "
-                                "— build_furniture Cage and "
-                                "designate_jail it when it lands")
-                        elif manager is False:
-                            _cage_held = (
-                                "no manager appointed to validate "
-                                "the MakeCage order")
-                        elif _forge is None:
-                            _cage_held = "no forge built"
-                        elif _metal is None:
-                            _cage_held = (
-                                f"no metal holds {_CAGE_BARS} "
-                                f"bars (smelt ore first)")
-                        elif not isinstance(_fuel, int) \
-                                or _fuel < 1:
-                            _cage_held = (
-                                "no fuel (make charcoal first)")
-                        else:
-                            _amount = min(
-                                _jail["missing"],
-                                _bars_read(_stocks)[_metal]
-                                // _CAGE_BARS, _fuel)
-                            _cage_order = (_metal, _amount)
-                    except Exception:  # noqa: BLE001 - malformed
-                        _cage_order = None
-                        _cage_held = None
-                    if _cage_order is not None:
-                        _metal, _amount = _cage_order
-                        decisions.append(Decision(
-                            2, "needs",
-                            f"forge {_amount} {_metal.lower()} "
-                            f"cage(s) for the jail",
-                            f"jail short {_jail['missing']} "
-                            f"designated cell(s) and no restraint "
-                            f"to designate — a named-metal "
-                            f"MakeCage order forges the metal "
-                            f"cage a jail accepts (3 {_metal} bars "
-                            f"+ 1 fuel each at the forge; a wooden "
-                            f"cage is ineligible). "
-                            f"build_furniture Cage and "
-                            f"designate_jail it when it lands.",
-                            "manager_order_create",
-                            {"job_type": "MakeCage",
-                             "amount": _amount,
-                             "ore_token": _metal},
-                            goal_key="justice:jail"))
-                    else:
-                        _detail = (
-                            f"jail short {_jail['missing']} "
-                            f"designated cell(s) "
-                            f"({_jail['designated_cells']} "
-                            f"designated of {_jail['requested']} "
-                            f"requested, about one tenth of the "
-                            f"population, wiki rule). Build a "
-                            f"Chain (rope works) or metal Cage "
-                            f"and designate_jail it — a beating "
-                            f"is what an unprepared fort gets."
-                            + (f" Metal-cage route held: "
-                               f"{_cage_held}."
-                               if _cage_held else ""))
-                        decisions.append(Decision(
-                            2, "needs", "jail short of restraints",
-                            _detail, "log", {"message": _detail},
-                            goal_key="justice:jail"))
-            # Rule 3: mandate expiring unfulfilled (P2).
-            try:
-                _watched = mandate_watch(state.get("mandates") or [])
-            except (ValueError, TypeError):
-                _watched = []
-            for _mandate in _watched:
-                if not _mandate["expiring"]:
-                    continue
-                _remaining = _mandate["amount_remaining"]
-                _total = _mandate["amount_total"]
-                _amount = (f"{_remaining} of {_total} left"
-                           if _remaining is not None
-                           and _total is not None
-                           else "amount unknown")
-                _ticks = _mandate["ticks_left"]
-                _when = (f"{_ticks} ticks left"
-                         if _ticks is not None
-                         else "time left unknown")
-                _detail = (
-                    f"mandate expiring: "
-                    f"{_mandate['item'] or 'unknown item'} "
-                    f"({_amount}, {_when}). Fulfil it with a work "
-                    f"order for the goods; never trade a banned "
-                    f"good out while the ban stands, and never "
-                    f"auto-trade it back — that is a decision owed "
-                    f"to the model with the caravan-departure risk "
-                    f"stated.")
-                decisions.append(Decision(
-                    2, "needs",
-                    f"mandate expiring: "
-                    f"{_mandate['item'] or 'unknown item'}",
-                    _detail, "log", {"message": _detail},
-                    goal_key="justice:mandate-expiring"))
-            # Rule 4: no sheriff / captain AND (open cases exist
-            # OR a mandate is active) (P3). The harness never
-            # appoints — a human confirms on the nobles screen.
-            try:
-                # Undiscovered crimes are not cases yet (no
-                # witness report, nothing to convict): they do
-                # not by themselves demand a sheriff.
-                _open = [c for c in _jparsed["crimes"]
-                         if crime_is_open(c)
-                         and crime_discovered(c) is not False]
-            except (ValueError, TypeError):
-                _open = []
-            _officers = _jparsed["officers"]
-            if (_open or _watched) \
-                    and not (_officers.get("LAW_ENFORCEMENT") or []):
-                try:
-                    _pick = (staffing(_jcitizens)
-                             .get("recommended_sheriff") or {})
-                except (ValueError, TypeError):
-                    _pick = {}
-                _name = _pick.get("name")
-                _detail = (
-                    "cases open or a mandate active with no "
-                    "sheriff or captain of the guard appointed. "
-                    "Appoint one on the nobles screen — but build "
-                    "restraints first, or every sentence becomes "
-                    "a beating."
-                    + (f" Suggested candidate: {_name} (highest "
-                       f"observed combat skill)."
-                       if _name else ""))
-                decisions.append(Decision(
-                    3, "nobles", "appoint a sheriff",
-                    _detail, "log", {"message": _detail},
-                    goal_key="justice:no-sheriff"))
+    # -- 2g. Justice: shared _justice_decisions
+    # (RR3-5 remainder3).
+    decisions.extend(_justice_decisions(state, s, manager))
 
     # -- 3. Nobles (manager gates all manager orders) -------------------
     if manager is False:
@@ -9482,7 +9600,9 @@ def _safety_net_decisions(state: dict[str, Any],
                           slab_site: Any = None,
                           logged_suspended_constructions:
                           Any = None,
-                          suspended_reachable: Any = None
+                          suspended_reachable: Any = None,
+                          animals: Any = None,
+                          fishing: Any = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -9678,9 +9798,8 @@ def _safety_net_decisions(state: dict[str, Any],
     # and the escalation ladder skips candidates the net
     # already carries this tick. Trend/death/distress/
     # hospital ride the net below (RR3-5 remainder);
-    # animal/fishing/kitchen-exclusion steps stay
-    # escalation-only: multi-step routes, so the ladder's
-    # patience is not the binding constraint there.
+    # animal/fishing/kitchen-exclusion ride below too
+    # (RR3-5 remainder3).
     if not last_dwarf_insane:
         try:
             from .survival import parse_trends as _parse_trends
@@ -9722,6 +9841,96 @@ def _safety_net_decisions(state: dict[str, Any],
                 claimed.append(_sd)
         except Exception:  # noqa: BLE001 - chains stay out
             pass
+    # Animal / fertilizer / fishing / kitchen exclusions
+    # (RR3-5 remainder3): rules 2b3/2b3b/2b4/2b1 lived in
+    # decide() only, so on model ticks a starving fort's
+    # milk/slaughter/fish step and the kitchen lever that
+    # protects the brew/food stock waited for the
+    # escalation ladder (one candidate, after ignored
+    # ticks) or the model. The shared helpers run here in
+    # decide() order, after the level chains, before
+    # trend, at decide() priorities. Held logs stay
+    # rule-tick only (well precedent). Gathers (K4 buffer)
+    # respect the gather gate. No double-fire: blocked
+    # keys skip, _model_suppresses_survival covers
+    # goal/labor/gather copies, and a model copy of the
+    # same route step (same queue job / manager order /
+    # kitchen exclusion plant+type / assign unit /
+    # fertilize plot / furniture kind) suppresses the net
+    # copy. Each family isolated; malformed animals/
+    # fishing payloads are silence inside the modules.
+    def _route_suppressed(net_d: Decision) -> bool:
+        if _model_suppresses_survival(claimed, net_d):
+            return True
+        nkw = net_d.kwargs if isinstance(net_d.kwargs, dict) \
+            else {}
+        for d in claimed:
+            if d.action != net_d.action:
+                continue
+            kw = d.kwargs if isinstance(d.kwargs, dict) else {}
+            if net_d.action == "queue_job" and \
+                    kw.get("job") == nkw.get("job"):
+                return True
+            if net_d.action == "manager_order_create" and \
+                    kw.get("job_type") == nkw.get("job_type"):
+                return True
+            if net_d.action == "set_kitchen_exclusion" and \
+                    kw.get("plant") == nkw.get("plant") and \
+                    kw.get("exc_type") == nkw.get("exc_type"):
+                return True
+            if net_d.action in ("assign_pasture",
+                                "assign_restraint",
+                                "assign_training") and \
+                    kw.get("unit") == nkw.get("unit"):
+                return True
+            if net_d.action == "set_fertilize" and \
+                    kw.get("building_id") == \
+                    nkw.get("building_id"):
+                return True
+            if net_d.action == "build_furniture" and \
+                    kw.get("kind") == nkw.get("kind"):
+                return True
+            if net_d.action == "build_workshop" and \
+                    kw.get("kind") == nkw.get("kind"):
+                return True
+            if net_d.action == "create_zone" and \
+                    kw.get("zone_type") == \
+                    nkw.get("zone_type"):
+                return True
+        return False
+
+    try:
+        _gather_open = _gather_gate_open(s)
+    except Exception:  # noqa: BLE001 - fail closed
+        _gather_open = False
+    for _family in (
+            lambda: _animal_route_decisions(
+                s, animals, sites, workshop_sites, claimed,
+                last_dwarf_insane),
+            lambda: _fertilizer_route_decisions(
+                s, workshop_sites, claimed,
+                last_dwarf_insane, manager=manager),
+            lambda: _fishing_route_decisions(
+                s, fishing, workshop_sites, claimed,
+                last_dwarf_insane),
+            lambda: _kitchen_exclusion_decisions(
+                s, gather_box, last_dwarf_insane)):
+        try:
+            _family_rows = _family()
+        except Exception:  # noqa: BLE001 - family stays out
+            continue
+        for _rd in _family_rows:
+            if _rd.action == "log":
+                continue
+            if _rd.goal_key in _blocked:
+                continue
+            if _rd.action == "designate_gather" \
+                    and not _gather_open:
+                continue
+            if _route_suppressed(_rd):
+                continue
+            net.append(_credit(_rd))
+            claimed.append(_rd)
     # Trend / death-diagnosis / distress / hospital
     # (RR3-5 remainder): rules 2b2 (+ trend-warn barrel
     # top-up), 2d, 2c and 2e lived in decide() only, so on
@@ -9801,6 +10010,36 @@ def _safety_net_decisions(state: dict[str, Any],
         # place; claimed must carry the escalated copies,
         # not the pre-escalation objects.
         claimed[:] = list(decisions) + net
+    # Strange mood / justice (RR3-5 remainder3): rules
+    # 2f/2g lived in decide() only, so on model ticks a
+    # moody dwarf's missing workshop was built only if
+    # the model chose it (a failed mood is insanity), and
+    # a jail short of restraints never got its designate/
+    # forge step deterministically. The shared helpers run
+    # here in decide() order, after trend/death/distress/
+    # hospital. Their logs are diagnosis rows (mood
+    # material, justice downgrade/mandate/no-sheriff/jail
+    # gap) and journal on model ticks like distress —
+    # filtering them would leave justice log-only families
+    # out of the net entirely. Blocked keys skip; a model
+    # copy suppresses via _route_suppressed / merge kind
+    # dedup. Each family isolated; malformed mood/justice
+    # sections degrade inside the helpers.
+    for _family in (
+            lambda: _mood_decisions(
+                state, s, workshop_sites, claimed),
+            lambda: _justice_decisions(state, s, manager)):
+        try:
+            _family_rows = _family()
+        except Exception:  # noqa: BLE001 - family stays out
+            continue
+        for _md in _family_rows:
+            if _md.goal_key in _blocked:
+                continue
+            if _route_suppressed(_md):
+                continue
+            net.append(_credit(_md))
+            claimed.append(_md)
     # guard_reason was captured by the 1e0 family above
     # (RR3-5 remainder2) — same break_imminent read the
     # relief boost always used, now also journaled.
@@ -10848,7 +11087,8 @@ class Planner:
                     slab_site=slab_site,
                     logged_suspended_constructions=
                     self._suspended_construction_logged,
-                    suspended_reachable=suspended_reachable)
+                    suspended_reachable=suspended_reachable,
+                    animals=animals, fishing=fishing)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)

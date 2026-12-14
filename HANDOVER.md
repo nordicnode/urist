@@ -24,6 +24,34 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/game-tick-waits` (game-tick-bounded task waits, UNMERGED; coordinator gates merge/deploy)
+
+R2-1 cadence collapse fixed generally; row stays IN
+PROGRESS (single-run block+change still owed). Every
+`_wait_for_paused` wait is bounded by game ticks first
+(wall timeout x 5; 120 s task wait = 600 ticks, half a
+day) with the wall timeout as safety cap — slow fort:
+wall binds first, unchanged. Explicit tick_budget
+overrides; None opts out (workshop construction keeps
+its 38,000-tick budget). Reason strings name both
+bounds. Advance window ends on tick target alone
+(planner_interval no longer a minimum unpaused window;
+poll default 0.5 s). Live scratch :184/5084/8814
+(Zokunthob 1050-11-24, 17 citizens, ~100 ticks/s):
+before advance interval10/target100 = 1,017 ticks,
+brew-shape wait 4,194 ticks/45 s wall, cook-shape
+832/54 s; after advance 116 ticks/1.4 s, brew wait
+tick-budget fired 628 ticks/7.0 s, cook wait 727/54.2 s,
+legitimate cook ok inside budget (416 ticks before,
+112 after), rule-decider cadence run 1,217 ticks /
+3 decision ticks + 4th in progress = 2.96/day.
+Suite 9224 passed, ruff clean. Proof
+`proof/game-tick-waits/PROOF.md`; scratch torn down
+rc=0, check rc=0. Watch post-deploy: brew/cook
+timeouts at 600 ticks for jobs completing in
+600-2800 ticks — per-task budgets are the follow-up
+if loop blocks rise. Register R2-1 remainder refined.
+
 ## 2026-12-14 — branch `track/rr4-3-r2-28-synthesis-capture` (R2-28 model synthesis + capture breadth, UNMERGED; coordinator gates merge/deploy)
 
 Model-written synthesis + production capture breadth built +

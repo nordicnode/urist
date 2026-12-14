@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import contextvars
 import difflib
+import math
 import os
 import threading
 import time
@@ -1313,6 +1314,33 @@ DEFAULT_JOB_TIMEOUT = 60.0
 #: The watch fails fast instead of burning the full 180 s
 #: completion wait on a job nobody will ever work.
 CLAIM_TIMEOUT = 30.0
+#: Game-tick budget per wall second for a bounded wait
+#: (game-tick-waits, R2-1 cadence finding). A wait's ``timeout``
+#: used to be a pure wall bound, so how much GAME time one
+#: decision burned depended on fort speed and predicate cost:
+#: measured live on scratch 2026-12-14 (17-citizen Zokunthob,
+#: ~100 ticks/s unpaused) a never-completing brew-shape wait
+#: (jobs collect per burst) advanced 4,194 ticks in 45 s wall
+#: (~93 ticks/wall-second — a 120 s task wait is ~11k ticks,
+#: ~9 game days, per decision), and a cook-shape wait (jobs+items
+#: collect, ~9 s paused per predicate) advanced 832 ticks in
+#: 54 s wall. A 1200-tick day held 2-6 decision ticks (R2-1
+#: proof), too few for the loop detector to ever establish.
+#: Every ``_wait_for_paused`` wait is now bounded by game ticks
+#: first — ``timeout * WAIT_TICKS_PER_WALL_SECOND`` — with the
+#: wall ``timeout`` kept as the safety cap for a slow or frozen
+#: fort (where the effective pace is under 5 ticks/wall-second
+#: and the wall cap binds first, exactly as before). At 5 the
+#: default 120 s task wait spans at most 600 game ticks (half a
+#: day): a legitimate cook on the same scratch fort completed
+#: in 416 ticks, so completion verification still lands inside
+#: the budget when the job is actually worked promptly; a job
+#: that needs longer keeps running in the background and the
+#: timeout reads "not finished within 600 game ticks", not
+#: "cancelled". Waits with a grounded larger game-time need
+#: pass an explicit ``tick_budget`` (workshop construction:
+#: DEFAULT_BUILD_TICK_BUDGET, via its own predicate bound).
+WAIT_TICKS_PER_WALL_SECOND = 5.0
 
 
 class _Fail(Exception):
@@ -1797,18 +1825,107 @@ def _send_space_key(client: DFHackClient) -> None:
         time.sleep(0.05)
 
 
+#: Sentinel for ``_wait_for_paused(tick_budget=...)``: derive the
+#: budget from the wall timeout. An explicit ``None`` opts out
+#: (wall bound only — the caller owns a tick bound of its own,
+#: e.g. _wait_construction_ticks); an explicit number is the
+#: budget in game ticks.
+_DERIVE_TICK_BUDGET = object()
+
+
+def wait_tick_budget(timeout: float) -> Optional[float]:
+    """Game-tick budget derived from a wall ``timeout``.
+
+    ``timeout * WAIT_TICKS_PER_WALL_SECOND`` for a finite positive
+    timeout; None (no tick bound, wall cap only) for anything
+    else — a malformed timeout keeps the old wall-only behaviour
+    instead of inventing a bound."""
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not math.isfinite(timeout) or timeout <= 0:
+        return None
+    return float(timeout) * WAIT_TICKS_PER_WALL_SECOND
+
+
+def wait_bound_text(timeout: float,
+                    tick_budget: Any = _DERIVE_TICK_BUDGET) -> str:
+    """Truthful bound text for a timed-out wait's reason.
+
+    Names both bounds — the game-tick budget that normally fires
+    on a fast fort and the wall safety cap — so a failure reason
+    never claims "within 120s" when the wait actually ended on
+    ticks after 7 s wall (or the reverse)."""
+    budget = (wait_tick_budget(timeout)
+              if tick_budget is _DERIVE_TICK_BUDGET else tick_budget)
+    if budget is None:
+        return f"{timeout:g}s"
+    return (f"{budget:.0f} game ticks "
+            f"({timeout:g}s wall cap)")
+
+
+def _wait_abs_tick(client: DFHackClient) -> Optional[int]:
+    """Absolute game tick (year * 403200 + year_tick), or None.
+
+    One cheap Lua clock read (the advance window's shape); never
+    raises — an unreadable clock degrades the wait to its wall
+    cap instead of killing it. Tests patch this seam with
+    scripted clocks grounded in live-observed ticks."""
+    from .announcement_popup import read_game_date
+
+    date = read_game_date(client)
+    if date is None:
+        return None
+    return date[0] * 403200 + date[1]
+
+
+def _resolve_tick_budget(timeout: float, tick_budget: Any
+                         ) -> Optional[float]:
+    """Validate/resolve a ``tick_budget`` argument.
+
+    The sentinel derives from ``timeout``; None opts out; a
+    finite non-negative number is the budget. Anything else is a
+    caller bug and raises ValueError before the game is touched
+    — a silently ignored malformed budget would restore the
+    wall-only cadence collapse this bound exists to fix."""
+    if tick_budget is _DERIVE_TICK_BUDGET:
+        return wait_tick_budget(timeout)
+    if tick_budget is None:
+        return None
+    if isinstance(tick_budget, bool) \
+            or not isinstance(tick_budget, (int, float)) \
+            or not math.isfinite(tick_budget) or tick_budget < 0:
+        raise ValueError(
+            f"bad tick_budget: {tick_budget!r} "
+            f"(want a finite non-negative number of game ticks, "
+            f"or None for wall-only)")
+    return float(tick_budget)
+
+
 def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
-                     timeout: float, burst: float = 1.0) -> Any:
+                     timeout: float, burst: float = 1.0,
+                     tick_budget: Any = _DERIVE_TICK_BUDGET) -> Any:
     """Poll ``predicate`` until it returns a truthy value, or None.
 
     Pause-before-read (the read-safety rule, world-model design §8):
     game state is NEVER read while the game is running. The loop runs
     in bursts: unpause briefly so the game ticks, re-pause (verified),
     then read the predicate while paused. Repeat until the predicate
-    holds or the timeout (wall clock) expires. The entry pause state
+    holds or a bound expires. The entry pause state
     is restored on exit, even on failure; a restore failure is raised
     as a verification failure (the game is left in a known-reported
     state, never silently running).
+
+    Bounds (game-tick-waits): the wait ends at whichever comes
+    first — the game-tick budget (derived from ``timeout`` at
+    WAIT_TICKS_PER_WALL_SECOND unless ``tick_budget`` overrides
+    it; None = wall only) or the wall ``timeout`` safety cap.
+    The clock is read once per iteration while paused, after the
+    predicate, so overshoot past the budget is at most one burst
+    (~100 ticks on a fast fort, measured 2026-12-14). An
+    unreadable clock at entry degrades to the wall cap alone; a
+    clock that goes unreadable mid-wait keeps the wall cap; a
+    rewind (tick before the entry anchor) never expires the tick
+    bound — the wall cap still ends the wait.
 
     ``burst`` is the unpaused window per iteration in wall seconds
     (~46 game ticks at the measured ~46 ticks/s). One second is enough
@@ -1859,8 +1976,11 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
     with no keypress and is then the dialog advance / LP-17 path's
     problem on the next planner tick.
     """
+    budget = _resolve_tick_budget(timeout, tick_budget)
     was_paused = get_paused(client)
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    start_tick = _wait_abs_tick(client) if budget is not None else None
     transport_failures = 0
     try:
         while True:
@@ -1875,8 +1995,23 @@ def _wait_for_paused(client: DFHackClient, predicate: Callable[[], Any],
                     if not get_paused(client):
                         set_paused(client, True, send_space=False)
                     value = predicate()
+                    # Clock read inside the same lock, while
+                    # paused — the tick bound's read obeys the
+                    # same read-safety shape as the predicate.
+                    now_tick = (_wait_abs_tick(client)
+                                if not value and budget is not None
+                                and start_tick is not None else None)
                 if value:
                     return value
+                if now_tick is not None \
+                        and now_tick - start_tick >= budget:
+                    print(
+                        "dfh actions: wait tick budget "
+                        f"{budget:.0f} reached "
+                        f"({now_tick - start_tick} ticks, "
+                        f"{time.monotonic() - started:.1f}s wall; "
+                        f"cap {timeout:g}s)", flush=True)
+                    return None
                 if time.monotonic() >= deadline:
                     return None
                 # Burst: let the game tick, then loop back to the paused read.
@@ -2740,7 +2875,7 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
                 after={"dig_total": des.after.get("dig_total")},
                 reason=(f"designation set ({des.after.get('dig_total')} "
                         f"tiles) but no Dig job appeared at their tiles "
-                        f"within {job_timeout}s of unpausing — the site "
+                        f"within {wait_bound_text(job_timeout)} of unpausing — the site "
                         f"may be unreachable (see digging.check_dig_site)"),
                 error_kind="timeout", took_ms=took_ms,
                 detail={"box": list(box), "mode": mode,
@@ -2930,7 +3065,7 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
             before={"dig_total": _dig_before},
             after={"dig_total": _dig_after},
             reason=(f"Dig job {job.get('id')} was not claimed by "
-                    f"any miner within {claim_timeout}s: "
+                    f"any miner within {wait_bound_text(claim_timeout)}: "
                     f"{claim_reason} "
                     f"{census_txt}: "
                     f"{cur['reason']}"),
@@ -2966,7 +3101,7 @@ def dig_to_completion(client: DFHackClient, box: tuple[int, ...],
             before={"dig_total": _dig_before},
             after={"dig_total": _dig_after},
             reason=(f"Dig job {job.get('id')} spawned but the dig "
-                    f"did not complete within {complete_timeout}s: "
+                    f"did not complete within {wait_bound_text(complete_timeout)}: "
                     f"{cur['reason']}"),
             error_kind="timeout", took_ms=took_ms,
             detail={"box": list(box), "mode": mode,
@@ -3317,7 +3452,7 @@ def _plants_action(client: DFHackClient, kind: str,
             after={"total": after["total"], "marked": after["marked"]},
             reason=(f"designation set ({after['marked']} {kind}s marked) "
                     f"but no {job_type} job appeared at their tiles "
-                    f"within {job_timeout}s of unpausing{dead_clause}"),
+                    f"within {wait_bound_text(job_timeout)} of unpausing{dead_clause}"),
             error_kind="timeout", took_ms=took_ms,
             detail={"box": list(box), "kind": kind, "mark": mark,
                     "changed": len(out.get("changed") or [])})
@@ -4363,7 +4498,7 @@ def build_depot(client: DFHackClient, pos: tuple[int, int, int],
             after={"building_count": after_place.get("count"),
                    "building": placed},
             reason=(f"depot #{building_id} placed but construction did "
-                    f"not finish within {build_timeout}s"),
+                    f"not finish within {wait_bound_text(build_timeout)}"),
             error_kind="timeout", took_ms=took_ms, detail=base)
     if done.get("cancelled"):
         reason = (f"depot #{building_id} placed but the game "
@@ -5607,7 +5742,11 @@ def _wait_construction_ticks(
                         "ticks_elapsed": now - start_tick}
         return None
 
-    done = _wait_for_paused(client, _done, wall_backstop)
+    # tick_budget=None: this wait owns its tick bound (the
+    # predicate expires at tick_budget game ticks); the derived
+    # cadence budget must not cap a workshop build at 3000 ticks.
+    done = _wait_for_paused(client, _done, wall_backstop,
+                            tick_budget=None)
     if done is not None:
         return done
     elapsed = None
@@ -6549,7 +6688,7 @@ def build_farm_plot(client: DFHackClient, x: int, y: int, z: int,
             after={"building_count": after_place.get("count"),
                    "building": placed},
             reason=(f"farm plot #{building_id} placed but construction "
-                    f"did not finish within {build_timeout}s"),
+                    f"did not finish within {wait_bound_text(build_timeout)}"),
             error_kind="timeout", took_ms=took_ms, detail=base)
     if done.get("cancelled"):
         return ActionResult(
@@ -7209,7 +7348,7 @@ def build_furniture(client: DFHackClient, kind: str,
             after={"building_count": after_place.get("count"),
                    "building": placed},
             reason=(f"{kind} #{building_id} placed but construction did "
-                    f"not finish within {build_timeout}s"),
+                    f"not finish within {wait_bound_text(build_timeout)}"),
             error_kind="timeout", took_ms=took_ms, detail=base)
     if done.get("cancelled"):
         return ActionResult(
@@ -7409,7 +7548,7 @@ def ensure_manager_office(client: DFHackClient,
     if not chair_here:
         return _fail("cannot ensure the manager's office: the chair "
                      "was queued but no CHAIR item became available "
-                     f"within {build_timeout}s",
+                     f"within {wait_bound_text(build_timeout)}",
                      kind="timeout")
     z = carpenter.get("z")
     x1 = carpenter.get("x1")
@@ -7673,7 +7812,7 @@ def build_trap(client: DFHackClient, trap_type: str,
             after={"building_count": after_place.get("count"),
                    "building": placed},
             reason=(f"trap #{building_id} placed but construction did "
-                    f"not finish within {build_timeout}s"),
+                    f"not finish within {wait_bound_text(build_timeout)}"),
             error_kind="timeout", took_ms=took_ms, detail=base)
     if done.get("cancelled"):
         return ActionResult(
@@ -8676,7 +8815,7 @@ def build_well(client: DFHackClient, pos: tuple[int, int, int],
                    "building": placed},
             reason=(f"Well #{building_id} placed but "
                     f"construction did not finish within "
-                    f"{build_timeout}s"),
+                    f"{wait_bound_text(build_timeout)}"),
             error_kind="timeout", took_ms=took_ms, detail=base)
     if done.get("cancelled"):
         return ActionResult(
@@ -8828,7 +8967,7 @@ def build_pump(client: DFHackClient, pos: tuple[int, int, int],
                    "building": placed},
             reason=(f"ScrewPump #{building_id} placed but "
                     f"construction did not finish within "
-                    f"{build_timeout}s"),
+                    f"{wait_bound_text(build_timeout)}"),
             error_kind="timeout", took_ms=took_ms, detail=base)
     if done.get("cancelled"):
         return ActionResult(
@@ -9057,7 +9196,7 @@ def build_wall(client: DFHackClient,
             "timeout",
             f"wall at ({x},{y},{z}) placed (building "
             f"#{out.get('building_id')}) but not constructed "
-            f"within {build_timeout:.0f}s — no citizen worked "
+            f"within {wait_bound_text(build_timeout)} — no citizen worked "
             f"the ConstructBuilding job (construction labor / "
             f"material haul)")
     return ActionResult(
@@ -9122,7 +9261,7 @@ def remove_wall(client: DFHackClient,
         raise _Fail(
             "timeout",
             f"wall at ({x},{y},{z}) designated for removal "
-            f"but still standing after {build_timeout:.0f}s "
+            f"but still standing after {wait_bound_text(build_timeout)} "
             f"(alert burrow excluding the tile, or no "
             f"REMOVE_CONSTRUCTION labor)")
     return ActionResult(
@@ -9327,7 +9466,7 @@ def deconstruct_building(client: DFHackClient, building_id: int,
             before={"building_count": before.get("count")},
             after={"building_count": after.get("count")},
             reason=(f"building #{building_id} marked for deconstruction "
-                    f"but still present after {wait_timeout}s"),
+                    f"but still present after {wait_bound_text(wait_timeout)}"),
             error_kind="timeout", took_ms=took_ms,
             detail={"building_id": building_id,
                     "type": target.get("type")})

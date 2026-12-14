@@ -452,8 +452,9 @@ BRIEFINGS: dict[str, dict[str, str]] = {
     },
     "jail_short": {
         "what": ("The fort has fewer designated jail cells "
-                 "(Chain/Cage rooms) than the fortress guard "
-                 "requests — about one tenth of the population."),
+                 "(Chain/metal-Cage, is_room+justice) than the "
+                 "fortress guard requests — about one tenth "
+                 "of the population."),
         "matters": ("A crime calling for imprisonment with no "
                     "free restraint is downgraded to a beating, "
                     "and a hammering with no free chain is "
@@ -462,13 +463,11 @@ BRIEFINGS: dict[str, dict[str, str]] = {
                     "a caged prisoner must be fed and watered by "
                     "others or they die."),
         "options": ("Build restraints and designate_jail each "
-                    "one before appointing a sheriff: a chain "
-                    "from one metal bar at a metalsmith's forge, "
-                    "a cage from one log at a carpenter's. An "
-                    "whether sentencing honours designation is "
-                    "unproven (R2-16). Place "
-                    "a bed, table, and chair within one tile of "
-                    "each chain."),
+                    "one before appointing a sheriff: a rope "
+                    "chain works; a cage must be metal (a "
+                    "wooden cage downgrades, live-proven). "
+                    "Place a bed, table, and chair within one "
+                    "tile of each chain."),
         "cost": ("A short jail turns prison sentences into "
                  "beatings, which can kill the criminal."),
     },

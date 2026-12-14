@@ -8409,16 +8409,18 @@ def designate_jail(client: DFHackClient, building_id: int,
                    timeout: float = 30.0) -> ActionResult:
     """Designate a built Chain/Cage as a jail cell (R2-16).
 
-    In 0.47.05 a jail is a ROOM designated from the restraint
-    building (q-menu make-room), NOT a civzone — the dungeon
-    zone is the 50.x form. A raw-96 civzone over Chain+Cage was
-    never honoured by sentencing (r2-16-rest: two prison
-    sentences downgraded to beatings, chain -1). The write is
-    is_room=true via designate_jail.lua (the assign_office
-    route), verified by re-reading the buildings section:
-    the restraint must read is_room true. Idempotent when
-    already designated. A non-restraint building is refused
-    by the helper before any write.
+    In 0.47.05 a jail cell is a restraint with BOTH is_room
+    (room designated from the building) AND flags.justice (the
+    q-menu justice toggle), NOT a civzone — the dungeon zone
+    is the 50.x form. Room alone downgraded every staged
+    prison sentence across ten variants (r2-16-remainder);
+    both bits jailed live (r2-16-dungeon: rope Chain, iron
+    Cage; a wooden cage with both bits still downgraded —
+    cages must be metal). The write is via designate_jail.lua,
+    verified by re-reading the buildings section: is_room and
+    justice must both read true. Idempotent when already
+    designated. A non-restraint building is refused by the
+    helper before any write.
     """
     started = time.monotonic()
     if (not isinstance(building_id, int)
@@ -8436,32 +8438,36 @@ def designate_jail(client: DFHackClient, building_id: int,
                    and b.get("id") == building_id), None)
     took_ms = round((time.monotonic() - started) * 1000)
     if placed is None or placed.get("type") not in ("Chain", "Cage") \
-            or placed.get("is_room") is not True:
+            or placed.get("is_room") is not True \
+            or placed.get("justice") is not True:
         return ActionResult(
             ok=False, action="designate_jail",
             before={}, after={"building": placed},
             reason=(f"restraint #{building_id} jail designation "
                     f"not verified on re-read: is_room="
-                    f"{(placed or {}).get('is_room')!r} "
-                    f"(want True)"),
+                    f"{(placed or {}).get('is_room')!r} justice="
+                    f"{(placed or {}).get('justice')!r} "
+                    f"(want both True)"),
             error_kind="verification", took_ms=took_ms,
             detail={"building_id": building_id, "helper": out})
     desc = placed.get("room_desc") or out.get("room_desc") or ""
     return ActionResult(
         ok=True, action="designate_jail",
-        before={"is_room": out.get("was_room")},
+        before={"is_room": out.get("was_room"),
+                "justice": out.get("was_justice")},
         after={"building": placed},
         reason=(f"{placed.get('type')} #{building_id} designated "
                 f"as a jail cell"
                 + (f" ({desc})" if desc else "")
-                + "; whether sentencing honours the designation "
-                  "is still unproven (R2-16: every staged prison "
-                  "sentence downgraded, proof/r2-16-remainder)"),
+                + "; sentencing assigns designated restraints "
+                  "(live-proven r2-16-dungeon; a Cage must be "
+                  "metal — a wooden cage still downgrades)"),
         took_ms=took_ms,
         detail={"building_id": building_id,
                 "type": placed.get("type"),
                 "room_desc": desc or None,
-                "was_room": out.get("was_room")})
+                "was_room": out.get("was_room"),
+            "was_justice": out.get("was_justice")})
 
 
 #: Well components: item type -> how to make one (named in

@@ -1024,11 +1024,13 @@ class TestJailInventory(unittest.TestCase):
 
     def test_designated_cells_count_undesignated_do_not(self):
         out = jail_inventory(
-            # Live shape (r2-16-remainder): designated Chain
-            # reads is_room True, room_desc absent (game desc
-            # empty for restraints).
-            [_building(type="Chain", id=1, is_room=True),
-             _building(type="Cage", id=2, is_room=False)],
+            # Live shape (r2-16-dungeon): designated rope Chain
+            # reads is_room+justice True, is_metal False;
+            # undesignated iron Cage reads both False.
+            [_building(type="Chain", id=1, is_room=True,
+                       justice=True, is_metal=False),
+             _building(type="Cage", id=2, is_room=False,
+                       justice=False, is_metal=True)],
             citizens=[_citizen(id=i) for i in range(20)],
             occupied={})
         self.assertEqual(out["designated_cells"], 1)
@@ -1050,9 +1052,44 @@ class TestJailInventory(unittest.TestCase):
             jail_inventory(
                 [_building(type="Chain", id=1, is_room="yes")])
 
+    def test_room_without_justice_flag_not_designated(self):
+        # Live negative (r2-16-remainder x10): is_room alone
+        # downgraded; the justice flag is the missing bit.
+        out = jail_inventory(
+            [_building(type="Chain", id=1, is_room=True,
+                       justice=False, is_metal=False)],
+            citizens=[_citizen()], occupied={})
+        self.assertEqual(out["designated_cells"], 0)
+        self.assertEqual(out["undesignated"], [1])
+        self.assertEqual(out["free_restraints"], 0)
+        self.assertEqual(out["missing"], 1)
+
+    def test_wooden_cage_ineligible_iron_cage_counts(self):
+        # Live (r2-16-dungeon C/E): ash cage both bits
+        # downgraded; iron cage both bits jailed.
+        out = jail_inventory(
+            [_building(type="Cage", id=8, is_room=True,
+                       justice=True, is_metal=False),
+             _building(type="Cage", id=9, is_room=True,
+                       justice=True, is_metal=True)],
+            citizens=[_citizen(id=i) for i in range(20)],
+            occupied={})
+        self.assertEqual(out["designated_cells"], 1)
+        self.assertEqual(out["ineligible"], [8])
+        self.assertEqual(out["undesignated"], [])
+        self.assertEqual(out["free_restraints"], 1)
+        self.assertEqual(out["missing"], 1)
+
+    def test_malformed_justice_flag_raises(self):
+        with self.assertRaises(ValueError):
+            jail_inventory(
+                [_building(type="Chain", id=1, is_room=True,
+                           justice="yes")])
+
     def test_undesignated_chain_hammering_downgrades(self):
         jail = jail_inventory(
-            [_building(type="Chain", id=7, is_room=False)],
+            [_building(type="Chain", id=7, is_room=False,
+                       justice=False, is_metal=False)],
             citizens=[_citizen()], occupied={})
         out = punishment_readiness(
             [_probe_punishment(hammer_strikes=5,
@@ -1221,13 +1258,15 @@ if __name__ == "__main__":
 
 class TestDesignateJailAction(unittest.TestCase):
     """designate_jail over a fake client: helper write + buildings
-    re-read must agree is_room True; malformed id refused."""
+    re-read must agree is_room+justice True (live shape
+    r2-16-dungeon); malformed id refused."""
 
     def _run(self, building):
         orig_helper = actions._helper_or_fail
         orig_read = actions._read_section
         actions._helper_or_fail = lambda c, name, params, timeout=30.0: {
-            "ok": True, "was_room": False, "room_desc": ""}
+            "ok": True, "was_room": False, "was_justice": False,
+            "room_desc": ""}
         actions._read_section = lambda c, section, timeout=30.0: {
             "list": [building], "count": 1}
         try:
@@ -1238,14 +1277,15 @@ class TestDesignateJailAction(unittest.TestCase):
 
     def test_designated_chain_verified(self):
         out = self._run({"id": 9, "type": "Chain",
-                         "is_room": True})
+                         "is_room": True, "justice": True,
+                         "is_metal": False})
         self.assertTrue(out.ok)
         self.assertIn("jail cell", out.reason)
         self.assertIn("designate_jail", actions.ACTIONS)
 
     def test_undesignated_readback_fails(self):
         out = self._run({"id": 9, "type": "Chain",
-                         "is_room": False})
+                         "is_room": True, "justice": False})
         self.assertFalse(out.ok)
         self.assertEqual(out.error_kind, "verification")
 

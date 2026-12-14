@@ -24,6 +24,30 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/r2-16-dungeon` (R2-16 dungeon positive, UNMERGED; coordinator gates merge/deploy)
+
+Dungeon positive CLOSED. Root cause: designate_jail set
+only is_room; a jail cell also needs flags.justice (no
+reserved-count field in ui/viewscreen_justicest, parents/
+children 0/0 jailed — both candidates closed). Second
+cause: wooden cage ineligible even with both bits; cage
+must be metal, rope chain eligible. designate_jail now
+sets+verifies both bits, buildings emits justice/is_metal,
+jail_inventory counts designated eligible cells only
+(ineligible list, planner never re-designates wooden
+cage), postcondition both bits. Live VM scratch
+:174/5074/8864 fresh clean fort, idle sheriff: A rope
+Chain #9 jailed serving 6707->5797; C ash cage both bits
+downgraded; E iron cage #8 jailed (CageLargeCreature
+escort) serving 10080->9359; API fresh Chain #10
+designated via fixed action, jailed serving 6720->6222
+(ChainAnimal escort), jail_inventory designated 3/free
+1/missing 0. Suite 9116 passed, ruff clean. Proof
+`proof/r2-16-dungeon/PROOF.md`; scratch torn down rc=0,
+check rc=0, main untouched. R2-16 stays OPEN:
+justice_active flip, interrogation, guild/export modes,
+metal-cage production route, literal Zokunthob crime.
+
 ## 2026-12-13 — branch `track/r2-28-capture` (R2-28 capture/synthesis/briefing, UNMERGED; coordinator gates merge/deploy)
 
 Automatic candidate capture + deterministic synthesis +

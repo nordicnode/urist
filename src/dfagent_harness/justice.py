@@ -51,24 +51,24 @@ What the game actually does (wiki):
 * No statute of limitations: delayed justice means a long backlog
   of delinquents, and the law chains up every delinquent it can,
   then beats the rest.
-* Jails: in 0.47.05 a jail is a ROOM designated from a Chain/
-  Cage building (q-menu make-room, ``is_room=true``), NOT a
-  civzone — the dungeon zone is the 50.x form, and a raw-96
-  civzone over Chain+Cage was never honoured by sentencing
-  (r2-16-rest: two prison sentences downgraded to beatings,
-  chain -1). ``actions.designate_jail`` is the route;
-  ``buildings.lua`` emits ``is_room``/``room_desc`` for
-  restraints, and ``jail_inventory`` counts designated cells
-  (``inside_dungeon``) when the field is present, unknown
-  (None) on an old collect without it. HONESTY: designation
-  is presumed necessary, not proven sufficient — in
-  r2-16-remainder every staged prison sentence still
-  downgraded to a beating with Chain+Cage designated
-  (extents Interior and Stockpile, with/without guard squad,
-  officer labors off, CaptiveRoom/DungeonCell civzones,
-  owner=captain; plain undesignated also downgraded). The
-  missing piece is unidentified; dungeon positive stays
-  open. An undesignated restraint is not counted as a free
+* Jails: in 0.47.05 a jail cell is a Chain/Cage building with
+  BOTH ``is_room=true`` (room designated from the restraint)
+  AND ``flags.justice=true`` (the q-menu justice toggle), NOT
+  a civzone — the dungeon zone is the 50.x form. Room alone
+  downgraded every staged prison sentence across ten variants
+  (r2-16-remainder: extents, zones, squad, owner); both bits
+  jailed live (r2-16-dungeon: rope Chain #9 assigned at
+  sentencing, prison_counter serving; iron Cage #8 assigned,
+  officer CageLargeCreature escort). A wooden cage with both
+  bits still downgraded — cages must be metal; rope chains
+  are eligible. No reserved-count field exists in ui or
+  viewscreen_justicest (jails_present/needed are
+  screen-computed). ``actions.designate_jail`` sets both
+  bits; ``buildings.lua`` emits ``is_room``/``justice``/
+  ``is_metal`` for restraints, and ``jail_inventory`` counts
+  designated eligible cells (``inside_dungeon``), unknown
+  (None) on an old collect without the fields. An
+  undesignated or ineligible restraint is not counted as a free
   cell or toward the requested count. The fortress
   guard requests approximately one tenth of the population in
   combined cages plus restraints. A chain lets the prisoner
@@ -90,7 +90,8 @@ repo, not assumed):
   (``state["justice"]``) or a caller-supplied officials map.
   This module never guesses any of it.
 * ``buildings.lua`` emits Chain/Cage buildings with
-  ``is_room``/``room_desc`` (the jail designation). Restraint
+  ``is_room``/``justice``/``is_metal`` (the jail designation).
+  Restraint
   occupancy is derived from active punishments' ``chain``
   field, never read directly.
 * Structured justice data arrives from ``lua/probe_justice.lua``
@@ -1648,9 +1649,12 @@ def assess_jail(buildings: list[dict[str, Any]],
     conditions.
 
     ``buildings`` is ``state["buildings"]["list"]``. A restraint
-    with ``is_room`` True is a designated jail cell (the 47.05
-    room-from-restraint route); ``is_room`` False is not counted;
-    absent (old collect) is unknown and counted as before.
+    with ``is_room`` AND ``justice`` both True is a designated
+    jail cell (r2-16-dungeon live); either False is not
+    counted; either absent (old collect) is unknown. A Cage
+    must also be metal (``is_metal`` True) to be eligible — a
+    wooden cage with both bits downgraded live; a Chain of any
+    material is eligible (rope jailed live).
     ``zones`` is a legacy optional list of dungeon-zone records
     (the 50.x form; kept for caller compatibility, it no longer
     decides presence when designated cells are read).
@@ -1698,17 +1702,29 @@ def assess_jail(buildings: list[dict[str, Any]],
                    for k in ("x1", "y1", "z")):
             raise ValueError(
                 f"restraint {cell_id} has no rect")
+        for _field in ("is_room", "justice", "is_metal"):
+            _val = cell.get(_field)
+            if _val is not None and not isinstance(_val, bool):
+                raise ValueError(
+                    f"restraint {cell_id} {_field} must be a bool, "
+                    f"got {_val!r}")
         is_room = cell.get("is_room")
-        if is_room is not None and not isinstance(is_room, bool):
-            raise ValueError(
-                f"restraint {cell_id} is_room must be a bool, "
-                f"got {is_room!r}")
+        justice_flag = cell.get("justice")
+        if is_room is None or justice_flag is None:
+            designated: Optional[bool] = None
+        else:
+            designated = is_room and justice_flag
+        if kind == "Chain":
+            eligible: Optional[bool] = True
+        else:
+            eligible = cell.get("is_metal")
         row: dict[str, Any] = {
             "id": cell_id,
             "kind": "chain" if kind == "Chain" else "cage",
             "pos": [cell.get("x1"), cell.get("y1"), cell.get("z")],
             "occupied_by": None,
-            "designated": is_room,
+            "designated": designated,
+            "eligible": eligible,
             "room_desc": cell.get("room_desc")
             if isinstance(cell.get("room_desc"), str) else None,
         }
@@ -1725,28 +1741,34 @@ def assess_jail(buildings: list[dict[str, Any]],
         cell_rows.append(row)
 
     designated = sum(1 for row in cell_rows
-                     if row["designated"] is True)
+                     if row["designated"] is True
+                     and row["eligible"] is not False)
     undesignated = [row["id"] for row in cell_rows
-                    if row["designated"] is False]
+                    if row["designated"] is False
+                    and row["eligible"] is not False]
+    ineligible = [row["id"] for row in cell_rows
+                  if row["eligible"] is False]
     if designated:
         dungeon_present = True
     free: Optional[int] = None
     if occupied is not None:
         free = sum(1 for row in cell_rows
                    if row["occupied_by"] is None
-                   and row["designated"] is not False)
+                   and row["designated"] is not False
+                   and row["eligible"] is not False)
     missing: Optional[int] = None
     if requested is not None:
-        # Undesignated restraints hold nobody, so they do not
-        # meet the request; unknown-designation ones count as
-        # before (old collect).
-        usable = len(cells) - len(undesignated)
+        # Undesignated/ineligible restraints hold nobody, so
+        # they do not meet the request; unknown-designation
+        # ones count as before (old collect).
+        usable = len(cells) - len(undesignated) - len(ineligible)
         missing = max(0, requested - usable)
     return {
         "dungeon_present": dungeon_present,
         "dungeon_rect": dungeon_rect,
         "designated_cells": designated,
         "undesignated": undesignated,
+        "ineligible": ineligible,
         "restraints": len(cells),
         "chains": len(chains),
         "cages": len(cages),
@@ -1768,11 +1790,12 @@ def jail_inventory(buildings: Any,
     requested count (~population/10, labelled as the wiki rule,
     not a game read-back).
 
-    ``inside_dungeon`` is the designated-cell count (47.05: a
-    jail is a room designated from the restraint) when the
-    buildings carry ``is_room`` — or 0 when there are no
-    restraints at all. On an old collect whose restraints carry
-    no ``is_room`` field it stays None (unknown, never guessed).
+    ``inside_dungeon`` is the designated eligible-cell count
+    (47.05: is_room + flags.justice, metal cage) when the
+    buildings carry the designation fields — or 0 when there
+    are no restraints at all. On an old collect whose
+    restraints carry no designation fields it stays None
+    (unknown, never guessed).
     """
     result = assess_jail(buildings, zones, citizens=citizens,
                          occupied=occupied)
@@ -1784,13 +1807,14 @@ def jail_inventory(buildings: Any,
     elif any(row["designated"] is not None for row in cells):
         result["inside_dungeon"] = result["designated_cells"]
         result["inside_dungeon_reason"] = (
-            "designated jail cells (is_room restraints); "
-            "undesignated restraints hold nobody")
+            "designated eligible jail cells (is_room + justice "
+            "restraints, metal cage); undesignated/ineligible "
+            "restraints hold nobody")
     else:
         result["inside_dungeon"] = None
         result["inside_dungeon_reason"] = (
-            "unknown: this collect carries no is_room field on "
-            "restraints (old buildings probe)")
+            "unknown: this collect carries no is_room/justice "
+            "fields on restraints (old buildings probe)")
     result["requested_rule"] = (
         "approximately one tenth of the population (wiki rule, "
         "not a game read-back: the requested number is UI state)")
@@ -1804,7 +1828,8 @@ def plan_jail(pos: tuple[int, int, int], width: int, height: int, *,
     In 0.47.05 there is no dungeon zone to create (that is the
     50.x form; a raw-96 civzone was never honoured, r2-16-rest):
     build each Chain/Cage (build_furniture) and designate it a
-    jail cell (designate_jail, is_room). Returns the restraint
+    jail cell (designate_jail: is_room + flags.justice; a Cage
+    must be metal, a rope Chain works). Returns the restraint
     build orders with materials and the designate step. A
     restraint count below 1 is refused: a jail with no
     restraints holds nobody (presumed). ``pos``/``width``/``height`` bound
@@ -1837,9 +1862,9 @@ def plan_jail(pos: tuple[int, int, int], width: int, height: int, *,
             "action": "designate_jail",
             "per_restraint": True,
             "note": ("designate each built Chain/Cage as a jail "
-                     "cell (47.05 room-from-restraint); an "
-                     "undesignated restraint is not counted; "
-                     "sentencing honour unproven (R2-16)"),
+                     "cell (is_room + flags.justice, live-proven "
+                     "r2-16-dungeon; cage must be metal); an "
+                     "undesignated restraint is not counted"),
         },
         "restraints": builds,
         "amenities": ("place a bed, a table, and a chair within one "

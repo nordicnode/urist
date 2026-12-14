@@ -164,6 +164,11 @@ _ENABLING_ACTIONS = frozenset({
     # The explicit queue_job slaughter_animal at a built shop
     # is the recordable yield step.
     "mark_slaughter",
+    # Marking/flagging only designates; the yield steps are
+    # the geld job / the potash haul + harvest, judged on
+    # their own routes.
+    "mark_gelding",
+    "set_fertilize",
 })
 
 #: How long a failed route stays banned, as a multiple of its
@@ -368,7 +373,8 @@ def classify(action: Any, kwargs: Any,
         if labor == "PLANT":
             return (need or "food", "farm")
         return None
-    if action in ("build_farm_plot", "set_farm_crop", "task:farm"):
+    if action in ("build_farm_plot", "set_farm_crop", "task:farm",
+                  "set_fertilize"):
         return (need or "food", "farm")
     return None
 

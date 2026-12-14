@@ -249,6 +249,117 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
                     "log", {"message": held},
                     "food:pasture:held"))
 
+    # Shear (R2-21 remainder): wool is clothing thread; a
+    # shear-ready animal at a built farmer's workshop queues
+    # regardless of food level (P3 — below survival, above
+    # expansion), one job per ready animal capped at 2. No
+    # shop: the milk route below builds it at critical; at
+    # warn with shear-ready stock the same build fires.
+    shear_ready = sorted(
+        a["id"] for a in rows if a.get("shear_ready") is True
+        and _is_int(a.get("id")))
+    farmers_built = _built_workshop(summary, "Farmers")
+    if shear_ready and farmers_built is not None:
+        if _count_jobs(summary, "ShearCreature") == 0:
+            out.append(_decision(
+                3, "shear the ready animals",
+                f"{len(shear_ready)} animal(s) shear-ready "
+                f"(unit ids {shear_ready}) — wool thread at "
+                f"farmer's workshop #{farmers_built['id']} "
+                f"(SHEARER labor)",
+                "queue_job",
+                {"building_id": farmers_built["id"],
+                 "job": "shear_creature",
+                 "count": min(2, len(shear_ready))},
+                "food:shear"))
+
+    # Eggs (R2-21 remainder): a layer with no nest box lays
+    # nothing. Boxes short of layers: place a stocked nest
+    # box item on a verified site, else make one at a built
+    # craftsdwarf's (1 wood), else held log at food warn+.
+    egg_layers = sorted(
+        a["id"] for a in rows if a.get("egg_layer") is True
+        and _is_int(a.get("id")))
+    if egg_layers:
+        # Built furniture stage is 1 (live NestBox #11);
+        # stage 0 is still under construction.
+        boxes = [b for b in _animals._rows(animals,
+                                           "nest_boxes")
+                 if b.get("stage") is None
+                 or (_is_int(b.get("stage"))
+                     and b["stage"] >= 1)]
+        pending_boxes = [b for b in _animals._rows(
+            animals, "nest_boxes")
+            if b.get("stage") == 0]
+        if len(boxes) + len(pending_boxes) < len(egg_layers):
+            nest_items = summary.get("nest_box_units")
+            site = _first_free_site(workshop_sites, claimed)
+            crafts = _built_workshop(summary, "Craftsdwarfs")
+            if _is_int(nest_items) and nest_items >= 1 \
+                    and site is not None:
+                out.append(_decision(
+                    2 if (eat_crit or eat_warn) else 3,
+                    "place a nest box for the egg-layers",
+                    f"{len(egg_layers)} egg-layer(s) (unit ids "
+                    f"{egg_layers}) but {len(boxes)} built "
+                    f"nest box(es) — a layer with no box lays "
+                    f"nothing; {nest_items} nest box item(s) "
+                    f"in stock, verified site {list(site)}",
+                    "build_furniture",
+                    {"kind": "NestBox", "pos": list(site)},
+                    "food:nest-box"))
+                _claim(site)
+            elif crafts is not None \
+                    and _count_jobs(summary, "MakeTool") == 0:
+                wood = summary.get("wood")
+                if _is_int(wood) and wood >= 1:
+                    out.append(_decision(
+                        2 if (eat_crit or eat_warn) else 3,
+                        "make a nest box for the egg-layers",
+                        f"{len(egg_layers)} egg-layer(s) "
+                        f"(unit ids {egg_layers}) but "
+                        f"{len(boxes)} built nest box(es) and "
+                        f"no nest box item in stock — make one "
+                        f"at craftsdwarf's workshop "
+                        f"#{crafts['id']} (1 wood), then place "
+                        f"it (build_furniture kind=NestBox)",
+                        "queue_job",
+                        {"building_id": crafts["id"],
+                         "job": "make_nest_box", "count": 1},
+                        "food:nest-box-make"))
+            elif eat_crit or eat_warn:
+                held = (
+                    f"edible food {eat_txt}, "
+                    f"{len(egg_layers)} egg-layer(s) (unit ids "
+                    f"{egg_layers}) with {len(boxes)} built "
+                    f"nest box(es), no nest box item, and no "
+                    f"built craftsdwarf's workshop or verified "
+                    f"site on hand — the egg route is held")
+                out.append(_decision(
+                    2, "eggs held: no nest box route", held,
+                    "log", {"message": held},
+                    "food:nest-box:held"))
+
+    # Gelding queue: only animals already marked (the planner
+    # never marks — gelding is irreversible and the breeding
+    # call is the model's); a marked animal + built farmer's
+    # workshop + no queued GeldAnimal job queues it.
+    marked_gelding = sorted(
+        a["id"] for a in rows
+        if a.get("marked_gelding") is True
+        and _is_int(a.get("id")))
+    if marked_gelding and farmers_built is not None \
+            and _count_jobs(summary, "GeldAnimal") == 0:
+        out.append(_decision(
+            3, "geld the marked animal",
+            f"animal(s) {marked_gelding} marked for gelding "
+            f"with no geld job queued — queue it at farmer's "
+            f"workshop #{farmers_built['id']} (GELD labor)",
+            "queue_job",
+            {"building_id": farmers_built["id"],
+             "job": "geld_animal", "count": 1},
+            "food:geld"))
+
     if not (eat_crit or eat_warn):
         return out
     milk_ready = sorted(
@@ -271,7 +382,7 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
                      "job": "milk_creature",
                      "count": min(2, len(milk_ready))},
                     "food:milk"))
-        elif eat_crit and not _pending_workshop(
+        elif (eat_crit or shear_ready) and not _pending_workshop(
                 summary, "Farmers"):
             site = _first_free_site(workshop_sites, claimed)
             if site is not None:
@@ -349,3 +460,93 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
                 "log", {"message": held},
                 "food:slaughter:held"))
     return out
+
+
+def fertilizer_decisions(summary: dict[str, Any],
+                         workshop_sites: Any, claimed: set,
+                         eat_crit: bool, eat_warn: bool,
+                         eat_txt: str) -> list[dict[str, Any]]:
+    """Rule 2b3b: potash fertilizer for farm plots.
+
+    A built plot with a crop set this season, seasonal
+    fertilize off, and current < max fertilization gets the
+    flag set when potash is in stock (P3; P2 at food
+    warn/critical — yield is food). No potash but ash + a
+    built ashery queues make_potash_from_ash (the ash route
+    never touches lye, so the soap allocation is untouched);
+    ash + no ashery + food warn/critical + a verified site
+    builds the ashery (P2, needs blocks — the build action
+    fail-fasts naming them). Unknown potash/ash (old collect)
+    is silence, never a guessed stock.
+    """
+    buildings = summary.get("buildings")
+    if not isinstance(buildings, list):
+        return []
+    plots = [b for b in buildings if isinstance(b, dict)
+             and b.get("type") == "FarmPlot"
+             and b.get("construction_stage") in (None, 3)
+             and _is_int(b.get("id"))
+             and b.get("seasonal_fertilize") is False
+             and _is_int(b.get("crop_index"))
+             and b["crop_index"] >= 0
+             and _is_int(b.get("current_fertilization"))
+             and _is_int(b.get("max_fertilization"))
+             and b["current_fertilization"]
+             < b["max_fertilization"]]
+    if not plots:
+        return []
+    plot = min(plots, key=lambda b: b["id"])
+    tiles = None
+    if all(_is_int(plot.get(k)) for k in ("x1", "x2", "y1", "y2")):
+        tiles = ((plot["x2"] - plot["x1"] + 1)
+                 * (plot["y2"] - plot["y1"] + 1))
+    cost = tiles // 4 + 1 if tiles else None
+    potash = summary.get("potash_units")
+    if _is_int(potash) and potash >= 1:
+        return [_decision(
+            2 if (eat_crit or eat_warn) else 3,
+            f"fertilize farm plot #{plot['id']}",
+            f"farm plot #{plot['id']} has a crop set, "
+            f"seasonal fertilize off, fertilization "
+            f"{plot['current_fertilization']}/"
+            f"{plot['max_fertilization']}, and {potash} "
+            f"potash bar(s) in stock"
+            + (f" ({cost} per season for {tiles} tiles)"
+               if cost else "")
+            + " — fertilized tiles yield larger stacks",
+            "set_fertilize",
+            {"building_id": plot["id"], "enable": True},
+            f"food:fertilize:{plot['id']}")]
+    ash = summary.get("ash_units")
+    if not (_is_int(ash) and ash >= 1):
+        return []
+    ashery = _built_workshop(summary, "Ashery")
+    if ashery is not None:
+        if _count_jobs(summary, "MakePotashFromAsh") == 0:
+            return [_decision(
+                3, "make potash from ash",
+                f"farm plot #{plot['id']} is unfertilized, no "
+                f"potash in stock, {ash} ash bar(s) on hand "
+                f"and ashery #{ashery['id']} built — make "
+                f"potash (POTASH_MAKING labor; the ash route "
+                f"leaves lye for soap)",
+                "queue_job",
+                {"building_id": ashery["id"],
+                 "job": "make_potash_from_ash",
+                 "count": min(ash, cost or 1)},
+                "food:potash")]
+        return []
+    if (eat_crit or eat_warn) and not _pending_workshop(
+            summary, "Ashery"):
+        site = _first_free_site(workshop_sites, set(claimed))
+        if site is not None:
+            return [_decision(
+                2, "build an ashery (potash route)",
+                f"edible food {eat_txt}, farm plot "
+                f"#{plot['id']} unfertilized, {ash} ash "
+                f"bar(s) on hand and no ashery to make potash "
+                f"in (build needs blocks)",
+                "build_workshop",
+                {"kind": "ashery", "pos": list(site)},
+                "food:ashery")]
+    return []

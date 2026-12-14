@@ -332,6 +332,7 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # token-specific unknown, _BAR_METAL_1 precedent;
     # manager-order only, actions.JOB_SPECS make_chain).
     "construct_blocks": [_STONE_1],
+    "construct_blocks_wood": [_WOOD_1],
     "make_chain": [_BAR_METAL_1, _FUEL_1],
     # R2-12 pumps: pipe section + corkscrew, 1 wood each at
     # the carpenter (actions.JOB_SPECS).
@@ -347,6 +348,17 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     "milk_creature": [],
     "shear_creature": [],
     "slaughter_animal": [],
+    # R2-21 remainder: nest box from 1 wood at the
+    # craftsdwarf's; gelding consumes nothing; potash from
+    # 1 ash bar (ash_units is the stocks headline).
+    "make_nest_box": [_WOOD_1],
+    "geld_animal": [],
+    "make_potash_from_ash": [{
+        "stock": "ash_units", "per_job": 1,
+        "label": "1 ash bar",
+        "gather": "make ash first (queue_job make_ash at a "
+                  "wood furnace — 1 wood each)",
+    }],
     # Fishery (fishery-route): consumes a raw fish, which has no
     # stocks-section key (it lives in items_by_type FISH_RAW);
     # the planner only queues it with raw fish in stock and the

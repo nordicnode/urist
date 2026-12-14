@@ -128,6 +128,8 @@ ID_PARAMS: dict[str, dict[str, str]] = {
                        "building_id": "bldg"},
     "unassign_pasture": {"unit_id": "unit"},
     "mark_slaughter": {"unit_id": "unit"},
+    "mark_gelding": {"unit_id": "unit"},
+    "set_fertilize": {"building_id": "bldg"},
 }
 
 #: (action, parameter) whose value is a LIST of typed ids

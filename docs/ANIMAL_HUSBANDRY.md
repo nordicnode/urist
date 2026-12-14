@@ -91,8 +91,22 @@ milk/shear-ready, marked, over-capacity). Actions:
 the unit's BuildingCivzoneAssigned ref, both read back),
 `mark_slaughter` (flags2.slaughter; pets refused), and
 `queue_job` milk_creature / shear_creature at a farmer's
-workshop. Still open: gelding marks, training assignment,
-cage state, per-animal history, egg/nest-box handling.
+workshop. Still open: training assignment, cage state,
+per-animal history.
+Update 2026-12-13 (R2-21 remainder,
+`proof/r2-21-remainder/PROOF.md`): eggs, live shear, and
+gelding landed — probe_animals carries nest boxes (stage,
+contained eggs), summary/guidance name egg-layers vs boxes,
+`queue_job make_nest_box` (MakeTool 218, TOOL/'nest box'
+product pair, 1 wood at a craftsdwarf's) +
+`build_furniture kind=NestBox` (subtype-aware item
+precondition), planner queues shear_creature for shear-ready
+animals and the nest-box make/place route, `mark_gelding`
+(flags3.marked_for_gelding; females/already-gelded refused)
++ `queue_job geld_animal` (231, GELD labor; planner queues
+only already-marked animals). Still open: training
+assignment, cage assignment/taming, per-animal history,
+clutch forbidding for breeding.
 Planner/snapshot wiring landed 2026-12-12 (animal-planner,
 `proof/animal-planner/PROOF.md`): the daemon probes the herd
 per tick, the snapshot carries an Animals section with the
@@ -333,8 +347,10 @@ The rules that catch people out:
 
 Nest boxes are made from one piece of wood or stone at a craftsdwarf's
 workshop, one bag of sand at a glass furnace, or one bar of metal at a
-forge, and then built as furniture. There is no MakeNestBox job type;
-the nest box is a building, not a workshop order.
+forge, and then built as furniture. There is no MakeNestBox job type:
+the item is a TOOL of subtype 'nest box' (ITEM_TOOL_NEST_BOX, live
+2026-12-13), made by a MakeTool job carrying that product pair, then
+placed as a NestBox building.
 
 ## 7. Butchering and the meat pipeline
 
@@ -734,10 +750,9 @@ model acts on a named animal option from the snapshot alone.
 - Pasture assignment: RESOLVED 2026-12-12 (R2-21): zone
   assigned_units + unit BuildingCivzoneAssigned ref;
   `assign_pasture` live-proved (yak led into the zone).
-- Milk, shear, geld, and slaughter job queueing: milk +
-  slaughter marking RESOLVED 2026-12-12 (R2-21 live proof);
-  shear queue spec landed, live shear owed (no shearable
-  animal on the clean base); gelding still UNVERIFIED.
+- Milk, shear, geld, and slaughter job queueing: RESOLVED
+  (milk + slaughter 2026-12-12; live shear + gelding
+  2026-12-13, proof/r2-21-remainder).
 - Animal health: whether the animal caretaker labor does anything
   observable, whether sick animals generate jobs, and whether wounded
   animals recover. UNVERIFIED.

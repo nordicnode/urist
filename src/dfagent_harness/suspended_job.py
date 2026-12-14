@@ -384,15 +384,24 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # (job_skills) -> FORGE_WEAPON (unit_labors) — the worker
     # held all forge labors.
     ("MakeWeapon", None): "FORGE_WEAPON",
-    # R2-12 wells: blocks at the mason; chain at the forge
-    # under METALCRAFT (skill) -> METAL_CRAFT (labor).
-    ("ConstructBlocks", None): "MASON",
+    # R2-12 wells: chain at the forge under METALCRAFT
+    # (skill) -> METAL_CRAFT (labor). ConstructBlocks is
+    # workshop-determined like ConstructCoffin (mason stone
+    # MASON / carpenter wood CARPENTER, R2-21 remainder
+    # construct_blocks_wood live 2026-12-13); _labor_for
+    # resolves it from the building, never this table.
     ("MakeChain", None): "METAL_CRAFT",
     # R2-12 pumps: pipe/corkscrew at the carpenter.
     ("MakePipeSection", None): "CARPENTER",
     ("MakeTrapComponent", None): "CARPENTER",
     # R2-16: MakeCage at the carpenter (live 2026-12-12).
     ("MakeCage", None): "CARPENTER",
+    # R2-21 remainder: gelding GELD, nest box WOODCRAFT ->
+    # WOOD_CRAFT, potash POTASH_MAKING (skills -> labors,
+    # fixture; all three live 2026-12-13/14).
+    ("GeldAnimal", None): "GELD",
+    ("MakeTool", None): "WOOD_CRAFT",
+    ("MakePotashFromAsh", None): "POTASH_MAKING",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT"): "BREWER",
     ("CustomReaction", "BREW_DRINK_FROM_PLANT_GROWTH"): "BREWER",
     ("CustomReaction", "MAKE WOODEN BED"): "CARPENTER",
@@ -446,8 +455,11 @@ _TYPE_WORKSHOP: dict[str, str] = {
     "ConstructMechanisms": "Mechanics",
     # MakeWeapon runs at the metalsmith's forge.
     "MakeWeapon": "MetalsmithsForge",
-    "ConstructBlocks": "Masons",
     "MakeChain": "MetalsmithsForge",
+    # R2-21 remainder workshops.
+    "GeldAnimal": "Farmers",
+    "MakeTool": "Craftsdwarfs",
+    "MakePotashFromAsh": "Ashery",
     "MakePipeSection": "Carpenters",
     "MakeCage": "Carpenters",
     "MakeTrapComponent": "Carpenters",
@@ -533,7 +545,12 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # materials._BAR_METAL_1).
     ("MakeWeapon", None): [("metal_bars", 1, "1 metal bar"),
                           ("fuel_units", 1, "1 fuel")],
+    # ConstructBlocks: stone OR wood (alternatives below);
+    # this row is the mason reading.
     ("ConstructBlocks", None): [("stone_units", 1, "1 stone")],
+    ("GeldAnimal", None): [],
+    ("MakeTool", None): [("wood_units", 1, "1 wood")],
+    ("MakePotashFromAsh", None): [("ash_units", 1, "1 ash bar")],
     ("MakeChain", None): [("metal_bars", 1, "1 metal bar"),
                           ("fuel_units", 1, "1 fuel")],
     ("MakePipeSection", None): [("wood_units", 1, "1 wood")],
@@ -555,6 +572,11 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
 _JOB_MATERIAL_ALTERNATIVES: dict[
         str, list[list[tuple[str, int, str]]]] = {
     "MakeCrafts": [
+        [("stone_units", 1, "1 stone")],
+        [("wood_units", 1, "1 wood (log)")],
+    ],
+    # R2-21 remainder: blocks stone OR wood.
+    "ConstructBlocks": [
         [("stone_units", 1, "1 stone")],
         [("wood_units", 1, "1 wood (log)")],
     ],
@@ -599,7 +621,8 @@ def _labor_for(job: dict[str, Any],
     workshop-determined (mason MASON / carpenter CARPENTER,
     live 2026-12-12): resolved from the building at the job
     pos when state is given, else None (unattributed)."""
-    if job.get("type") == "ConstructCoffin":
+    if job.get("type") in ("ConstructCoffin",
+                           "ConstructBlocks"):
         if not isinstance(state, dict):
             return None
         pos = job.get("pos")

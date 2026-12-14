@@ -115,6 +115,8 @@ __all__ = [
     "assign_pasture",
     "unassign_pasture",
     "mark_slaughter",
+    "mark_gelding",
+    "set_fertilize",
     "set_coffin_burial",
     "designate_jail",
     "build_well",
@@ -845,6 +847,15 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
                                         "quantity": 1,
                                         "mat_type": -1,
                                         "mat_index": -1}]},
+    # Wooden blocks at the carpenter (R2-21 remainder): same
+    # ConstructBlocks job, WOOD job_item — the ashery build
+    # needs blocks and a wood-only embark has no stone for
+    # the mason route. Live-proved proof/r2-21-remainder.
+    "construct_blocks_wood": {
+        "job_type": 81, "reaction_name": None,
+        "skill": "CARPENTRY",
+        "job_items": [{"item_type": "WOOD", "quantity": 1,
+                       "mat_type": -1, "mat_index": -1}]},
     # R2-12 wells: MakeChain 121 (re-probed live 2026-12-12).
     # Manager-order ONLY: a bare order completes vacuously
     # ("unknown material Chain", live 2026-12-12), so
@@ -922,6 +933,36 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # none does (same run).
     "slaughter_animal": {"job_type": 185, "reaction_name": None,
                          "skill": "BUTCHER"},
+    # R2-21 remainder (eggs): MakeTool 218 with the nest-box
+    # product pair (TOOL / 'nest box', ITEM_TOOL_NEST_BOX live
+    # 2026-12-13) at a craftsdwarf's workshop from 1 wood.
+    # There is no MakeNestBox job type; the nest box is a tool
+    # item first, then build_furniture kind=NestBox places it.
+    "make_nest_box": {"job_type_name": "MakeTool",
+                      "job_type": 218, "reaction_name": None,
+                      "skill": "WOODCRAFT",
+                      "product_item": {"item_type": "TOOL",
+                                       "subtype": "nest box"},
+                      "job_items": [{"item_type": "WOOD",
+                                     "quantity": 1,
+                                     "mat_type": -1,
+                                     "mat_index": -1}]},
+    # GeldAnimal 231 at a farmer's workshop (skill GELD, labor
+    # GELD): works on an animal marked with mark_gelding.
+    "geld_animal": {"job_type": 231, "reaction_name": None,
+                    "skill": "GELD"},
+    # Fertilizer chain (R2-21 remainder): MakePotashFromAsh
+    # 191 at an ashery, 1 ash bar -> 1 potash bar. The BAR
+    # job_item must carry the ASH material explicitly — mat
+    # -1/-1 would let the dwarf fetch a metal bar — so the
+    # spec resolves the ASH token live (resolve_material.lua).
+    # Skill POTASH_MAKING is the fixture job_skills name.
+    "make_potash_from_ash": {
+        "job_type": 191, "reaction_name": None,
+        "skill": "POTASH_MAKING",
+        "resolve_material_token": "ASH",
+        "job_items": [{"item_type": "BAR", "quantity": 1,
+                       "mat_type": -1, "mat_index": -1}]},
     # PrepareRawFish 106 (fixture job_types[106], live enum
     # 2026-12-04): the fishery's "Prepare a raw fish" job, worked
     # by a CLEAN_FISH holder (skill PROCESSFISH, fixture
@@ -1033,7 +1074,13 @@ def repair_itemdef_jobs(client: DFHackClient,
         for spec in JOB_SPECS.values()
         if spec.get("product_item") is not None
         and spec.get("job_type_name")
-        not in _ITEMDEF_REPAIR_TYPES]
+        not in _ITEMDEF_REPAIR_TYPES
+        # Caller-chosen-product types (MakeTool nest box,
+        # R2-21 remainder) are not garment-unique either: a
+        # bare MakeTool completes vacuously (live 2026-12-12)
+        # and rewriting it to nest box would invent intent.
+        and spec.get("job_type_name")
+        not in _ITEMDEF_ORDER_TYPES_EXTRA]
     remove_types = [
         {"job_type": job_type_id, "item_type": item_type,
          "job_type_name": name}
@@ -1132,7 +1179,16 @@ FURNITURE_ITEMS: dict[str, str] = {
     # the cage item, Cage #8 built at (96, 104, 175), buildings
     # section reads it back (type_id 28).
     "Chain": "CHAIN", "Cage": "CAGE",
+    # R2-21 remainder (eggs): a nest box building consumes a
+    # TOOL item of the 'nest box' subtype (make_nest_box);
+    # FURNITURE_SUBTYPES keeps the precondition count honest
+    # (counting every TOOL would pass on cauldrons).
+    "NestBox": "TOOL",
 }
+
+#: Furniture kind -> itemdef subtype NAME the placed item must
+#: carry (probe_material subtype_name; resolved live by name).
+FURNITURE_SUBTYPES: dict[str, str] = {"NestBox": "nest box"}
 
 #: Noble responsibility -> raw position id (probed live 2026-11-26
 #: from entity_raw.positions; used only for display — appointment
@@ -5710,6 +5766,31 @@ def queue_job(client: DFHackClient, building_id: int, job: str,
     # COPIED: _resolve_job_items returns the spec's fixed list
     # object for a fixed spec, and mutating it would poison every
     # later queue of that job.
+    resolve_token = spec.get("resolve_material_token")
+    if resolve_token is not None:
+        # Token-specific material (make_potash_from_ash: the
+        # BAR must be ASH, never any bar): resolve the token
+        # live and stamp it on every job_item.
+        out_tok = _helper_or_fail(
+            client, "resolve_material.lua",
+            {"token": resolve_token}, timeout=timeout)
+        mt, mi = out_tok.get("mat_type"), out_tok.get("mat_index")
+        if (not isinstance(mt, int) or isinstance(mt, bool)
+                or not isinstance(mi, int)
+                or isinstance(mi, bool)):
+            raise _Fail(
+                "precondition",
+                f"cannot resolve material {resolve_token!r} "
+                f"for {job}: helper returned no "
+                f"(mat_type, mat_index)")
+        if job_items is None:
+            raise _Fail("precondition",
+                        f"cannot queue {job} x{count} on "
+                        f"building #{building_id}: spec "
+                        f"resolves a material token but "
+                        f"carries no job_items")
+        job_items = [dict(it, mat_type=mt, mat_index=mi)
+                     for it in job_items]
     resolve_type = spec.get("resolve_material")
     if resolve_type is not None:
         mat_type, mat_index = _resolve_job_material(
@@ -6940,7 +7021,10 @@ def build_furniture(client: DFHackClient, kind: str,
     # only items a job can actually use (not in a building, not
     # reserved) — the same probe build_workshop uses.
     probe = _run_helper(client, "probe_material.lua",
-                        {"item_type": item_type}, timeout=timeout)
+                        {"item_type": item_type,
+                         "subtype_name":
+                             FURNITURE_SUBTYPES.get(kind)},
+                        timeout=timeout)
     if not probe.get("ok", False):
         raise _Fail("transport",
                     f"material probe failed: {probe.get('error')}")
@@ -6957,28 +7041,37 @@ def build_furniture(client: DFHackClient, kind: str,
             "Chair": "make_chair", "Door": "make_door",
             "Coffin": "make_casket", "Chest": "make_chest",
             "Cabinet": "make_cabinet", "Cage": "make_cage",
+            "NestBox": "make_nest_box",
         }.get(kind)
         carpenter_id = None
         if make_job is not None:
             try:
                 bldgs = _read_section(client, "buildings",
                                       timeout=timeout)
+                want_subtype = ("Craftsdwarfs"
+                                if kind == "NestBox"
+                                else "Carpenters")
                 carpenter = next(
                     (b for b in bldgs.get("list") or []
                      if b.get("type") == "Workshop"
-                     and b.get("subtype") == "Carpenters"),
+                     and b.get("subtype") == want_subtype),
                     None)
                 carpenter_id = (carpenter or {}).get("id")
             except Exception:  # noqa: BLE001 - id is best-effort
                 carpenter_id = None
         if make_job is not None and isinstance(carpenter_id, int):
+            shop_name = ("Craftsdwarf's"
+                         if kind == "NestBox" else "Carpenter's")
             fix = (f"make one first: queue_job job={make_job} at "
-                   f"building #{carpenter_id} (the Carpenter's "
+                   f"building #{carpenter_id} (the {shop_name} "
                    f"workshop), then place the {kind} once the "
                    f"{item_type} item is in stock")
         elif make_job is not None:
-            fix = ("make one first: build a Carpenter's workshop, "
-                   f"then queue_job job={make_job} at it")
+            shop_name = ("Craftsdwarf's"
+                         if kind == "NestBox" else "Carpenter's")
+            fix = (f"make one first: build a {shop_name} "
+                   f"workshop, then queue_job job={make_job} "
+                   f"at it")
         elif kind == "Chain":
             fix = ("make one first: manager order MakeChain at a "
                    "forge naming the metal (make_chain), then "
@@ -7936,6 +8029,17 @@ def _animal_op(client: DFHackClient, action: str, op: str,
                   f"pasture (was {out.get('before_pasture')})")
         before = {"pasture": out.get("before_pasture")}
         after = {"pasture": None}
+    elif op == "mark_gelding":
+        if out.get("marked"):
+            reason = (f"{race} unit_{unit_id} marked for "
+                      f"gelding; queue_job geld_animal at a "
+                      f"farmer's workshop (GELD labor) — gelded "
+                      f"males are sterile and calmer")
+        else:
+            reason = (f"{race} unit_{unit_id} unmarked for "
+                      f"gelding")
+        before = {"marked_gelding": out.get("before")}
+        after = {"marked_gelding": out.get("marked")}
     else:  # mark_slaughter
         if out.get("marked"):
             reason = (f"{race} unit_{unit_id} marked for "
@@ -7995,6 +8099,73 @@ def mark_slaughter(client: DFHackClient, unit_id: int,
     return _animal_op(client, "mark_slaughter",
                       "mark_slaughter", unit_id, enable=enable,
                       timeout=timeout)
+
+
+def mark_gelding(client: DFHackClient, unit_id: int,
+                 enable: bool = True,
+                 timeout: float = 30.0) -> ActionResult:
+    """Mark/unmark a male tame animal for gelding (R2-21).
+
+    Sets flags3.marked_for_gelding; the gelding itself is a
+    GeldAnimal job at a farmer's workshop. Females and
+    already-gelded animals are refused in-game.
+    """
+    return _animal_op(client, "mark_gelding",
+                      "mark_gelding", unit_id, enable=enable,
+                      timeout=timeout)
+
+
+def set_fertilize(client: DFHackClient, building_id: int,
+                  enable: bool = True,
+                  timeout: float = 30.0) -> ActionResult:
+    """Set/clear a farm plot's seasonal fertilize flag.
+
+    With the flag set, a PLANT-labor dwarf hauls potash bars
+    to the plot each season (floor(tiles/4)+1 bars; potash
+    from make_potash_from_ash at an ashery) and fertilized
+    tiles yield larger harvest stacks. Refuses non-farm-plot
+    buildings; the flag is read back after the write.
+    """
+    started = time.monotonic()
+    if (not isinstance(building_id, int)
+            or isinstance(building_id, bool)
+            or building_id < 0):
+        raise _Fail("precondition",
+                    f"bad building_id: {building_id!r} "
+                    f"(want a non-negative int)")
+    if not isinstance(enable, bool):
+        raise _Fail("precondition",
+                    f"enable must be true/false, got {enable!r}")
+    out = _helper_or_fail(
+        client, "act_fertilize.lua",
+        {"building_id": building_id, "enable": enable},
+        timeout=timeout)
+    tiles = out.get("tiles")
+    cost = (tiles // 4 + 1
+            if isinstance(tiles, int)
+            and not isinstance(tiles, bool) else None)
+    if enable:
+        reason = (f"farm plot #{building_id} set to fertilize "
+                  f"seasonally ({tiles} tiles, {cost} potash "
+                  f"bar(s) per season, current fertilization "
+                  f"{out.get('current_fertilization')}/"
+                  f"{out.get('max_fertilization')}); a "
+                  f"PLANT-labor dwarf hauls the potash "
+                  f"(make_potash_from_ash at an ashery)")
+    else:
+        reason = (f"farm plot #{building_id} seasonal "
+                  f"fertilizing off")
+    return ActionResult(
+        ok=True, action="set_fertilize",
+        before={"seasonal_fertilize": out.get("before")},
+        after={"seasonal_fertilize": out.get("enabled")},
+        reason=reason,
+        took_ms=round((time.monotonic() - started) * 1000),
+        detail={k: out.get(k) for k in
+                ("building_id", "enabled",
+                 "current_fertilization",
+                 "max_fertilization", "tiles", "pos")
+                if k in out})
 
 
 def set_coffin_burial(client: DFHackClient, building_id: int,
@@ -8980,6 +9151,8 @@ ACTIONS: dict[str, Callable[..., ActionResult]] = {
     "assign_pasture": assign_pasture,
     "unassign_pasture": unassign_pasture,
     "mark_slaughter": mark_slaughter,
+    "mark_gelding": mark_gelding,
+    "set_fertilize": set_fertilize,
     "set_coffin_burial": set_coffin_burial,
     "designate_jail": designate_jail,
     "build_well": build_well,

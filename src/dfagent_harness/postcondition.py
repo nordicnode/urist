@@ -2077,6 +2077,11 @@ _QUEUE_JOB_MATERIALS: dict[str, tuple[tuple[tuple[str, int, str],
     # R2-12 pumps (materials.JOB_MATERIALS).
     "make_pipe_section": ((("wood_units", 1, "wood"),),),
     "make_corkscrew": ((("wood_units", 1, "wood"),),),
+    # R2-21 remainder (materials.JOB_MATERIALS).
+    "construct_blocks_wood": ((("wood_units", 1, "wood"),),),
+    "make_nest_box": ((("wood_units", 1, "wood"),),),
+    "geld_animal": (),
+    "make_potash_from_ash": ((("ash_units", 1, "ash bar"),),),
 }
 
 
@@ -3236,6 +3241,14 @@ _CHECKS: dict[str, Any] = {
         "the observe state carries no per-animal slaughter "
         "mark; the action's flags2.slaughter read-back is "
         "the evidence (GET /v1/animals re-reads it)"),
+    "mark_gelding": _make_unobservable_check(
+        "the observe state carries no per-animal gelding "
+        "mark; the action's flags3 read-back is the "
+        "evidence (GET /v1/animals re-reads it)"),
+    "set_fertilize": _make_unobservable_check(
+        "the buildings section carries seasonal_fertilize "
+        "but the postcondition state shape does not compare "
+        "it; the action's flag read-back is the evidence"),
     "build_well": _check_build_well,
     "build_pump": _check_build_pump,
     # operate_pump: pump_manually is not in the observe

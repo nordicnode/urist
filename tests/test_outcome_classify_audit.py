@@ -54,6 +54,7 @@ _NON_ROUTE_ACTIONS = frozenset({
     "designate_chop", "designate_dig", "designate_engrave",
     "designate_smooth", "dig_to_completion",
     "ensure_manager_office", "link_lever", "lock_door",
+    "mark_gelding",  # R2-21 remainder: enabling, no route
     "manager_order_remove", "operate_pump", "pull_lever",
     "remove_wall", "resume_job", "retarget_burrow",
     "set_civilian_alert", "set_coffin_burial",
@@ -69,7 +70,8 @@ _NON_ROUTE_ACTIONS = frozenset({
 # order that works. "milk_creature" has no ladder route
 # (state-guarded by the animal planner).
 _NON_ROUTE_JOBS = frozenset({
-    "construct_blocks", "construct_mechanisms",
+    "construct_blocks", "construct_blocks_wood",
+    "construct_mechanisms",
     "construct_millstone", "construct_quern", "cook",
     "engrave_slab", "make_ash", "make_bed", "make_bin",
     "make_bucket", "make_cabinet", "make_cage", "make_casket",
@@ -79,6 +81,11 @@ _NON_ROUTE_JOBS = frozenset({
     "make_shirt", "make_shoes", "make_slab", "make_table",
     "make_trousers", "make_weapon", "milk_creature",
     "pull_lever", "shear_creature", "smelt_ore", "weave_cloth",
+    # R2-21 remainder: eggs/geld/potash are state-guarded by
+    # the animal/fertilizer planner, no ladder route (the
+    # milk_creature precedent); set_fertilize itself
+    # classifies to food/farm as an enabling step.
+    "make_nest_box", "geld_animal", "make_potash_from_ash",
 })
 
 _NON_ROUTE_TASKS = frozenset({

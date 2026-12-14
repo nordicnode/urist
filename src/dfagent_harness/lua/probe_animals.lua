@@ -15,6 +15,9 @@
 -- (civzone building id from the unit's BuildingCivzoneAssigned
 -- general ref, or nil), training_level, wound_count, job type.
 -- Per pasture: id, pos, size, tiles, assigned unit ids.
+-- Nest boxes (R2-21 remainder, eggs): id, pos, construction
+-- stage, contained EGG units/stacks — a claimed box with a
+-- clutch reads eggs > 0; no box = egg-layers lay nothing.
 -- Prints one JSON object.
 local ok, err = pcall(function()
   local owners = {}
@@ -120,8 +123,27 @@ local ok, err = pcall(function()
       }
     end
   end
+  local nest_boxes = dfh_arr()
+  for _, b in ipairs(df.global.world.buildings.all) do
+    if b:getType() == df.building_type.NestBox then
+      local eggs, egg_stacks = 0, 0
+      for _, ci in ipairs(b.contained_items) do
+        if ci.item:getType() == df.item_type.EGG then
+          eggs = eggs + ci.item.stack_size
+          egg_stacks = egg_stacks + 1
+        end
+      end
+      nest_boxes[#nest_boxes + 1] = {
+        id = b.id,
+        pos = dfh_arr({b.centerx, b.centery, b.z}),
+        stage = dfh_try(function()
+          return b.construction_stage end, nil),
+        eggs = eggs, egg_stacks = egg_stacks,
+      }
+    end
+  end
   result = {ok = true, probe = 'animals', animals = animals,
-            pastures = pastures}
+            pastures = pastures, nest_boxes = nest_boxes}
 end)
 if not ok then
   result = {ok = false, probe = 'animals', error = tostring(err)}

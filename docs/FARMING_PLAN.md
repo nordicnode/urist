@@ -192,10 +192,18 @@ cannot do yet is named here so the plan does not pretend otherwise.
   expects for Farming (Fields) is PLANT (docs/LABOR.md — the live
   runtime enum fixture, `tests/fixtures/runtime-enums-0.47.05-r8.json`,
   84 labors). Phase 6 verifies the assignment live.
-- Fertilizer is not implemented. FARMING.md records the potash
-  cost (floor(plot size / 4) + 1) and that a 3x3 plot has a maximum
-  fertilization of 3. Nothing sets a plot to fertilize, nothing
-  makes potash, nothing hauls it.
+- Fertilizer landed 2026-12-13 (R2-21 remainder,
+  proof/r2-21-remainder): `set_fertilize` writes
+  farm_flags.seasonal_fertilize (read back; buildings section
+  carries seasonal_fertilize/current/max), potash via
+  `queue_job make_potash_from_ash` (MakePotashFromAsh 191 at
+  an ashery, BAR job_item stamped with the ASH material
+  token; stocks carries potash_units), planner rule 2b3b
+  sets the flag / queues potash / builds the ashery. The
+  lye potash route (MakePotashFromLye) is not wired — lye
+  stays for soap. Yield-stack comparison (fertilized vs
+  control) not measured; current_fertilization rise is the
+  live bar met.
 - Irrigation is not implemented. FARMING.md records that the
   map-block designation struct has no mud flag, so the harness
   cannot verify mud directly today.
@@ -548,14 +556,13 @@ plan never builds a 4x4 farm plot.
 
 ### 8.3 What is not built yet
 
-Nothing in this section exists in the harness. The fertilize
-flag on a plot, the potash production chain (wood furnace ash
-job, ashery build, potash making job), the potash stockpile
-near the plots, and the per-plot fertilize decision are all
-phase 3 work. The plot struct already carries
-`current/max_fertilization` and `seasonal_fertilize` (FARMING.md),
-so the game state exists to read and write; the harness route
-does not. UNVERIFIED until built and run live.
+Built 2026-12-13 (R2-21 remainder): the fertilize flag
+(`set_fertilize`), the potash chain (make_ash ->
+make_potash_from_ash at an ashery), and the per-plot
+decision (planner 2b3b) are live-proved in
+proof/r2-21-remainder. Not built: a potash stockpile near
+the plots, the lye route, and the fertilized-vs-control
+yield-stack measurement.
 
 ## 9. Harvest handling
 

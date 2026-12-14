@@ -549,6 +549,23 @@ local ok, err = pcall(function()
   -- resolved by name once, never a guessed index. A fort
   -- whose raws lack it counts 0, never errors the collect.
   local pipe_units, corkscrew_units = 0, 0
+  -- Nest box items (R2-21 remainder, eggs): TOOL subtype def
+  -- name 'nest box' (ITEM_TOOL_NEST_BOX, live 2026-12-13),
+  -- loose usable count like the corkscrew — the planner's
+  -- build-vs-make read. Resolved by name, never an index.
+  local nest_box_units = 0
+  local nest_box_subtype = nil
+  do
+    local n = dfhack.items.getSubtypeCount(df.item_type.TOOL)
+    for i = 0, n - 1 do
+      local def = dfhack.items.getSubtypeDef(
+        df.item_type.TOOL, i)
+      if def ~= nil and def.name == 'nest box' then
+        nest_box_subtype = i
+        break
+      end
+    end
+  end
   local corkscrew_subtype = nil
   do
     local n = dfhack.items.getSubtypeCount(df.item_type.TRAPCOMP)
@@ -656,6 +673,10 @@ local ok, err = pcall(function()
           and corkscrew_subtype ~= nil
           and it:getSubtype() == corkscrew_subtype then
           corkscrew_units = corkscrew_units + qty
+        elseif t == df.item_type.TOOL
+          and nest_box_subtype ~= nil
+          and it:getSubtype() == nest_box_subtype then
+          nest_box_units = nest_box_units + qty
         end
       end
     end
@@ -876,6 +897,9 @@ local ok, err = pcall(function()
   local charcoal_units = bar_mat_units('COAL:CHARCOAL')
   local coke_units = bar_mat_units('COAL:COKE')
   local ash_units = bar_mat_units('ASH')
+  -- Potash bars (R2-21 remainder, fertilizer): BAR material
+  -- token POTASH, same split as ash (live-verified in
+  -- proof/r2-21-remainder).
   -- Raw `other` category counts for the headline categories DF players use.
   local cats = {}
   for _, name in ipairs({'ANY_GOOD_FOOD', 'ANY_COOKABLE', 'ANY_EDIBLE_RAW',
@@ -936,6 +960,8 @@ local ok, err = pcall(function()
       fuel_units = charcoal_units + coke_units,
       fuel_by_kind = {charcoal = charcoal_units, coke = coke_units},
       ash_units = ash_units,
+      potash_units = bar_mat_units('POTASH'),
+      nest_box_units = nest_box_units,
       anvil_units = getu(df.item_type.ANVIL).units,
       barrels = getu(df.item_type.BARREL).stacks,
       empty_barrels = empty_barrels,

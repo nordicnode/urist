@@ -12,6 +12,10 @@
 --     .lua precedent). A pet (owned) animal is refused: the game
 --     does not slaughter pets. Marking only designates; a
 --     SlaughterAnimal job at a butcher's shop does the work.
+--   mark_gelding: set/clear flags3.marked_for_gelding
+--     (R2-21 remainder). Males only, not already gelded; the
+--     GeldAnimal job at a farmer's workshop does the work and
+--     sets flags3.gelded (sterile, calmer, more meat).
 -- Every op validates before writing and reads back after.
 -- Prints one JSON object; refusals carry kind='precondition'.
 local function refuse(msg)
@@ -141,6 +145,27 @@ local ok, err = pcall(function()
     end
     result = {ok = true, op = PARAMS.op, unit_id = u.id,
       race = race, before = before, marked = enable}
+  elseif PARAMS.op == 'mark_gelding' then
+    local enable = PARAMS.enable == true
+    if enable and u.sex ~= 1 then
+      refuse(race .. ' ' .. u.id
+        .. ' is female; only males are gelded')
+      return
+    end
+    if enable and u.flags3.gelded then
+      refuse(race .. ' ' .. u.id .. ' is already gelded')
+      return
+    end
+    local before = u.flags3.marked_for_gelding == true
+    u.flags3.marked_for_gelding = enable
+    if (u.flags3.marked_for_gelding == true) ~= enable then
+      result = {ok = false, kind = 'verification',
+        error = 'gelding flag read-back mismatch'}
+      return
+    end
+    result = {ok = true, op = PARAMS.op, unit_id = u.id,
+      race = race, before = before, marked = enable,
+      gelded = u.flags3.gelded == true}
   else
     refuse('unknown animal op ' .. tostring(PARAMS.op))
   end

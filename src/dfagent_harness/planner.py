@@ -524,6 +524,13 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         "edible_raw": _stock_int(stocks.get("edible_raw_units")),
         "eat_now": _eat_now_units(stocks, items),
         "wood": _stock_int(stocks.get("wood_units")),
+        # R2-21 remainder: potash/ash (fertilizer chain) and
+        # loose nest box items (egg route); None on old
+        # collects, never guessed zero.
+        "potash_units": _stock_int(stocks.get("potash_units")),
+        "ash_units": _stock_int(stocks.get("ash_units")),
+        "nest_box_units": _stock_int(
+            stocks.get("nest_box_units")),
         "stone": _stock_int(stocks.get("stone_units")),
         "seeds": _stock_int(stocks.get("seeds_units")),
         # Barrels for brewing are EMPTY barrels (stocks.lua counts
@@ -3637,7 +3644,10 @@ def _survival_labor_decisions(s: dict[str, Any],
                         # job nobody holds the labor for sits
                         # unclaimed while the fort starves.
                         ("MILK", 1, "Farmers"),
-                        ("BUTCHER", 1, "Butchers"))
+                        ("SHEARER", 1, "Farmers"),
+                        ("GELD", 1, "Farmers"),
+                        ("BUTCHER", 1, "Butchers"),
+                        ("POTASH_MAKING", 1, "Ashery"))
         for _labor, _want, _shop in _labor_wants:
             if _labor in exclude:
                 continue
@@ -5214,6 +5224,31 @@ def decide(state: dict[str, Any],
                 _ad["priority"], _ad["domain"], _ad["decision"],
                 _ad["reason"], _ad["action"], _ad["kwargs"],
                 goal_key=_ad["goal_key"]))
+
+    # -- 2b3b. Fertilizer (R2-21 remainder) ---------------------------
+    # Potash for cropped unfertilized plots
+    # (animal_planner.fertilizer_decisions); summary-based, so
+    # it fires with no animals too.
+    if has_b and not _last_dwarf_insane:
+        from .animal_planner import fertilizer_decisions as _fert_dec
+        _claimed = {tuple(d.kwargs["pos"]) for d in decisions
+                    if d.action in ("build_workshop",
+                                    "create_zone",
+                                    "build_furniture")
+                    and isinstance(d.kwargs.get("pos"),
+                                   (list, tuple))
+                    and len(d.kwargs["pos"]) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool)
+                            for v in d.kwargs["pos"])}
+        for _fd2 in _fert_dec(
+                s, workshop_sites, _claimed,
+                _eat_crit, eat_warn_hit, _eat_txt):
+            decisions.append(Decision(
+                _fd2["priority"], _fd2["domain"],
+                _fd2["decision"], _fd2["reason"],
+                _fd2["action"], _fd2["kwargs"],
+                goal_key=_fd2["goal_key"]))
 
     # -- 2b4. Survival: fishing route (fishery-route) ------------------
     # Fishery build / FISH + CLEAN_FISH labors / prepare raw fish

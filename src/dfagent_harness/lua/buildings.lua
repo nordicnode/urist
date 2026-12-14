@@ -235,6 +235,36 @@ local ok, err = pcall(function()
     if zone_kind ~= nil then entry.zone_kind = zone_kind end
     if crop_index ~= nil then entry.crop_index = crop_index end
     if crop ~= nil then entry.crop = crop end
+    -- FarmPlot fertilization (R2-21 remainder): the seasonal
+    -- fertilize flag the q-menu toggles plus current/max
+    -- fertilization (live struct dump 2026-12-13: plot #5
+    -- seasonal_fertilize false, current 0, max 3 on 3x3).
+    -- Best-effort: unreadable omits, never guesses.
+    if tname == 'FarmPlot' then
+      local sf = dfh_try(function()
+        return b.farm_flags.seasonal_fertilize end, nil)
+      if sf ~= nil then entry.seasonal_fertilize = sf end
+      local cf = dfh_try(function()
+        return b.current_fertilization end, nil)
+      if cf ~= nil then entry.current_fertilization = cf end
+      local mf = dfh_try(function()
+        return b.max_fertilization end, nil)
+      if mf ~= nil then entry.max_fertilization = mf end
+    end
+    -- NestBox clutch (R2-21 remainder, eggs): contained EGG
+    -- units — the egg route's read-back.
+    if tname == 'NestBox' then
+      local eggs = dfh_try(function()
+        local n = 0
+        for _, ci in ipairs(b.contained_items) do
+          if ci.item:getType() == df.item_type.EGG then
+            n = n + ci.item.stack_size
+          end
+        end
+        return n
+      end, nil)
+      if eggs ~= nil then entry.eggs = eggs end
+    end
     if trap_type ~= nil then entry.trap_type = trap_type end
     if trap_state ~= nil then entry.state = trap_state end
     if zone_kind ~= nil then entry.zone_kind = zone_kind end

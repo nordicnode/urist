@@ -434,7 +434,13 @@ def parse_model_reply(text: str, on_drop=None) -> tuple[str, list[dict]]:
 # R2-16 remainder (2026-12-13) added designate_jail (prose
 # tightened): full catalog 51,332 / live 50,509, nothing
 # omitted, so the cap moves 51,200 -> 51,400.
-CATALOG_MAX_CHARS = 51400
+# R2-21 remainder (2026-12-13) added mark_gelding +
+# set_fertilize + make_nest_box/geld_animal/
+# make_potash_from_ash + construct_blocks_wood job rows;
+# rebased onto r2-16-remainder (designate_jail): full
+# catalog 52,694 / live 51,871, nothing omitted; cap
+# 51,400 -> 52,800.
+CATALOG_MAX_CHARS = 52800
 
 
 def compact_catalog_text(cat: dict[str, Any] | None = None, *,
@@ -602,6 +608,8 @@ ACTION_DEFAULTS: dict[str, tuple[str, int]] = {
     "assign_pasture": ("needs", 2),
     "unassign_pasture": ("needs", 3),
     "mark_slaughter": ("needs", 2),
+    "mark_gelding": ("needs", 3),
+    "set_fertilize": ("needs", 3),
     # G1/VG-37: enabling burial is ghost prevention (needs).
     "set_coffin_burial": ("needs", 3),
     # R2-16: designating a jail cell is the presumed-necessary
@@ -886,6 +894,7 @@ _BUILDING_ID_CHECKS: dict[str, list[tuple[str, str | None]]] = {
     "queue_job": [("building_id", "Workshop")],
     "set_farm_crop": [("building_id", "FarmPlot")],
     "assign_pasture": [("building_id", "Civzone")],
+    "set_fertilize": [("building_id", "FarmPlot")],
     "deconstruct_building": [("building_id", None)],
     "lock_door": [("building_id", "Door")],
     "unlock_door": [("building_id", "Door")],

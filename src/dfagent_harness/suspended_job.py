@@ -517,6 +517,7 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     # engrave on items_by_type SLAB > 0 instead).
     ("ConstructSlab", None): [("stone_units", 1, "1 stone")],
     ("ConstructCoffin", None): [("stone_units", 1, "1 stone")],
+    ("ConstructDoor", None): [("stone_units", 1, "1 stone")],
     ("EngraveSlab", None): [("SLAB", 1, "1 slab in stock")],
     # LP-26: a stone craft takes 1 stone (materials.make_craft).
     ("MakeCrafts", None): [("stone_units", 1, "1 stone")],
@@ -596,6 +597,11 @@ _JOB_MATERIAL_ALTERNATIVES: dict[
         [("stone_units", 1, "1 stone")],
         [("wood_units", 1, "1 wood (log)")],
     ],
+    # Door stone OR wood (seal-limits make_stone_door).
+    "ConstructDoor": [
+        [("stone_units", 1, "1 stone")],
+        [("wood_units", 1, "1 wood (log)")],
+    ],
 }
 
 #: Causes, in the order they are checked. The first match wins.
@@ -633,7 +639,8 @@ def _labor_for(job: dict[str, Any],
     live 2026-12-12): resolved from the building at the job
     pos when state is given, else None (unattributed)."""
     if job.get("type") in ("ConstructCoffin",
-                           "ConstructBlocks"):
+                           "ConstructBlocks",
+                           "ConstructDoor"):
         if not isinstance(state, dict):
             return None
         pos = job.get("pos")

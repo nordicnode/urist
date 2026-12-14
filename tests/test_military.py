@@ -124,6 +124,36 @@ class TestClassifyHostile(unittest.TestCase):
         cls = classify_hostile(_hostile(race="GOBLIN"))
         self.assertNotIn("building_destroyer", cls["flags"])
 
+    def test_caste_level_flags_generated_destroyers(self):
+        # Seal-limits live probe 2026-12-13:
+        # caste.misc.buildingdestroyer is 2 for
+        # FORGOTTEN_BEAST_1 / DEMON_1 / NIGHT_CREATURE_*,
+        # 1 for CROCODILE_CAVE, 0 for GOBLIN. Race names
+        # alone flag none of the generated three.
+        for race, level in (("FORGOTTEN_BEAST_1", 2),
+                            ("DEMON_14", 2),
+                            ("NIGHT_CREATURE_3", 2),
+                            ("CROCODILE_CAVE", 1)):
+            cls = classify_hostile(
+                _hostile(race=race, building_destroyer=level))
+            self.assertIn("building_destroyer", cls["flags"],
+                          race)
+        cls = classify_hostile(
+            _hostile(race="GOBLIN", building_destroyer=0))
+        self.assertNotIn("building_destroyer", cls["flags"])
+
+    def test_malformed_destroyer_level_never_guessed(self):
+        for bad in (True, "2", -1, 1.5, None):
+            cls = classify_hostile(
+                _hostile(race="GOBLIN", building_destroyer=bad))
+            self.assertNotIn("building_destroyer",
+                             cls["flags"], bad)
+        # Race-list fallback still flags a troll whose state
+        # predates the caste-level field.
+        cls = classify_hostile(
+            _hostile(race="TROLL", building_destroyer="x"))
+        self.assertIn("building_destroyer", cls["flags"])
+
     def test_dragon_flags_flying(self):
         cls = classify_hostile(_hostile(race="DRAGON"))
         self.assertIn("flying", cls["flags"])

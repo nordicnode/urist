@@ -1525,6 +1525,29 @@ class DecideShelterTests(unittest.TestCase):
                           if d.goal_key.startswith(
                               "threat:shelter")])
 
+    def test_lone_destroyer_shelters_at_any_distance(self):
+        # Seal-limits: one forgotten beast (caste destroyer
+        # level 2, live-probed) is a siege a door cannot
+        # stop; the count tiers alone never fired for it.
+        state = load_state()
+        pos = list(state["units"]["citizens"][0]["pos"])
+        _add_hostiles(state, [[pos[0] + 40, pos[1], pos[2]]],
+                      race="FORGOTTEN_BEAST_1")
+        state["units"]["hostiles"][0]["building_destroyer"] = 2
+        decisions = decide(state)
+        self.assertTrue([d for d in decisions
+                         if d.goal_key.startswith(
+                             "threat:shelter")])
+        # A lone goblin with level 0 still does not.
+        state = load_state()
+        _add_hostiles(state, [[pos[0] + 40, pos[1], pos[2]]],
+                      race="GOBLIN")
+        state["units"]["hostiles"][0]["building_destroyer"] = 0
+        decisions = decide(state)
+        self.assertFalse([d for d in decisions
+                          if d.goal_key.startswith(
+                              "threat:shelter")])
+
     def test_two_near_hostiles_shelter(self):
         state = load_state()
         pos = list(state["units"]["citizens"][0]["pos"])
@@ -1797,6 +1820,33 @@ class DecideSealableShelterTests(unittest.TestCase):
         if route[0].action == "build_furniture":
             self.assertEqual(route[0].kwargs["pos"],
                              [97, 96, 41])
+
+    def test_destroyed_door_stone_fallback_without_carpenter(
+            self):
+        # Seal-limits: destroyer smashed door + carpenter;
+        # mason + stone queues a stone door instead of
+        # waiting on carpenter recovery.
+        state = load_state()
+        state["burrows"]["burrows"] = [
+            {"id": 0, "name": "Shelter", "tiles": 9, "units": [],
+             "bbox": [98, 95, 41, 100, 97, 41]}]
+        _add_building(state, "Workshop", subtype="Masons",
+                      bid=78)
+        _add_building(state, "Stockpile", bid=55)
+        pile = state["buildings"]["list"][-1]
+        pile.update({"x1": 99, "y1": 95, "x2": 100, "y2": 96,
+                     "z": 41, "center": [99, 95, 41],
+                     "stockpile_categories": ["food"]})
+        _set_stock(state, wood_units=0, stone_units=4)
+        route = _route(decide(state, dig_site=None))
+        self.assertEqual(len(route), 1)
+        self.assertEqual(route[0].action, "queue_job")
+        self.assertEqual(route[0].kwargs["job"],
+                         "make_stone_door")
+        self.assertEqual(route[0].kwargs["building_id"], 78)
+        # No stone either: abstain, never guess.
+        _set_stock(state, stone_units=0)
+        self.assertFalse(_route(decide(state, dig_site=None)))
 
     def test_malformed_inputs_abstain_never_raise(self):
         for site in (None, {}, {"stairs": "x"},

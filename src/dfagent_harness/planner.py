@@ -1422,7 +1422,9 @@ def _shelter_decisions(state: dict[str, Any],
     """Deterministic civilian-shelter rule (siege defense).
 
     Fires on siege-scale hostiles (>= SHELTER_HOSTILE_COUNT) at
-    ANY distance, and on a near/critical tier with 2+ hostiles:
+    ANY distance, on a near/critical tier with 2+ hostiles, and
+    on any single building destroyer (seal-limits — one
+    forgotten beast is a siege a door cannot stop):
     create the Shelter burrow if missing (unassigned — the
     civilian alert restricts everyone, and a per-citizen
     assignment would keep restricting jobs after stand-down),
@@ -1510,7 +1512,19 @@ def _shelter_decisions(state: dict[str, Any],
             return out
         return []
     tier = assessment.get("tier")
-    if count < SHELTER_HOSTILE_COUNT \
+    # A lone building destroyer seals too (seal-limits): the
+    # count tiers alone never fired for one forgotten beast /
+    # demon / werebeast / troll — exactly the hostile a locked
+    # door does not stop — so the fort gathered outside until
+    # it arrived. The flag comes from the caste raw
+    # (assess_threat), so generated destroyers count; a lone
+    # goblin thief still does not trigger the seal.
+    destroyer = any(
+        isinstance(h, dict)
+        and isinstance(h.get("flags"), list)
+        and "building_destroyer" in h["flags"]
+        for h in hostiles)
+    if count < SHELTER_HOSTILE_COUNT and not destroyer \
             and not (count >= 2 and tier in ("near", "critical")):
         return []
     dist = assessment.get("nearest_distance")
@@ -1977,6 +1991,55 @@ def _shelter_doorway_from_room(
     return None
 
 
+def _shelter_make_door_decision(
+        summary: dict[str, Any],
+        reason: str) -> Optional[Decision]:
+    """Queue a shelter door item: wooden at the carpenter
+    first, stone at the mason when the carpenter (or wood) is
+    gone (seal-limits: a destroyer that smashes the shelter
+    door often rampages the surface workshops next — the
+    seal-hardening live troll destroyed the carpenter — and
+    the rebuild then waited on workshop recovery while the
+    room stood doorless). Either door seals the same doorway;
+    the wall-seal is the destroyer-proof half either way.
+    Unknown stocks/jobs abstain, never guess."""
+    if not summary.get("has_jobs") \
+            or not summary.get("has_stocks"):
+        return None
+    carpenter = _workshop(summary, "Carpenters")
+    if carpenter is not None \
+            and _is_int(carpenter.get("id")) \
+            and summary.get("wood") is not None \
+            and summary["wood"] >= 1:
+        if _count_jobs(summary, "CustomReaction") > 0:
+            # A wooden door may already be on the bench;
+            # wait for it rather than also queueing stone.
+            return None
+        return Decision(
+            2, "threat", "make a door for the shelter",
+            reason + f"; wood {summary['wood']}u — queue a "
+            "wooden door at the carpenter",
+            "queue_job",
+            {"building_id": carpenter["id"],
+             "job": "make_door", "count": 1},
+            goal_key="threat:shelter_route:make_door")
+    mason = _workshop(summary, "Masons")
+    if mason is not None and _is_int(mason.get("id")) \
+            and summary.get("stone") is not None \
+            and summary["stone"] >= 1 \
+            and _count_jobs(summary, "ConstructDoor") == 0:
+        return Decision(
+            2, "threat", "make a stone door for the shelter",
+            reason + f"; no carpenter/wood for a wooden door, "
+            f"stone {summary['stone']}u — queue a stone door "
+            "at the mason so the room can seal again",
+            "queue_job",
+            {"building_id": mason["id"],
+             "job": "make_stone_door", "count": 1},
+            goal_key="threat:shelter_route:make_stone_door")
+    return None
+
+
 def _sealable_shelter_decision(
         state: dict[str, Any], summary: dict[str, Any],
         dig_site: Optional[dict[str, Any]],
@@ -2089,24 +2152,8 @@ def _sealable_shelter_decision(
                         {"kind": "Door", "pos": list(doorway)},
                         goal_key="threat:shelter_route:"
                         "build_door")
-                carpenter = _workshop(summary, "Carpenters")
-                if carpenter is None \
-                        or not _is_int(carpenter.get("id")) \
-                        or not summary.get("has_jobs") \
-                        or not summary.get("has_stocks") \
-                        or summary.get("wood") is None \
-                        or summary["wood"] < 1 \
-                        or _count_jobs(
-                            summary, "CustomReaction") > 0:
-                    return None
-                return Decision(
-                    2, "threat", "make a door for the shelter",
-                    reason + f"; wood {summary['wood']}u — "
-                    "queue a wooden door at the carpenter",
-                    "queue_job",
-                    {"building_id": carpenter["id"],
-                     "job": "make_door", "count": 1},
-                    goal_key="threat:shelter_route:make_door")
+                return _shelter_make_door_decision(
+                    summary, reason)
     if not isinstance(dig_site, dict):
         return None
     stairs = _pos3_or_none(dig_site.get("stairs"))
@@ -2258,22 +2305,8 @@ def _sealable_shelter_decision(
             "build_furniture",
             {"kind": "Door", "pos": list(doorway)},
             goal_key="threat:shelter_route:build_door")
-    carpenter = _workshop(summary, "Carpenters")
-    if carpenter is None or not _is_int(carpenter.get("id")) \
-            or not summary.get("has_jobs") \
-            or not summary.get("has_stocks") \
-            or summary.get("wood") is None \
-            or summary["wood"] < 1 \
-            or _count_jobs(summary, "CustomReaction") > 0:
-        return None
-    return Decision(
-        2, "threat", "make a door for the shelter",
-        reason + f"; wood {summary['wood']}u — queue a wooden "
-        "door at the carpenter for the shelter doorway",
-        "queue_job",
-        {"building_id": carpenter["id"], "job": "make_door",
-         "count": 1},
-        goal_key="threat:shelter_route:make_door")
+    return _shelter_make_door_decision(
+        summary, reason + " for the shelter doorway")
 
 
 def _wounded(summary: dict[str, Any]) -> list[dict[str, Any]]:

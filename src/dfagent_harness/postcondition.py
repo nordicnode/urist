@@ -1290,9 +1290,10 @@ def _check_designate_jail(kwargs: dict[str, Any],
                           after: dict[str, Any]) -> Verdict:
     """designate_jail verified from the buildings section: the
     restraint must exist after, be a Chain/Cage, and read
-    is_room True (the 47.05 jail designation). A state without
-    the field (old collect) is unverifiable, never a pass on
-    the action's word."""
+    is_room AND justice True (the 47.05 jail designation,
+    r2-16-dungeon live). A state without the fields (old
+    collect) is unverifiable, never a pass on the action's
+    word."""
     building_id = _require_int(kwargs, "building_id")
     after_list = _buildings(after)
     if after_list is None:
@@ -1308,18 +1309,21 @@ def _check_designate_jail(kwargs: dict[str, Any],
             f"building bldg_{building_id} is a "
             f"{target.get('type')}, not a Chain/Cage restraint")
     got = target.get("is_room")
-    if got is True:
+    justice = target.get("justice")
+    if got is True and justice is True:
         return _pass(
-            f"{target.get('type')} bldg_{building_id} is_room=True "
-            f"after designate_jail (designated jail cell)")
-    if got is None:
+            f"{target.get('type')} bldg_{building_id} "
+            f"is_room=True justice=True after designate_jail "
+            f"(designated jail cell)")
+    if got is None or justice is None:
         return _cannot(
-            "the buildings section carries no is_room field for "
-            "this restraint (old collect), so the jail "
-            "designation cannot be re-verified")
+            "the buildings section carries no is_room/justice "
+            "fields for this restraint (old collect), so the "
+            "jail designation cannot be re-verified")
     return _fail(
-        f"restraint bldg_{building_id} is_room={got!r} after "
-        f"designate_jail, want True")
+        f"restraint bldg_{building_id} is_room={got!r} "
+        f"justice={justice!r} after designate_jail, "
+        f"want both True")
 
 
 def _burrows(state: dict[str, Any]) -> dict[str, Any] | None:

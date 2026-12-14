@@ -994,8 +994,9 @@ def build_attention(state: dict[str, Any],
                         f"JAIL SHORT: {_jail['missing']} designated "
                         f"cell(s) short of the {_jail['requested']} "
                         f"requested (about one tenth of the "
-                        f"population, wiki rule). Build a Chain/Cage "
-                        f"and designate_jail it — a beating is what "
+                        f"population, wiki rule). Build a Chain "
+                        f"(rope works) or metal Cage and "
+                        f"designate_jail it — a beating is what "
                         f"an unprepared fort gets."),
                     "unit_id": None, "pos": None,
                     "at_baseline": False,

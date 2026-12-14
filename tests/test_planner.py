@@ -11846,6 +11846,8 @@ class DecideJusticeTests(unittest.TestCase):
         state = self._justice_state(justice_active=True)
         _add_building(state, "Chain", bid=7)
         state["buildings"]["list"][-1]["is_room"] = False
+        state["buildings"]["list"][-1]["justice"] = False
+        state["buildings"]["list"][-1]["is_metal"] = False
         decisions = decide(state, sites=_sites())
         short = [d for d in decisions
                  if d.goal_key == "justice:jail"]

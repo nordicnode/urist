@@ -294,15 +294,25 @@ local ok, err = pcall(function()
         entry.occupant_id = occ
       end
     end
-    -- R2-16 remainder: jail designation is a room from a
-    -- Chain/Cage (is_room; sentencing honour unproven).
-    -- Emit the
-    -- designation + the game's room description so
-    -- justice.jail_inventory counts designated cells only.
-    -- Unreadable omits both (unknown, never "not a jail").
+    -- R2-16: a jail cell is a Chain/Cage with is_room AND
+    -- flags.justice (both live-proven necessary together,
+    -- r2-16-dungeon; room alone downgraded ten variants).
+    -- Emit both bits + is_metal (a wooden cage with both bits
+    -- still downgraded; iron cage jailed; rope chain jailed)
+    -- so justice.jail_inventory counts usable cells only.
+    -- Unreadable omits the field (unknown, never "not a jail").
     if tname == 'Chain' or tname == 'Cage' then
       local is_room = dfh_try(function() return b.is_room end, nil)
       if is_room ~= nil then entry.is_room = is_room end
+      local justice = dfh_try(
+        function() return b.flags.justice end, nil)
+      if justice ~= nil then entry.justice = justice end
+      local is_metal = dfh_try(function()
+        local m = dfhack.matinfo.decode(b)
+        if m == nil or m.material == nil then return nil end
+        return m.material.flags.IS_METAL
+      end, nil)
+      if is_metal ~= nil then entry.is_metal = is_metal end
       if is_room then
         local desc = dfh_try(function()
           return dfhack.buildings.getRoomDescription(b) end, nil)

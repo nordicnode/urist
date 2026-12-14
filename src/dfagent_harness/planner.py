@@ -6010,9 +6010,9 @@ def decide(state: dict[str, Any],
     # (needs_trial) are attention-only by design, and the
     # attention items carry them. What the planner does is close
     # the preparation gap: an undesignated Chain/Cage is
-    # designated directly (designate_jail — 47.05 jail is a room
-    # from the restraint; the raw-96 civzone of r2-16-rest was
-    # never honoured), and a fort with no restraint to designate
+    # designated directly (designate_jail — 47.05 jail cell is
+    # is_room + flags.justice on the restraint, live-proven
+    # r2-16-dungeon), and a fort with no restraint to designate
     # gets the log decision so the model builds one through
     # normal play.
     # A mandate expiring gets a log decision naming the
@@ -6054,8 +6054,8 @@ def decide(state: dict[str, Any],
                     f"{_row['criminal']} downgrades to a beating — "
                     f"{_row['reason']}. Build the missing piece "
                     f"({_row['missing']}) before the sentence "
-                    f"lands: build a Chain/Cage and designate_jail "
-                    f"it (designation presumed necessary; sentencing honour unproven, R2-16).")
+                    f"lands: build a Chain (rope works) or metal "
+                    f"Cage and designate_jail it.")
                 decisions.append(Decision(
                     1, "needs",
                     f"punishment for unit {_row['criminal']} "
@@ -6088,8 +6088,9 @@ def decide(state: dict[str, Any],
                         f"cell(s) ({_jail['designated_cells']} "
                         f"designated of {_jail['requested']} "
                         f"requested, about one tenth of the "
-                        f"population, wiki rule). Build a Chain/Cage "
-                        f"and designate_jail it — a beating is what "
+                        f"population, wiki rule). Build a Chain "
+                        f"(rope works) or metal Cage and "
+                        f"designate_jail it — a beating is what "
                         f"an unprepared fort gets.")
                     decisions.append(Decision(
                         2, "needs", "jail short of restraints",

@@ -141,6 +141,25 @@ EMPTY_BARREL_FLOOR = 3
 BARREL_SUPPLY_PER_STILL = 5
 BARREL_SUPPLY_CAP = 10
 
+#: Barrel refill rate (RR3-11 live leg, 2026-12-13): the
+#: standing floor fires live (decisions 1124-1212, empties
+#: 0-7, drink 567-798u, brews executing), but refill is one
+#: workshop serial: scratch proof with 3 CARPENTER holders
+#: and 6 queued barrel jobs at one Carpenters showed exactly
+#: one job claimed at a time, ~1 barrel per ~2000 ticks
+#: (jobs 1349-1351, claimed ~2000 ticks apart) — extra holders at the same workshop do
+#: not parallelize. A model brew batch (x5-x7 live) therefore
+#: drains the floor faster than one carpenter refills it.
+#: The top-up now splits across every Carpenters workshop,
+#: and the standing step builds a SECOND carpenter when the
+#: deficit is deep (want >= BARREL_PARALLEL_MIN_WANT: most of
+#: a batch missing behind one serial workshop) on a fort big
+#: enough to staff it, plus the CARPENTER toggle that staffs
+#: the parallel shop (holders want = shops, cap 2).
+BARREL_PARALLEL_MIN_WANT = 4
+BARREL_PARALLEL_MIN_CITIZENS = 8
+BARREL_CARPENTER_HOLDER_CAP = 2
+
 #: LP-26 Run B: the GatherPlants backlog caps. One designate_gather
 #: box marks ~15 shrubs; the gate (below) drops every new
 #: designate_gather while GATHER_BACKLOG_CAP or more GatherPlants
@@ -763,100 +782,248 @@ def _barrel_floor(summary: dict[str, Any]) -> int:
                    BARREL_SUPPLY_PER_STILL * stills))
 
 
+def _barrel_queued(summary: dict[str, Any]) -> int:
+    """Queued MakeBarrel jobs (live shape: CustomReaction /
+    "MAKE WOODEN BARREL", scratch jobs 893-895; the type name
+    only appears in dwarves.py's display map)."""
+    return sum(
+        1 for j in summary["jobs"]
+        if isinstance(j, dict)
+        and (j.get("type") == "MakeBarrel"
+             or j.get("reaction") == "MAKE WOODEN BARREL"))
+
+
+def _carpenter_labor_step(summary: dict[str, Any],
+                          shops: int, priority: int,
+                          why: str) -> Optional["Decision"]:
+    """The CARPENTER toggle that staffs parallel barrel
+    refill: sane holders want = Carpenters shops (cap
+    BARREL_CARPENTER_HOLDER_CAP), because one holder cannot
+    work two workshops and the second shop otherwise sits
+    idle while the queue drains serially at the first.
+    Candidate ranking mirrors rule 1b (stress band first,
+    category 0 and insane excluded). None when staffed or
+    no candidate."""
+    want = min(BARREL_CARPENTER_HOLDER_CAP, shops)
+    citizens = summary.get("citizen_list") or []
+    holders = [c for c in citizens
+               if isinstance(c, dict)
+               and isinstance(c.get("labors"), list)
+               and "CARPENTER" in c["labors"]
+               and not _is_mood_insane(c)]
+    if len(holders) >= want:
+        return None
+    candidates = [c for c in citizens
+                  if isinstance(c, dict)
+                  and isinstance(c.get("id"), int)
+                  and not isinstance(c.get("id"), bool)
+                  and isinstance(c.get("labors"), list)
+                  and "CARPENTER" not in c["labors"]
+                  and c.get("profession")
+                  not in _NONWORKING_PROFESSIONS]
+    if not candidates:
+        return None
+    from .stress import rank_candidates
+    candidates = rank_candidates(candidates)
+    if not candidates:
+        return None
+    chosen = candidates[0]
+    name = chosen.get("name") or f"#{chosen['id']}"
+    return Decision(
+        priority, "needs", f"enable CARPENTER on {name}",
+        f"{why} — {shops} carpenter workshop(s) refill "
+        f"barrels in parallel but only {len(holders)} "
+        f"citizen(s) hold CARPENTER (want {want}); {name} "
+        f"lacks it",
+        "labor_toggle",
+        {"unit": chosen["id"], "labor": "CARPENTER",
+         "on": True},
+        goal_key=f"labor:CARPENTER:{chosen['id']}")
+
+
+def _barrel_steps(summary: dict[str, Any],
+                  decisions: list["Decision"],
+                  workshop_sites: Any, priority: int,
+                  why: str,
+                  goal_key: str = "drink:barrels",
+                  parallel: bool = False
+                  ) -> list["Decision"]:
+    """The barrel-supply steps shared by the drink rules.
+
+    Tops empty barrels + already-queued MakeBarrel jobs up to
+    the supply floor (_barrel_floor: one brew batch per Still),
+    SPLIT across every Carpenters workshop — one workshop
+    works one barrel job at a time however many holders it
+    has (scratch jobs 1349-1351: 3 holders, exactly one
+    claimed, ~1/2000 ticks), so queueing the whole want at
+    the first shop serializes refill behind a single bench.
+    Split copies carry per-shop goal keys
+    (``drink:barrels:<id>``) so one shop's failure backoff
+    cannot stall the other's refill; a single-shop fort
+    keeps the plain ``drink:barrels`` key. With
+    ``parallel`` (the standing supply step), a deep deficit
+    behind exactly one shop also builds a second carpenter
+    and toggles the CARPENTER labor that staffs it. No
+    carpenter at all builds the first, as before. Empty when
+    the floor is met counting queued jobs, and when no
+    carpenter and no verified site exist (never a guessed
+    site)."""
+    empty = summary.get("barrels")
+    if not isinstance(empty, int) or isinstance(empty, bool):
+        return []
+    queued = _barrel_queued(summary)
+    floor = _barrel_floor(summary)
+    want = floor - empty - queued
+    # Wood cap: queue_job's material precondition counts
+    # already-queued barrel jobs against the wood stock
+    # (scratch decision 1: want 3 behind 5 queued with 7
+    # wood failed "need 8 in total, have 7"), so queueing
+    # past wood - queued is a guaranteed failure that only
+    # buys failure backoff. Cap at what can actually queue;
+    # wood supply refills and the next tick tops up again.
+    carpenters = [b for b in _workshops(summary, "Carpenters")
+                  if isinstance(b.get("id"), int)
+                  and not isinstance(b.get("id"), bool)]
+    wood = summary.get("wood")
+    if carpenters and isinstance(wood, int) \
+            and not isinstance(wood, bool):
+        want = min(want, wood - queued)
+    if want <= 0:
+        return []
+    if not carpenters:
+        site = _first_free_site(workshop_sites, decisions)
+        if site is None:
+            return []
+        return [Decision(
+            priority, "needs",
+            "build a carpenter (no barrels)",
+            f"{why} — {empty} empty barrels and no carpenter "
+            f"to make them; build one at {list(site)}",
+            "build_workshop",
+            {"kind": "carpenter", "pos": list(site)},
+            goal_key=goal_key)]
+    out: list[Decision] = []
+    shops = len(carpenters)
+    base, extra = divmod(want, shops)
+    for i, shop in enumerate(carpenters):
+        count = base + (1 if i < extra else 0)
+        if count <= 0:
+            continue
+        key = (goal_key if shops == 1
+               else f"{goal_key}:{shop['id']}")
+        split = (f" (split {count} of {want} across {shops} "
+                 f"carpenters — one bench works one barrel "
+                 f"at a time)" if shops > 1 else "")
+        out.append(Decision(
+            priority, "needs", "make barrels for brewing",
+            f"{why} — {empty} empty barrel"
+            f"{'s' if empty != 1 else ''} and {queued} barrel "
+            f"job{'s' if queued != 1 else ''} queued, below "
+            f"the {floor}-barrel floor one brew batch per "
+            f"Still needs; make {count} at carpenter "
+            f"#{shop['id']}{split}",
+            "queue_job",
+            {"building_id": shop["id"],
+             "job": "make_barrel", "count": count},
+            goal_key=key))
+    if parallel:
+        citizens = summary.get("citizens")
+        build_second = (
+            shops == 1
+            and want >= BARREL_PARALLEL_MIN_WANT
+            and isinstance(citizens, int)
+            and citizens >= BARREL_PARALLEL_MIN_CITIZENS
+            and summary.get("wood") != 0
+            and not any(
+                d.action == "build_workshop"
+                and isinstance(d.kwargs, dict)
+                and d.kwargs.get("kind") == "carpenter"
+                for d in decisions))
+        built_second = False
+        if build_second:
+            site = _first_free_site(
+                workshop_sites, decisions + out)
+            if site is not None:
+                built_second = True
+                out.append(Decision(
+                    priority, "needs",
+                    "build a second carpenter (barrel refill)",
+                    f"{why} — {want} barrels short of the "
+                    f"{floor}-barrel floor behind one "
+                    f"carpenter workshop, which works one "
+                    f"barrel job at a time (~1 per 2000 "
+                    f"ticks) however many holders it has; a "
+                    f"second carpenter at {list(site)} "
+                    f"refills in parallel",
+                    "build_workshop",
+                    {"kind": "carpenter", "pos": list(site)},
+                    goal_key="drink:barrels:parallel"))
+        staff = _carpenter_labor_step(
+            summary, shops + (1 if built_second else 0),
+            priority, why)
+        if staff is not None and not any(
+                d.action == "labor_toggle"
+                and isinstance(d.kwargs, dict)
+                and d.kwargs.get("labor") == "CARPENTER"
+                for d in decisions):
+            out.append(staff)
+    return out
+
+
 def _barrel_step(summary: dict[str, Any],
                  decisions: list["Decision"],
                  workshop_sites: Any, priority: int, why: str,
                  goal_key: str = "drink:barrels"
                  ) -> Optional["Decision"]:
-    """The barrel-supply step shared by the drink rules.
-
-    Tops empty barrels + already-queued MakeBarrel jobs up to
-    the supply floor (_barrel_floor: one brew batch per Still)
-    at the carpenter, or builds the carpenter when none
-    exists. Returns None when
-    the floor is already met counting queued jobs — the old
-    critical branch queued x3 every tick with no queued guard,
-    so a slow carpenter accumulated duplicate barrel orders —
-    and when no carpenter and no verified site exist (never a
-    guessed site). ``why`` is the caller's drink-level clause;
-    the reason names the empty/queued counts so the journal
-    shows the binding constraint."""
-    empty = summary.get("barrels")
-    if not isinstance(empty, int) or isinstance(empty, bool):
-        return None
-    # Live job shape (scratch 2026-12-12, jobs 893-895): a
-    # queued barrel is a CustomReaction with reaction
-    # "MAKE WOODEN BARREL", not a "MakeBarrel" job type — the
-    # type name only appears in dwarves.py's display map.
-    queued = sum(
-        1 for j in summary["jobs"]
-        if isinstance(j, dict)
-        and (j.get("type") == "MakeBarrel"
-             or j.get("reaction") == "MAKE WOODEN BARREL"))
-    floor = _barrel_floor(summary)
-    want = floor - empty - queued
-    if want <= 0:
-        return None
-    carpenter = _workshop(summary, "Carpenters")
-    if carpenter is not None:
-        return Decision(
-            priority, "needs", "make barrels for brewing",
-            f"{why} — {empty} empty barrel"
-            f"{'s' if empty != 1 else ''} and {queued} barrel "
-            f"job{'s' if queued != 1 else ''} queued, below the "
-            f"{floor}-barrel floor one brew batch per Still "
-            f"needs; make {want} at carpenter "
-            f"#{carpenter['id']}",
-            "queue_job",
-            {"building_id": carpenter["id"],
-             "job": "make_barrel", "count": want},
-            goal_key=goal_key)
-    site = _first_free_site(workshop_sites, decisions)
-    if site is None:
-        return None
-    return Decision(
-        priority, "needs", "build a carpenter (no barrels)",
-        f"{why} — {empty} empty barrels and no carpenter to "
-        f"make them; build one at {list(site)}",
-        "build_workshop",
-        {"kind": "carpenter", "pos": list(site)},
-        goal_key=goal_key)
+    """Single-decision form of _barrel_steps for callers that
+    return one step (the outcome escalation route): the
+    first split copy; the queued-job guard tops the rest up
+    next tick."""
+    steps = _barrel_steps(summary, decisions, workshop_sites,
+                          priority, why, goal_key=goal_key)
+    return steps[0] if steps else None
 
 
-def _barrel_supply_step(summary: dict[str, Any],
-                        decisions: list["Decision"],
-                        workshop_sites: Any
-                        ) -> Optional["Decision"]:
-    """The standing empty-barrel supply step (barrel-throughput).
+def _barrel_supply_steps(summary: dict[str, Any],
+                         decisions: list["Decision"],
+                         workshop_sites: Any
+                         ) -> list["Decision"]:
+    """The standing empty-barrel supply steps
+    (barrel-throughput + RR3-11 refill rate).
 
-    Fires at needs P2 whenever the drink chain could brew —
+    Fire at needs P2 whenever the drink chain could brew —
     a Still stands, brewable plants are in stock, citizens
     live — and empties + queued barrel jobs sit below the
-    supply floor, WHATEVER the drink level: at drink 331u the
-    warn/critical/trend branches never ran, model brew batches
-    drained the empties to 0, and brewing blocked with plants,
-    wood and an idle carpenter all on hand (live decisions
-    973/980/989). Known wood 0 stands down: the queue would
-    fail its precondition every tick while the wood-supply
-    steps refill the reserve the barrels draw on. Unknown
-    wood does not block (the action's own precondition is the
-    honest check)."""
+    supply floor, WHATEVER the drink level: at drink 331u
+    the warn/critical/trend branches never ran, model brew
+    batches drained the empties to 0, and brewing blocked
+    with plants, wood and an idle carpenter all on hand
+    (live decisions 973/980/989). Known wood 0 stands down:
+    the queue would fail its precondition every tick while
+    the wood-supply steps refill the reserve the barrels
+    draw on. Unknown wood does not block (the action's own
+    precondition is the honest check). Parallel refill
+    (split queue, second carpenter, staffing toggle) rides
+    here: the live leg showed the floor firing but one
+    serial bench refilling at ~1/2000 ticks behind x5-x7
+    brew batches."""
     if not _workshops(summary, "Still"):
-        return None
+        return []
     citizens = summary.get("citizens")
     if not isinstance(citizens, int) or citizens <= 0:
-        return None
+        return []
     if _brewable_plants(summary) <= 0:
-        return None
+        return []
     if summary.get("wood") == 0:
-        return None
+        return []
     drink = summary.get("drink")
     why = (f"drink {drink}u" if isinstance(drink, int)
            else "drink level unknown")
-    return _barrel_step(
+    return _barrel_steps(
         summary, decisions, workshop_sites, 2,
         f"{why}, brewable plants in stock — standing barrel "
-        f"supply, not gated on the drink level")
+        f"supply, not gated on the drink level",
+        parallel=True)
 
 
 def _first_free_site(workshop_sites: Any,
@@ -4011,12 +4178,10 @@ def _drink_decisions(s: dict[str, Any],
                 # Shared step: tops up to the barrel floor
                 # counting queued MakeBarrel jobs (no duplicate
                 # x3 every tick behind a slow carpenter).
-                _barrels = _barrel_step(
+                out.extend(_barrel_steps(
                     s, list(claimed) + out, workshop_sites, 1,
                     f"drink {drink}u (critical), brewable plants "
-                    f"available")
-                if _barrels is not None:
-                    out.append(_barrels)
+                    f"available"))
         else:
             # No verified workshop site, no build: the site is
             # the first free one (LP-26 stress fix — see above).
@@ -4101,11 +4266,9 @@ def _drink_decisions(s: dict[str, Any],
         # Only when there is something to brew (plants in stock
         # or a gather just designated for them).
         if _brewable_warn > 0 or gather is not None:
-            _barrels = _barrel_step(
-                    s, list(claimed) + out, workshop_sites, 2,
-                f"drink {drink}u (warn <= {drink_warn})")
-            if _barrels is not None:
-                out.append(_barrels)
+            out.extend(_barrel_steps(
+                s, list(claimed) + out, workshop_sites, 2,
+                f"drink {drink}u (warn <= {drink_warn})"))
         # No Still at warn builds one now (P2), not at critical.
         if still is None:
             _site = _first_free_site(workshop_sites,
@@ -5212,12 +5375,11 @@ def decide(state: dict[str, Any],
     # failure backoff.
     if (has_s and has_b and not _last_dwarf_insane
             and "drink:barrels" not in blocked
-            and not any(d.goal_key == "drink:barrels"
+            and not any(d.goal_key.startswith("drink:barrels")
                         for d in decisions)):
-        _supply = _barrel_supply_step(s, decisions,
-                                      workshop_sites)
-        if _supply is not None:
-            decisions.append(_supply)
+        decisions.extend(d for d in _barrel_supply_steps(
+            s, decisions, workshop_sites)
+            if d.goal_key not in blocked)
 
     # -- 2a3. Survival: stone supply (stone-supply) -------------------
     # Stone is the mason/smelter/forge/wood-furnace/slab input,
@@ -5689,12 +5851,10 @@ def decide(state: dict[str, Any],
             and _drink_days is not None
             and _drink_days <= _DRINK_DAYS_WARN
             and _brewable_plants(s) > 0):
-        _barrels = _barrel_step(
+        decisions.extend(_barrel_steps(
             s, decisions, workshop_sites, 2,
             f"drink {_drink_txt}, {_drink_days:.1f} days left "
-            f"(trend warn <= {_DRINK_DAYS_WARN:g})")
-        if _barrels is not None:
-            decisions.append(_barrels)
+            f"(trend warn <= {_DRINK_DAYS_WARN:g})"))
 
     # -- 2d. Survival: death diagnoses (R3-P2-2) ---------------------
     # The planner was blind to why dwarves die: the Store
@@ -5818,18 +5978,17 @@ def decide(state: dict[str, Any],
                         goal_key="drink:gather:death"))
                 elif (s["barrels"] or 0) == 0 \
                         and _brewable_plants(s) > 0 \
-                        and (_death_barrels := _barrel_step(
+                        and (_death_barrels := _barrel_steps(
                             s, decisions, workshop_sites, 1,
                             f"drink {_drink_txt} — "
                             f"{_thirst_clause}",
-                            goal_key="drink:barrels:death")) \
-                        is not None:
+                            goal_key="drink:barrels:death")):
                     # Barrels are the binding constraint after a
                     # thirst death: make them at P1 instead of
                     # only logging the block (brew-warn-priority;
                     # the old branch named "cannot brew until
                     # barrels are made" and made none).
-                    decisions.append(_death_barrels)
+                    decisions.extend(_death_barrels)
                 else:
                     if _brewable_plants(s) == 0:
                         _block = ("no brewable plants in stock "
@@ -9260,14 +9419,15 @@ def _safety_net_decisions(state: dict[str, Any],
     if not last_dwarf_insane and "drink:barrels" not in _blocked:
         try:
             if not any(
-                    d.goal_key == "drink:barrels"
+                    d.goal_key.startswith("drink:barrels")
                     or (d.action == "queue_job"
                         and isinstance(d.kwargs, dict)
                         and d.kwargs.get("job") == "make_barrel")
                     for d in claimed):
-                _bd = _barrel_supply_step(s, claimed,
-                                          workshop_sites)
-                if _bd is not None:
+                for _bd in _barrel_supply_steps(
+                        s, claimed, workshop_sites):
+                    if _bd.goal_key in _blocked:
+                        continue
                     net.append(_credit(_bd))
                     claimed.append(_bd)
         except Exception:  # noqa: BLE001 - barrels stay out

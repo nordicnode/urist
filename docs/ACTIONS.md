@@ -73,7 +73,13 @@ Lua path already handles with a precise read-back.
   on re-read (or the game rejected it, e.g. a construction cancelled).
 * `"timeout"` — an async effect (job spawn, workshop construction) did
   not appear within its bounded wait. The mutation itself may have
-  taken effect; the caller must re-read state.
+  taken effect; the caller must re-read state. Bounded waits are
+  game-tick-bounded first (wall timeout × 5 ticks, so a 120 s task
+  wait spans at most 600 game ticks — half a day) with the wall
+  timeout as safety cap on a slow/frozen fort (game-tick-waits;
+  workshop construction keeps its own 38,000-tick budget). A timeout
+  means "not finished within the tick budget", not "cancelled" —
+  the job keeps running in the background.
 
 ## Action catalog
 

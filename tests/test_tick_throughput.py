@@ -70,6 +70,19 @@ class TestAdvanceWindow(unittest.TestCase):
                  self.daemon.journal.log_event.call_args_list]
         self.assertIn("advance_window", kinds)
 
+    def test_fast_game_interval_does_not_bind(self):
+        # game-tick-waits: interval 10 s, target 100 ticks, fast
+        # fort. Waiting BOTH bounds advanced 1,017 ticks live
+        # scratch 2026-12-14 (interval bound at ~100 ticks/s);
+        # the target alone must end the window promptly.
+        self.daemon.config.planner_interval = 10.0
+        stats = self.daemon._advance_window()
+        self.assertEqual(stats["reason"], "target")
+        self.assertGreaterEqual(stats["advanced"], 100)
+        self.assertLess(stats["advanced"], 1000)
+        self.assertLess(stats["wall_s"], 5.0)
+        self.assertEqual(stats["interval_s"], 10.0)
+
     def test_slow_game_extends_past_interval_to_cap(self):
         # 10 ticks/s: 100-tick target needs 10 s, cap is 2 s.
         # Old behaviour would stop at the 0.2 s interval with
@@ -177,6 +190,7 @@ class TestAdvanceConfig(unittest.TestCase):
         cfg = DaemonConfig()
         self.assertEqual(cfg.advance_target_ticks, 1200)
         self.assertEqual(cfg.advance_max_seconds, 240.0)
+        self.assertEqual(cfg.advance_poll_seconds, 0.5)
 
     def test_malformed_rejected(self):
         for bad in ({"advance_target_ticks": "1200"},

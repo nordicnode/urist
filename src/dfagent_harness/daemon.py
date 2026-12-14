@@ -972,17 +972,29 @@ class DaemonConfig:
     # GatherPlants jobs never completed and starving dwarves
     # never ate. The window now waits until the game tick has
     # advanced advance_target_ticks (1200 = one in-game day,
-    # enough for a gather/eat job to complete) AND at least
-    # planner_interval wall seconds, capped at
+    # enough for a gather/eat job to complete), capped at
     # advance_max_seconds wall so siege/dialog responsiveness is
     # bounded; a modal focus, a critical watcher event, a loop
     # pause, a task, or stop breaks it early. The watchdog
     # re-unpauses (guarded, bounded) if the flag flips back
     # while the loop owns the clock, and journals the measured
     # advance either way — a frozen window is never silent.
+    # game-tick-waits (2026-12-14): planner_interval is NOT a
+    # minimum unpaused window any more. Waiting BOTH interval
+    # wall and target ticks meant the interval bound on a fast
+    # fort and the window overshot its target by ~10x (live
+    # scratch: interval 10 s / target 100 advanced 1,017 ticks
+    # at ~100 ticks/s; R2-1 attempt 1 measured 1,006), collapsing
+    # decision cadence. The target is the bound; the wall cap
+    # is the safety bound. planner_interval still paces the
+    # plain-interval exits (loop paused, task in flight, fort
+    # ended, unreadable clock) and the first tick after start.
+    # Poll 0.5 s (was 2.0): overshoot past the target is at most
+    # one poll of game time — ~50 ticks on a 100 ticks/s fort
+    # instead of ~200; the clock read is one Lua print.
     advance_target_ticks: int = 1200
     advance_max_seconds: float = 240.0
-    advance_poll_seconds: float = 2.0
+    advance_poll_seconds: float = 0.5
     # Throughput step B: planner_max_actions is the SURVIVAL
     # budget (threat P1 + needs P1/P2), kept under its old name
     # for backward compatibility — a config.json written before
@@ -4022,10 +4034,15 @@ class Daemon:
         unpaused window advanced 0-3 game ticks per cycle on the
         live fort under contention (tick 369497 across decisions
         597-609) and jobs never completed. This window waits
-        until BOTH ``planner_interval`` wall seconds have passed
-        AND the game tick has advanced
+        until the game tick has advanced
         ``advance_target_ticks``, capped at
-        ``advance_max_seconds`` wall. Decision atomicity is
+        ``advance_max_seconds`` wall (game-tick-waits:
+        ``planner_interval`` is not a minimum unpaused window —
+        waiting both made the interval bind on a fast fort and
+        overshoot the target ~10x, 1,017 ticks for a 100-tick
+        target at interval 10 s live scratch 2026-12-14; the
+        interval only paces the plain-interval exits below).
+        Decision atomicity is
         untouched: the window runs after the tick's actions, the
         next tick still collects paused, and nothing here reads
         world state while running — only the clock (one Lua
@@ -4054,12 +4071,16 @@ class Daemon:
             # before hostiles cross the map (see __init__).
             interval = min(interval, 5.0)
             target = min(target, 150) if target > 0 else target
+        # Wall safety cap only — never below the interval, so a
+        # config with advance_max_seconds < planner_interval
+        # keeps its old worst-case window length.
         cap = max(interval, float(cfg.advance_max_seconds))
         poll = max(0.1, float(cfg.advance_poll_seconds))
         started = time.monotonic()
         stats: dict[str, Any] = {
             "target_ticks": target, "advanced": None,
             "wall_s": 0.0, "reason": "interval",
+            "interval_s": interval,
             "reunpauses": 0, "start_tick": None, "end_tick": None,
         }
 
@@ -4133,7 +4154,7 @@ class Daemon:
         while True:
             elapsed = time.monotonic() - started
             advanced = last_tick - start_tick
-            if elapsed >= interval and advanced >= target:
+            if advanced >= target:
                 return _finish("target")
             if elapsed >= cap:
                 return _finish(
@@ -12701,7 +12722,8 @@ class Daemon:
                 out["fix"] = fix
             return out
 
-        from .actions import _run_helper, _wait_for_paused
+        from .actions import (_run_helper, _wait_for_paused,
+                              wait_bound_text)
         plots = [b for b in (state.get("buildings") or {}).get("list")
                  or [] if b.get("type") == "FarmPlot"]
         # The plan is computed over EVERY built plot (the
@@ -12884,7 +12906,7 @@ class Daemon:
         if not appeared:
             return _fail(
                 f"crop {plant} set on farm plot #{plot['id']} but no "
-                f"PlantSeeds job appeared within {appear_wait:g}s",
+                f"PlantSeeds job appeared within {wait_bound_text(appear_wait)}",
                 "Diagnosis: the seeds may still be locked in the "
                 "wagon (deconstruct it), no dwarf may have the "
                 "Farming labor, or the crop may be invalid for this "
@@ -12959,7 +12981,7 @@ class Daemon:
         if not finished and not stuck:
             msg = (f"crop {plant} set on farm plot #{plot['id']} and "
                    f"PlantSeeds jobs started, but they did not finish "
-                   f"within {wait:g}s")
+                   f"within {wait_bound_text(wait)}")
             return {"ok": False, "action": "task:farm", "reason": msg,
                     "detail": msg,
                     "evidence": {"building_id": plot["id"],
@@ -15978,7 +16000,7 @@ class Daemon:
         the task started) fails, like the generic path.
         """
         from . import materials as _materials_mod
-        from .actions import _wait_for_paused
+        from .actions import _wait_for_paused, wait_bound_text
 
         stocks = state.get("stocks") or {}
         # Cookable first (2026-12-12): raw_food_stacks counts
@@ -16054,7 +16076,7 @@ class Daemon:
         took_ms = round((time.monotonic() - started) * 1000)
         if not finished:
             msg = (f"manager order #{order_id} for PrepareMeal "
-                   f"x{count} did not finish within {wait}s "
+                   f"x{count} did not finish within {wait_bound_text(wait)} "
                    f"(FOOD stacks {before_food} -> {peak[0]}, "
                    f"order still pending)")
             return {"ok": False, "action": f"task:{name}",
@@ -16157,7 +16179,7 @@ class Daemon:
         generic path.
         """
         from . import materials as _materials_mod
-        from .actions import _wait_for_paused
+        from .actions import _wait_for_paused, wait_bound_text
         from .industries import (fuel_have_need as _ind_fuel,
                                  ore_on_hand as _ind_ore,
                                  smelt_product as _ind_smelt)
@@ -16249,7 +16271,7 @@ class Daemon:
         if not finished:
             msg = (f"manager order #{order_id} for SmeltOre "
                    f"x{count} ({ore_token}) did not finish within "
-                   f"{wait}s ({product} bars {before_bars} -> "
+                   f"{wait_bound_text(wait)} ({product} bars {before_bars} -> "
                    f"{peak[0]}, order still pending)")
             return {**_task_fail(name, started, msg,
                                  evidence={"order_id": order_id},
@@ -16356,7 +16378,7 @@ class Daemon:
         generic path.
         """
         from . import materials as _materials_mod
-        from .actions import _wait_for_paused
+        from .actions import _wait_for_paused, wait_bound_text
         from .industries import fuel_have_need as _ind_fuel
 
         mat_token = kwargs.get("mat_token")
@@ -16448,7 +16470,7 @@ class Daemon:
             msg = (f"manager order #{order_id} for MakeWeapon "
                    f"x{count} ({mat_token}, subtype "
                    f"{item_subtype}) did not finish within "
-                   f"{wait}s ({product} weapons {before_weapons} -> "
+                   f"{wait_bound_text(wait)} ({product} weapons {before_weapons} -> "
                    f"{peak[0]}, order still pending)")
             return {**_task_fail(name, started, msg,
                                  evidence={"order_id": order_id},
@@ -16766,7 +16788,7 @@ class Daemon:
         # (actions._wait_for_paused) — unpause briefly, pause
         # (verified), read while paused — never a 5s sleep + a read
         # while the game ticks.
-        from .actions import _Fail, _wait_for_paused
+        from .actions import _Fail, _wait_for_paused, wait_bound_text
 
         def _jobs_done() -> bool:
             cur = observe.collect(self.client, sections=("jobs",))
@@ -16797,7 +16819,7 @@ class Daemon:
         if not finished:
             msg = (f"queued {job_name} x{count} on "
                    f"building #{workshop['id']} but the job "
-                   f"did not finish within {wait}s")
+                   f"did not finish within {wait_bound_text(wait)}")
             return {"ok": False, "action": f"task:{name}",
                     "reason": msg,
                     "detail": msg,

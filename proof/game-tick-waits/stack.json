@@ -1,0 +1,13 @@
+{
+  "track": "game-tick-waits",
+  "df_dir": "/home/hatch/workspace/df-agent-harness/scratch/game-tick-waits/df",
+  "state_dir": "/home/hatch/workspace/df-agent-harness/scratch/game-tick-waits/state",
+  "display": ":184",
+  "http_port": 8814,
+  "df_port": 5084,
+  "pids": {
+    "daemon": 71216,
+    "df": 66240,
+    "xvfb": 65802
+  }
+}

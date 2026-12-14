@@ -275,6 +275,46 @@ def effective_save(ctx: "WatchContext") -> str:
     return pointer["save"] if pointer else ctx.save
 
 
+def refresh_lineage_anchor(ctx: "WatchContext") -> str:
+    """Follow the live-save pointer's lineage (2026-12-14).
+
+    ``ctx.save`` is the base/restore anchor. It used to be
+    pinned by the unit (--save gen2-region7-00332-01-15);
+    when the live fort became a different lineage
+    (gen2-region6-*) the pin named a retired fort and a
+    crash restore would have searched a lineage with no
+    backups in it. Unless the operator pinned --save
+    explicitly, the anchor is re-derived from the pointer
+    every poll, so a fort change is followed without a unit
+    edit. A missing/malformed pointer or an ambiguous
+    lineage keeps the current anchor and logs loudly —
+    never a guessed restore target."""
+    if ctx.save_pinned or ctx.save_dir is None:
+        return ctx.save
+    try:
+        pointer = sp.read_pointer(
+            ctx.state_dir / sp.POINTER_FILENAME)
+    except sp.SavePointerError as exc:
+        _log(f"live-save pointer unreadable ({exc}); "
+             f"keeping lineage anchor {ctx.save}")
+        return ctx.save
+    if pointer is None:
+        return ctx.save
+    try:
+        anchor = sp.derive_lineage_anchor(
+            ctx.save_dir, pointer["save"], pinned=ctx.save)
+    except sp.SavePointerError as exc:
+        _log(f"WARNING: {exc}; keeping lineage anchor "
+             f"{ctx.save}")
+        return ctx.save
+    if anchor != ctx.save:
+        _log(f"lineage anchor follows live-save pointer: "
+             f"{ctx.save} -> {anchor} "
+             f"(pointer save {pointer['save']})")
+        ctx.save = anchor
+    return ctx.save
+
+
 def write_restored_pointer(ctx: "WatchContext",
                            backup: str) -> None:
     """Point the supervisor at the restored base folder,
@@ -298,6 +338,10 @@ class WatchContext:
     systemctl call, the HTTP calls, the clock, and sleep."""
     state_dir: Path
     save: str
+    # True only when the operator passed --save explicitly:
+    # the anchor then stays pinned instead of following the
+    # live-save pointer's lineage (refresh_lineage_anchor).
+    save_pinned: bool = False
     df_unit: str = fr.DEFAULT_DF_UNIT
     daemon_unit: str = DEFAULT_DAEMON_UNIT
     base_url: str = DEFAULT_BASE_URL
@@ -1926,6 +1970,7 @@ def _stale_evidence(ctx: WatchContext,
 
 def poll_once(ctx: WatchContext) -> fr.ResurrectionState:
     """One poll cycle. Returns the (saved) state."""
+    refresh_lineage_anchor(ctx)
     path = fr.state_path(ctx.state_dir, ctx.save)
     existed = path.exists()
     state, error = fr.ResurrectionState.load(path, ctx.save)
@@ -2100,6 +2145,7 @@ def run_loop(ctx: WatchContext, once: bool = False) -> int:
 
 def cmd_reset(ctx: WatchContext) -> int:
     """Deliberate coordinator reset of the count/guard."""
+    refresh_lineage_anchor(ctx)
     path = fr.state_path(ctx.state_dir, ctx.save)
     state, error = fr.ResurrectionState.load(path, ctx.save)
     if error is not None:
@@ -2120,6 +2166,7 @@ def cmd_reset(ctx: WatchContext) -> int:
 
 def cmd_status(ctx: WatchContext) -> int:
     """Print state + unhandled falls as JSON."""
+    refresh_lineage_anchor(ctx)
     path = fr.state_path(ctx.state_dir, ctx.save)
     state, error = fr.ResurrectionState.load(path, ctx.save)
     stale: list[dict[str, Any]] = []
@@ -2208,9 +2255,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--state-dir", default=None,
                     help="daemon state dir (default: "
                          "~/.config/df-agent-harness)")
-    ap.add_argument("--save", default=fr.DEFAULT_SAVE,
-                    help="save the resurrection count is keyed by "
-                         "(default: the pinned main save)")
+    ap.add_argument("--save", default=None,
+                    help="base/lineage save to watch, pinned "
+                         "(default: derive from the live-save "
+                         "pointer in --state-dir and follow it; "
+                         "a hardcoded pin goes stale when the "
+                         "fort changes)")
     ap.add_argument("--df-unit", default=fr.DEFAULT_DF_UNIT,
                     help="supervisor unit to restart")
     ap.add_argument("--daemon-unit", default=DEFAULT_DAEMON_UNIT,
@@ -2255,20 +2305,47 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
-    try:
-        fr.validate_save_name(args.save)
-    except ValueError as exc:
-        ap.error(str(exc))
+    if args.save is not None:
+        try:
+            fr.validate_save_name(args.save)
+        except ValueError as exc:
+            ap.error(str(exc))
     state_dir = Path(args.state_dir) if args.state_dir \
         else default_state_dir()
     df_dir = Path(args.df_dir) if args.df_dir else default_df_dir()
     save_dir = (Path(args.save_dir) if args.save_dir else
                 df_dir / "data" / "save")
+    save = args.save
+    if save is None:
+        # No pin: the anchor comes from the live-save
+        # pointer's lineage. No pointer = no fort chosen
+        # yet; refuse loudly (systemd retries) rather than
+        # watch a hardcoded retired fort.
+        try:
+            pointer = sp.read_pointer(
+                state_dir / sp.POINTER_FILENAME)
+            if pointer is None:
+                _log("no --save and no live-save pointer at "
+                     f"{state_dir / sp.POINTER_FILENAME}; "
+                     "refusing to guess the fort — set it "
+                     "with install-supervisor.sh --save "
+                     "<folder>")
+                return 2
+            save = sp.derive_lineage_anchor(
+                save_dir, pointer["save"])
+        except sp.SavePointerError as exc:
+            _log(f"cannot derive lineage anchor: {exc}; "
+                 "pass --save explicitly to disambiguate")
+            return 2
+        _log(f"lineage anchor derived from live-save "
+             f"pointer: {save} (pointer save "
+             f"{pointer['save']})")
     dead_path = (Path(args.dead_saves) if args.dead_saves
                  else state_dir / DEAD_SAVES_FILENAME)
     ctx = WatchContext(
         state_dir=state_dir,
-        save=args.save,
+        save=save,
+        save_pinned=args.save is not None,
         df_unit=args.df_unit,
         daemon_unit=args.daemon_unit,
         base_url=args.base_url,

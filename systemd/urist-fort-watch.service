@@ -15,8 +15,8 @@
 # System unit on the VM (repointed 2026-12-03 from the S1 user
 # unit on Mikey's machine to the live S2 fort here): plain
 # `systemctl` (no --user), HOME=/home/hatch, the VM repo paths,
-# state dir ~/.config/df-agent-harness-scratch-s2, save
-# gen2-region7-00332-01-15, DF unit urist-df-main.service,
+# state dir ~/.config/df-agent-harness-scratch-s2, DF unit
+# urist-df-main.service,
 # daemon unit urist-daemon.service, base URL port 8766.
 # --reload-request is explicit: the fort_watch default points at
 # ~/.config/df-agent-harness/reload-request (the retired main
@@ -32,10 +32,13 @@
 #  1. urist-daemon.service installed (the S2 daemon unit — the
 #     crash path restarts it explicitly; the daemon does NOT
 #     auto-start on a DF restart, VG-10b).
-#  2. The DF unit named below must resolve the S2 live-save
-#     pointer with fallback gen2-region7-00332-01-15 (same
-#     lineage as --save here). A watcher-triggered restart
-#     loads whatever the pointer resolves to; after a crash
+#  2. The DF unit named below must resolve the same S2
+#     live-save pointer this watcher derives its lineage
+#     anchor from (no --save pin here, 2026-12-14: the old
+#     pin named the retired region7 base while the live
+#     lineage was region6, so a crash restore would have
+#     found no backup). A watcher-triggered restart loads
+#     whatever the pointer resolves to; after a crash
 #     restore the watcher repoints it at the restored base.
 #     Change the save via install-supervisor.sh --save,
 #     never by editing this watcher.
@@ -49,19 +52,19 @@
 #     restore from. AUTOSAVE stays NONE (LP-22): the harness
 #     saves on demand; never set AUTOSAVE:SEASONAL.
 #
-# LIVE-SAVE POINTER (2026-12-11): --save below is the lineage
-# / base folder, not necessarily the loaded folder. The
-# supervisor loads <state-dir>/live-save.json's folder (see
-# urist-df-main.service); the watcher crash-checks THAT
-# folder (a dated backup played directly leaves it
-# world.dat-only while the base is loadable-but-stale),
-# restores the base from the newest intact dated backup
-# (preserving a stale loadable base aside), repoints the
-# pointer at the restored base, and only then restarts.
-# The dated-backup stem rule DID learn the S2 stem
-# (gen2-region7-00332-0-YYYYY-MM-DD, 20-char truncation) —
-# the old "known limitation" here is resolved; do not
-# hand-rename backup folders.
+# LIVE-SAVE POINTER (2026-12-11; anchor derived
+# 2026-12-14): no --save below — the lineage/base folder is
+# derived from <state-dir>/live-save.json every poll
+# (fort_watch.refresh_lineage_anchor), so a fort change is
+# followed without a unit edit. The supervisor loads the
+# pointer's folder (see urist-df-main.service); the watcher
+# crash-checks THAT folder (a dated backup played directly
+# leaves it world.dat-only while the base is
+# loadable-but-stale), restores the derived base from the
+# newest intact dated backup of its lineage (preserving a
+# stale loadable base aside), repoints the pointer at the
+# restored base, and only then restarts. Do not
+# hand-rename backup folders (20-char stem truncation).
 [Unit]
 Description=Urist S2 fort watcher (auto-reload + crash restore)
 After=urist-daemon.service
@@ -71,7 +74,7 @@ PartOf=urist-stack.target
 Type=simple
 Environment=HOME=/home/hatch
 WorkingDirectory=/home/hatch/workspace/df-agent-harness
-ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/fort_watch.py --state-dir /home/hatch/.config/df-agent-harness-scratch-s2 --save gen2-region7-00332-01-15 --df-unit urist-df-main.service --daemon-unit urist-daemon.service --base-url http://127.0.0.1:8766 --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --save-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05/data/save --reload-request /home/hatch/.config/df-agent-harness-scratch-s2/reload-request run
+ExecStart=/home/hatch/workspace/df-agent-harness/.venv/bin/python /home/hatch/workspace/df-agent-harness/scripts/fort_watch.py --state-dir /home/hatch/.config/df-agent-harness-scratch-s2 --df-unit urist-df-main.service --daemon-unit urist-daemon.service --base-url http://127.0.0.1:8766 --df-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05 --save-dir /home/hatch/workspace/df-agent-harness/third_party/df_47_05/data/save --reload-request /home/hatch/.config/df-agent-harness-scratch-s2/reload-request run
 Restart=on-failure
 RestartSec=30
 

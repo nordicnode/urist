@@ -5,9 +5,11 @@ ticks plus a manual recovery, the supervisor stack was repointed
 from the retired region2 fort to the live S2 fort (Mörulethad):
 the stack must bring up exactly the live S2 configuration after
 a replacement — Xvfb :99, DF loading the live-save pointer
-({save} --exact, fallback lineage gen2-region7-00332-01-15;
+({save} --exact, lineage anchor DERIVED from the pointer;
 2026-12-11: the old folder pin went stale at 332 while the
-live fort was the 341 dated backup), daemon on 8766 / RPC
+live fort was the 341 dated backup; 2026-12-14: the
+hardcoded fallback anchor named the retired region7 base
+while the live lineage was region6), daemon on 8766 / RPC
 5000 with the scratch-s2 state
 dir, plus the watcher pointed at S2. These tests pin that
 configuration in the repo files: a future edit that silently
@@ -26,7 +28,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SYSTEMD = ROOT / "systemd"
 SCRIPT = ROOT / "scripts" / "install-supervisor.sh"
 
-S2_SAVE = "gen2-region7-00332-01-15"
+# The retired Mörulethad base: it must NOT appear as a pin
+# in any unit or the install script (history comments in
+# urist-df-main.service excepted — ExecStart is what runs).
+RETIRED_SAVE = "gen2-region7-00332-01-15"
 S2_STATE_DIR = "/home/hatch/.config/df-agent-harness-scratch-s2"
 S2_UNITS = (
     "urist-xvfb-main.service",
@@ -78,17 +83,20 @@ class TestSupervisorS2Repoint(unittest.TestCase):
         # --exact. A hard-coded folder here is the stale-pin
         # defect (332 pin vs 341 live fort, 2026-12-11).
         self.assertIn("{save}", reload_cmd.split())
-        self.assertNotIn(S2_SAVE, reload_cmd)
+        self.assertNotIn(RETIRED_SAVE, reload_cmd)
         self.assertIn("--exact", reload_cmd.split())
         self.assertNotIn("region2", reload_cmd)
         self.assertNotIn("region6", reload_cmd)
         # Pointer wiring: S2 state dir pointer/journal/denylist,
-        # fallback lineage anchor, S2 reload-request file.
+        # S2 reload-request file. NO --fallback-save anchor
+        # pin: the lineage derives from the pointer, so a
+        # fort change cannot strand the anchor on a retired
+        # fort (2026-12-14).
         self.assertEqual(
             argv[argv.index("--save-pointer") + 1],
             f"{S2_STATE_DIR}/live-save.json")
-        self.assertEqual(
-            argv[argv.index("--fallback-save") + 1], S2_SAVE)
+        self.assertNotIn("--fallback-save", argv)
+        self.assertNotIn(RETIRED_SAVE, argv)
         self.assertEqual(
             argv[argv.index("--journal-db") + 1],
             f"{S2_STATE_DIR}/journal.db")
@@ -98,11 +106,12 @@ class TestSupervisorS2Repoint(unittest.TestCase):
         self.assertEqual(
             argv[argv.index("--request-file") + 1],
             f"{S2_STATE_DIR}/reload-request")
-        # install-supervisor.sh's fallback anchor must match
-        # the unit's, or its pre-flight resolve checks a
-        # different lineage than df-main loads.
+        # install-supervisor.sh must not hardcode an anchor
+        # either: its pre-flight resolve derives the lineage
+        # from the pointer, same as df-main.
         text = SCRIPT.read_text()
-        self.assertIn(f'FALLBACK_SAVE="{S2_SAVE}"', text)
+        self.assertNotIn("FALLBACK_SAVE=", text)
+        self.assertNotIn(RETIRED_SAVE, text)
 
     def test_daemon_serves_s2_on_8766(self):
         argv = _execstart_argv("urist-daemon.service")
@@ -158,7 +167,11 @@ class TestSupervisorS2Repoint(unittest.TestCase):
         # carry it — this is a system unit, not a user unit).
         argv = _execstart_argv("urist-fort-watch.service")
         self.assertNotIn("--user", argv)
-        self.assertIn(S2_SAVE, text)
+        # No --save lineage pin (2026-12-14): the watcher
+        # derives its anchor from the pointer in the state
+        # dir, following a fort change without a unit edit.
+        self.assertNotIn("--save", argv)
+        self.assertNotIn(RETIRED_SAVE, argv)
         self.assertIn(S2_STATE_DIR, text)
         self.assertIn("WantedBy=multi-user.target", text)
 
@@ -186,7 +199,15 @@ class TestSupervisorS2Repoint(unittest.TestCase):
         for name in S2_UNITS:
             text = (SYSTEMD / name).read_text()
             self.assertNotIn("region2-00125-04-12", text, name)
-            self.assertNotIn("region6-01050-01-15", text, name)
+            # No ExecStart may pin ANY save folder/anchor —
+            # the pointer is the only source (the S1 base
+            # region6-01050-01-15 included; the live gen2-
+            # region6 base must not be pinned either, it
+            # would go stale the same way).
+            argv = _execstart_argv(name)
+            self.assertNotIn("--fallback-save", argv, name)
+            self.assertNotIn("region6-01050-01-15",
+                             " ".join(argv), name)
 
 
 if __name__ == "__main__":

@@ -107,17 +107,26 @@ Log everything there. GOAL.md in the same goal dir is the design record.
   The old unit pin (`gen2-region7-00332-01-15 --exact`) went
   stale when the fort was played from the dated backup
   `gen2-region7-00332-0-00341-04-05` — installing as-is would
-  have rolled back ~9 years. That base name is now only the
-  `--fallback-save` lineage anchor: a missing/lagging pointer
-  advances to the newest intact dated backup the journal
-  proves the fort reached, and a missing/torn pointer save
-  REFUSES (exit 2) — never a silent fallback to the stale
-  base. `install-supervisor.sh` pre-flights the same resolve
-  and refuses (exit 7) before installing a supervisor that
-  would roll back. The daemon runs on 8766 with RPC 5000 and
-  state dir `~/.config/df-agent-harness-scratch-s2`; the
-  watcher watches that save/state dir (crash-checking the
-  pointer folder, restoring into the base). The scratch units (df-scratch, daemon-scratch,
+  have rolled back ~9 years. The lineage anchor is DERIVED
+  from the pointer save (2026-12-14,
+  `save_pointer.derive_lineage_anchor`): the hardcoded
+  `--fallback-save`/`--save` anchor then named the retired
+  region7 base while the live lineage was `gen2-region6-*`,
+  so a crash restore would have found no backup. No unit,
+  install script, or pruner default may pin a save/anchor.
+  A lagging pointer advances to the newest intact dated
+  backup of its own lineage the journal proves the fort
+  reached; a missing pointer or missing/torn pointer save
+  REFUSES (exit 2) — never a silent fallback to a stale
+  base; bootstrap is `install-supervisor.sh --save`.
+  `install-supervisor.sh` pre-flights the same resolve and
+  refuses (exit 7) before installing a supervisor that
+  would roll back or guess a lineage. The daemon runs on
+  8766 with RPC 5000 and state dir
+  `~/.config/df-agent-harness-scratch-s2`; the watcher
+  derives its anchor from that state dir's pointer every
+  poll (crash-checking the pointer folder, restoring into
+  the derived base). The scratch units (df-scratch, daemon-scratch,
   xvfb-scratch) are NOT in the target — scratch work is manual.
 - **Scratch stacks — record the stack, tear it down (2026-12-06).**
   A scratch stack is a scratch DF + scratch daemon + Xvfb on

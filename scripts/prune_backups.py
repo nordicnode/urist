@@ -65,8 +65,11 @@ import fort_watch as fw  # noqa: E402
 from dfagent_harness import fort_reload as fr  # noqa: E402
 from dfagent_harness import save_pointer as sp  # noqa: E402
 
-#: Default save: the live S2 fort's base/lineage folder.
-DEFAULT_SAVE = "gen2-region7-00332-01-15"
+#: No default save (2026-12-14): the lineage anchor derives
+#: from --save-pointer. The old hardcoded default named the
+#: retired Mörulethad base while the live fort was a
+#: different lineage, so the pruner planned against a fort
+#: with no backups and never saw the live lineage's.
 #: Default policy (proposed, Mikey to approve): keep the newest
 #: 24 dated backups; never delete anything younger than 7 days.
 DEFAULT_KEEP_NEWEST = 24
@@ -299,7 +302,7 @@ def _guarded_delete(
 
 def run_prune(
     save_dir: Path | str,
-    save: str,
+    save: str | None = None,
     keep_newest: int = DEFAULT_KEEP_NEWEST,
     min_age_days: float = DEFAULT_MIN_AGE_DAYS,
     delete: bool = False,
@@ -317,10 +320,21 @@ def run_prune(
     # Live-save pointer guard: a malformed pointer refuses
     # the whole prune (never guess which folder is live).
     protected = frozenset()
+    pointer = None
     if save_pointer is not None:
         pointer = sp.read_pointer(save_pointer)
         if pointer is not None:
             protected = frozenset({pointer["save"]})
+    if save is None:
+        if pointer is None:
+            raise sp.SavePointerError(
+                "no --save and no live-save pointer; "
+                "refusing to guess which lineage to prune")
+        save = sp.derive_lineage_anchor(save_dir,
+                                        pointer["save"])
+        log(f"lineage anchor derived from live-save "
+            f"pointer: {save} (pointer save "
+            f"{pointer['save']})")
     plan = plan_prune(save_dir, save, keep_newest, min_age_days,
                       now=now, protected_names=protected)
     save_dir = Path(save_dir)
@@ -367,8 +381,9 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--save",
-        default=DEFAULT_SAVE,
-        help=f"pinned save folder name (default {DEFAULT_SAVE})",
+        default=None,
+        help="base/lineage save folder, pinned (default: "
+             "derive from --save-pointer)",
     )
     parser.add_argument(
         "--save-dir",

@@ -38,7 +38,7 @@ Live-save pointer (2026-12-11): the main unit no longer pins a
 save folder in its reload command — the pin went stale when the
 fort was played from a dated backup (live 341 vs pinned 332
 base, a ~9-year rollback on install). With --save-pointer /
---fallback-save / --save-dir, the reload command carries a
+--save-dir, the reload command carries a
 {save} placeholder and dfagent_harness.save_pointer resolves
 it from <state-dir>/live-save.json (written by the daemon's
 verified quicksave, fort_watch restores, and
@@ -555,7 +555,8 @@ def _load_save_pointer():
 
 
 def resolve_pointer_reload(reload_cmd: str, *, pointer: str,
-                           fallback_save: str, save_dir: str,
+                           fallback_save: str | None = None,
+                           save_dir: str,
                            journal_db: str | None = None,
                            dead_saves: str | None = None
                            ) -> str:
@@ -613,8 +614,10 @@ def main(argv: list[str] | None = None) -> int:
                          "(<state-dir>/live-save.json); the "
                          "reload command must carry {save}")
     ap.add_argument("--fallback-save", default=None,
-                    help="lineage anchor save when no pointer "
-                         "exists yet")
+                    help="explicit bootstrap anchor when no "
+                         "pointer exists yet (default: derive "
+                         "the lineage from the pointer; units "
+                         "must not hardcode a fort here)")
     ap.add_argument("--save-dir", default=None,
                     help="DF data/save dir for pointer checks")
     ap.add_argument("--journal-db", default=None,
@@ -646,10 +649,9 @@ def main(argv: list[str] | None = None) -> int:
               f"{requested}", flush=True)
         reload_cmd = requested
     elif args.save_pointer:
-        if not args.fallback_save or not args.save_dir:
+        if not args.save_dir:
             print(f"run_df[{args.name}]: --save-pointer needs "
-                  "--fallback-save and --save-dir; refusing",
-                  flush=True)
+                  "--save-dir; refusing", flush=True)
             return 2
         sp = _load_save_pointer()
         try:

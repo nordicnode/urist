@@ -246,6 +246,15 @@ def _validate_restraint(raw: Any, index: int) -> dict[str, Any]:
     out = _validate_cage(raw, index)
     out.setdefault("jail", False)
     out.setdefault("chained_id", None)
+    # reachable: >=2 stand tiles beside the chain walking
+    # to a citizen (probe_animals.lua). None = unknown
+    # (old collect / no citizen anchor) — never guessed.
+    out.setdefault("reachable", None)
+    if out["reachable"] is not None and not isinstance(
+            out["reachable"], bool):
+        raise ValueError(
+            f"restraints[{index}].reachable must be a bool "
+            f"or null, got {out['reachable']!r}")
     if out["chained_id"] is not None and not _is_int(
             out["chained_id"]):
         raise ValueError(
@@ -637,9 +646,14 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
                   and (r.get("stage") is None
                        or (_is_int(r.get("stage"))
                            and r["stage"] >= 1))]
+    # A known-unreachable restraint (walled/locked away from
+    # every citizen) can never draw the haul job that chains
+    # the guard — it is not an empty post (R2-21 follow-up:
+    # chain #25 boxed in, assigned 60k ticks, never chained).
     empty_restraints = [r["id"] for r in restraints
                         if _is_int(r.get("id"))
-                        and not r.get("assigned")]
+                        and not r.get("assigned")
+                        and r.get("reachable") is not False]
     training_zones = [
         z for z in normalized.get("training_zones") or []
         if isinstance(z, dict)]
@@ -673,8 +687,10 @@ def summarize(normalized: dict[str, Any]) -> dict[str, Any]:
         guidance.append(
             f"{len(milk_ready)} animal(s) milk-ready now "
             f"(unit ids {milk_ready}): queue_job milk_creature "
-            f"at a farmer's workshop (needs a bucket; milk is "
-            f"food/drink input, cheese via the kitchen).")
+            f"at a farmer's workshop (needs a bucket; then "
+            f"manager_order_create MakeCheese turns the milk "
+            f"into cheese and frees the bucket — the direct "
+            f"job cancels).")
     if shear_ready:
         guidance.append(
             f"{len(shear_ready)} animal(s) shear-ready now "

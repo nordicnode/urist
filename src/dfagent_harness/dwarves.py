@@ -138,6 +138,7 @@ JOB_VERBS = {
     "GatherPlants": "gathering plants", "Fish": "fishing",
     "Hunt": "hunting", "TrainAnimal": "training an animal",
     "ButcherAnimal": "butchering an animal", "MilkCreature": "milking",
+    "MakeCheese": "making cheese",
     "ShearCreature": "shearing", "Clean": "cleaning",
     "Rest": "resting", "SeekArtifact": "seeking an artifact",
     "StoreItemInStockpile": "storing an item",
@@ -227,8 +228,12 @@ def _relations_by_key(sample: dict[str, Any] | None
 
 
 # Single-valued family roles: the relationship_ids slots (Mother,
-# Father, Spouse, Lover, Pet) — one person per role. The histfig
-# links carry the same type names (motherst, fatherst, spousest,
+# Father, Spouse, Lover) — one person per role. Pet is NOT one:
+# a dwarf can own many animals, and the direction is reversed
+# (the animal's Pet slot holds the owner; the Lua reader
+# reverse-scans for a citizen's pets, R2-21 milk-completion) —
+# a pet/pet_owner entry is genuine at any strength and is kept.
+# The histfig links carry the same type names (motherst, fatherst, spousest,
 # loverst) for DIFFERENT people, so a sample can list two mothers
 # and two fathers for one dwarf: Logem carries Okuuxen + Etur
 # (the real parents, in_fort false) alongside Catten Tiristkol +
@@ -244,7 +249,7 @@ def _relations_by_key(sample: dict[str, Any] | None
 # can be in the fort (a fort-born child's parents are), and a
 # link-derived one can be outside it.
 _SINGLE_VALUED_FAMILY = frozenset(
-    {"mother", "father", "spouse", "lover", "pet"})
+    {"mother", "father", "spouse", "lover"})
 
 
 def _is_link_family_relation(rel: Any) -> bool:

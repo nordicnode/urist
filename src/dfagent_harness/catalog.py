@@ -1355,8 +1355,9 @@ _TASK_NOTES: dict[str, dict[str, str]] = {
     },
     "milk_creature": {
         "about": ("Milk a milk-ready animal at a farmer's "
-                  "workshop: a bucket of milk (food; cheese "
-                  "via the kitchen). One job per animal; "
+                  "workshop: a bucket of milk. One job per "
+                  "animal; a MakeCheese manager order "
+                  "converts it to cheese. "
                   "ready again after ~20000 ticks."),
         "needs": ("a Farmers workshop; a bucket; a milk-ready "
                   "animal (GET /v1/animals milk_ready)"),

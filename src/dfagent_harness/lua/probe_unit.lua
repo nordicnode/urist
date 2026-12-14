@@ -76,17 +76,29 @@ local ok, err = pcall(function()
     idle = cur == nil,
     owner = owner,
   }
-  if is_cit then
-    -- Relations (same reader as units.lua): spouse, family,
-    -- friends, deity — with each relation's fort status, so the
-    -- diary/snapshot can follow a dwarf's personal life on demand.
+  -- Relations for ANY unit (same reader as units.lua):
+  -- spouse/family/pets/deity with fort status. Animals too:
+  -- a pet's pet_owner relation is the diary's owner naming,
+  -- and it was null while this sat in the citizen branch
+  -- (live 2026-12-14, cat 10206 relations null).
+  do
     local hf_to_unit = {}
+    local pet_units = {}
     for _, other in ipairs(df.global.world.units.active) do
       if other.hist_figure_id and other.hist_figure_id >= 0 then
         hf_to_unit[other.hist_figure_id] = other
       end
+      if dfh_try(function()
+            return other.relationship_ids.Pet end, nil)
+          == u.id
+          and not dfh_try(function()
+            return dfhack.units.isDead(other) end, false) then
+        pet_units[#pet_units + 1] = other
+      end
     end
-    rec.relations = dfh_relations(u, hf_to_unit)
+    rec.relations = dfh_relations(u, hf_to_unit, pet_units)
+  end
+  if is_cit then
     rec.profession = dfhack.units.getProfessionName(u)
     rec.profession_id = u.profession
     rec.sex = u.sex

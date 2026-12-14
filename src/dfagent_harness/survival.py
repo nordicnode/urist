@@ -356,7 +356,8 @@ ESCALATION_CANDIDATE_GOAL_KEYS = frozenset({
     # shops they need / pasture. The per-unit keys
     # (food:pasture:<id>, food:slaughter-mark:<id>) ride the
     # prefixes below; the held logs are not candidates.
-    "food:milk", "food:slaughter", "food:butcher",
+    "food:milk", "food:cheese", "food:slaughter",
+    "food:butcher",
     "food:farmers", "food:pasture-zone",
     # Fishing route (rule 2b4): the fishery build and the
     # prepare-raw-fish queue; the per-unit labor enables ride
@@ -371,7 +372,7 @@ ESCALATION_CANDIDATE_PREFIXES = (
     "labor:HERBALIST:", "labor:PLANT:", "labor:BREWER:",
     "labor:COOK:", "needs:eat-suspend:", "needs:eat-resume:",
     "needs:drink-suspend:", "needs:drink-resume:",
-    "labor:MILK:", "labor:BUTCHER:",
+    "labor:MILK:", "labor:MAKE_CHEESE:", "labor:BUTCHER:",
     "food:pasture:", "food:slaughter-mark:",
     "food:fish-labor:", "food:fish-clean-labor:",
 )
@@ -2401,7 +2402,8 @@ def model_survival_families(decisions: Any) -> set[str]:
             job = kwargs.get("job")
             if job == "brew":
                 families.add("drink")
-            elif job in ("milk_creature", "slaughter_animal",
+            elif job in ("milk_creature",
+                         "slaughter_animal",
                          "prepare_raw_fish", "make_nest_box",
                          "make_potash_from_ash"):
                 families.add("food")
@@ -2415,7 +2417,8 @@ def model_survival_families(decisions: Any) -> set[str]:
             # The cook route: a PrepareMeal manager order is the
             # meal the fort needs (live 2026-12-04).
             if kwargs.get("job_type") in (
-                    "PrepareMeal", "MakePotashFromLye"):
+                    "PrepareMeal", "MakePotashFromLye",
+                    "MakeCheese"):
                 families.add("food")
         elif action == "designate_gather":
             families.add("both")
@@ -2437,7 +2440,8 @@ def model_survival_families(decisions: Any) -> set[str]:
             labor = kwargs.get("labor")
             if labor == "BREWER":
                 families.add("drink")
-            elif labor in ("COOK", "MILK", "BUTCHER", "FISH",
+            elif labor in ("COOK", "MILK", "MAKE_CHEESE",
+                           "BUTCHER", "FISH",
                            "CLEAN_FISH"):
                 families.add("food")
             elif labor in ("HERBALIST", "PLANT"):

@@ -76,9 +76,20 @@ local ok, err = pcall(function()
   -- fort unit carrying it, so a relation is marked in_fort with
   -- its unit id instead of just a name.
   local hf_to_unit = {}
+  -- Pet reverse-scan, once per collect: owner unit id ->
+  -- pet units (an animal's Pet slot holds its owner).
+  local pets_of = {}
   for _, v in ipairs(df.global.world.units.active) do
     if v.hist_figure_id and v.hist_figure_id >= 0 then
       hf_to_unit[v.hist_figure_id] = v
+    end
+    local owner = dfh_try(function()
+      return v.relationship_ids.Pet end, nil)
+    if owner ~= nil and owner >= 0
+        and not dfh_try(function()
+          return dfhack.units.isDead(v) end, false) then
+      pets_of[owner] = pets_of[owner] or {}
+      pets_of[owner][#pets_of[owner] + 1] = v
     end
   end
   for _, u in ipairs(df.global.world.units.active) do
@@ -274,7 +285,8 @@ local ok, err = pcall(function()
         needs = needs,
         skills = skills,
         labors = labors,
-        relations = dfh_relations(u, hf_to_unit),
+        relations = dfh_relations(u, hf_to_unit,
+                                  pets_of[u.id]),
         social = dfh_social(u, hf_to_unit),
         traits = dfh_traits(u),
         emotions = dfh_emotions(u),

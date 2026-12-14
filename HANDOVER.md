@@ -24,6 +24,33 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/r2-21-milk-completion` (R2-21 milk-completion + guard reachability + pet direction, UNMERGED; coordinator gates)
+
+Milk-completion closed live: direct MakeCheese job
+disproved (bare jobs vanished, milk untouched — the
+exploration conversion was the manager order
+dispatching), planner orders MakeCheese whenever milk is
+known in stock at any food level (MAKE_CHEESE labor
+beside it, pending order/job gates); live milk 2 -> 0,
+cheese_units 0 -> 2, buckets freed. No butter job in
+0.47.05. json.lua pet direction fixed generally:
+relationship_ids slots hold UNIT ids (spouse slot 10124
+rendered histfig "Avuz" instead of Uvash Berkat; owners
+rendered no pet; work dog rendered a bogus pet) — slots
+resolve as units, citizen pets reverse-scan, animal
+renders pet_owner, probe_unit relations for animals too,
+pet multi-valued in dwarves. Guard-post reachability:
+chain #25 never drew a haul (same dog chained on #22 in
+~20 s; #25 has one non-building floor neighbour, #22
+four) — probe_animals reachable = >=2 stand tiles
+walking to a citizen, planner/summary skip
+known-unreachable; live planner posted on #22, chained.
+Proof proof/r2-21-milk-completion/PROOF.md; scratch
+:191/5091 torn down rc=0 (first stack killed by runtime
+restart mid-guard-leg, guard re-ran rc=0). R2-21
+closable on gate (milk was the last named remainder).
+Follow-up: diary pet-death owner naming.
+
 ## 2026-12-14 — branch `track/r2-21-animal-history` (R2-21 per-animal history + work-animal/restraint, UNMERGED; coordinator gates)
 
 Owner-slot direction root-caused and fixed: an animal's

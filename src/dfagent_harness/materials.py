@@ -355,6 +355,9 @@ JOB_MATERIALS: dict[str, list[dict[str, Any]]] = {
     # game cancels naming it when none is free — stocks has no
     # bucket key to fail fast on).
     "milk_creature": [],
+    # MakeCheese is a manager order, not a queue_job (the
+    # direct job cancels live) — no materials row, like
+    # MakePotashFromLye.
     "shear_creature": [],
     "slaughter_animal": [],
     # R2-21 remainder: nest box from 1 wood at the

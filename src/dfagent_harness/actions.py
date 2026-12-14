@@ -959,6 +959,15 @@ JOB_SPECS: dict[str, dict[str, Any]] = {
     # fixture job_skills names.
     "milk_creature": {"job_type": 109, "reaction_name": None,
                       "skill": "MILK"},
+    # MakeCheese 110 has NO spec: the direct bare job
+    # cancels within seconds producing nothing (live
+    # 2026-12-14 scratch :191, jobs 3650/3688/3726 vanished,
+    # milk untouched in its barrel) — the exploration
+    # conversion was the manager order dispatching. The
+    # planner orders MakeCheese via manager_order_create
+    # (order x1: milk 2 -> 0, cheese 2, twice), the
+    # MakePotashFromLye precedent. No butter job exists in
+    # 0.47.05 — cheese is the milk conversion.
     "shear_creature": {"job_type": 214, "reaction_name": None,
                        "skill": "SHEARING"},
     # SlaughterAnimal 185: the butcher's shop q-menu job.

@@ -157,3 +157,67 @@ class TestSubcommandFlags(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestScratchNeverTouchesLive(unittest.TestCase):
+    """R2-6/R2-35: a scratch-targeted benchmark must never run the
+    live supervisor reload (it restores into the main DF tree and
+    restarts urist-df-main.service)."""
+
+    def test_is_live_target_only_exact_live_pair(self):
+        self.assertTrue(eval_run.is_live_target(
+            LIVE_URL, eval_run.TOKEN_FILE))
+        self.assertFalse(eval_run.is_live_target(
+            SCRATCH_URL, eval_run.TOKEN_FILE))
+        self.assertFalse(eval_run.is_live_target(
+            LIVE_URL, Path("/tmp/scratch/token")))
+
+    def test_prepare_anchor_scratch_verifies_only(self):
+        with mock.patch.object(eval_run, "_reload_anchor") as reload_, \
+                mock.patch.object(eval_run, "_wait_daemon_healthy",
+                                  return_value=True), \
+                mock.patch.object(eval_run, "_anchor_loaded",
+                                  return_value=True):
+            self.assertTrue(eval_run._prepare_anchor(
+                SCRATCH_URL, Path("/tmp/scratch/token")))
+        reload_.assert_not_called()
+
+    def test_prepare_anchor_scratch_refuses_wrong_fort(self):
+        with mock.patch.object(eval_run, "_reload_anchor") as reload_, \
+                mock.patch.object(eval_run, "_wait_daemon_healthy",
+                                  return_value=True), \
+                mock.patch.object(eval_run, "_anchor_loaded",
+                                  return_value=False):
+            self.assertFalse(eval_run._prepare_anchor(
+                SCRATCH_URL, Path("/tmp/scratch/token")))
+        reload_.assert_not_called()
+
+    def test_prepare_anchor_live_uses_supervisor(self):
+        with mock.patch.object(eval_run, "_reload_anchor",
+                               return_value=True) as reload_:
+            self.assertTrue(eval_run._prepare_anchor(
+                LIVE_URL, eval_run.TOKEN_FILE))
+        reload_.assert_called_once()
+
+    def test_reload_request_is_live_state_dir(self):
+        self.assertEqual(
+            eval_run.REQUEST_FILE,
+            Path.home() / ".config" / "df-agent-harness-scratch-s2"
+            / "reload-request")
+
+    def test_store_events_derive_from_state_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(eval_run._resolve_store(None, tmp))
+            self.assertIsNone(eval_run._resolve_events(None, tmp))
+            Path(tmp, "events.jsonl").write_text("{}\n")
+            self.assertEqual(eval_run._resolve_events(None, tmp),
+                             str(Path(tmp) / "events.jsonl"))
+
+    def test_baselines_tier_flag(self):
+        seen = {}
+        with mock.patch.object(
+                eval_run, "cmd_baselines",
+                side_effect=lambda a: seen.update(vars(a)) or 0):
+            eval_run.main(["baselines", "--kind", "scripted",
+                           "--tier", "season", "--allow-live"])
+        self.assertEqual(seen["tier"], "season")

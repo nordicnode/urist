@@ -302,7 +302,7 @@ class _ScriptDaemon(_StubDaemon):
         self.tasks_run = []
         self.actions_run = []
 
-    def snapshot(self):
+    def snapshot(self, fresh=False):
         entry = self._script[min(self._calls, len(self._script) - 1)]
         self._calls += 1
         if isinstance(entry, Exception):

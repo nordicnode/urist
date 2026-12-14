@@ -133,10 +133,34 @@ class TestParseSuggestion(unittest.TestCase):
     THREAT = ("Suggested action: query unit 123 to see what it is "
               "and where it is going — a demon is near the fort.")
 
-    def test_still_build_suggestion_names_no_task(self):
+    def test_still_build_suggestion_runs_the_build(self):
         # The trailing "Only then run the brew task" is a
-        # subordinate mention, not the action to run.
-        self.assertIsNone(m1_driver.parse_suggestion(self.STILL))
+        # subordinate mention; the primary explicit build with
+        # its site is the runnable action (scripted baseline
+        # could never start S0 without it, live 2026-12-14).
+        self.assertEqual(
+            m1_driver.parse_suggestion(self.STILL),
+            ("action", "build_workshop",
+             {"kind": "still", "pos": [94, 107, 175]}))
+
+    def test_build_suggestion_without_site_is_none(self):
+        # Live-observed 2026-12-14 wording (no site named):
+        # build_workshop requires pos, so nothing runnable.
+        text = ("Suggested action: NO STILL EXISTS, so brewing "
+                "is impossible until you build one. Build a still "
+                "FIRST: build_workshop kind=still (a "
+                "probe-verified free 3x3 site). Only then run "
+                "the brew task.")
+        self.assertIsNone(m1_driver.parse_suggestion(text))
+
+    def test_build_suggestion_malformed_site_is_none(self):
+        for text in ("Suggested action: build_workshop kind=still "
+                     "at x, y, z",
+                     "Suggested action: build_workshop kind= at "
+                     "1, 2, 3",
+                     "Suggested action: build_workshop kind=still "
+                     "at 1, 2"):
+            self.assertIsNone(m1_driver.parse_suggestion(text))
 
     def test_brew_suggestion_runs_brew(self):
         self.assertEqual(m1_driver.parse_suggestion(self.BREW),
@@ -148,6 +172,28 @@ class TestParseSuggestion(unittest.TestCase):
     def test_threat_suggestion_queries_the_unit(self):
         self.assertEqual(m1_driver.parse_suggestion(self.THREAT),
                          ("query", "/v1/unit/123"))
+
+    def test_stockpile_and_farm_suggestions_run(self):
+        # Live-observed 2026-12-14 season-baseline suggestions.
+        self.assertEqual(
+            m1_driver.parse_suggestion(
+                "Suggested action: NO FOOD STOCKPILE EXISTS, so "
+                "gathered food rots where it falls. Create one "
+                "FIRST: create_stockpile category=food at 92, 87, "
+                "176 (5x5) (food never spoils in a stockpile). "
+                "Then gather/cook/brew as usual."),
+            ("action", "create_stockpile",
+             {"category": "food", "pos": [92, 87, 176]}))
+        self.assertEqual(
+            m1_driver.parse_suggestion(
+                "Suggested action: NO FARM PLOT EXISTS, so the "
+                "fort cannot grow its own food. Build a farm "
+                "plot FIRST: build_farm_plot at 90, 90, 174 "
+                "(3x3). Then run the farm task."),
+            ("action", "build_farm_plot", {"x": 90, "y": 90, "z": 174}))
+        self.assertIsNone(m1_driver.parse_suggestion(
+            "Suggested action: create_stockpile category=food "
+            "(no site named)"))
 
     def test_empty_suggestion_is_none(self):
         self.assertIsNone(m1_driver.parse_suggestion(None))
@@ -985,7 +1031,7 @@ class _ScriptDaemon(_StubDaemon):
         self._calls = 0
         self.tasks_run = []
 
-    def snapshot(self):
+    def snapshot(self, fresh=False):
         entry = self._script[min(self._calls, len(self._script) - 1)]
         self._calls += 1
         if isinstance(entry, Exception):

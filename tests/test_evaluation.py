@@ -513,8 +513,8 @@ class TestEvalRunCLI(unittest.TestCase):
             rc = eval_run.main(["plan",
                                 "--tier", "two-year"])
         self.assertEqual(rc, 0)
-        # 12 runs x 672 days x 97 s/day = ~217 h.
-        self.assertIn("217", buf.getvalue())
+        # 12 runs x 672 days x 152.7 s/day = ~342 h (7-day pilot pace).
+        self.assertIn("342", buf.getvalue())
 
     def test_run_refuses_without_allow_live(self):
         import eval_run

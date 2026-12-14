@@ -186,6 +186,126 @@ class TestRecurringFailure(unittest.TestCase):
         self.assertIsNone(out)
 
 
+class TestCountJitterNormalisation(unittest.TestCase):
+    """R2-1 M1-day scratch (2026-12-14): the model repeated
+    task:cook with a jittered batch count — x3 (manager order
+    #0), then x2 (order #1), same "did not finish within
+    120.0s (FOOD stacks 0 -> 0, order still pending)" cause —
+    and live task:cook/task:brew show the same x6/x5/x3 and
+    x3/x4/x5 jitter. Keying the loop on count split one loop
+    into sub-threshold keys; the block never fired. A failed
+    attempt's count is quantity, not identity."""
+
+    def _cook_fail(self, count, order):
+        return {"action": "task:cook", "kwargs": {"count": count},
+                "reason": (f"manager order #{order} for "
+                           f"PrepareMeal x{count} did not finish "
+                           f"within 120.0s (FOOD stacks 0 -> 0, "
+                           f"order still pending)"),
+                "goal_key": "food:cook", "ok": False}
+
+    def test_count_jittered_failures_flag_recurring(self):
+        det = LoopDetector()
+        gather = {"action": "designate_gather",
+                  "kwargs": {"box": [157, 3, 55, 167, 13, 55]},
+                  "reason": "food 0, gather plants",
+                  "goal_key": "food:gather", "ok": True}
+        build = {"action": "build_workshop",
+                 "kwargs": {"kind": "Kitchen", "x": 90, "y": 90,
+                            "z": 55},
+                 "reason": "no kitchen",
+                 "goal_key": "food:kitchen", "ok": True}
+        out = _feed(det, [self._cook_fail(3, 0), gather,
+                          self._cook_fail(2, 1), build,
+                          self._cook_fail(6, 2)])
+        self.assertIsNotNone(out)
+        self.assertEqual(out["kind"], "recurring")
+        self.assertEqual(out["count"], 3)
+        self.assertEqual(out["severity"], 1)
+
+    def test_count_jittered_recurrence_escalates_to_block(self):
+        # After the severity-1 verdict, a different action closes
+        # the episode; the next count-jittered failure is a
+        # recurrence at severity 2 — the planner's block bar.
+        det = LoopDetector()
+        gather = {"action": "designate_gather",
+                  "kwargs": {"box": [157, 3, 55, 167, 13, 55]},
+                  "reason": "food 0, gather plants",
+                  "goal_key": "food:gather", "ok": True}
+        build = {"action": "build_workshop",
+                 "kwargs": {"kind": "Kitchen", "x": 90, "y": 90,
+                            "z": 55},
+                 "reason": "no kitchen",
+                 "goal_key": "food:kitchen", "ok": True}
+        out = _feed(det, [self._cook_fail(3, 0), gather,
+                          self._cook_fail(2, 1), build,
+                          self._cook_fail(6, 2), gather,
+                          self._cook_fail(5, 3)])
+        self.assertIsNotNone(out)
+        self.assertEqual(out["severity"], 2)
+
+    def test_succeeding_batches_keep_count_identity(self):
+        # Production batches of different sizes are different
+        # work: three succeeding brews at x3/x4/x5 with the same
+        # rationale are not a repeat loop.
+        det = LoopDetector()
+        attempts = [
+            {"action": "task:brew", "kwargs": {"count": n},
+             "reason": "drink low, brew",
+             "goal_key": "drink:brew", "ok": True}
+            for n in (3, 4, 5)]
+        self.assertIsNone(_feed(det, attempts))
+
+    def test_other_kwargs_still_split_failed_keys(self):
+        # Count drops; site/job identity does not. The same
+        # failure at two different sites is two keys.
+        det = LoopDetector()
+        attempts = [
+            {"action": "build_furniture",
+             "kwargs": {"kind": "Bed", "pos": [94, 101, 175],
+                        "count": 1},
+             "reason": "site not free",
+             "goal_key": "needs:bed", "ok": False},
+            {"action": "build_furniture",
+             "kwargs": {"kind": "Bed", "pos": [95, 101, 175],
+                        "count": 2},
+             "reason": "site not free",
+             "goal_key": "needs:bed", "ok": False},
+            {"action": "build_furniture",
+             "kwargs": {"kind": "Bed", "pos": [96, 101, 175],
+                        "count": 3},
+             "reason": "site not free",
+             "goal_key": "needs:bed", "ok": False},
+        ]
+        self.assertIsNone(_feed(det, attempts))
+
+    def test_malformed_count_still_keys(self):
+        # A non-int count from a malformed model reply is dropped
+        # like any count on failure; it must not raise, and the
+        # remaining kwargs still key the loop. Non-JSON kwargs
+        # still raise (the malformed-input rule).
+        det = LoopDetector()
+        attempts = [
+            {"action": "task:cook", "kwargs": {"count": "three"},
+             "reason": "cannot cook: no cookable stacks",
+             "goal_key": "food:cook", "ok": False},
+            {"action": "task:cook", "kwargs": {"count": None},
+             "reason": "cannot cook: no cookable stacks",
+             "goal_key": "food:cook", "ok": False},
+            {"action": "task:cook", "kwargs": {},
+             "reason": "cannot cook: no cookable stacks",
+             "goal_key": "food:cook", "ok": False},
+        ]
+        out = _feed(det, attempts)
+        self.assertIsNotNone(out)
+        # Consecutive attempts: the repeat shape fires first.
+        self.assertEqual(out["kind"], "repeat")
+        self.assertEqual(out["count"], 3)
+        with self.assertRaises(ValueError):
+            det.observe("task:cook", {"count": {1, 2}},
+                        "cannot cook", ok=True)
+
+
 class TestTransientOccupancyNormalisation(unittest.TestCase):
     """LP bed loop (2026-11-29): a ``site not free`` failure at
     (97, 100, 175) names every unit standing on the tile — 0, 1 or

@@ -63,7 +63,16 @@ same reason: everything from "Fix:" on is advice derived from
 the problems (which hint, which verified alternative site), so it
 varies with the same transient state and is not part of the
 failure's identity. Kwargs are compared as canonical JSON
-(sorted keys), so key order does not matter.
+(sorted keys), so key order does not matter. A failed
+attempt's batch ``count`` is dropped from the key: the model
+jitters it tick to tick (live task:cook x6/x5/x3, task:brew
+x3/x4/x5, scratch R2-1 cook x3 then x2 — same action, same
+failure cause, different count), so keying on it splits one
+loop into several sub-threshold keys and the block never
+fires, the same jitter shape as the goal_key/rationale split
+above. Quantity is not identity; site/job/kind still are. A
+succeeding attempt keeps its count — production batches of
+different sizes are different work, not a loop.
 
 Escalation: a verdict carries ``severity``. The first time a key is
 detected it is 1 ("log a warning and watch"); if the same key is
@@ -185,13 +194,21 @@ def _normalise_reason(reason: str | None) -> str:
     return _DIGITS.sub("#", " ".join(s.split()))
 
 
-def _canonical_kwargs(kwargs: dict[str, Any]) -> str:
+def _canonical_kwargs(kwargs: dict[str, Any],
+                      *, drop_count: bool = False) -> str:
     """Canonical JSON for kwargs, so key order does not matter.
+
+    ``drop_count`` removes the batch ``count`` key (failed
+    attempts only — see the module docstring's normalisation
+    note): the count is model-jittered quantity, not loop
+    identity. The caller's dict is never mutated.
 
     Raises ValueError for values JSON cannot represent (a set, an
     arbitrary object): such kwargs cannot be compared reliably, and
     silently stringifying them would merge distinct actions.
     """
+    if drop_count and "count" in kwargs:
+        kwargs = {k: v for k, v in kwargs.items() if k != "count"}
     try:
         return json.dumps(kwargs, sort_keys=True)
     except (TypeError, ValueError) as exc:
@@ -409,7 +426,8 @@ class LoopDetector:
             raise TypeError("goal_key must be a str")
         attempt = _Attempt(
             tick=tick, action=action, goal_key=goal_key,
-            kwargs=_canonical_kwargs(kwargs),
+            kwargs=_canonical_kwargs(kwargs,
+                                     drop_count=ok is False),
             reason=_normalise_reason(reason), ok=ok)
         self._history.append(attempt)
         self._end_episodes_for_other_keys(attempt.key)

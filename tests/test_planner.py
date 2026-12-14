@@ -27,6 +27,7 @@ from dfagent_harness.planner import (  # noqa: E402
     _brew_short_on_plants,
     _cook_affordable,
     _distressed,
+    _first_free_site,
     _safety_net_decisions,
     decide,
     rebuild_craft_futility,
@@ -124,13 +125,15 @@ def _sites():
     """Area-derived sites (the only source since 2026-11-26: the
     stale Athelunol WORKSHOP_SITES fallback is gone, so a build
     decision needs explicit sites). Three workshop sites (still
-    takes [0], carpenter [1], kitchen [2]), verified bed sites
+    takes [0], carpenter [1], kitchen [2]; origins 3 apart so
+    the 3x3 footprints do not overlap — overlapping origins
+    cannot all be built, live 2026-12-14), verified bed sites
     (1x1 furniture, subtype "bed" — the bed rule proposes only
     these, never a blind grid tile), a farm site, and a food
     stockpile box."""
     return {
-        "workshop_sites": [(97, 96, 175), (96, 96, 175),
-                           (98, 96, 175)],
+        "workshop_sites": [(97, 96, 175), (94, 96, 175),
+                           (100, 96, 175)],
         "bed_origin": (90, 90, 175),
         "bed_sites": [(92, 90, 175), (93, 90, 175)],
         "farm_site": (90, 95, 175),
@@ -168,7 +171,7 @@ class DecideDrinkTests(unittest.TestCase):
         stills = [d for d in decisions
                   if d.goal_key == "drink:still"]
         self.assertEqual(len(stills), 1)
-        self.assertEqual(stills[0].kwargs["pos"], [96, 96, 175])
+        self.assertEqual(stills[0].kwargs["pos"], [94, 96, 175])
 
     def test_drink_critical_still_and_brewable_brews(self):
         state = load_state()
@@ -7932,7 +7935,7 @@ class DecideStressReliefTests(unittest.TestCase):
         self.assertEqual(builds["craftsdwarf"].goal_key,
                          "needs:craft:workshop")
         self.assertEqual(builds["kitchen"].kwargs,
-                         {"kind": "kitchen", "pos": [96, 96, 175]})
+                         {"kind": "kitchen", "pos": [94, 96, 175]})
         self.assertEqual(builds["kitchen"].goal_key,
                          "needs:meal:kitchen")
 
@@ -8085,7 +8088,7 @@ class DecideStressReliefTests(unittest.TestCase):
         self.assertEqual(len(builds), 1)
         self.assertEqual(builds[0].action, "build_workshop")
         self.assertEqual(builds[0].kwargs,
-                         {"kind": "kitchen", "pos": [98, 96, 175]})
+                         {"kind": "kitchen", "pos": [100, 96, 175]})
 
     def test_production_kitchen_builds_when_meal_not_deep(self):
         # The old behaviour, preserved: meal need not deep,
@@ -8100,7 +8103,7 @@ class DecideStressReliefTests(unittest.TestCase):
                   if d.goal_key == "production:kitchen"]
         self.assertEqual(len(builds), 1)
         self.assertEqual(builds[0].kwargs,
-                         {"kind": "kitchen", "pos": [98, 96, 175]})
+                         {"kind": "kitchen", "pos": [100, 96, 175]})
 
 
 class DecideBreakGuardTests(unittest.TestCase):
@@ -12334,6 +12337,47 @@ class TestPlannerIndustries(unittest.TestCase):
         # product (Ore page) — the rule never picks it.
         state = self._smelt_state(ore=(("PYROLUSITE", 5),))
         self.assertEqual(self._smelt_decision(state), [])
+
+
+class TestFirstFreeSiteOverlap(unittest.TestCase):
+    """Claimed footprints, not just origins (live scratch
+    2026-12-14, vg49-lp26-claim-mood): derived workshop sites
+    (97,104,175) and (97,103,175) are overlapping 3x3 origins;
+    craft relief took the first, meal relief the second in
+    the same tick, and the kitchen build failed site-not-free
+    on the craftsdwarf workshop's tiles."""
+
+    def _build(self, pos, action="build_workshop", **kw):
+        return Decision(4, "needs", "build", "why", action,
+                        {"pos": list(pos), **kw},
+                        goal_key="needs:test")
+
+    def test_overlapping_origin_is_taken(self):
+        sites = [(97, 104, 175), (97, 103, 175), (95, 108, 175)]
+        claimed = [self._build((97, 104, 175))]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (95, 108, 175))
+
+    def test_adjacent_non_overlapping_is_free(self):
+        sites = [(100, 104, 175), (97, 107, 175)]
+        claimed = [self._build((97, 104, 175))]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (100, 104, 175))
+
+    def test_zone_footprint_claims_its_tiles(self):
+        sites = [(95, 109, 175), (90, 90, 175)]
+        claimed = [self._build((95, 108, 175),
+                               action="create_zone",
+                               width=3, height=3)]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (90, 90, 175))
+
+    def test_other_z_is_free_and_malformed_skipped(self):
+        sites = [("x", 1, 175), (97, 104, 176)]
+        claimed = [self._build((97, 104, 175))]
+        self.assertEqual(_first_free_site(sites, claimed),
+                         (97, 104, 176))
+        self.assertIsNone(_first_free_site("nope", claimed))
 
 
 if __name__ == "__main__":

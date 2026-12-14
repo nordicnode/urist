@@ -82,6 +82,34 @@ direction, diary pet-death owner naming, guard-post
 restraint reachability (chain #25 boxed in never drew a
 haul job in ~60k ticks).
 
+## 2026-12-14 — branch `track/vg49-lp26-claim-mood` (VG-49/LP-26 claim leg + mood-spiral recovery, UNMERGED; coordinator gates)
+
+Claim leg PROVEN live scratch :192/5092 (staged category-0
+HERBALIST pair disclosed): idle-hands read 0 holders, toggled
+able 5408, decide() stripped breaking pair to COOK only, able
+5408 claimed waiting GatherPlants job 88. Relief-side holder
+copies fixed: stress_relief/slab _has_labor exclude category-0
+(able candidate preferred, sole-citizen fallback kept).
+Root-cause correction: the relief track's claim-leg DF death
+was dismiss_current with no allowlist guard dismissing
+viewscreen_dwarfmodest itself on dwarfmode/Default (DF died on
+next unpause), NOT memory pressure; guard landed (refuses
+non-dismissable, no Lua, audit refused=true). Overlapping
+workshop-site claims fixed in planner._first_free_site
+(footprint overlap; live-found kitchen site-not-free; shared
+test fixtures' mutually-overlapping sites corrected).
+Mood-spiral recovery PARTIAL: category-1 cohort (band probed
+25000-49750) craft/socialize focus reset -60000 to positive,
+category held 1, kitchen built + PrepareMeal order placed
+(unvalidated in proof, meal focus unmet), but mean stress
+level rose +312 over ~26k ticks and the unrecovered
+category-0 pair produced 4 tantrum crimes and a death
+(Zulban suffocated). USE_CASES row 3 updated, not closed.
+LP-26/VG-49 stay OPEN (PrayOrMeditate no route; category-0/
+sole-citizen recovery unproven). Suite 9357 passed, 2 skipped,
+ruff clean, scratch torn down verified rc=0.
+Proof: proof/vg49-lp26-claim-mood/PROOF.md.
+
 ## 2026-12-14 — branch `track/r2-21-yield-unverified` (R2-21 yield + UNVERIFIED audit, UNMERGED; coordinator gates)
 
 Yield-stack MEASURED live scratch :187/5087 (gen2

@@ -152,8 +152,8 @@ def _state(citizens, tick, drink, food):
 #: Area-derived sites as the daemon derives them on a healthy run
 #: (workshop sites, one bed site, no surface farm site in use, no
 #: underground farm site, stockpile already exists).
-SITES = {"workshop_sites": [(97, 96, 175), (96, 96, 175),
-                            (98, 96, 175)],
+SITES = {"workshop_sites": [(97, 96, 175), (94, 96, 175),
+                            (100, 96, 175)],
          "bed_sites": [(92, 90, 175)],
          "farm_site": (90, 95, 175),
          "food_stockpile_box": (93, 87, 175, 97, 91, 175),

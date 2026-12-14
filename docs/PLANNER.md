@@ -648,7 +648,9 @@ that could unblock it.
   from him. Relief labors (STONE_CRAFT/WOOD_CRAFT/COOK/
   CARPENTER/MASON/DETAIL) are exempt. Holder counting
   excludes category-0 holders everywhere it decides hands
-  (idle-hands, PLANT/labor-want/MINE/§11/forge sites;
+  (idle-hands, PLANT/labor-want/MINE/§11/forge sites,
+  and the relief-side `stress_relief._has_labor` /
+  `slab._has_labor` copies — vg49-lp26-claim-mood;
   category 1 counts, unreadable stress fails closed) —
   before this, a breaking holder read a labor want as met
   while queued work sat handless. See STRESS.md §2.7.

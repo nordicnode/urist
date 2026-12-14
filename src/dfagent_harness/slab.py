@@ -280,17 +280,40 @@ def count_jobs(jobs: Any, job_type: Any) -> int:
     return n
 
 
+def _stress_category(citizen: dict[str, Any]) -> int:
+    """Stress category, 0 (breaking) when unreadable — the
+    idle._stress_category fail-closed rule, restated locally.
+    A missing or malformed stress record must never read as
+    calm hands for the slab chain."""
+    stress = citizen.get("stress")
+    if not isinstance(stress, dict):
+        return 0
+    category = stress.get("category")
+    if not isinstance(category, int) \
+            or isinstance(category, bool) \
+            or category not in range(7):
+        return 0
+    return category
+
+
 def _has_labor(citizens: Any, labor: str) -> bool:
-    """True when a sane citizen holds ``labor``. An insane
+    """True when an able citizen holds ``labor``. An insane
     holder does not count (LP-21: mood 5/6/7 — he takes no
     orders, so a work step gated on his labor would sit
-    unworked). Malformed input never raises."""
+    unworked), and neither does a sane category-0 holder
+    (VG-49: he takes no work jobs at all, so the slab work
+    step gated on his MASON/DETAIL would sit unworked while
+    the toggle onto an able dwarf never fires). Category 1
+    counts; unreadable stress reads category 0 (fail-closed).
+    Malformed input never raises."""
     if not isinstance(citizens, (list, tuple)):
         return False
     for citizen in citizens:
         if not isinstance(citizen, dict):
             continue
         if _is_insane(citizen):
+            continue
+        if _stress_category(citizen) == 0:
             continue
         labors = citizen.get("labors")
         if isinstance(labors, list) and labor in labors:
@@ -322,8 +345,13 @@ def _first_without_labor(citizens: Any, labor: str,
     excluded = tuple(exclude_professions) \
         if isinstance(exclude_professions, (list, tuple, set,
                                             frozenset)) else ()
+    # VG-49: an able candidate (category >= 1) wins over a
+    # breaking one even at a higher id — a toggle on the
+    # breaking dwarf is wasted while able hands exist.
+    # Category 0 is the fallback only when nobody able
+    # qualifies (sole-citizen slab route).
     best: Optional[dict[str, Any]] = None
-    best_id: Optional[int] = None
+    best_key: Optional[tuple[int, int]] = None
     for citizen in citizens:
         if not isinstance(citizen, dict):
             continue
@@ -337,9 +365,10 @@ def _first_without_labor(citizens: Any, labor: str,
         cid = citizen.get("id")
         if not isinstance(cid, int) or isinstance(cid, bool):
             continue
-        if best_id is None or cid < best_id:
+        key = (0 if _stress_category(citizen) >= 1 else 1, cid)
+        if best_key is None or key < best_key:
             best = citizen
-            best_id = cid
+            best_key = key
     return best
 
 

@@ -193,6 +193,18 @@ Verified live 2026-11-26:
   `blocked_by="tradegoods/NoTraders"`, with the reason naming the
   screen and the allowlist. The screen was NOT dismissed (focus
   stayed on it until the test cleaned it up by hand).
+- **dismiss_current guards itself (live root cause 2026-12-14):**
+  `advance()` classified before dismissing, but `dismiss_current`
+  had no allowlist check of its own — a direct caller on playable
+  `dwarfmode/Default` dismissed `viewscreen_dwarfmodest` itself
+  (`dismissed=true, removed=true`) and DF died on the next
+  unpause. This killed three scratch DFs on the
+  vg49-lp26-claim-mood track and the lp26-vg49-relief claim leg
+  before it (misattributed then to memory pressure).
+  `dismiss_current` now classifies `focus_before` via
+  `classify_focus` and refuses anything not dismissable: no Lua
+  runs, audit returns `refused=true` with kind and reason.
+  Proof: `proof/vg49-lp26-claim-mood/PROOF.md`.
 
 ## The meeting screen (verified live 2026-11-27)
 

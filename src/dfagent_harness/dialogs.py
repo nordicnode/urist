@@ -716,6 +716,24 @@ def dismiss_current(client: DFHackClient) -> dict[str, Any]:
     from pathlib import Path
 
     focus_before = _guarded("dismiss:focus_before", current_focus, client)
+    # Guard (vg49-lp26-claim-mood, live scratch 2026-12-14):
+    # dismiss_current had no allowlist check of its own —
+    # advance() classified first, but a direct caller on the
+    # playable dwarfmode screen dismissed viewscreen_dwarfmodest
+    # itself and DF died on the next unpause (three scratch
+    # deaths, previously misattributed to memory pressure; the
+    # lp26-vg49-relief claim leg died the same way). Refuse
+    # anything classify_focus does not call dismissable: no
+    # Lua runs, the audit names the refusal.
+    kind, dismissable, reason = classify_focus(focus_before)
+    if not dismissable:
+        return {"focus_before": focus_before,
+                "focus_after": focus_before,
+                "dismissed": False, "screen": None,
+                "removed": False, "refused": True,
+                "kind": kind,
+                "reason": (f"refusing to dismiss {focus_before!r}: "
+                           f"{kind} ({reason})")}
     # VG-14: capture before dismiss — after dismiss the screen
     # (and its text) is gone.
     textviewer = None

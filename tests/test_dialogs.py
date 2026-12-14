@@ -1107,6 +1107,36 @@ def test_dismiss_current_refused_is_not_pending(monkeypatch):
     assert audit["removed"] is False
 
 
+def test_dismiss_current_refuses_non_dismissable_screens(monkeypatch):
+    # Live scratch 2026-12-14 (vg49-lp26-claim-mood): a direct
+    # dismiss_current on the playable dwarfmode screen dismissed
+    # viewscreen_dwarfmodest itself and DF died on the next
+    # unpause — three scratch deaths misattributed to memory
+    # pressure. dismiss_current must refuse anything
+    # classify_focus does not call dismissable, running no Lua.
+    import dfagent_harness.dialogs as dialogs
+
+    class _NoLuaClient:
+        def run_lua_json(self, code, timeout=None):
+            raise AssertionError(
+                "dismiss Lua must not run for a refused screen")
+
+    for focus, kind in (("dwarfmode/Default", "non_modal"),
+                        ("title", "non_modal"),
+                        ("topicmeeting", "undismissable"),
+                        ("some_unknown_screen", "unknown"),
+                        (None, "unknown")):
+        monkeypatch.setattr(dialogs, "current_focus",
+                            lambda client, f=focus: f)
+        audit = dismiss_current(_NoLuaClient())
+        assert audit["dismissed"] is False, focus
+        assert audit["removed"] is False, focus
+        assert audit["refused"] is True, focus
+        assert audit["kind"] == kind, focus
+        assert audit["focus_before"] == focus
+        assert "refusing to dismiss" in audit["reason"]
+
+
 def test_journal_detail_renders_pending_removal():
     # VG-36c: a dismissed screen whose removal is pending reads
     # as pending in the journal line, not as removed=None.

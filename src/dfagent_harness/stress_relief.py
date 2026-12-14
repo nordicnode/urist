@@ -277,6 +277,20 @@ def worst_need_focus(citizens: Any, need: Any,
     return worst, worst_citizen
 
 
+def _stress_category(citizen: dict[str, Any]) -> int:
+    """Stress category, 0 (breaking) when unreadable — the
+    idle._stress_category fail-closed rule, restated locally
+    so this module keeps its import surface. A missing or
+    malformed stress record must never read as calm hands."""
+    stress = citizen.get("stress")
+    if not isinstance(stress, dict):
+        return 0
+    category = stress.get("category")
+    if not _is_int(category) or category not in range(7):
+        return 0
+    return category
+
+
 def _neediest_without_labor(citizens: Any, need: str, labor: str
                             ) -> Optional[dict[str, Any]]:
     """The citizen with the deepest focus for ``need`` among
@@ -291,8 +305,14 @@ def _neediest_without_labor(citizens: Any, need: str, labor: str
     """
     if not isinstance(citizens, (list, tuple)):
         return None
+    # VG-49: a category-0 dwarf takes no work jobs, so a
+    # relief toggle aimed at him while an able dwarf exists
+    # is wasted — the able candidate wins even at a shallower
+    # focus. Category 0 is only the fallback when nobody able
+    # qualifies (the sole-citizen LP-26 relief exception: his
+    # labor is still the only route there is).
     best: Optional[dict[str, Any]] = None
-    best_focus: Optional[int] = None
+    best_key: Optional[tuple[int, int, int]] = None
     for citizen in citizens:
         if not isinstance(citizen, dict):
             continue
@@ -303,19 +323,22 @@ def _neediest_without_labor(citizens: Any, need: str, labor: str
             continue
         focus, _ = worst_need_focus([citizen], need)
         if focus is None:
-            continue
+            # No entry for this need: focus reads 0, so an
+            # able dwarf with no need entry still beats a
+            # breaking candidate (band sorts first) while a
+            # deep-need able dwarf beats him on focus.
+            focus = 0
         cid = citizen.get("id")
-        if best is None or focus < best_focus or (
-                focus == best_focus and _is_int(cid)
-                and _is_int(best.get("id"))
-                and cid < best["id"]):
+        key = (0 if _stress_category(citizen) >= 1 else 1,
+               focus, cid if _is_int(cid) else 1 << 62)
+        if best_key is None or key < best_key:
             best = citizen
-            best_focus = focus
+            best_key = key
     return best
 
 
 def _has_labor(citizens: Any, labor: str) -> bool:
-    """True when a SANE citizen holds ``labor``. An insane
+    """True when an ABLE citizen holds ``labor``. An insane
     citizen (LP-21: mood 5/6/7 Melancholy/Raving/Berserk)
     takes no orders, so his holding the labor must not read
     as "held": the craft / kitchen build steps would
@@ -328,7 +351,17 @@ def _has_labor(citizens: Any, labor: str) -> bool:
     shared-helper refactor stays flagged-not-done. A missing
     or malformed mood reads as sane (fail-open, like
     ``_is_insane``): an unreadable record must never
-    silently drop a dwarf from relief."""
+    silently drop a dwarf from relief. A sane category-0
+    holder does not count either (VG-49: he takes no work
+    jobs at all — Logem held COOK-class labors for 68k+
+    ticks and claimed nothing, so counting him reads the
+    meal/construction route as staffed while the queued
+    work sits handless and the toggle onto an able dwarf
+    never fires; idle._holders and planner._able_holder
+    already exclude him, this was the relief-side copy that
+    missed it). Category 1 counts: a highly stressed dwarf
+    works. Unreadable stress reads category 0 (fail-closed,
+    _stress_category) and does not count."""
     if not isinstance(citizens, (list, tuple)):
         return False
     for citizen in citizens:
@@ -336,10 +369,28 @@ def _has_labor(citizens: Any, labor: str) -> bool:
             continue
         if _is_insane(citizen):
             continue
+        if _stress_category(citizen) == 0:
+            continue
         labors = citizen.get("labors")
         if isinstance(labors, list) and labor in labors:
             return True
     return False
+
+
+def _breaking_holder(citizens: Any, labor: str) -> bool:
+    """True when a sane category-0 citizen holds ``labor``.
+    The sole-citizen fallthrough: with nobody lacking the
+    labor to toggle, his holding it is the only route there
+    is, so the build/order step fires instead of silence.
+    An insane holder is not this — LP-21 silence stands."""
+    if not isinstance(citizens, (list, tuple)):
+        return False
+    return any(
+        isinstance(c, dict) and not _is_insane(c)
+        and _stress_category(c) == 0
+        and isinstance(c.get("labors"), list)
+        and labor in c["labors"]
+        for c in citizens)
 
 
 def craft_step(summary: Any, workshop_sites: Any
@@ -478,28 +529,30 @@ def craft_step(summary: Any, workshop_sites: Any
             # never general candidacy.
             neediest = _neediest_without_labor(
                 citizens, CRAFT_NEED, construction_labor)
-            if neediest is None:
+            if neediest is None and not _breaking_holder(
+                    citizens, construction_labor):
                 return None
-            name = neediest.get("name") or f"#{neediest.get('id')}"
-            return {
-                "priority": 4, "domain": "needs",
-                "decision": f"enable {construction_labor} on "
-                            f"{name} (craft relief — workshop "
-                            f"build)",
-                "reason": (f"{name}'s CraftObject need is deeply "
-                           f"unmet (focus {focus}) and nobody "
-                           f"holds {construction_labor} — enable "
-                           f"it first (STRESS.md §2.5 "
-                           f"exception: the construction labor "
-                           f"is part of the relief build; VG-55: "
-                           f"the labor is not required to build, "
-                           f"the toggle is retained so the relief "
-                           f"flow is unchanged)"),
-                "action": "labor_toggle",
-                "kwargs": {"unit": neediest.get("id"),
-                           "labor": construction_labor, "on": True},
-                "goal_key": (f"labor:{construction_labor}:"
-                             f"{neediest.get('id')}")}
+            if neediest is not None:
+                name = neediest.get("name") or f"#{neediest.get('id')}"
+                return {
+                    "priority": 4, "domain": "needs",
+                    "decision": f"enable {construction_labor} on "
+                                f"{name} (craft relief — workshop "
+                                f"build)",
+                    "reason": (f"{name}'s CraftObject need is deeply "
+                               f"unmet (focus {focus}) and nobody "
+                               f"holds {construction_labor} — enable "
+                               f"it first (STRESS.md §2.5 "
+                               f"exception: the construction labor "
+                               f"is part of the relief build; VG-55: "
+                               f"the labor is not required to build, "
+                               f"the toggle is retained so the relief "
+                               f"flow is unchanged)"),
+                    "action": "labor_toggle",
+                    "kwargs": {"unit": neediest.get("id"),
+                               "labor": construction_labor, "on": True},
+                    "goal_key": (f"labor:{construction_labor}:"
+                                 f"{neediest.get('id')}")}
         return {
             "priority": 4, "domain": "needs",
             "decision": "build a craftsdwarf's workshop "
@@ -559,9 +612,20 @@ def craft_step(summary: Any, workshop_sites: Any
             # a toggle the game will refuse.
             target = worst
             target_focus = focus
-            if _is_insane(worst):
-                target = _neediest_without_labor(
-                    citizens, CRAFT_NEED, craft_labor)
+            # VG-49: the neediest dwarf at breaking point
+            # takes no work jobs; while an able dwarf lacking
+            # the labor exists, the toggle goes to him (he can
+            # claim the craft and satisfy his own need)
+            # instead of the breaking dwarf. Sole-citizen: no
+            # able candidate, the toggle stays on him (the
+            # LP-26 relief exception).
+            candidate = _neediest_without_labor(
+                citizens, CRAFT_NEED, craft_labor)
+            if _is_insane(worst) or (
+                    _stress_category(worst) == 0
+                    and candidate is not None
+                    and _stress_category(candidate) >= 1):
+                target = candidate
                 if (target is None
                         or not _is_int(target.get("id"))):
                     target = None
@@ -575,11 +639,16 @@ def craft_step(summary: Any, workshop_sites: Any
                 if target is not worst:
                     worst_name = (worst.get("name")
                                   or f"#{worst_id}")
-                    worst_mood = (worst.get("mood_name")
-                                  or "insane")
+                    if _is_insane(worst):
+                        worst_state = (worst.get("mood_name")
+                                       or "insane")
+                        worst_why = "takes no orders"
+                    else:
+                        worst_state = "at breaking point"
+                        worst_why = "takes no work jobs (VG-49)"
                     redirect = (f" (the neediest dwarf, "
-                                f"{worst_name}, is {worst_mood} "
-                                f"and takes no orders, so the "
+                                f"{worst_name}, is {worst_state} "
+                                f"and {worst_why}, so the "
                                 f"labor goes to the neediest "
                                 f"dwarf who can work)")
                 return {
@@ -596,6 +665,36 @@ def craft_step(summary: Any, workshop_sites: Any
                     "kwargs": {"unit": target_id,
                                "labor": craft_labor, "on": True},
                     "goal_key": f"labor:{craft_labor}:{target_id}"}
+    # VG-49 holder case: the neediest dwarf holds the craft
+    # labor but is at breaking point (or insane) and will not
+    # claim, and no able holder exists — queueing now sits
+    # handless while an able deep-need dwarf lacks the labor.
+    # Toggle him first; the queue fires next tick.
+    if not _has_labor(citizens, craft_labor):
+        candidate = _neediest_without_labor(
+            citizens, CRAFT_NEED, craft_labor)
+        if (candidate is not None
+                and _stress_category(candidate) >= 1
+                and _is_int(candidate.get("id"))):
+            cand_focus, _ = worst_need_focus(
+                [candidate], CRAFT_NEED)
+            name = candidate.get("name") or f"#{candidate['id']}"
+            return {
+                "priority": 4, "domain": "needs",
+                "decision": f"enable {craft_labor} on {name} "
+                            "(craft relief)",
+                "reason": (f"{name}'s CraftObject need is "
+                           f"deeply unmet (focus {cand_focus}) "
+                           f"and no able dwarf holds "
+                           f"{craft_labor} — the only holder "
+                           f"takes no work jobs (VG-49), so "
+                           f"enabling it on {name} puts the "
+                           f"queued craft in able hands"),
+                "action": "labor_toggle",
+                "kwargs": {"unit": candidate.get("id"),
+                           "labor": craft_labor, "on": True},
+                "goal_key": f"labor:{craft_labor}:"
+                            f"{candidate.get('id')}"}
     if _queued_jobs(summary, "MakeCrafts") > 0:
         return None
     # LP-26 stress fix: a craft is stone OR wood (materials
@@ -717,27 +816,29 @@ def cook_step(summary: Any, workshop_sites: Any = None,
             # is not rewired.
             neediest = _neediest_without_labor(
                 citizens, MEAL_NEED, construction_labor)
-            if neediest is None:
+            if neediest is None and not _breaking_holder(
+                    citizens, construction_labor):
                 return None
-            name = neediest.get("name") or f"#{neediest.get('id')}"
-            return {
-                "priority": 4, "domain": "needs",
-                "decision": f"enable {construction_labor} on "
-                            f"{name} (meal relief — kitchen build)",
-                "reason": (f"{name}'s EatGoodMeal need is deeply "
-                           f"unmet (focus {focus}) and nobody "
-                           f"holds {construction_labor} — enable "
-                           f"it first (STRESS.md §2.5 "
-                           f"exception: the construction labor "
-                           f"is part of the relief build; VG-55: "
-                           f"the labor is not required to build, "
-                           f"the toggle is retained so the relief "
-                           f"flow is unchanged)"),
-                "action": "labor_toggle",
-                "kwargs": {"unit": neediest.get("id"),
-                           "labor": construction_labor, "on": True},
-                "goal_key": (f"labor:{construction_labor}:"
-                             f"{neediest.get('id')}")}
+            if neediest is not None:
+                name = neediest.get("name") or f"#{neediest.get('id')}"
+                return {
+                    "priority": 4, "domain": "needs",
+                    "decision": f"enable {construction_labor} on "
+                                f"{name} (meal relief — kitchen build)",
+                    "reason": (f"{name}'s EatGoodMeal need is deeply "
+                               f"unmet (focus {focus}) and nobody "
+                               f"holds {construction_labor} — enable "
+                               f"it first (STRESS.md §2.5 "
+                               f"exception: the construction labor "
+                               f"is part of the relief build; VG-55: "
+                               f"the labor is not required to build, "
+                               f"the toggle is retained so the relief "
+                               f"flow is unchanged)"),
+                    "action": "labor_toggle",
+                    "kwargs": {"unit": neediest.get("id"),
+                               "labor": construction_labor, "on": True},
+                    "goal_key": (f"labor:{construction_labor}:"
+                                 f"{neediest.get('id')}")}
         return {
             "priority": 4, "domain": "needs",
             "decision": "build a kitchen (meal relief)",
@@ -750,21 +851,23 @@ def cook_step(summary: Any, workshop_sites: Any = None,
     if not _has_labor(citizens, COOK_LABOR):
         neediest = _neediest_without_labor(
             citizens, MEAL_NEED, COOK_LABOR)
-        if neediest is None:
+        if neediest is None and not _breaking_holder(
+                citizens, COOK_LABOR):
             return None
-        name = neediest.get("name") or f"#{neediest.get('id')}"
-        return {
-            "priority": 4, "domain": "needs",
-            "decision": f"enable {COOK_LABOR} on {name} "
-                        "(meal relief)",
-            "reason": (f"{name}'s EatGoodMeal need is deeply "
-                       f"unmet (focus {focus}) and nobody holds "
-                       f"{COOK_LABOR} — relief labor (STRESS.md "
-                       f"§2.5 exception: the labor IS the relief)"),
-            "action": "labor_toggle",
-            "kwargs": {"unit": neediest.get("id"),
-                       "labor": COOK_LABOR, "on": True},
-            "goal_key": f"labor:{COOK_LABOR}:{neediest.get('id')}"}
+        if neediest is not None:
+            name = neediest.get("name") or f"#{neediest.get('id')}"
+            return {
+                "priority": 4, "domain": "needs",
+                "decision": f"enable {COOK_LABOR} on {name} "
+                            "(meal relief)",
+                "reason": (f"{name}'s EatGoodMeal need is deeply "
+                           f"unmet (focus {focus}) and nobody holds "
+                           f"{COOK_LABOR} — relief labor (STRESS.md "
+                           f"§2.5 exception: the labor IS the relief)"),
+                "action": "labor_toggle",
+                "kwargs": {"unit": neediest.get("id"),
+                           "labor": COOK_LABOR, "on": True},
+                "goal_key": f"labor:{COOK_LABOR}:{neediest.get('id')}"}
     if _queued_jobs(summary, "PrepareMeal") > 0 \
             or _pending_manager_order_amount(summary, "PrepareMeal") \
             > 0:

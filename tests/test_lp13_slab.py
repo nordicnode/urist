@@ -495,11 +495,21 @@ class TestHasLabor(unittest.TestCase):
         self.assertFalse(_has_labor([rec], "MASON"))
 
     def test_sane_holder_counts(self):
-        mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"])
+        # Able holder: äs live clean-base stress 286/cat 3.
+        mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"],
+                     stress={"level": 286, "category": 3})
         self.assertTrue(_has_labor([mason], "MASON"))
 
-    def test_insane_plus_sane_counts(self):
+    def test_breaking_holder_does_not_count(self):
+        # VG-49: LOGEM is stress 100000/category 0 live; a
+        # sane breaking MASON holder takes no work jobs, so
+        # the slab chain must not read him as hands.
         mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"])
+        self.assertFalse(_has_labor([mason], "MASON"))
+
+    def test_insane_plus_sane_counts(self):
+        mason = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"],
+                     stress={"level": 286, "category": 3})
         self.assertTrue(
             _has_labor([self._insane_mason(), mason], "MASON"))
 
@@ -514,6 +524,7 @@ class TestHasLabor(unittest.TestCase):
         for mood_kw in ({"mood": 6.0}, {"mood": True},
                         {"mood_name": 6}):
             rec = dict(LOGEM, labors=LOGEM["labors"] + ["MASON"],
+                       stress={"level": 286, "category": 3},
                        **mood_kw)
             self.assertTrue(_has_labor([rec], "MASON"),
                             f"{mood_kw!r}")

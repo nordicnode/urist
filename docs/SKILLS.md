@@ -111,16 +111,35 @@ worked deviation verified by a distinct outcome verdict
 records a second success and promotes; the same verdict
 credited to several ticks is one success. Event tags derive
 from the outcome route (food -> `low_food`, drink ->
-`low_drink`), never from the reason text. Capture is
-idempotent across passes and restarts.
+`low_drink`, and the production routes that directly answer
+a briefing: coffins -> `unburied_dead`, slabs -> `ghost`,
+cages -> `jail_short`, charcoal -> `fuel_out`), never from
+the reason text. Capture breadth is the outcome tracker's:
+the food/drink survival ladders plus verification-only
+production routes (beds, coffins, cages, slabs, charcoal,
+bins/doors/tables/chairs/chests/cabinets, buckets, blocks,
+mechanisms, chains, corkscrews, pipes, nest boxes, ash,
+potash, lye, cloth, garments, weapons, bars, millstones,
+querns, chopped wood, workshop builds) whose metric is a
+direct stock/building count. Production routes have no
+escalation ladder and ban nothing; the verdict is evidence
+for capture, not planner policy. Capture is idempotent
+across passes and restarts.
 
-Each run also writes a deterministic synthesis over the
-lessons + capture report + library: bounded lines naming
-what worked, what keeps failing, and what is offered where,
-stored in `reflection.json` and returned by
-`GET /v1/reflection` (`synthesis`, with per-event lines in
-`by_event`). It is structured distillation, not
-model-written prose.
+Each run also writes a synthesis over the lessons + capture
+report + library: bounded lines naming what worked, what
+keeps failing, and what is offered where, stored in
+`reflection.json` and returned by `GET /v1/reflection`
+(`synthesis`, with per-event lines in `by_event`). Under the
+llm decider (config `reflection_model_synthesis`, default
+on) one model call per run rewrites the deterministic
+distillation into prose (`method: "model"`, model label
+recorded) under strict validation: same bounds, `by_event`
+kinds only from the deterministic record, counts/deviations
+carried unchanged. Any model failure falls back to the
+deterministic synthesis with `model_error` naming why;
+rule/external deciders never call a provider from
+reflection.
 
 Briefings fold the offering in: an attention item whose
 briefing kind has promoted skills declared relevant to it
@@ -141,12 +160,9 @@ offered unasked.
 
 ## Not built (the R2-28 remainder)
 
-- Model-written synthesis over the lessons (the dreaming half
-  beyond deterministic distillation): no model call is wired
-  into reflection; the synthesis above is deterministic.
 - Capture from acted-where-no-suggestion ticks and from idle
   ticks: detection counts the former separately and cannot
   see the latter (no rows), so neither mints.
-- Outcome routes beyond food/drink: capture mints only what
-  the outcome tracker verifies, which today is survival
-  routes only.
+- Outcome routes with no direct stock/building count
+  (engraving, crafts, animal state-guarded jobs, digging):
+  capture mints only what the outcome tracker verifies.

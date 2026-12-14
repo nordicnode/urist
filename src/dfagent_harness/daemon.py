@@ -1055,6 +1055,13 @@ class DaemonConfig:
     # planner tick by construction. Set in config.json.
     reflection_interval_s: float = 60.0
     reflection_threshold: int = 20
+    # Model-written reflection synthesis (RR4-3): when True
+    # AND the decider is "llm", each reflection run makes one
+    # model call (decision_llm.synthesize_text) to rewrite
+    # the deterministic synthesis; any failure falls back to
+    # deterministic with the error named. Rule/external
+    # deciders never call a provider from reflection.
+    reflection_model_synthesis: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.loop_paused, bool):
@@ -1076,6 +1083,11 @@ class DaemonConfig:
             raise ValueError(
                 f"bad reflection_threshold: "
                 f"{self.reflection_threshold!r}")
+        if not isinstance(self.reflection_model_synthesis,
+                          bool):
+            raise ValueError(
+                f"bad reflection_model_synthesis: "
+                f"{self.reflection_model_synthesis!r}")
         if self.diary_writer not in ("llm", "external"):
             raise ValueError(
                 f"bad diary_writer: {self.diary_writer!r} "
@@ -4545,6 +4557,17 @@ class Daemon:
             self._tick_watch_check()
             self._stop.wait(interval)
 
+    def _reflection_synthesize_fn(self) -> Any:
+        """The model transport for reflection synthesis, or
+        None: only under the llm decider with the config flag
+        on. Rule/external reflection stays deterministic and
+        provider-free."""
+        if self.config.decider != "llm" \
+                or not self.config.reflection_model_synthesis:
+            return None
+        from .decision_llm import synthesize_text
+        return synthesize_text
+
     def _reflection_loop(self) -> None:
         """R2-28 reflection on its own thread: periodic,
         importance-triggered, never on the planner tick. A
@@ -4559,7 +4582,8 @@ class Daemon:
             try:
                 result = reflect(
                     self.state_dir,
-                    threshold=self.config.reflection_threshold)
+                    threshold=self.config.reflection_threshold,
+                    synthesize_fn=self._reflection_synthesize_fn())
             except Exception as exc:  # noqa: BLE001 - journal, retry
                 message = f"{type(exc).__name__}: {exc}"
                 if message != self._reflection_last_error:
@@ -4583,7 +4607,14 @@ class Daemon:
                         f"capture minted "
                         f"{result.get('capture', {}).get('minted')} "
                         f"promoted "
-                        f"{result.get('capture', {}).get('promoted')})")
+                        f"{result.get('capture', {}).get('promoted')}; "
+                        f"synthesis "
+                        f"{(result.get('synthesis') or {}).get('method')}"
+                        + (f" model_error="
+                           f"{result['synthesis']['model_error']}"
+                           if (result.get('synthesis') or {})
+                           .get('model_error') else "")
+                        + ")")
                 except Exception:  # noqa: BLE001
                     pass
 

@@ -284,11 +284,14 @@ gain in the ablation or go.
   second distinct verdict promotes), and promoted skills /
   deviation lessons / synthesis lines fold into the attention
   briefing for their declared event kind.
-- **Reflection / dreaming** (GOAL.md step 6): deterministic,
+- **Reflection / dreaming** (GOAL.md step 6):
   importance-triggered synthesis over the journal + history +
   skill library on the daemon's own thread, lessons + synthesis
   offered at GET /v1/reflection and folded into briefings.
-  Model-written synthesis is not built.
+  Model-written synthesis is built (one validated model call
+  per run under the llm decider, deterministic fallback with
+  the failure named), and capture mints from
+  outcome-verified production routes as well as food/drink.
 - **Seasonal/yearly rolling summaries, general question
   retrieval, full causal linking** (GOAL.md step 4 remainder):
   not built. The diary carries the daily story; the longer arcs
@@ -381,7 +384,8 @@ reasons that are the harness's fault, not the agent's.
 - Briefing drift: the caravan briefing names trading the agent
   cannot do (§2.8).
 - Briefing folding for the skill library/reflection exists
-  (§2.8); model-written synthesis does not.
+  (§2.8), as does model-written synthesis with deterministic
+  fallback.
 - The suggestion covers survival only; the top bar is unmet
   outside survival (§2.2).
 

@@ -1332,6 +1332,34 @@ class ModelAttempt:
     model: str | None = None
 
 
+def synthesize_text(prompt: str,
+                    timeout: float = 60.0) -> tuple[str, str]:
+    """One model call for reflection synthesis (RR4-3).
+
+    The reflection thread's transport: primary provider, one
+    fallback attempt on a non-auth failure, single-attempt
+    HTTP each (:func:`_chat_once`, runaway max_tokens guard
+    included). Auth failure is hard (no second leg -- same
+    credential). Returns (reply text, model label); raises
+    ModelCallError on failure, which reflection turns into
+    the deterministic fallback with the error named. Never
+    called on the planner tick."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ModelCallError("parse_failure", "model",
+                             "empty synthesis prompt")
+    messages = [{"role": "user", "content": prompt}]
+    try:
+        text, _rid = _chat_once(PRIMARY_PROVIDER, messages,
+                                timeout)
+        return text, PRIMARY_PROVIDER.decider
+    except ModelCallError as exc:
+        if exc.breaker == "auth":
+            raise
+        text, _rid = _chat_once(FALLBACK_PROVIDER, messages,
+                                timeout)
+        return text, FALLBACK_PROVIDER.decider
+
+
 class ModelDecider:
     """The live-loop model decider (design §2.1 + §2.5).
 

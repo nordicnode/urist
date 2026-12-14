@@ -45,13 +45,20 @@ Lessons distilled (each carries its evidence pointers):
   record predates that journaling is refused by name in the
   lesson evidence, never minted on invented identity.
 
-Each run also writes a deterministic synthesis over the
-lessons + capture report + library (``synthesize``): bounded
-lines naming what worked, what keeps failing, and what is
-offered where, stored beside the lessons and read back with
-them. It is structured distillation, NOT model-written
-prose -- that half of dreaming is still unbuilt and is named
-as such in docs/SKILLS.md. ``briefing_offerings`` folds the
+Each run also writes a synthesis over the lessons + capture
+report + library: bounded lines naming what worked, what
+keeps failing, and what is offered where, stored beside the
+lessons and read back with them. When the caller wires a
+model (``reflect(..., synthesize_fn=...)`` -- the daemon does
+so only under the llm decider), the model rewrites the
+deterministic distillation into prose lines under strict
+validation (``model_synthesize``): same bounds, by_event
+kinds only from the deterministic set, counts/deviations
+carried unchanged from the record. Any model failure --
+transport, auth, malformed or out-of-bounds reply -- falls
+back to the deterministic synthesis with the failure named
+in ``model_error``; reflection never fails on the model.
+``briefing_offerings`` folds the
 promoted skills, deviation lessons, and per-event synthesis
 lines into the attention briefings (promoted skills only,
 declared event tags only, bounded per kind).
@@ -142,10 +149,22 @@ def _validate_lesson(value: Any) -> dict[str, Any]:
 def _validate_synthesis(value: Any) -> Any:
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != {
+    if not isinstance(value, dict) or not {
             "method", "headline", "lines", "by_event",
-            "counts", "deviations", "run"} \
-            or value["method"] != "deterministic" \
+            "counts", "deviations", "run"} <= set(value) <= {
+            "method", "headline", "lines", "by_event",
+            "counts", "deviations", "run", "model",
+            "model_error"} \
+            or value["method"] not in ("deterministic",
+                                       "model") \
+            or (value["method"] == "model"
+                and not (isinstance(value.get("model"), str)
+                         and value["model"].strip()
+                         and len(value["model"]) <= 200)) \
+            or ("model_error" in value
+                and not (isinstance(value["model_error"], str)
+                         and value["model_error"].strip()
+                         and len(value["model_error"]) <= 500)) \
             or not isinstance(value["headline"], str) \
             or not value["headline"].strip() \
             or len(value["headline"]) > 500 \
@@ -222,15 +241,19 @@ def _save(state_dir: Path, store: dict[str, Any]) -> None:
 
 def _read_journal(state_dir: Path) -> tuple[list[dict[str, Any]],
                                              list[dict[str, Any]]]:
-    """Decisions + daemon events, read-only. No journal.db (or
-    no tables yet) is an empty record, not an error; a corrupt
-    database fails loudly by name."""
+    """Decisions + daemon events. No journal.db (or no tables
+    yet) is an empty record, not an error; a corrupt database
+    fails loudly by name. The connection is read/write even
+    though every query is a SELECT: after an unclean daemon
+    death a hot -journal file needs rollback recovery, which
+    a mode=ro open cannot do ("attempt to write a readonly
+    database", RR4-3 scratch proof) -- reflection must read
+    the journal the crash left, not refuse it."""
     path = Path(state_dir) / "journal.db"
     if not path.exists():
         return [], []
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True,
-                             timeout=5.0)
+        db = sqlite3.connect(path, timeout=5.0)
         try:
             tables = {r[0] for r in db.execute(
                 "SELECT name FROM sqlite_master "
@@ -544,8 +567,9 @@ def synthesize(lessons: Any, capture: Any,
     invented beyond naming the record. ``by_event`` carries
     the lines relevant to one briefing kind (from deviation
     lessons' declared event tags and promoted skills' tags),
-    which is what briefing fold-in surfaces. Model-written
-    synthesis is NOT this; it remains unbuilt (docs/SKILLS.md).
+    which is what briefing fold-in surfaces. This is also the
+    fallback ``model_synthesize`` returns on any model
+    failure, and the record its prose must stay inside.
     """
     lessons = [x for x in lessons if isinstance(x, dict)] \
         if isinstance(lessons, list) else []
@@ -609,6 +633,132 @@ def synthesize(lessons: Any, capture: Any,
         "run": run_no})
 
 
+def _synthesis_prompt(deterministic: dict[str, Any],
+                      lessons: list[dict[str, Any]]) -> str:
+    """The model prompt: the deterministic record, nothing
+    else. Bounded: at most 12 lesson summaries."""
+    lesson_lines = [
+        f"- [{x.get('kind')}] {str(x.get('summary'))[:300]}"
+        for x in lessons[:12] if isinstance(x, dict)]
+    return (
+        "You are the reflection synthesis for an autonomous "
+        "Dwarf Fortress harness. Rewrite the record below as "
+        "brief prose for the deciding model. Use ONLY facts "
+        "in the record: invent no numbers, names, causes or "
+        "events. Reply with ONLY a JSON object: "
+        '{"headline": "<=500 chars", "lines": ["<=300 chars", '
+        '... at most 12], "by_event": {"<kind>": ["<=300 '
+        'chars", ... at most 4]}}. by_event kinds must come '
+        "only from: "
+        + (", ".join(sorted(deterministic["by_event"]))
+           or "(none -- by_event must be {})")
+        + ".\n\nDeterministic headline: "
+        + deterministic["headline"]
+        + "\nDeterministic lines:\n"
+        + "\n".join(f"- {x}" for x in deterministic["lines"])
+        + "\nLessons:\n" + "\n".join(lesson_lines)
+        + "\nCounts: " + json.dumps(deterministic["counts"],
+                                     sort_keys=True)
+        + "\nDeviations: "
+        + json.dumps(deterministic["deviations"],
+                     sort_keys=True))
+
+
+def _parse_model_synthesis(text: Any,
+                           deterministic: dict[str, Any]
+                           ) -> dict[str, Any]:
+    """Validate a model reply into a synthesis, or raise
+    ReflectionError naming the defect. Untrusted input: every
+    type/bound/kind is checked; counts, deviations and run
+    are carried from the deterministic record, never taken
+    from the model."""
+    if not isinstance(text, str) or not text.strip():
+        raise ReflectionError("model synthesis reply is empty")
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.strip("`").strip()
+        if body.lower().startswith("json"):
+            body = body[4:].strip()
+    try:
+        parsed = json.loads(body)
+    except ValueError as exc:
+        raise ReflectionError(
+            f"model synthesis reply is not JSON: {exc}")
+    if not isinstance(parsed, dict) or set(parsed) != {
+            "headline", "lines", "by_event"}:
+        raise ReflectionError(
+            "model synthesis reply has the wrong shape")
+    headline, lines, by_event = (parsed["headline"],
+                                 parsed["lines"],
+                                 parsed["by_event"])
+    if not isinstance(headline, str) \
+            or not headline.strip() or len(headline) > 500:
+        raise ReflectionError(
+            "model synthesis headline invalid")
+    if not isinstance(lines, list) or not lines \
+            or len(lines) > 12 or any(
+                not isinstance(x, str) or not x.strip()
+                or len(x) > 300 for x in lines):
+        raise ReflectionError("model synthesis lines invalid")
+    if not isinstance(by_event, dict):
+        raise ReflectionError(
+            "model synthesis by_event invalid")
+    allowed = set(deterministic["by_event"])
+    for kind, kind_lines in by_event.items():
+        if kind not in allowed:
+            raise ReflectionError(
+                f"model synthesis by_event kind {kind!r} is "
+                "not in the deterministic record")
+        if not isinstance(kind_lines, list) \
+                or len(kind_lines) > 4 or any(
+                    not isinstance(x, str) or not x.strip()
+                    or len(x) > 300 for x in kind_lines):
+            raise ReflectionError(
+                "model synthesis by_event lines invalid")
+    return {"headline": headline.strip(),
+            "lines": [x.strip() for x in lines],
+            "by_event": {k: [x.strip() for x in v]
+                         for k, v in sorted(by_event.items())}}
+
+
+def model_synthesize(deterministic: dict[str, Any],
+                     lessons: Any, synthesize_fn: Any
+                     ) -> dict[str, Any]:
+    """Model-written synthesis over the deterministic record.
+
+    ``synthesize_fn(prompt) -> (text, model_label)`` is the
+    caller's transport (decision_llm.synthesize_text in the
+    daemon). Any failure -- the fn raising, a malformed
+    return, an invalid reply -- returns the deterministic
+    synthesis with ``model_error`` naming why; the model can
+    never fail a reflection pass or widen the record."""
+    lessons = [x for x in lessons if isinstance(x, dict)] \
+        if isinstance(lessons, list) else []
+    try:
+        result = synthesize_fn(
+            _synthesis_prompt(deterministic, lessons))
+        if not (isinstance(result, tuple) and len(result) == 2):
+            raise ReflectionError(
+                "synthesize_fn must return (text, model_label)")
+        text, label = result
+        if not isinstance(label, str) or not label.strip() \
+                or len(label) > 200:
+            raise ReflectionError(
+                "synthesize_fn model label invalid")
+        prose = _parse_model_synthesis(text, deterministic)
+    except Exception as exc:  # noqa: BLE001 - fallback contract
+        fallback = dict(deterministic)
+        fallback["model_error"] = (
+            f"{type(exc).__name__}: {exc}")[:500]
+        return _validate_synthesis(fallback)
+    return _validate_synthesis({
+        "method": "model", "model": label.strip(),
+        **prose,
+        "counts": deterministic["counts"],
+        "deviations": deterministic["deviations"],
+        "run": deterministic["run"]})
+
+
 def briefing_offerings(state_dir: Path) -> dict[str, Any]:
     """What attention briefings fold in, per briefing kind:
     promoted skills declared relevant to the kind (never
@@ -666,18 +816,28 @@ def briefing_offerings(state_dir: Path) -> dict[str, Any]:
 
 
 def reflect(state_dir: Path, *, force: Any = False,
-            threshold: Any = DEFAULT_THRESHOLD) -> dict[str, Any]:
+            threshold: Any = DEFAULT_THRESHOLD,
+            synthesize_fn: Any = None) -> dict[str, Any]:
     """One reflection pass. Skips (no writes) when not due and
-    not forced; otherwise distils, upserts, advances watermark."""
+    not forced; otherwise distils, upserts, advances watermark.
+    ``synthesize_fn`` (optional) is the model transport for
+    model-written synthesis; None or any model failure leaves
+    the deterministic synthesis (failure named in it)."""
     if not isinstance(force, bool):
         raise ReflectionError(f"force must be a bool, got {force!r}")
+    if synthesize_fn is not None and not callable(synthesize_fn):
+        raise ReflectionError(
+            f"synthesize_fn must be callable or None, "
+            f"got {synthesize_fn!r}")
     threshold = _check_threshold(threshold)
     with _REFLECT_LOCK:
-        return _reflect_locked(state_dir, force, threshold)
+        return _reflect_locked(state_dir, force, threshold,
+                               synthesize_fn)
 
 
 def _reflect_locked(state_dir: Path, force: bool,
-                    threshold: int) -> dict[str, Any]:
+                    threshold: int,
+                    synthesize_fn: Any = None) -> dict[str, Any]:
     state_dir = Path(state_dir)
     store = _load(state_dir)
     decisions, events = _read_journal(state_dir)
@@ -724,9 +884,13 @@ def _reflect_locked(state_dir: Path, force: bool,
         existing[lesson["key"]] = _validate_lesson(lesson)
     store["lessons"] = sorted(existing.values(),
                               key=lambda x: x["key"])
-    store["synthesis"] = synthesize(
+    deterministic = synthesize(
         store["lessons"], capture, deviations["counts"],
         library, run_no)
+    store["synthesis"] = (
+        model_synthesize(deterministic, store["lessons"],
+                         synthesize_fn)
+        if synthesize_fn is not None else deterministic)
     store["watermark"] = {
         "decision_id": max([r["id"] for r in decisions], default=0),
         "event_id": max([r["id"] for r in events], default=0)}

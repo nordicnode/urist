@@ -84,6 +84,19 @@ ROUTE_WINDOWS: dict[str, int] = {
     "butcher": 7200,
     "fish": 7200,
     "farm": 7200,
+    # Production routes (RR4-3, below): one workshop job from
+    # queue to yield, chop to felled log, workshop build to
+    # standing building. Generous for the same reason.
+    "wood": 3600,
+    "workshops": 7200,
+    **{route: 4800 for route in (
+        "beds", "coffins", "cages", "slabs", "charcoal",
+        "bins", "doors", "tables", "chairs", "chests",
+        "cabinets", "buckets", "blocks", "mechanisms",
+        "chains", "corkscrews", "pipes", "nest_boxes", "ash",
+        "potash", "lye", "cloth", "shirts", "trousers",
+        "shoes", "gloves", "helms", "weapons", "bars",
+        "millstones", "querns")},
 }
 
 #: Which metric each (need, route) must move. Cook converts a raw
@@ -134,6 +147,92 @@ ROUTE_METRICS: dict[tuple[str, str], frozenset[str]] = {
     ("drink", "gather"): frozenset({"brewable_units"}),
     ("drink", "farm"): frozenset({"farm_plots"}),
 }
+
+#: Production routes (RR4-3 / R2-28 capture breadth): need
+#: "production", verification-only. They are deliberately NOT
+#: in ROUTE_LADDERS: no escalation ladder, no ban-drop, no
+#: planner behaviour change -- the tracker only records the
+#: expectation and journals the verdict, which is exactly the
+#: mechanical evidence deviation detection + skill capture
+#: need to mint beyond food/drink. A failed production route
+#: bans nothing the planner reads (failed_routes is only
+#: consulted per ladder need); the verdict is evidence, not
+#: policy. Every route's metric is a direct stock/building
+#: count the collect already reads (summary keys / usable
+#: items_by_type / building subtypes), so a rise is yield,
+#: never assertion. Jobs whose yield has no such count
+#: (engrave_slab, make_craft, the animal state-guarded jobs)
+#: stay unclassified on purpose.
+_PRODUCTION_JOBS: dict[str, tuple[str, str]] = {
+    "make_bed": ("beds", "bed_items"),
+    "make_coffin": ("coffins", "coffin_units"),
+    "make_casket": ("coffins", "coffin_units"),
+    "make_cage": ("cages", "cage_items"),
+    "make_metal_cage": ("cages", "cage_items"),
+    "make_slab": ("slabs", "slab_items"),
+    "make_charcoal": ("charcoal", "charcoal_items"),
+    "make_bin": ("bins", "bin_items"),
+    "make_door": ("doors", "door_items"),
+    "make_stone_door": ("doors", "door_items"),
+    "make_table": ("tables", "table_items"),
+    "make_chair": ("chairs", "chair_items"),
+    "make_chest": ("chests", "chest_items"),
+    "make_cabinet": ("cabinets", "cabinet_items"),
+    "make_bucket": ("buckets", "bucket_units"),
+    "construct_blocks": ("blocks", "blocks_units"),
+    "construct_blocks_wood": ("blocks", "blocks_units"),
+    "construct_mechanisms": ("mechanisms", "mechanism_units"),
+    "make_chain": ("chains", "chain_units"),
+    "make_corkscrew": ("corkscrews", "corkscrew_units"),
+    "make_pipe_section": ("pipes", "pipe_units"),
+    "make_nest_box": ("nest_boxes", "nest_box_units"),
+    "make_ash": ("ash", "ash_units"),
+    "make_potash_from_ash": ("potash", "potash_units"),
+    "make_lye": ("lye", "lye_units"),
+    "weave_cloth": ("cloth", "cloth_items"),
+    "make_shirt": ("shirts", "shirt_items"),
+    "make_trousers": ("trousers", "trouser_items"),
+    "make_shoes": ("shoes", "shoe_items"),
+    "make_gloves": ("gloves", "glove_items"),
+    "make_helm": ("helms", "helm_items"),
+    "make_weapon": ("weapons", "weapon_items"),
+    "smelt_ore": ("bars", "bar_items"),
+    "construct_millstone": ("millstones", "millstone_items"),
+    "construct_quern": ("querns", "quern_items"),
+}
+#: Manager-order job_types for the same production routes.
+_PRODUCTION_MANAGER = {
+    "MakeCage": "make_cage", "MakeWeapon": "make_weapon",
+    "MakeChain": "make_chain", "SmeltOre": "smelt_ore",
+}
+#: Workshop kinds whose build is a production route (the
+#: survival kinds still/kitchen/butcher/fishery classify to
+#: their ladder routes; a drink-goal carpenter is barrels).
+#: kind -> buildings-collect subtype (actions.WORKSHOP_CATALOG
+#: shapes; the completeness test pins the two in sync).
+_WORKSHOP_SUBTYPES = {
+    "carpenter": "Carpenters", "mason": "Masons",
+    "craftsdwarf": "Craftsdwarfs", "jeweler": "Jewelers",
+    "forge": "MetalsmithsForge", "magmaforge": "MagmaForge",
+    "loom": "Loom", "farmers": "Farmers",
+    "glassfurnace": "GlassFurnace", "smelter": "Smelter",
+    "kiln": "Kiln", "ashery": "Ashery",
+    "woodfurnace": "WoodFurnace", "tanner": "Tanners",
+    "bowyer": "Bowyers", "mechanic": "Mechanics",
+    "clothier": "Clothiers", "leatherworks": "Leatherworks",
+    "dyer": "Dyers", "quern": "Quern",
+    "millstone": "Millstone",
+}
+for _job, (_route, _metric) in _PRODUCTION_JOBS.items():
+    _ROUTE_METRIC[("production", _route)] = _metric
+_ROUTE_METRIC[("production", "wood")] = "wood"
+_ROUTE_METRIC[("production", "workshops")] = "workshops"
+
+for _route_id, _metric in _ROUTE_METRIC.items():
+    if _route_id[0] == "production":
+        ROUTE_METRICS[_route_id] = frozenset({_metric})
+ROUTE_METRICS[("production", "workshops")] = frozenset(
+    f"{kind}_shops" for kind in _WORKSHOP_SUBTYPES)
 
 #: Infrastructure builds and the building-count metric each
 #: must move, by workshop kind (lowercase registry key).
@@ -240,6 +339,68 @@ def metric_values(summary: Any) -> dict[str, Optional[int]]:
         farm_plots = sum(
             1 for b in buildings
             if isinstance(b, dict) and b.get("type") == "FarmPlot")
+    # Production metrics (RR4-3): summary stock keys read
+    # directly (None stays unknown); usable items_by_type
+    # counts, where a type absent from a present items
+    # section is a real 0 (the meals discipline -- without it
+    # a first cage/bed/slab could never record a baseline);
+    # workshop building counts by subtype.
+    def _item(metric_type: str) -> Optional[int]:
+        value = _int_or_none(by_type.get(metric_type))
+        if value is None and s.get("has_items"):
+            return 0
+        return value
+
+    production = {
+        "wood": _int_or_none(s.get("wood")),
+        "bed_items": _int_or_none(s.get("bed_items")),
+        "coffin_units": _int_or_none(s.get("coffin_units")),
+        "bucket_units": _int_or_none(s.get("bucket_units")),
+        "blocks_units": _int_or_none(s.get("blocks_units")),
+        "mechanism_units": _int_or_none(
+            s.get("mechanism_units")),
+        "chain_units": _int_or_none(s.get("chain_units")),
+        "corkscrew_units": _int_or_none(
+            s.get("corkscrew_units")),
+        "pipe_units": _int_or_none(s.get("pipe_units")),
+        "nest_box_units": _int_or_none(
+            s.get("nest_box_units")),
+        "ash_units": _int_or_none(s.get("ash_units")),
+        "potash_units": _int_or_none(s.get("potash_units")),
+        "lye_units": _int_or_none(s.get("lye_units")),
+        "cage_items": _item("CAGE"),
+        "slab_items": _item("SLAB"),
+        "charcoal_items": _item("COAL"),
+        "bin_items": _item("BIN"),
+        "door_items": _item("DOOR"),
+        "table_items": _item("TABLE"),
+        "chair_items": _item("CHAIR"),
+        "chest_items": _item("BOX"),
+        "cabinet_items": _item("CABINET"),
+        "cloth_items": _item("CLOTH"),
+        "shirt_items": _item("ARMOR"),
+        "trouser_items": _item("PANTS"),
+        "shoe_items": _item("SHOES"),
+        "glove_items": _item("GLOVES"),
+        "helm_items": _item("HELM"),
+        "weapon_items": _item("WEAPON"),
+        "bar_items": _item("BAR"),
+        "millstone_items": _item("MILLSTONE"),
+        "quern_items": _item("QUERN"),
+    }
+    if isinstance(buildings, list) and s.get("has_buildings"):
+        by_subtype: dict[str, int] = {}
+        for b in buildings:
+            if isinstance(b, dict) and isinstance(
+                    b.get("subtype"), str):
+                by_subtype[b["subtype"]] = \
+                    by_subtype.get(b["subtype"], 0) + 1
+        for kind, subtype in _WORKSHOP_SUBTYPES.items():
+            production[f"{kind}_shops"] = by_subtype.get(
+                subtype, 0)
+    else:
+        for kind in _WORKSHOP_SUBTYPES:
+            production[f"{kind}_shops"] = None
     return {
         "eat_now": _int_or_none(s.get("eat_now")),
         "drink": _int_or_none(s.get("drink")),
@@ -249,6 +410,7 @@ def metric_values(summary: Any) -> dict[str, Optional[int]]:
             by_type.get("BARREL")) if by_type else None,
         "farm_plots": farm_plots,
         **shop_counts,
+        **production,
     }
 
 
@@ -351,6 +513,8 @@ def classify(action: Any, kwargs: Any,
             return ("food", "butcher")
         if kind == "fishery":
             return ("food", "fish")
+        if kind in _WORKSHOP_SUBTYPES:
+            return ("production", "workshops")
         return None
     if action == "queue_job" \
             and kw.get("job") == "prepare_raw_fish":
@@ -380,6 +544,21 @@ def classify(action: Any, kwargs: Any,
     if action in ("build_farm_plot", "set_farm_crop", "task:farm",
                   "set_fertilize"):
         return (need or "food", "farm")
+    # Production routes (RR4-3): verification-only, no ladder.
+    if action == "designate_chop":
+        return ("production", "wood")
+    job = None
+    if action == "queue_job" and isinstance(kw.get("job"), str):
+        job = kw["job"]
+    elif action.startswith("task:"):
+        task = action[len("task:"):]
+        job = "make_shoes" if task == "make_shoes_from_thread" \
+            else task
+    elif action == "manager_order_create" and isinstance(
+            kw.get("job_type"), str):
+        job = _PRODUCTION_MANAGER.get(kw["job_type"])
+    if job in _PRODUCTION_JOBS:
+        return ("production", _PRODUCTION_JOBS[job][0])
     return None
 
 
@@ -404,6 +583,8 @@ def metric_for(action: Any, kwargs: Any,
         metric = _BUILD_METRIC.get(_kind(kw))
         if metric is not None:
             return metric
+        if _kind(kw) in _WORKSHOP_SUBTYPES:
+            return f"{_kind(kw)}_shops"
     if action in ("mark_slaughter",) or (
             action == "queue_job"
             and kw.get("job") == "slaughter_animal"):
@@ -670,15 +851,15 @@ class OutcomeTracker:
 # cleared: <reason>". A detail that does not match its shape is
 # not a record the rebuild can trust.
 _EXPECTED_DETAIL = re.compile(
-    r"^(?P<need>food|drink):(?P<route>[a-z_]+) via "
+    r"^(?P<need>food|drink|production):(?P<route>[a-z_]+) via "
     r"(?P<action>\S+) \((?P<goal>.*)\): expect "
     r"(?P<metric>[a-z_]+) > (?P<baseline>-?\d+) by tick "
     r"(?P<deadline>\d+)$", re.DOTALL)
 _VERDICT_DETAIL = re.compile(
-    r"^(?P<need>food|drink):(?P<route>[a-z_]+) via "
+    r"^(?P<need>food|drink|production):(?P<route>[a-z_]+) via "
     r"(?P<action>\S+): (?P<reason>.*)$", re.DOTALL)
 _CLEARED_DETAIL = re.compile(
-    r"^(?P<need>food|drink):(?P<route>[a-z_]+) cleared: "
+    r"^(?P<need>food|drink|production):(?P<route>[a-z_]+) cleared: "
     r"(?P<reason>.*)$", re.DOTALL)
 
 

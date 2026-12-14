@@ -24,6 +24,35 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/vg12-backoff-fall` (VG-12 pointer-folder variant fixed + scratch live proof, UNMERGED; coordinator gates merge/deploy)
+
+VG-12 closable pending coordinator gate. The 2026-11-30 fix
+(2c93a9c) keyed backoff suppression on the base folder still
+being the restored copy; the live-save pointer (2026-12-11)
+reopened the blind spot: quicksave moves the pointer to a
+dated backup, the supervisor loads that folder, its fall
+leaves the base restored copy untouched — invisible inside
+the 1800s backoff, and after it the restart-only retry
+rewound to the older base restore instead of evaluating the
+fresh fall. Fix: fresh-crash evidence (death evidence +
+loaded/pointer folder dat_only/missing) computed before
+Branch A and wins over suppression and retry at any age;
+same-crash suppression/H7/N=3 unchanged. Live scratch rig
+:98/5001, two real falls, restore+failed restart into
+backoff, pointer move, fall 2 at 84s into backoff: old code
+detect_crash None on that exact state, new code detected
+now (H7 escalation journaled, pending cleared). dat_only
+shape staged by rename after each real fall (scratch
+load-save leaves world.sav; live signature is dat_only) and
+systemd injected — both disclosed in proof. Suite 9165
+passed, ruff clean, teardown+check rc=0, main untouched.
+Proof: `proof/vg12-backoff-fall/PROOF.md` + `rig.py`/`rig-log.txt`.
+SIDE FINDING for coordinator: live urist-fort-watch unit
+still pins --save gen2-region7-00332-01-15, pointer lineage
+is gen2-region6-*, no region7 folders in live save dir — a
+live crash restore would find no backup in that lineage.
+Not touched by this track.
+
 ## 2026-12-13 — branch `track/rr3-11-barrel-refill` (RR3-11 live leg + parallel barrel refill, UNMERGED; coordinator gates merge/deploy)
 
 RR3-11: live leg verified — standing barrel floor

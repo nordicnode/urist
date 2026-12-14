@@ -1495,18 +1495,20 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
        folder is still the restored copy (its ``world.sav``
        stat matches the one recorded at restore time). Inside
        the backoff the retry is suppressed — but only while
-       the base is still the restored copy; when the base
-       changed (a new fall), Branch B evaluates the fresh
-       crash on its own terms without waiting out the backoff
-       (VG-12). The
+       there is no fresh-crash evidence (Branch B's death
+       evidence plus the loaded/pointer folder
+       ``world.dat``-only or missing); when the fort fell
+       again, Branch B evaluates the fresh crash on its own
+       terms without waiting out the backoff, and it wins
+       over the retry even after the backoff (VG-12). The
        fresh-crash trigger below cannot see this case — the
        restore consumed it (the base is loadable now) — so
        without this branch a failed restart/recovery after a
        successful restore would never be retried.
     B. Fresh crash: death evidence (unit ``failed``, or DF
        absent for a full poll interval under an
-       active/activating unit) PLUS the base save
-       ``world.dat``-only (or missing) PLUS the last known
+       active/activating unit) PLUS the loaded (pointer)
+       folder ``world.dat``-only (or missing) PLUS the last known
        live fort (newest ticked journal row) within
        LIVE_WINDOW_S PLUS this crash signature not already
        handled and not inside the retry backoff.
@@ -1536,7 +1538,27 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
     if row is None or now - row["at"] > LIVE_WINDOW_S:
         return None
     pending = continuity.pending_crash
-    if pending is not None and pending.get("restored_backup"):
+    # Fresh-crash evidence, computed BEFORE Branch A so it can
+    # win over the pending retry: death evidence plus the
+    # loaded folder (the pointer save when one exists — a
+    # dated backup played directly) world.dat-only or missing.
+    # Its world.dat-only state is the crash signature even
+    # when the base folder is loadable-but-stale.
+    failed = unit == "failed"
+    sustained_absent = (
+        unit in ("active", "activating")
+        and continuity.df_absent_since is not None
+        and now - continuity.df_absent_since >= ctx.poll_interval)
+    loaded_save = ctx.save
+    base_state = "loadable"
+    if failed or sustained_absent:
+        loaded_save = effective_save(ctx)
+        base_state = base_save_state(ctx.save_dir, loaded_save)
+    fresh_evidence = (
+        (failed or sustained_absent)
+        and base_state in ("dat_only", "missing"))
+    if (pending is not None and pending.get("restored_backup")
+            and not fresh_evidence):
         # Branch A: the restore landed; only the restart or
         # the recovery failed. Retry the restart alone, after
         # the backoff, only while the unit is still failed —
@@ -1549,11 +1571,11 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
         # pending restore, so it can never match this branch
         # (and an inactive df-main matches neither arm here).
         # VG-12: the backoff suppresses a retry of the SAME
-        # crash only while the base is still our restored
-        # copy. When the base is no longer that copy, this is
-        # not a retry at all — the fort fell again (a new
-        # world.dat, no world.sav) — so fall through and let
-        # Branch B evaluate the new fall on its own terms
+        # crash only while there is no fresh-crash evidence.
+        # When the fort fell again — a new world.dat, no
+        # world.sav, in the loaded folder — this is not a
+        # retry at all, so Branch A is skipped above and
+        # Branch B evaluates the new fall on its own terms
         # instead of waiting out the backoff: a new fall
         # during a pending crash's backoff was invisible to
         # the watcher (verified live 2026-11-30 ~00:41 UTC:
@@ -1561,7 +1583,14 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
         # gate 2, the fort fell again ~00:30:30 with a new
         # signature, df-main hit failed at ~00:40:06, but the
         # watcher did not fire until the backoff elapsed
-        # ~00:58:52).
+        # ~00:58:52). The base-stat check alone (the first
+        # fix) missed the pointer-folder variant: the daemon
+        # quicksave moves live-save.json to a dated backup,
+        # the supervisor loads THAT folder, and its fall
+        # leaves the base restored copy untouched — so the
+        # suppression, and after the backoff the restart-only
+        # rewind to the older base restore, both masked the
+        # fresh fall. Fresh evidence now wins at any age.
         restored_copy = _base_is_restored_copy(
             ctx.save_dir, ctx.save, pending)
         if (now - pending["last_attempt_at"] < fr.RETRY_BACKOFF_S
@@ -1590,20 +1619,7 @@ def detect_crash(ctx: WatchContext, state: fr.ResurrectionState,
         # intervened) — fall through: a fresh crash is
         # evaluated on its own terms below, and the stale
         # pending record simply never matches again.
-    failed = unit == "failed"
-    sustained_absent = (
-        unit in ("active", "activating")
-        and continuity.df_absent_since is not None
-        and now - continuity.df_absent_since >= ctx.poll_interval)
-    if not failed and not sustained_absent:
-        return None
-    # The loaded folder is the pointer save when one exists
-    # (a dated backup played directly); its world.dat-only
-    # state is the crash signature even when the base folder
-    # is loadable-but-stale.
-    loaded_save = effective_save(ctx)
-    base_state = base_save_state(ctx.save_dir, loaded_save)
-    if base_state not in ("dat_only", "missing"):
+    if not fresh_evidence:
         return None
     signature = crash_signature(loaded_save, ctx.save_dir,
                                 row["tick"])

@@ -1274,6 +1274,64 @@ class TestDetectCrashBackoffVG12(unittest.TestCase):
         self.assertFalse(crash["restored_already"])
         self.assertFalse(crash["already_counted"])
 
+    def _pointer_fall(self, last_attempt_at: float):
+        """Pending crash + a NEW fall in the pointer folder
+        while the base is still the untouched restored copy.
+
+        Live shapes (2026-12-14): the daemon quicksave moves
+        live-save.json to a dated backup folder
+        (source daemon-quicksave), the supervisor then loads
+        THAT folder, and a fall leaves it world.dat-only —
+        while the base folder's restored world.sav stat still
+        matches the pending record exactly, because the base
+        was never loaded. The 2026-11-30 VG-12 fix keyed the
+        backoff suppression on the base alone, so this fall
+        was invisible inside the backoff and, after it, the
+        restart-only retry rewound to the older base restore
+        instead of evaluating the fresh crash."""
+        db = _live_journal(self.tmp, tick=221715)
+        df_dir, save_dir = _make_save_tree(self.tmp, base="loadable")
+        pending = self._pending(save_dir, last_attempt_at)
+        loaded = f"{SAVE}-00129-07-03"
+        (save_dir / loaded / "world.sav").unlink()
+        (save_dir / loaded / "world.dat").write_bytes(
+            b"fallen-again")
+        fw.sp.write_pointer(
+            self.tmp / fw.sp.POINTER_FILENAME, loaded,
+            source="daemon-quicksave", now=NOW - 600)
+        cont = fw.Continuity(save=SAVE, pending_crash=pending)
+        ctx = _ctx(self.tmp, db, df_dir, save_dir,
+                   unit_state=lambda unit: "failed",
+                   df_alive=lambda: False)
+        return ctx, cont, pending
+
+    def test_pointer_fall_inside_backoff_is_detected(self):
+        # 13 min into the backoff, base still the restored
+        # copy, pointer folder fallen: Branch B fires now.
+        ctx, cont, pending = self._pointer_fall(NOW - 780)
+        crash = fw.detect_crash(
+            ctx, fr.ResurrectionState(save=SAVE), cont)
+        self.assertIsNotNone(crash)
+        self.assertNotEqual(crash["signature"],
+                            pending["signature"])
+        self.assertEqual(crash["base_state"], "dat_only")
+        self.assertFalse(crash["restored_already"])
+        self.assertFalse(crash["already_counted"])
+
+    def test_pointer_fall_after_backoff_is_not_a_base_rewind(self):
+        # After the backoff the fresh fall still wins over the
+        # restart-only retry: evaluating it as the old crash
+        # would repoint the supervisor at the older base
+        # restore and never count or restore the new fall.
+        ctx, cont, pending = self._pointer_fall(
+            NOW - fr.RETRY_BACKOFF_S - 1)
+        crash = fw.detect_crash(
+            ctx, fr.ResurrectionState(save=SAVE), cont)
+        self.assertIsNotNone(crash)
+        self.assertNotEqual(crash["signature"],
+                            pending["signature"])
+        self.assertFalse(crash["restored_already"])
+
 
 class TestDaemonRestartVG10b(unittest.TestCase):
     """VG-10b: the crash path restarts the daemon explicitly,

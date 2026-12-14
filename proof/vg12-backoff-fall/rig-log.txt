@@ -1,0 +1,77 @@
+[07:29:01] MemAvailable 682 MB
+[07:29:03] save tree: base region2-00125-04-12 + backups ('region2-00125-04-12-00125-07-01', 'region2-00125-04-12-00129-07-03') from saves-clean
+[07:29:04] Xvfb :98 pid 34485
+[07:29:04] DF wrapper pid 34486
+[07:29:14] stack recorded: DF pid 34497 Xvfb 34485
+[07:29:27] fall1: loaded region2-00125-04-12 focus=dwarfmode/Default citizens=7 paused=True date=125-04-01
+[07:30:02] fall1: quicksave failed TransportError('timed out after 30.0s reading 8 bytes')
+[07:30:03] fall1: killed	7
+[07:30:04] fall1: citizens=0 focus=dwarfmode/Default date=125-04-01
+[07:30:14] fall1: dismiss	textviewer
+[07:30:26] fall1: dismiss	export_region
+[07:30:31] fall1: FALLEN focus=df-exited-after-unload citizens=0
+[07:30:31] fall1: DF already exited (clean game-over exit)
+[07:30:31] base after fall1: sav=True dat=False
+[07:30:31] fall1: STAGED dat_only (renamed world.sav -> world.dat in region2-00125-04-12; live-observed fall shape)
+fort_watch: crash crash:region2-00125-04-12:1797233403321791221:11275539:221715: resurrecting save region2-00125-04-12 (resurrection 1/3) after DF-death crash crash:region2-00125-04-12:1797233403321791221:11275539:221715; backup region2-00125-04-12-00129-07-03 world.sav 11274175 bytes; restoring from backup region2-00125-04-12-00129-07-03
+fort_watch: crash crash:region2-00125-04-12:1797233403321791221:11275539:221715: crash evidence preserved (stderr-20261214-073032.log, stdout-20261214-073032.log)
+fort_watch: crash crash:region2-00125-04-12:1797233403321791221:11275539:221715: restored base region2-00125-04-12 from backup region2-00125-04-12-00129-07-03
+fort_watch: crash crash:region2-00125-04-12:1797233403321791221:11275539:221715: restart of urist-df-main.service failed; will retry after the 1800s backoff
+[07:30:33] poll1: resurrections=1 restarts=['urist-df-main.service'] pending={'signature': 'crash:region2-00125-04-12:1797233403321791221:11275539:221715', 'first_seen_at': 1797233432.1667428, 'last_attempt_at': 1797233432.1667428, 'counted': True, 'restored_backup': 'region2-00125-04-12-00129-07-03', 'restored_sav_mtime_ns': 1795756591124878903, 'restored_sav_size': 11274175}
+[07:30:33] suppression poll: restarts=['urist-df-main.service'] resurrections=1
+[07:30:33] pointer -> region2-00125-04-12-00129-07-03 (daemon-quicksave)
+[07:30:33] DF wrapper pid 34662
+[07:30:40] stack recorded: DF pid 34673 Xvfb 34485
+[07:30:53] fall2: loaded region2-00125-04-12-00129-07-03 focus=dwarfmode/Default citizens=7 paused=True date=125-04-01
+[07:31:28] fall2: quicksave failed TransportError('timed out after 30.0s reading 8 bytes')
+[07:31:29] fall2: killed	7
+[07:31:39] fall2: citizens=0 focus=textviewer date=125-04-01
+[07:31:39] fall2: dismiss	textviewer
+[07:31:51] fall2: dismiss	export_region
+[07:31:56] fall2: FALLEN focus=df-exited-after-unload citizens=0
+[07:31:56] fall2: DF already exited (clean game-over exit)
+[07:31:56] pointer folder: sav=True dat=False base: sav=True dat=False
+[07:31:56] fall2: STAGED dat_only (renamed world.sav -> world.dat in region2-00125-04-12-00129-07-03; live-observed fall shape)
+[07:31:56] fall2 detected-check at 84s into the 1800s backoff
+[07:31:57] OLD code detect_crash inside backoff: None
+fort_watch: crash crash:region2-00125-04-12-00129-07-03:1797233488957787542:11275535:221715: CRASH-LOOP ESCALATION for region2-00125-04-12 — no restart
+[07:31:57] poll2: escalation=True resurrections=1 pending=None handled_sig=crash:region2-00125-04-12-00129-07-03:1797233488957787542:11275535:221715 journal=['watcher_continuity', 'watcher_continuity', 'fort_resurrected', 'fort_resurrection_failed', 'fort_crash_loop']
+[07:31:57] RIG PASS
+{
+  "fall1": {
+    "citizens_before": 7,
+    "focus_after_fall": "df-exited-after-unload"
+  },
+  "poll1": {
+    "resurrections": 1,
+    "pending_signature": "crash:region2-00125-04-12:1797233403321791221:11275539:221715",
+    "restored_backup": "region2-00125-04-12-00129-07-03",
+    "last_attempt_at": 1797233432.1667428
+  },
+  "suppression": "no retry inside backoff",
+  "fall2": {
+    "citizens_before": 7,
+    "focus_after_fall": "df-exited-after-unload"
+  },
+  "elapsed_into_backoff_s": 84,
+  "old_code": "detect_crash None (blind spot)",
+  "poll2": {
+    "escalation_tripped": true,
+    "new_signature": "crash:region2-00125-04-12-00129-07-03:1797233488957787542:11275535:221715",
+    "journal_kinds": [
+      "watcher_continuity",
+      "watcher_continuity",
+      "fort_resurrected",
+      "fort_resurrection_failed",
+      "fort_crash_loop"
+    ]
+  }
+}
+[07:31:58] teardown rc=0: teardown_scratch: df: pid 34673 already gone
+teardown_scratch: xvfb: pid 34485 Xvfb Xvfb on :98
+teardown_scratch: df pid 34673: already gone
+teardown_scratch: xvfb pid 34485: SIGTERM, exited
+teardown_scratch: stack 'vg12-backoff-fall' is DOWN (all pids gone, ports free) 
+[07:31:58] teardown check rc=0: teardown_scratch: check: df pid 34673: down (pid 34673 already gone)
+teardown_scratch: check: xvfb pid 34485: down (pid 34485 already gone)
+teardown_scratch: check: stack 'vg12-backoff-fall' is DOWN 

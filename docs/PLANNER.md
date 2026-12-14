@@ -700,8 +700,9 @@ that could unblock it.
   PLANT labor toggle (want 1, or 2 while food/drink critical;
   rule 1b's ranking and `labor:PLANT:<id>` goal key). One
   shared `_farm_decisions` rule serves decide() (whole rule,
-  incl. P5 surface build and fallow/held logs) and the net
-  (P2 actionable steps only; logs stay rule-tick work). Before
+  incl. fallow/held logs) and the net (actionable steps;
+  the P5 farm-scaling builds joined the net 2026-12-14,
+  RR3-5 remainder4; logs stay rule-tick work). Before
   this the farm rule lived in decide() only, so on model ticks
   it never fired deterministically — live food 0 edible with
   dwarves starving (decision 860), PLANT model-improvised
@@ -733,6 +734,25 @@ that could unblock it.
   copy, and the escalation ladder skips candidates the net
   already carries (its remaining job is the trend/death/
   animal/fishing/kitchen-exclusion remainder).
+- Safety-net remainder4 (2026-12-14, RR3-5 last slice):
+  production workshops (rule 4 carpenter/kitchen), clothing
+  (4c loom/clothier/weave/garments/labors), beds (4b
+  place/make), industries (4d furnace/smelter/forge/
+  charcoal/smelt/lye), the section-5 stairwell extension
+  toward stranded thread, the P5 farm-scaling builds, and
+  the trade-depot build ride the net too, as shared helpers
+  at their decide() priorities (P4 production / P5
+  expansion+depot spend the non-survival budget and age;
+  the forge-labor toggle is P2 needs). With the earlier
+  RR3-5 slices (threat/seal, farm, wood, stone, drink/food,
+  trend/death/distress/hospital, extremis band,
+  animal/fishing/kitchen/mood/justice) every enumerated
+  decide()-only family now rides the net; only held/fallow
+  logs stay rule-tick work. A model copy of the same route
+  step (queue job, manager order, workshop/furniture kind,
+  depot, dig, labor enable) suppresses the net copy, and a
+  build whose tile a claimed decision already took waits a
+  tick.
 - Honest limit: this is breakdown prevention, not a cure. The DF
   wiki Stress page says recovery takes in-game YEARS even under
   ideal conditions, and lists "being unable to craft an item" /

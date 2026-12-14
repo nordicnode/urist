@@ -3262,13 +3262,16 @@ def _farm_decisions(s: dict[str, Any],
     One source of truth (safety-net-farm): decide() runs the
     full rule (underground staple build, surface plot build to
     target, season-plan crop set, fallow/held logs); the safety
-    net (``net=True``, model ticks) carries only the actionable
-    survival half — the P2 needs steps (urgent underground
-    build when the surface biome is dead or food/drink is
-    critical, and the fallow seeded plot's crop set) — because
-    held/fallow logs and the P5 surface expansion are rule-tick
-    work (the well/food-stockpile net precedent: a log every
-    model tick is journal spam, not a safety net). Before this
+    net (``net=True``, model ticks) carries every actionable
+    step — the P2 needs steps (urgent underground build when
+    the surface biome is dead or food/drink is critical, and
+    the fallow seeded plot's crop set) and, since RR3-5
+    remainder4, the P5 farm-scaling builds (surface plot to
+    target, peacetime underground staple, its irrigation) at
+    their decide() priorities. Only the held/fallow logs stay
+    rule-tick work (the well/food-stockpile net precedent: a
+    log every model tick is journal spam, not a safety net;
+    the fallow dedup set is not threaded to the net). Before this
     the whole rule lived in decide() only, so on model ticks
     (qwen4 primary) no farm step ever fired deterministically:
     live food hit 0 edible with dwarves starving (decision
@@ -3540,11 +3543,12 @@ def _farm_decisions(s: dict[str, Any],
             break  # one plot per tick
 
     if net:
+        # RR3-5 remainder4: the P5 scaling builds ride too;
+        # only logs (held/fallow) stay rule-tick work.
         out = [d for d in out
-               if d.priority == 2 and d.domain == "needs"
-               and d.action in ("set_farm_crop",
-                                "build_farm_plot",
-                                "irrigate")]
+               if d.action in ("set_farm_crop",
+                               "build_farm_plot",
+                               "irrigate")]
     # Crop set before plot build: the crop set is instant and
     # ripen-windowed (growdur 300 = 25 days left or the season
     # plan names no crop), the underground build is slow and
@@ -6394,6 +6398,854 @@ def _justice_decisions(state: dict[str, Any],
     return out
 
 
+
+def _production_workshop_decisions(s: dict[str, Any],
+                                   workshop_sites: Any,
+                                   claimed: list[Decision],
+                                   blocked: Any = frozenset()
+                                   ) -> list[Decision]:
+    """Rule 4 (carpenter/kitchen builds), shared decide()/net
+    (RR3-5 remainder4). ``claimed`` is the decisions already
+    taken this tick (decide()'s list, or model + earlier net
+    rows): the drink:still suppression reads it exactly as
+    decide() read its own list."""
+    out: list[Decision] = []
+    has_b = s["has_buildings"]
+    has_s = s["has_stocks"]
+    kitchen = _workshop(s, "Kitchen")
+    # -- 4. Production: workshops ---------------------------------------
+    carpenter = _workshop(s, "Carpenters")
+    if has_b and has_s and carpenter is None \
+            and s["wood"] is not None and s["wood"] >= 1 \
+            and len(workshop_sites) > 1 \
+            and not any(
+            d.goal_key == "drink:still" and d.goal_key not in blocked
+            for d in claimed + out):
+        out.append(Decision(
+            4, "production", "build a carpenter's workshop",
+            f"no carpenter's workshop; wood {s['wood']}u — needed "
+            f"for beds and barrels",
+            "build_workshop",
+            {"kind": "carpenter", "pos": list(workshop_sites[1])},
+            goal_key="production:carpenter"))
+    # LP-26 stress fix: the meal-relief route (1f/1g,
+    # cook_step) owns the kitchen build while the EatGoodMeal
+    # need is deeply unmet — it builds from either material,
+    # with the construction toggle — so this production build
+    # stays out of its way in that case (the two never order
+    # two kitchens on one tick). VG-55: no MASON gate here any
+    # more — a stone kitchen can be built by any dwarf (a
+    # labor-less dwarf built workshops #21-#24 live on
+    # Udibendok), so the build fires directly whether or not
+    # anybody holds MASON; the old toggle-first step only
+    # delayed it a tick.
+    if has_b and has_s and kitchen is None \
+            and s["stone"] is not None and s["stone"] >= 1 \
+            and len(workshop_sites) > 2:
+        from .stress_relief import MEAL_NEED as _meal_need
+        from .stress_relief import NEED_FOCUS_DEEP as _need_deep
+        from .stress_relief import meal_value_gate as _gate_fn
+        from .stress_relief import worst_need_focus as _worst_fn
+        _meal_focus, _ = _worst_fn(s["citizen_list"], _meal_need)
+        # Value gate: when the relief route is silent because
+        # no ingredient can make a good meal (or one already
+        # exists to eat), it does not own the kitchen build —
+        # production builds it for ordinary cooking instead of
+        # the deep need suppressing the build forever.
+        _gate = _gate_fn(s)
+        _relief_owns_kitchen = (
+            _meal_focus is not None and _meal_focus <= _need_deep
+            and (_gate is None
+                 or _gate["state"] == "valuable"))
+        if not _relief_owns_kitchen:
+            out.append(Decision(
+                4, "production", "build a kitchen",
+                f"no kitchen; stone {s['stone']}u — needed to "
+                f"cook meals",
+                "build_workshop",
+                {"kind": "kitchen",
+                 "pos": list(workshop_sites[2])},
+                goal_key="production:kitchen"))
+
+    return out
+
+
+def _clothing_decisions(state: dict[str, Any],
+                        s: dict[str, Any],
+                        workshop_sites: Any,
+                        claimed: list[Decision],
+                        clothing: Any = None
+                        ) -> list[Decision]:
+    """Rule 4c (clothing chain), shared decide()/net (RR3-5
+    remainder4). decide() passes its computed clothing
+    summary; the net recomputes it from the state (the same
+    pure read). One build per tick reads ``claimed + out``,
+    so a model/earlier-net workshop build sequences the
+    loom/clothier behind it exactly as an earlier decide()
+    build did."""
+    out: list[Decision] = []
+    has_b = s["has_buildings"]
+    has_s = s["has_stocks"]
+    has_u = s["has_units"]
+    has_j = s["has_jobs"]
+    if clothing is None:
+        from .clothing import compute_clothing as _cc
+        clothing = _cc(state)
+    _clothing = clothing if isinstance(clothing, dict) else {}
+    # -- 4c. Clothing (R2-19, CLOTHING.md §7/§8) ----------------------
+    # Footwear first (§5.5), then upper, then lower body. Each
+    # rule fires only on the fresh clothing summary — a missing
+    # section abstains everywhere — and only one job per rule
+    # per tick: the _count_jobs gates keep a queued job from
+    # being duplicated while it is still waiting, and the
+    # healthcare reserves (10 thread, 5 cloth, §13) are never
+    # woven or cut. The loom comes before the clothier because
+    # thread without a loom is the stuck chain the clean base
+    # already shows (275 thread, 0 cloth, no loom). Labor:
+    # no toggle here — the chain's labors (WEAVER,
+    # CLOTHESMAKER) are enabled by the 1b-style want below
+    # only when their workshop stands and work waits; a
+    # toggle with no workshop to work at is a wasted hand.
+    # (The tanner has no rule yet: a raw hide is a CORPSEPIECE
+    # body component, not a stock item, so no stocks count can
+    # gate it — the hide census is future work, recorded in
+    # CLOTHING.md §18.)
+    if _clothing.get("available"):
+        _cloth_shops = _clothing.get("workshops") or {}
+        _loom = _workshop(s, "Loom")
+        _clothier = _workshop(s, "Clothiers")
+        _thread = _clothing.get("thread") or 0
+        # Cloth decisions read REACHABLE cloth when known
+        # (RR3-1): building a clothier for cavern cloth is a
+        # workshop with no input, the loom rule's mirror.
+        _cloth_n = (_clothing.get("cloth_reachable") or 0
+                    if _clothing.get("cloth_reachable_known")
+                    else _clothing.get("cloth") or 0)
+        _need = _clothing.get("need") or {}
+        # One workshop build per tick from this section: the
+        # other budget is 1 slot, so a second build only joins
+        # a rotating queue of fresh P4s that age in lockstep
+        # with a deferred P5 dig and beat it on the domain
+        # tiebreak forever (the P5 dig starved behind the
+        # carpenter + loom + clothier builds on the athelunol
+        # fixture). An earlier rule already claimed the tick's
+        # build — the loom waits one tick, and the clothier
+        # waits behind the loom (it comes second in this
+        # section, so the same gate sequences them).
+        _build_pending = any(
+            d.action == "build_workshop" for d in claimed + out)
+        # Reachable thread (RR3-1): the loom build and the
+        # weaver want gate on thread the weaver can walk to,
+        # never on the stocks headline — building a loom for
+        # cavern thread is a workshop with no input. The probe
+        # anchors on a fort building/citizen before a loom
+        # stands, so unknown reach is only a failed/absent
+        # probe; it falls back to the total (transient).
+        _reach_known = bool(_clothing.get("thread_reachable_known"))
+        _thread_reach = (_clothing.get("thread_reachable") or 0
+                         if _reach_known else _thread)
+        if has_b and has_s and not _build_pending \
+                and _loom is None and _thread_reach >= 1 \
+                and (s["stone"] or 0) + (s["wood"] or 0) >= 1:
+            _site = _first_free_site(workshop_sites, claimed + out)
+            if _site is not None:
+                out.append(Decision(
+                    4, "production", "build a loom",
+                    f"no loom; {_thread_reach} thread un-woven, "
+                    f"{_cloth_n} cloth — the chain is stuck at "
+                    f"step one",
+                    "build_workshop",
+                    {"kind": "loom", "pos": list(_site)},
+                    goal_key="production:loom"))
+        # Re-read the list live: the loom rule just above may
+        # have appended this tick's build, and the clothier
+        # waits behind it (the _build_pending snapshot above
+        # predates the loom append).
+        if has_b and has_s and not any(
+                d.action == "build_workshop" for d in claimed + out) \
+                and _clothier is None and _cloth_n >= 1 \
+                and (s["stone"] or 0) + (s["wood"] or 0) >= 1:
+            _site = _first_free_site(workshop_sites, claimed + out)
+            if _site is not None:
+                out.append(Decision(
+                    4, "production", "build a clothier's shop",
+                    f"no clothier; {_cloth_n} cloth on hand, "
+                    f"{len(_clothing.get('barefoot') or [])} "
+                    f"dwarf(s) barefoot",
+                    "build_workshop",
+                    {"kind": "clothier", "pos": list(_site)},
+                    goal_key="production:clothier"))
+        if has_b and has_s and has_j and _loom is not None \
+                and _clothing.get("weaveable", 0) >= 1 \
+                and _count_jobs(s, "WeaveCloth") == 0:
+            out.append(Decision(
+                4, "production", "weave cloth at the loom",
+                f"{_thread_reach} thread reachable "
+                f"({_clothing.get('thread_reserve')} held back "
+                f"for sutures), {_cloth_n} cloth — weave one",
+                "queue_job",
+                {"building_id": _loom["id"], "job": "weave_cloth",
+                 "count": 1},
+                goal_key="production:weave_cloth"))
+        if has_b and has_s and has_j and _clothier is not None \
+                and _clothing.get("makeable", 0) >= 1:
+            _barefoot = _clothing.get("barefoot") or []
+            _uncovered = _clothing.get("uncovered") or []
+            if (_need.get("footwear") or 0) >= 1 \
+                    and _count_jobs(s, "MakeShoes") == 0:
+                _who = _barefoot[0] if _barefoot else "a dwarf"
+                out.append(Decision(
+                    4, "production", "make shoes at the clothier",
+                    f"{_who} is barefoot; {_cloth_n} cloth on "
+                    f"hand ({_clothing.get('cloth_reserve')} held "
+                    f"back for bandages) — footwear first",
+                    "queue_job",
+                    {"building_id": _clothier["id"],
+                     "job": "make_shoes", "count": 1},
+                    goal_key="production:make_shoes"))
+            elif (_need.get("upper") or 0) >= 1 \
+                    and _count_jobs(s, "MakeArmor") == 0:
+                out.append(Decision(
+                    4, "production", "make a shirt at the clothier",
+                    f"{len(_uncovered)} dwarf(s) uncovered; "
+                    f"{_cloth_n} cloth on hand — upper body "
+                    f"second",
+                    "queue_job",
+                    {"building_id": _clothier["id"],
+                     "job": "make_shirt", "count": 1},
+                    goal_key="production:make_shirt"))
+            elif (_need.get("lower") or 0) >= 1 \
+                    and _count_jobs(s, "MakePants") == 0:
+                out.append(Decision(
+                    4, "production",
+                    "make trousers at the clothier",
+                    f"{len(_uncovered)} dwarf(s) uncovered; "
+                    f"{_cloth_n} cloth on hand — lower body third",
+                    "queue_job",
+                    {"building_id": _clothier["id"],
+                     "job": "make_trousers", "count": 1},
+                    goal_key="production:make_trousers"))
+        # Labor wants (§11): a weaver when the loom stands and
+        # thread waits, a clothesmaker when the clothier stands
+        # and cloth waits. One toggle per tick, the same
+        # candidate order as rule 1b (stress-aware ranking,
+        # never children, never strip a labor); the goal_key
+        # carries the unit id so a failed toggle backs off only
+        # that dwarf.
+        if has_u and has_b and has_s:
+            for _labor, _shop, _stock in (
+                    ("WEAVER", "Loom", _thread_reach),
+                    ("CLOTHESMAKER", "Clothiers", _cloth_n)):
+                if _workshop(s, _shop) is None or _stock < 1:
+                    continue
+                # LP-21: an insane holder counts as no holder —
+                # he takes no orders, so the want is not met
+                # by him.
+                _holders = [c for c in s["citizen_list"]
+                            if isinstance(c, dict)
+                            and isinstance(c.get("labors"), list)
+                            and _labor in c["labors"]
+                            and _able_holder(c)]
+                if _holders:
+                    continue
+                _candidates = [c for c in s["citizen_list"]
+                               if isinstance(c, dict)
+                               and isinstance(c.get("id"), int)
+                               and not isinstance(c.get("id"), bool)
+                               and isinstance(c.get("labors"), list)
+                               and _labor not in c["labors"]
+                               and c.get("profession")
+                               not in _NONWORKING_PROFESSIONS]
+                if not _candidates:
+                    continue
+                from .stress import rank_candidates
+                _candidates = rank_candidates(_candidates)
+                if not _candidates:
+                    continue
+                _chosen = _candidates[0]
+                _name = _chosen.get("name") or f"#{_chosen['id']}"
+                out.append(Decision(
+                    4, "production",
+                    f"enable {_labor} on {_name}",
+                    f"a {_shop} stands with {_stock} "
+                    f"{'thread' if _labor == 'WEAVER' else 'cloth'} "
+                    f"waiting and no citizen holds {_labor}",
+                    "labor_toggle",
+                    {"unit": _chosen["id"], "labor": _labor,
+                     "on": True},
+                    goal_key=f"labor:{_labor}:{_chosen['id']}"))
+                break  # one toggle per tick
+
+    return out
+
+
+def _bed_decisions(s: dict[str, Any], bed_sites: Any,
+                   claimed: list[Decision]
+                   ) -> list[Decision]:
+    """Rule 4b (beds), shared decide()/net (RR3-5
+    remainder4)."""
+    out: list[Decision] = []
+    has_b = s["has_buildings"]
+    has_s = s["has_stocks"]
+    has_j = s["has_jobs"]
+    has_i = s["has_items"]
+    carpenter = _workshop(s, "Carpenters")
+    # -- 4b. Beds --------------------------------------------------------
+    beds = s["building_summary"].get("Bed", 0)
+    # Placeable BED items (s["bed_items"]: stocks.lua bed_units —
+    # a placed bed is in_building and never counts; the old
+    # items_by_type BED read fired this rule on phantom beds,
+    # live decision 3806). The make_bed branch below is the
+    # correct outcome when this reads 0.
+    bed_items = s["bed_items"]
+    if has_b and has_i and carpenter is not None \
+            and beds < s["citizens"]:
+        if bed_items > 0 and bed_sites:
+            # Verified sites only (2026-11-29): the old 5-wide grid
+            # from bed_origin was blind to tile class, plants, and
+            # pathing — it proposed (98, 100, 175), a WALL tile, the
+            # tick after the occupied-tile skip fixed (97, 100, 175)
+            # (live decision 938, tick 345028). bed_sites comes from
+            # placement.find_sites ("furniture", 1x1, subtype "bed")
+            # in daemon._derive_sites: every tile FLOOR/PEBBLES, no
+            # plant, no unit, no overlapping building, and reachable
+            # from the fort centre (probe_site.lua's five layers).
+            # The grid is gone — a site the search cannot verify is
+            # "no build", not a doomed build. The buildings-list
+            # skip stays as belt-and-braces (the probe already
+            # checks overlap, but the state may be a tick stale):
+            # the first verified site no building overlaps is the
+            # proposal. Queue one placement per tick. Plant tiles
+            # need no skip here — the probe excludes them, so a
+            # plant-blocked site never reaches this list (the
+            # failure-memory hold in _cause_still_holds is the
+            # backstop for a site proposed before this change).
+            pos = None
+            for cand in bed_sites:
+                if not _site_occupied(s["buildings"], cand):
+                    pos = [cand[0], cand[1], cand[2]]
+                    break
+            if pos is not None:
+                out.append(Decision(
+                    4, "production", "place a bed",
+                    f"{beds} beds for {s['citizens']} citizens; "
+                    f"{bed_items} bed item(s) in stock",
+                    "build_furniture",
+                    {"kind": "Bed", "pos": pos},
+                    goal_key="production:bed"))
+        elif has_s and has_j and s["wood"] is not None \
+                and _count_jobs(s, "CustomReaction") == 0:
+            # Wood reserve (wood-supply): a bed batch must not
+            # burn the logs the barrel floor needs — at wood 1
+            # with 0 empty barrels the old rule queued a bed
+            # against the last log while brewing waited on
+            # barrels. Beds draw only wood above the barrel
+            # reserve (waived once empty barrels meet the
+            # floor); the felling rule refills the rest.
+            _barrel_reserve = max(
+                0, _barrel_floor(s) - (s["barrels"] or 0))
+            _bed_wood = s["wood"] - _barrel_reserve
+            if _bed_wood >= 1:
+                out.append(Decision(
+                    4, "production", "make beds at the carpenter",
+                    f"{beds} beds for {s['citizens']} citizens and "
+                    f"no bed items in stock; wood {s['wood']}u "
+                    f"({_barrel_reserve}u held for barrels)",
+                    "queue_job",
+                    {"building_id": carpenter["id"],
+                     "job": "make_bed",
+                     "count": min(3, _bed_wood)},
+                    goal_key="production:make_bed"))
+
+    return out
+
+
+def _industry_decisions(state: dict[str, Any],
+                        s: dict[str, Any],
+                        workshop_sites: Any,
+                        claimed: list[Decision],
+                        manager: Any = None
+                        ) -> list[Decision]:
+    """Rule 4d (industries), shared decide()/net (RR3-5
+    remainder4). The forge held log is filtered by the net
+    (held-log precedent); decide() journals it whole."""
+    out: list[Decision] = []
+    has_b = s["has_buildings"]
+    has_s = s["has_stocks"]
+    has_u = s["has_units"]
+    has_j = s["has_jobs"]
+    # -- 4d. Industries (R2-20, docs/integrations/INTEGRATION-R2-20.md §4) ---------------
+    # Rules 1-9, in order. Each fires only on the fresh
+    # industries summary — a missing section abstains
+    # everywhere — and only one job per rule per tick (the
+    # _count_jobs gates keep a queued job from being duplicated
+    # while it is still waiting).
+    #
+    # 1. Fuel first: a smelt/forge/glass/kiln job is never
+    #    queued with 0 fuel; make_charcoal at the wood furnace
+    #    is the proven fuel job (jobs 145/146, scratch fort).
+    # 2. Ore before smelter: the smelter build fires only when
+    #    an ore boulder is on hand (industries.ore_on_hand).
+    # 3. One chain at a time at bootstrap: wood furnace, then
+    #    smelter, then forge — one build per tick (the
+    #    _build_pending gate below enforces it across the whole
+    #    production section). The forge fires only behind a
+    #    forge-labor precondition (FORGE_ANVIL_STEP is PROVEN
+    #    live 2026-12-04, forge #8 stage 3): the build fires
+    #    only when a dwarf holds a forge labor (FORGE_WEAPON /
+    #    FORGE_ARMOR / FORGE_FURNITURE / METAL_CRAFT); with
+    #    none held, the planner enables FORGE_WEAPON first via
+    #    labor_toggle and the build waits a tick; if no dwarf
+    #    can take the labor, the build is held with a logged
+    #    reason, never queued doomed. FORGE_WEAPON is the
+    #    enabled labor because it is the proven one (the
+    #    ConstructBuilding job was claimed 20 s after it was
+    #    enabled on Rakust).
+    # 4. Alloy choice is owed to the model (attention
+    #    alloy_choice): the planner never picks an alloy by
+    #    default and never queues an ALLOY smelt without a named
+    #    reaction. A plain ore smelt is not an alloy smelt — it
+    #    has no reaction (reaction_name "" on the live-proven
+    #    job) — and rule 9 fires those, with the ore named.
+    # 5. Steel is gated on flux + iron bars
+    #    (industries.alloy_have_need refuses without flux
+    #    named) — no steel job fires here.
+    # 6. Soap is P2, never P1: lye goes to soap before potash
+    #    — one lye bucket is kept for soap, only surplus lye
+    #    makes potash (fertilizer rule), and make_lye keeps
+    #    that one bucket in stock (R2-21 remainder3, live
+    #    proof proof/r2-21-remainder3).
+    # 7. Bone/gem mood reserves are never consumed: the
+    #    planner queues no bone or gem job at all (no
+    #    make_ammo / cut_gems rule — cut_gems is BLOCKED live),
+    #    so it cannot breach the reserve; industries.bone_reserve
+    #    / gem_floor flag the breach with decision_owed.
+    # 8. Never queue a job for a workshop that does not read
+    #    back (every queue_job below checks _workshop first),
+    #    and never re-queue a material-cancelled job: a job the
+    #    game cancelled for materials is surfaced by the
+    #    attention industry_blocked item, not retried — the
+    #    _count_jobs gate plus the chain_status can_run check
+    #    keep a blocked chain from being re-queued.
+    # 9. Smelt: a MATERIAL-SPECIFIC SmeltOre manager order for
+    #    the most plentiful smeltable ore, capped at fuel on
+    #    hand (one boulder burns one fuel, yields four bars —
+    #    live 2026-12-04, job #1271). Never queue_job (direct
+    #    path disproved) and never a bare order (smelts
+    #    "unknown material", no bar). Held when no manager, no
+    #    smelter, no fuel, no smeltable ore, or a smelt is
+    #    already in flight; the task ensures the office.
+    try:
+        from .industries import (chain_status as _ind_status,
+                                 fuel_have_need as _ind_fuel,
+                                 ore_on_hand as _ind_ore,
+                                 smelt_product as _ind_smelt)
+        _ind_ok = True
+    except Exception:  # noqa: BLE001 - no module, no rules
+        _ind_ok = False
+    if _ind_ok:
+        try:
+            _ind = _ind_status(state)
+        except Exception:  # noqa: BLE001 - malformed state
+            _ind = {"available": False}
+        if _ind.get("available"):
+            _ind_stocks = state.get("stocks") or {}
+            _ind_jobs = (state.get("jobs") or {}).get("list") or []
+            _woodfurnace = _workshop_or_furnace(s, "WoodFurnace")
+            _smelter = _workshop_or_furnace(s, "Smelter")
+            _fuel = _ind_fuel(_ind_stocks, _ind_jobs)
+            _fuel_have = _fuel.get("have")
+            _wood = s["wood"] or 0
+            # Rule 1: fuel first — make charcoal while the
+            # furnace stands and fuel is at zero.
+            # Charcoal burns a log (wood-supply): only surplus
+            # above the reserve floor — fuel for the metal
+            # chain never outranks barrels/beds/doors.
+            if (has_b and has_s and has_j and _woodfurnace is not None
+                    and isinstance(_fuel_have, int) and _fuel_have == 0
+                    and _wood > WOOD_FLOOR
+                    and _count_jobs(s, "MakeCharcoal") == 0):
+                out.append(Decision(
+                    4, "production", "make charcoal at the wood furnace",
+                    f"fuel 0 and {_wood} wood on hand — the metal "
+                    f"chain cannot run without fuel",
+                    "queue_job",
+                    {"building_id": _woodfurnace["id"],
+                     "job": "make_charcoal", "count": 1},
+                    goal_key="production:make_charcoal"))
+            # Rule 3 (bootstrap): one build per tick from this
+            # section — an earlier rule already claimed the
+            # tick's build, so the next chain waits one tick.
+            _build_pending = any(
+                d.action == "build_workshop" for d in claimed + out)
+            # Wood furnace first (fire-safe stone build; wood
+            # never builds a furnace — R2-20 FIRESAFE_RULE).
+            if (has_b and has_s and not _build_pending
+                    and _woodfurnace is None and _wood >= 1
+                    and (s["stone"] or 0) >= 1):
+                _site = _first_free_site(workshop_sites, claimed + out)
+                if _site is not None:
+                    out.append(Decision(
+                        4, "production", "build a wood furnace",
+                        f"no wood furnace; {_wood} wood and "
+                        f"{s['stone']} stone on hand — charcoal "
+                        f"is the fuel chain's first step",
+                        "build_workshop",
+                        {"kind": "woodfurnace", "pos": list(_site)},
+                        goal_key="production:woodfurnace"))
+            # Rule 2: ore before smelter — the smelter build
+            # fires only when the furnace stands and an ore
+            # boulder is on hand.
+            _ore = _ind_ore(_ind_stocks)
+            if (has_b and has_s and not any(
+                    d.action == "build_workshop" for d in claimed + out)
+                    and _woodfurnace is not None and _smelter is None
+                    and _ore.get("available")
+                    and (_ore.get("total") or 0) >= 1
+                    and (s["stone"] or 0) >= 1):
+                _site = _first_free_site(workshop_sites, claimed + out)
+                if _site is not None:
+                    _ore_names = ", ".join(
+                        sorted((_ore.get("ore") or {}).keys()))
+                    out.append(Decision(
+                        4, "production", "build a smelter",
+                        f"wood furnace stands and ore on hand "
+                        f"({_ore_names}) — the smelter is the "
+                        f"metal chain's second step",
+                        "build_workshop",
+                        {"kind": "smelter", "pos": list(_site)},
+                        goal_key="production:smelter"))
+            # Rule 3 (forge, behind the forge-labor
+            # precondition): the forge is the metal chain's
+            # third step — wood furnace and smelter stand, a
+            # stone boulder and an anvil are on hand, and a
+            # free site exists. The build fires ONLY when a
+            # dwarf already holds a forge labor: the
+            # ConstructBuilding job sits unclaimed without one
+            # (live 2026-12-04, 15+ min with MASON only). With
+            # no holder, the planner enables FORGE_WEAPON
+            # first (the proven labor) on the best candidate
+            # — same stress-aware ranking as rules 1b/1c, one
+            # toggle per tick — and the build waits for the
+            # next tick, when the labor reads back held. If
+            # the toggle fails, the labor still reads unheld,
+            # so the build still does not fire. If no dwarf
+            # can take the labor at all (no labors list, all
+            # children, or all breaking), the build is held
+            # with a logged reason — fail loud, never queue a
+            # doomed build.
+            _forge = _workshop_or_furnace(s, "MetalsmithsForge")
+            _anvil = _ind_stocks.get("anvil_units")
+            if (has_b and has_s and has_u and not any(
+                    d.action == "build_workshop" for d in claimed + out)
+                    and _woodfurnace is not None
+                    and _smelter is not None and _forge is None
+                    and (s["stone"] or 0) >= 1
+                    and isinstance(_anvil, int) and _anvil >= 1):
+                _site = _first_free_site(workshop_sites, claimed + out)
+                if _site is not None:
+                    # LP-21: an insane forge-labor holder counts
+                    # as no holder — he takes no orders, so a
+                    # forge built for him would sit unclaimed.
+                    _forge_holders = [
+                        c for c in s["citizen_list"]
+                        if isinstance(c, dict)
+                        and isinstance(c.get("labors"), list)
+                        and any(_lab in c["labors"]
+                                for _lab in _FORGE_LABORS)
+                        and _able_holder(c)]
+                    if _forge_holders:
+                        out.append(Decision(
+                            4, "production", "build a forge",
+                            f"wood furnace and smelter stand, "
+                            f"{_anvil} anvil(s) and stone on hand, "
+                            f"and {len(_forge_holders)} citizen(s) "
+                            f"hold a forge labor — the forge is "
+                            f"the metal chain's third step",
+                            "build_workshop",
+                            {"kind": "forge", "pos": list(_site)},
+                            goal_key="production:forge"))
+                    else:
+                        _forge_cands = [
+                            c for c in s["citizen_list"]
+                            if isinstance(c, dict)
+                            and isinstance(c.get("id"), int)
+                            and not isinstance(c.get("id"), bool)
+                            and isinstance(c.get("labors"), list)
+                            and not any(_lab in c["labors"]
+                                        for _lab in _FORGE_LABORS)
+                            and c.get("profession") not in
+                            _NONWORKING_PROFESSIONS]
+                        if _forge_cands:
+                            from .stress import rank_candidates
+                            _forge_cands = rank_candidates(
+                                _forge_cands)
+                        if _forge_cands:
+                            _chosen = _forge_cands[0]
+                            _name = (_chosen.get("name")
+                                     or f"#{_chosen['id']}")
+                            out.append(Decision(
+                                2, "needs",
+                                f"enable {_FORGE_ENABLE_LABOR} "
+                                f"on {_name}",
+                                f"forge build is ready (furnace "
+                                f"and smelter stand, {_anvil} "
+                                f"anvil(s), stone on hand) but no "
+                                f"citizen holds a forge labor — "
+                                f"the build would sit unclaimed, "
+                                f"so {_name} takes "
+                                f"{_FORGE_ENABLE_LABOR} first",
+                                "labor_toggle",
+                                {"unit": _chosen["id"],
+                                 "labor": _FORGE_ENABLE_LABOR,
+                                 "on": True},
+                                goal_key="labor:"
+                                f"{_FORGE_ENABLE_LABOR}:"
+                                f"{_chosen['id']}"))
+                        else:
+                            _held = (
+                                "forge build is ready (furnace "
+                                "and smelter stand, anvil and "
+                                "stone on hand) but no citizen "
+                                "holds a forge labor and no dwarf "
+                                "can take one — the build is held, "
+                                "not queued doomed")
+                            out.append(Decision(
+                                4, "production",
+                                "forge build held: no dwarf can "
+                                "take a forge labor",
+                                _held, "log", {"message": _held},
+                                goal_key="production:forge:held"))
+            # Rule 9: smelt — a MATERIAL-SPECIFIC SmeltOre manager
+            # order for the most plentiful smeltable ore, one order
+            # per tick, capped at fuel on hand (each boulder burns
+            # one fuel and yields FOUR bars — live 2026-12-04:
+            # 1 native-gold boulder + 1 charcoal -> 4 gold bars,
+            # "Smelt native gold Ore (1) has been completed").
+            # The order is the manager route, never queue_job:
+            # the direct path is disproved (four shapes consumed
+            # ore+fuel, no bar) and a BARE order (no ore named)
+            # dispatches as "Smelt unknown material Ore" and eats
+            # 1 fuel + 1 arbitrary boulder with no bar. The
+            # manager_order_create action refuses a bare SmeltOre
+            # order and resolves ore_token live to the ore's
+            # 0-based raws.inorganics index (the index is
+            # world-specific; an ipairs scan reads one too low —
+            # 188 is GARNIERITE, gold is 189). Held when: no
+            # manager (the appoint decision is the surfaced
+            # prerequisite — an order with no manager sits
+            # unvalidated), no smelter, no fuel (rule 1 makes
+            # charcoal first), no smeltable ore on hand (an ore
+            # with no known product is never picked), or a smelt
+            # already in flight (a queued SmeltOre job or a
+            # pending SmeltOre order — one smelt at a time, so the
+            # fuel/ore counts are never double-spent). No office
+            # check here — the snapshot carries no office field;
+            # the task ensures the office at runtime instead.
+            if (has_b and has_s and has_j and _smelter is not None
+                    and manager is not False
+                    and _ore.get("available")
+                    and isinstance(_fuel_have, int) and _fuel_have >= 1
+                    and _count_jobs(s, "SmeltOre") == 0
+                    and _pending_manager_order_amount(s, "SmeltOre")
+                    == 0):
+                _smelt_pick = None
+                for _token in sorted((_ore.get("ore") or {}).keys()):
+                    if _ind_smelt(_token) is None:
+                        continue
+                    if (_smelt_pick is None
+                            or (_ore["ore"][_token]
+                                > _ore["ore"][_smelt_pick])):
+                        _smelt_pick = _token
+                if _smelt_pick is not None:
+                    _take = min(_ore["ore"][_smelt_pick], _fuel_have)
+                    _product = _ind_smelt(_smelt_pick)["product"]
+                    out.append(Decision(
+                        4, "production",
+                        f"smelt {_smelt_pick} ore",
+                        f"smelter stands, "
+                        f"{_ore['ore'][_smelt_pick]} {_smelt_pick} "
+                        f"boulder(s) and {_fuel_have} fuel on hand — "
+                        f"a material-specific SmeltOre order "
+                        f"({_take} x {_smelt_pick} -> "
+                        f"{_take * 4} {_product} bars)",
+                        "manager_order_create",
+                        {"job_type": "SmeltOre", "amount": _take,
+                         "ore_token": _smelt_pick},
+                        goal_key="production:smelt_ore"))
+            # Rule 6: lye stock for the soap chain (R2-21
+            # remainder3 — make_lye JOB_SPEC landed with live
+            # proof, proof/r2-21-remainder3, un-dormanting the
+            # 2026-12-04 gate). One bucket of lye kept on hand:
+            # ashery built, ash >= 2 (one ash bar stays for
+            # the direct potash route), an empty bucket free,
+            # lye known-zero, no MakeLye already queued. P4
+            # production, never P1: soap is not survival, and
+            # surplus lye beyond the one bucket is the
+            # fertilizer rule's potash input, not stockpiled.
+            _ashery = _workshop_or_furnace(s, "Ashery")
+            _ash = s.get("ash_units")
+            _lye = s.get("lye_units")
+            _buckets = s.get("bucket_units")
+            if (has_b and has_s and has_j
+                    and _ashery is not None
+                    and _ashery.get("construction_stage")
+                    in (None, 3)
+                    and isinstance(_ash, int) and _ash >= 2
+                    and _lye == 0
+                    and isinstance(_buckets, int)
+                    and _buckets >= 1
+                    and _count_jobs(s, "MakeLye") == 0):
+                out.append(Decision(
+                    4, "production",
+                    "make lye at the ashery",
+                    f"ashery stands, {_ash} ash bar(s) and "
+                    f"{_buckets} empty bucket(s) on hand, no "
+                    f"lye in stock — one bucket of lye is the "
+                    f"soap chain's stock (surplus lye feeds "
+                    f"potash; one ash bar stays for the "
+                    f"direct potash route)",
+                    "queue_job",
+                    {"building_id": _ashery["id"],
+                     "job": "make_lye", "count": 1},
+                    goal_key="production:make_lye"))
+
+    return out
+
+
+def _expansion_dig_decisions(state: dict[str, Any],
+                             s: dict[str, Any],
+                             dig_site: Any,
+                             clothing: Any = None,
+                             shelter_route_digging: bool = False,
+                             dig_allowed: bool = False,
+                             no_pick: bool = False
+                             ) -> list[Decision]:
+    """Rule 5 stairwell extension (expansion digging), shared
+    decide()/net (RR3-5 remainder4). The dig gates are
+    decide()'s stone_dig.dig_gate reads; the net recomputes
+    them from the summary. A malformed stairwell step is
+    silence, never a guessed dig (decide() raised on it
+    before; the daemon probe is the only producer)."""
+    out: list[Decision] = []
+    has_s = s["has_stocks"]
+    if clothing is None:
+        from .clothing import compute_clothing as _cc
+        clothing = _cc(state)
+    _clothing = clothing if isinstance(clothing, dict) else {}
+    _shelter_route_digging = shelter_route_digging
+    _dig_allowed = dig_allowed
+    _no_pick_at_all = no_pick
+    # -- 5. Expansion: stairwell + storage + farm ---------------------
+    # The stone dig itself moved to rule 2a3 (stone-supply): below
+    # STONE_FLOOR at needs P2, in the safety net, with a held log
+    # naming any block. Section 5 keeps the stairwell extension, the
+    # food stockpile and the farm rule.
+    # Stairwell extension (clothing-weave-reachability): when
+    # the thread is stranded (reachable 0, total > 0) and the
+    # fort still needs clothes, extend the entrance stairwell
+    # one level per tick toward the cavern floor
+    # (state["stairwell"] from the daemon's column probe).
+    # Placed before the shallow dig so the strand wins the
+    # expansion slot while it holds — the stone dig waits
+    # behind it (one carve per tick); a fort with no strand
+    # never sees this rule. The step is state-driven (the probe
+    # reads the live column each tick), so a premature ok from
+    # dig_to_completion cannot advance the stairwell past the
+    # terrain: the probe re-names the same step until it carves.
+    # The pick + able-miner guards are the shallow dig's (a
+    # stairwell without a miner or a pick is a posted job nobody
+    # claims). No pending abstention: dig_to_completion's LP-13
+    # dedupe waits on an in-flight job, and a stuck designation
+    # with no job is re-designated (which re-flags process_dig).
+    # state, not s: s is the derived _summary (it carries the
+    # stocks/units/buildings the rules read), and the daemon's
+    # stairwell probe rides on the raw tick state.
+    _stairwell = state.get("stairwell") \
+        if isinstance(state, dict) else None
+    if (has_s and isinstance(_stairwell, dict)
+            and isinstance(_stairwell.get("next"), dict)
+            and not _shelter_route_digging
+            and _dig_allowed and not _no_pick_at_all
+            and _clothing.get("available")
+            and _clothing.get("thread_reachable_known")
+            and (_clothing.get("thread_reachable") or 0) == 0
+            and (_clothing.get("thread") or 0) > 0
+            and sum((_clothing.get("need") or {}).values()) > 0):
+        _step = _stairwell["next"]
+        if not (all(isinstance(_step.get(_k), int)
+                    and not isinstance(_step.get(_k), bool)
+                    for _k in ("x", "y", "z"))
+                and isinstance(_step.get("mode"), str)
+                and _step.get("mode")):
+            return out
+        _sx, _sy, _sz = _step["x"], _step["y"], _step["z"]
+        out.append(Decision(
+            5, "expansion",
+            f"extend the stairwell: carve {_step['mode']} "
+            f"at ({_sx},{_sy},{_sz})",
+            f"thread stranded — {(_clothing.get('thread') or 0)} "
+            f"thread, 0 reachable from the loom, "
+            f"{sum((_clothing.get('need') or {}).values())} "
+            f"garments needed — extend the entrance stairwell "
+            f"one level toward the cavern floor",
+            "dig_to_completion",
+            {"box": [_sx, _sy, _sz, _sx, _sy, _sz],
+             "mode": _step["mode"],
+             "surface_z": (dig_site.get("surface_z")
+                           if isinstance(dig_site, dict) else None),
+             "buildings": s["buildings"],
+             "entrance": [_sx, _sy]},
+            goal_key="expansion:stairwell"))
+
+    return out
+
+
+def _depot_decisions(s: dict[str, Any], depot_plan: Any
+                     ) -> list[Decision]:
+    """Trade depot build, shared decide()/net (RR3-5
+    remainder4). A malformed plan is no decision (the
+    isinstance gate; decide() raised on a non-dict plan
+    before — the daemon derivation is the only producer)."""
+    out: list[Decision] = []
+    has_b = s["has_buildings"]
+    # -- Trade depot (TRADING.md §8, depot track f32cb13) ----------
+    # Lowest priority: a depot is infrastructure, never survival.
+    # Fires only on a buildable plan from the daemon's derivation
+    # (wagon-path probe + plan_depot) and only while no depot
+    # exists. The site and material come from the plan, never from
+    # the model — a model-supplied site would bypass the wagon
+    # gates. A malformed plan is no decision, never a guessed
+    # build; the plan's own refusals already say why it is not
+    # buildable.
+    if isinstance(depot_plan, dict) and has_b:
+        _depot_exists = any(
+            isinstance(b, dict) and b.get("type") == "TradeDepot"
+            for b in s["buildings"])
+        if depot_plan.get("buildable") and not _depot_exists:
+            _site = depot_plan.get("site")
+            _mat = depot_plan.get("material")
+            _pos = _site.get("pos") if isinstance(_site, dict) else None
+            _stock = _mat.get("stock") if isinstance(_mat, dict) else None
+            if (isinstance(_pos, (list, tuple)) and len(_pos) == 3
+                    and all(isinstance(v, int)
+                            and not isinstance(v, bool) for v in _pos)
+                    and isinstance(_stock, str) and _stock):
+                _path = _site.get("wagon_path_length")
+                _path_text = (f", wagon path {_path}"
+                              if isinstance(_path, (int, float))
+                              else "")
+                out.append(Decision(
+                    5, "needs", "build the trade depot",
+                    f"depot plan buildable at {list(_pos)}{_path_text}, "
+                    f"material {_stock} — no depot exists yet",
+                    "build_depot",
+                    {"pos": list(_pos), "material": _stock},
+                    goal_key="trade:depot"))
+
+    return out
+
+
 def decide(state: dict[str, Any],
            events: Optional[list[dict[str, Any]]] = None,
            manager: Optional[bool] = None,
@@ -6621,8 +7473,6 @@ def decide(state: dict[str, Any],
     has_b = s["has_buildings"]
     has_s = s["has_stocks"]
     has_u = s["has_units"]
-    has_j = s["has_jobs"]
-    has_i = s["has_items"]
     # VG-17: the eat-now number (edible raw + prepared meals) is
     # what the survival food rules read — never the legacy food
     # total (see _summary). The trend rules still read the
@@ -6696,7 +7546,6 @@ def decide(state: dict[str, Any],
     # before rules 2/2b, so these live here, not inside them).
     stills = _workshops(s, "Still")
     still = stills[0] if stills else None
-    kitchen = _workshop(s, "Kitchen")
 
     # -- Stone-dig gates (ghost-slab-stone-zero, chain) ------------
     # Rule 1d2's slab diagnosis, rule 4a's slab stone-0 step and
@@ -7161,244 +8010,14 @@ def decide(state: dict[str, Any],
         if _broker_appt is not None:
             decisions.append(_broker_appt)
 
-    # -- 4. Production: workshops ---------------------------------------
-    carpenter = _workshop(s, "Carpenters")
-    if has_b and has_s and carpenter is None \
-            and s["wood"] is not None and s["wood"] >= 1 \
-            and len(workshop_sites) > 1 \
-            and not any(
-            d.goal_key == "drink:still" and not _blocked(d.goal_key)
-            for d in decisions):
-        decisions.append(Decision(
-            4, "production", "build a carpenter's workshop",
-            f"no carpenter's workshop; wood {s['wood']}u — needed "
-            f"for beds and barrels",
-            "build_workshop",
-            {"kind": "carpenter", "pos": list(workshop_sites[1])},
-            goal_key="production:carpenter"))
-    # LP-26 stress fix: the meal-relief route (1f/1g,
-    # cook_step) owns the kitchen build while the EatGoodMeal
-    # need is deeply unmet — it builds from either material,
-    # with the construction toggle — so this production build
-    # stays out of its way in that case (the two never order
-    # two kitchens on one tick). VG-55: no MASON gate here any
-    # more — a stone kitchen can be built by any dwarf (a
-    # labor-less dwarf built workshops #21-#24 live on
-    # Udibendok), so the build fires directly whether or not
-    # anybody holds MASON; the old toggle-first step only
-    # delayed it a tick.
-    if has_b and has_s and kitchen is None \
-            and s["stone"] is not None and s["stone"] >= 1 \
-            and len(workshop_sites) > 2:
-        from .stress_relief import MEAL_NEED as _meal_need
-        from .stress_relief import NEED_FOCUS_DEEP as _need_deep
-        from .stress_relief import meal_value_gate as _gate_fn
-        from .stress_relief import worst_need_focus as _worst_fn
-        _meal_focus, _ = _worst_fn(s["citizen_list"], _meal_need)
-        # Value gate: when the relief route is silent because
-        # no ingredient can make a good meal (or one already
-        # exists to eat), it does not own the kitchen build —
-        # production builds it for ordinary cooking instead of
-        # the deep need suppressing the build forever.
-        _gate = _gate_fn(s)
-        _relief_owns_kitchen = (
-            _meal_focus is not None and _meal_focus <= _need_deep
-            and (_gate is None
-                 or _gate["state"] == "valuable"))
-        if not _relief_owns_kitchen:
-            decisions.append(Decision(
-                4, "production", "build a kitchen",
-                f"no kitchen; stone {s['stone']}u — needed to "
-                f"cook meals",
-                "build_workshop",
-                {"kind": "kitchen",
-                 "pos": list(workshop_sites[2])},
-                goal_key="production:kitchen"))
-
-    # -- 4c. Clothing (R2-19, CLOTHING.md §7/§8) ----------------------
-    # Footwear first (§5.5), then upper, then lower body. Each
-    # rule fires only on the fresh clothing summary — a missing
-    # section abstains everywhere — and only one job per rule
-    # per tick: the _count_jobs gates keep a queued job from
-    # being duplicated while it is still waiting, and the
-    # healthcare reserves (10 thread, 5 cloth, §13) are never
-    # woven or cut. The loom comes before the clothier because
-    # thread without a loom is the stuck chain the clean base
-    # already shows (275 thread, 0 cloth, no loom). Labor:
-    # no toggle here — the chain's labors (WEAVER,
-    # CLOTHESMAKER) are enabled by the 1b-style want below
-    # only when their workshop stands and work waits; a
-    # toggle with no workshop to work at is a wasted hand.
-    # (The tanner has no rule yet: a raw hide is a CORPSEPIECE
-    # body component, not a stock item, so no stocks count can
-    # gate it — the hide census is future work, recorded in
-    # CLOTHING.md §18.)
-    if _clothing.get("available"):
-        _cloth_shops = _clothing.get("workshops") or {}
-        _loom = _workshop(s, "Loom")
-        _clothier = _workshop(s, "Clothiers")
-        _thread = _clothing.get("thread") or 0
-        # Cloth decisions read REACHABLE cloth when known
-        # (RR3-1): building a clothier for cavern cloth is a
-        # workshop with no input, the loom rule's mirror.
-        _cloth_n = (_clothing.get("cloth_reachable") or 0
-                    if _clothing.get("cloth_reachable_known")
-                    else _clothing.get("cloth") or 0)
-        _need = _clothing.get("need") or {}
-        # One workshop build per tick from this section: the
-        # other budget is 1 slot, so a second build only joins
-        # a rotating queue of fresh P4s that age in lockstep
-        # with a deferred P5 dig and beat it on the domain
-        # tiebreak forever (the P5 dig starved behind the
-        # carpenter + loom + clothier builds on the athelunol
-        # fixture). An earlier rule already claimed the tick's
-        # build — the loom waits one tick, and the clothier
-        # waits behind the loom (it comes second in this
-        # section, so the same gate sequences them).
-        _build_pending = any(
-            d.action == "build_workshop" for d in decisions)
-        # Reachable thread (RR3-1): the loom build and the
-        # weaver want gate on thread the weaver can walk to,
-        # never on the stocks headline — building a loom for
-        # cavern thread is a workshop with no input. The probe
-        # anchors on a fort building/citizen before a loom
-        # stands, so unknown reach is only a failed/absent
-        # probe; it falls back to the total (transient).
-        _reach_known = bool(_clothing.get("thread_reachable_known"))
-        _thread_reach = (_clothing.get("thread_reachable") or 0
-                         if _reach_known else _thread)
-        if has_b and has_s and not _build_pending \
-                and _loom is None and _thread_reach >= 1 \
-                and (s["stone"] or 0) + (s["wood"] or 0) >= 1:
-            _site = _first_free_site(workshop_sites, decisions)
-            if _site is not None:
-                decisions.append(Decision(
-                    4, "production", "build a loom",
-                    f"no loom; {_thread_reach} thread un-woven, "
-                    f"{_cloth_n} cloth — the chain is stuck at "
-                    f"step one",
-                    "build_workshop",
-                    {"kind": "loom", "pos": list(_site)},
-                    goal_key="production:loom"))
-        # Re-read the list live: the loom rule just above may
-        # have appended this tick's build, and the clothier
-        # waits behind it (the _build_pending snapshot above
-        # predates the loom append).
-        if has_b and has_s and not any(
-                d.action == "build_workshop" for d in decisions) \
-                and _clothier is None and _cloth_n >= 1 \
-                and (s["stone"] or 0) + (s["wood"] or 0) >= 1:
-            _site = _first_free_site(workshop_sites, decisions)
-            if _site is not None:
-                decisions.append(Decision(
-                    4, "production", "build a clothier's shop",
-                    f"no clothier; {_cloth_n} cloth on hand, "
-                    f"{len(_clothing.get('barefoot') or [])} "
-                    f"dwarf(s) barefoot",
-                    "build_workshop",
-                    {"kind": "clothier", "pos": list(_site)},
-                    goal_key="production:clothier"))
-        if has_b and has_s and has_j and _loom is not None \
-                and _clothing.get("weaveable", 0) >= 1 \
-                and _count_jobs(s, "WeaveCloth") == 0:
-            decisions.append(Decision(
-                4, "production", "weave cloth at the loom",
-                f"{_thread_reach} thread reachable "
-                f"({_clothing.get('thread_reserve')} held back "
-                f"for sutures), {_cloth_n} cloth — weave one",
-                "queue_job",
-                {"building_id": _loom["id"], "job": "weave_cloth",
-                 "count": 1},
-                goal_key="production:weave_cloth"))
-        if has_b and has_s and has_j and _clothier is not None \
-                and _clothing.get("makeable", 0) >= 1:
-            _barefoot = _clothing.get("barefoot") or []
-            _uncovered = _clothing.get("uncovered") or []
-            if (_need.get("footwear") or 0) >= 1 \
-                    and _count_jobs(s, "MakeShoes") == 0:
-                _who = _barefoot[0] if _barefoot else "a dwarf"
-                decisions.append(Decision(
-                    4, "production", "make shoes at the clothier",
-                    f"{_who} is barefoot; {_cloth_n} cloth on "
-                    f"hand ({_clothing.get('cloth_reserve')} held "
-                    f"back for bandages) — footwear first",
-                    "queue_job",
-                    {"building_id": _clothier["id"],
-                     "job": "make_shoes", "count": 1},
-                    goal_key="production:make_shoes"))
-            elif (_need.get("upper") or 0) >= 1 \
-                    and _count_jobs(s, "MakeArmor") == 0:
-                decisions.append(Decision(
-                    4, "production", "make a shirt at the clothier",
-                    f"{len(_uncovered)} dwarf(s) uncovered; "
-                    f"{_cloth_n} cloth on hand — upper body "
-                    f"second",
-                    "queue_job",
-                    {"building_id": _clothier["id"],
-                     "job": "make_shirt", "count": 1},
-                    goal_key="production:make_shirt"))
-            elif (_need.get("lower") or 0) >= 1 \
-                    and _count_jobs(s, "MakePants") == 0:
-                decisions.append(Decision(
-                    4, "production",
-                    "make trousers at the clothier",
-                    f"{len(_uncovered)} dwarf(s) uncovered; "
-                    f"{_cloth_n} cloth on hand — lower body third",
-                    "queue_job",
-                    {"building_id": _clothier["id"],
-                     "job": "make_trousers", "count": 1},
-                    goal_key="production:make_trousers"))
-        # Labor wants (§11): a weaver when the loom stands and
-        # thread waits, a clothesmaker when the clothier stands
-        # and cloth waits. One toggle per tick, the same
-        # candidate order as rule 1b (stress-aware ranking,
-        # never children, never strip a labor); the goal_key
-        # carries the unit id so a failed toggle backs off only
-        # that dwarf.
-        if has_u and has_b and has_s:
-            for _labor, _shop, _stock in (
-                    ("WEAVER", "Loom", _thread_reach),
-                    ("CLOTHESMAKER", "Clothiers", _cloth_n)):
-                if _workshop(s, _shop) is None or _stock < 1:
-                    continue
-                # LP-21: an insane holder counts as no holder —
-                # he takes no orders, so the want is not met
-                # by him.
-                _holders = [c for c in s["citizen_list"]
-                            if isinstance(c, dict)
-                            and isinstance(c.get("labors"), list)
-                            and _labor in c["labors"]
-                            and _able_holder(c)]
-                if _holders:
-                    continue
-                _candidates = [c for c in s["citizen_list"]
-                               if isinstance(c, dict)
-                               and isinstance(c.get("id"), int)
-                               and not isinstance(c.get("id"), bool)
-                               and isinstance(c.get("labors"), list)
-                               and _labor not in c["labors"]
-                               and c.get("profession")
-                               not in _NONWORKING_PROFESSIONS]
-                if not _candidates:
-                    continue
-                from .stress import rank_candidates
-                _candidates = rank_candidates(_candidates)
-                if not _candidates:
-                    continue
-                _chosen = _candidates[0]
-                _name = _chosen.get("name") or f"#{_chosen['id']}"
-                decisions.append(Decision(
-                    4, "production",
-                    f"enable {_labor} on {_name}",
-                    f"a {_shop} stands with {_stock} "
-                    f"{'thread' if _labor == 'WEAVER' else 'cloth'} "
-                    f"waiting and no citizen holds {_labor}",
-                    "labor_toggle",
-                    {"unit": _chosen["id"], "labor": _labor,
-                     "on": True},
-                    goal_key=f"labor:{_labor}:{_chosen['id']}"))
-                break  # one toggle per tick
-
+    # -- 4. Production: shared _production_workshop_decisions
+    # (RR3-5 remainder4).
+    decisions.extend(_production_workshop_decisions(
+        s, workshop_sites, decisions, blocked))
+    # -- 4c. Clothing: shared _clothing_decisions (RR3-5
+    # remainder4).
+    decisions.extend(_clothing_decisions(
+        state, s, workshop_sites, decisions, _clothing))
     # -- 4a. Memorial slab (LP-13) --------------------------------------
     # One step at a time (build mason -> make slab -> engrave ->
     # place). The module's mason-build step carries sites[0] as a
@@ -7534,465 +8153,19 @@ def decide(state: dict[str, Any],
             _pump["action"], dict(_pump["kwargs"]),
             goal_key=_pump["goal_key"]))
 
-    # -- 4b. Beds --------------------------------------------------------
-    beds = s["building_summary"].get("Bed", 0)
-    # Placeable BED items (s["bed_items"]: stocks.lua bed_units —
-    # a placed bed is in_building and never counts; the old
-    # items_by_type BED read fired this rule on phantom beds,
-    # live decision 3806). The make_bed branch below is the
-    # correct outcome when this reads 0.
-    bed_items = s["bed_items"]
-    if has_b and has_i and carpenter is not None \
-            and beds < s["citizens"]:
-        if bed_items > 0 and bed_sites:
-            # Verified sites only (2026-11-29): the old 5-wide grid
-            # from bed_origin was blind to tile class, plants, and
-            # pathing — it proposed (98, 100, 175), a WALL tile, the
-            # tick after the occupied-tile skip fixed (97, 100, 175)
-            # (live decision 938, tick 345028). bed_sites comes from
-            # placement.find_sites ("furniture", 1x1, subtype "bed")
-            # in daemon._derive_sites: every tile FLOOR/PEBBLES, no
-            # plant, no unit, no overlapping building, and reachable
-            # from the fort centre (probe_site.lua's five layers).
-            # The grid is gone — a site the search cannot verify is
-            # "no build", not a doomed build. The buildings-list
-            # skip stays as belt-and-braces (the probe already
-            # checks overlap, but the state may be a tick stale):
-            # the first verified site no building overlaps is the
-            # proposal. Queue one placement per tick. Plant tiles
-            # need no skip here — the probe excludes them, so a
-            # plant-blocked site never reaches this list (the
-            # failure-memory hold in _cause_still_holds is the
-            # backstop for a site proposed before this change).
-            pos = None
-            for cand in bed_sites:
-                if not _site_occupied(s["buildings"], cand):
-                    pos = [cand[0], cand[1], cand[2]]
-                    break
-            if pos is not None:
-                decisions.append(Decision(
-                    4, "production", "place a bed",
-                    f"{beds} beds for {s['citizens']} citizens; "
-                    f"{bed_items} bed item(s) in stock",
-                    "build_furniture",
-                    {"kind": "Bed", "pos": pos},
-                    goal_key="production:bed"))
-        elif has_s and has_j and s["wood"] is not None \
-                and _count_jobs(s, "CustomReaction") == 0:
-            # Wood reserve (wood-supply): a bed batch must not
-            # burn the logs the barrel floor needs — at wood 1
-            # with 0 empty barrels the old rule queued a bed
-            # against the last log while brewing waited on
-            # barrels. Beds draw only wood above the barrel
-            # reserve (waived once empty barrels meet the
-            # floor); the felling rule refills the rest.
-            _barrel_reserve = max(
-                0, _barrel_floor(s) - (s["barrels"] or 0))
-            _bed_wood = s["wood"] - _barrel_reserve
-            if _bed_wood >= 1:
-                decisions.append(Decision(
-                    4, "production", "make beds at the carpenter",
-                    f"{beds} beds for {s['citizens']} citizens and "
-                    f"no bed items in stock; wood {s['wood']}u "
-                    f"({_barrel_reserve}u held for barrels)",
-                    "queue_job",
-                    {"building_id": carpenter["id"],
-                     "job": "make_bed",
-                     "count": min(3, _bed_wood)},
-                    goal_key="production:make_bed"))
-
-    # -- 4d. Industries (R2-20, docs/integrations/INTEGRATION-R2-20.md §4) ---------------
-    # Rules 1-9, in order. Each fires only on the fresh
-    # industries summary — a missing section abstains
-    # everywhere — and only one job per rule per tick (the
-    # _count_jobs gates keep a queued job from being duplicated
-    # while it is still waiting).
-    #
-    # 1. Fuel first: a smelt/forge/glass/kiln job is never
-    #    queued with 0 fuel; make_charcoal at the wood furnace
-    #    is the proven fuel job (jobs 145/146, scratch fort).
-    # 2. Ore before smelter: the smelter build fires only when
-    #    an ore boulder is on hand (industries.ore_on_hand).
-    # 3. One chain at a time at bootstrap: wood furnace, then
-    #    smelter, then forge — one build per tick (the
-    #    _build_pending gate below enforces it across the whole
-    #    production section). The forge fires only behind a
-    #    forge-labor precondition (FORGE_ANVIL_STEP is PROVEN
-    #    live 2026-12-04, forge #8 stage 3): the build fires
-    #    only when a dwarf holds a forge labor (FORGE_WEAPON /
-    #    FORGE_ARMOR / FORGE_FURNITURE / METAL_CRAFT); with
-    #    none held, the planner enables FORGE_WEAPON first via
-    #    labor_toggle and the build waits a tick; if no dwarf
-    #    can take the labor, the build is held with a logged
-    #    reason, never queued doomed. FORGE_WEAPON is the
-    #    enabled labor because it is the proven one (the
-    #    ConstructBuilding job was claimed 20 s after it was
-    #    enabled on Rakust).
-    # 4. Alloy choice is owed to the model (attention
-    #    alloy_choice): the planner never picks an alloy by
-    #    default and never queues an ALLOY smelt without a named
-    #    reaction. A plain ore smelt is not an alloy smelt — it
-    #    has no reaction (reaction_name "" on the live-proven
-    #    job) — and rule 9 fires those, with the ore named.
-    # 5. Steel is gated on flux + iron bars
-    #    (industries.alloy_have_need refuses without flux
-    #    named) — no steel job fires here.
-    # 6. Soap is P2, never P1: lye goes to soap before potash
-    #    — one lye bucket is kept for soap, only surplus lye
-    #    makes potash (fertilizer rule), and make_lye keeps
-    #    that one bucket in stock (R2-21 remainder3, live
-    #    proof proof/r2-21-remainder3).
-    # 7. Bone/gem mood reserves are never consumed: the
-    #    planner queues no bone or gem job at all (no
-    #    make_ammo / cut_gems rule — cut_gems is BLOCKED live),
-    #    so it cannot breach the reserve; industries.bone_reserve
-    #    / gem_floor flag the breach with decision_owed.
-    # 8. Never queue a job for a workshop that does not read
-    #    back (every queue_job below checks _workshop first),
-    #    and never re-queue a material-cancelled job: a job the
-    #    game cancelled for materials is surfaced by the
-    #    attention industry_blocked item, not retried — the
-    #    _count_jobs gate plus the chain_status can_run check
-    #    keep a blocked chain from being re-queued.
-    # 9. Smelt: a MATERIAL-SPECIFIC SmeltOre manager order for
-    #    the most plentiful smeltable ore, capped at fuel on
-    #    hand (one boulder burns one fuel, yields four bars —
-    #    live 2026-12-04, job #1271). Never queue_job (direct
-    #    path disproved) and never a bare order (smelts
-    #    "unknown material", no bar). Held when no manager, no
-    #    smelter, no fuel, no smeltable ore, or a smelt is
-    #    already in flight; the task ensures the office.
-    try:
-        from .industries import (chain_status as _ind_status,
-                                 fuel_have_need as _ind_fuel,
-                                 ore_on_hand as _ind_ore,
-                                 smelt_product as _ind_smelt)
-        _ind_ok = True
-    except Exception:  # noqa: BLE001 - no module, no rules
-        _ind_ok = False
-    if _ind_ok:
-        try:
-            _ind = _ind_status(state)
-        except Exception:  # noqa: BLE001 - malformed state
-            _ind = {"available": False}
-        if _ind.get("available"):
-            _ind_stocks = state.get("stocks") or {}
-            _ind_jobs = (state.get("jobs") or {}).get("list") or []
-            _woodfurnace = _workshop_or_furnace(s, "WoodFurnace")
-            _smelter = _workshop_or_furnace(s, "Smelter")
-            _fuel = _ind_fuel(_ind_stocks, _ind_jobs)
-            _fuel_have = _fuel.get("have")
-            _wood = s["wood"] or 0
-            # Rule 1: fuel first — make charcoal while the
-            # furnace stands and fuel is at zero.
-            # Charcoal burns a log (wood-supply): only surplus
-            # above the reserve floor — fuel for the metal
-            # chain never outranks barrels/beds/doors.
-            if (has_b and has_s and has_j and _woodfurnace is not None
-                    and isinstance(_fuel_have, int) and _fuel_have == 0
-                    and _wood > WOOD_FLOOR
-                    and _count_jobs(s, "MakeCharcoal") == 0):
-                decisions.append(Decision(
-                    4, "production", "make charcoal at the wood furnace",
-                    f"fuel 0 and {_wood} wood on hand — the metal "
-                    f"chain cannot run without fuel",
-                    "queue_job",
-                    {"building_id": _woodfurnace["id"],
-                     "job": "make_charcoal", "count": 1},
-                    goal_key="production:make_charcoal"))
-            # Rule 3 (bootstrap): one build per tick from this
-            # section — an earlier rule already claimed the
-            # tick's build, so the next chain waits one tick.
-            _build_pending = any(
-                d.action == "build_workshop" for d in decisions)
-            # Wood furnace first (fire-safe stone build; wood
-            # never builds a furnace — R2-20 FIRESAFE_RULE).
-            if (has_b and has_s and not _build_pending
-                    and _woodfurnace is None and _wood >= 1
-                    and (s["stone"] or 0) >= 1):
-                _site = _first_free_site(workshop_sites, decisions)
-                if _site is not None:
-                    decisions.append(Decision(
-                        4, "production", "build a wood furnace",
-                        f"no wood furnace; {_wood} wood and "
-                        f"{s['stone']} stone on hand — charcoal "
-                        f"is the fuel chain's first step",
-                        "build_workshop",
-                        {"kind": "woodfurnace", "pos": list(_site)},
-                        goal_key="production:woodfurnace"))
-            # Rule 2: ore before smelter — the smelter build
-            # fires only when the furnace stands and an ore
-            # boulder is on hand.
-            _ore = _ind_ore(_ind_stocks)
-            if (has_b and has_s and not any(
-                    d.action == "build_workshop" for d in decisions)
-                    and _woodfurnace is not None and _smelter is None
-                    and _ore.get("available")
-                    and (_ore.get("total") or 0) >= 1
-                    and (s["stone"] or 0) >= 1):
-                _site = _first_free_site(workshop_sites, decisions)
-                if _site is not None:
-                    _ore_names = ", ".join(
-                        sorted((_ore.get("ore") or {}).keys()))
-                    decisions.append(Decision(
-                        4, "production", "build a smelter",
-                        f"wood furnace stands and ore on hand "
-                        f"({_ore_names}) — the smelter is the "
-                        f"metal chain's second step",
-                        "build_workshop",
-                        {"kind": "smelter", "pos": list(_site)},
-                        goal_key="production:smelter"))
-            # Rule 3 (forge, behind the forge-labor
-            # precondition): the forge is the metal chain's
-            # third step — wood furnace and smelter stand, a
-            # stone boulder and an anvil are on hand, and a
-            # free site exists. The build fires ONLY when a
-            # dwarf already holds a forge labor: the
-            # ConstructBuilding job sits unclaimed without one
-            # (live 2026-12-04, 15+ min with MASON only). With
-            # no holder, the planner enables FORGE_WEAPON
-            # first (the proven labor) on the best candidate
-            # — same stress-aware ranking as rules 1b/1c, one
-            # toggle per tick — and the build waits for the
-            # next tick, when the labor reads back held. If
-            # the toggle fails, the labor still reads unheld,
-            # so the build still does not fire. If no dwarf
-            # can take the labor at all (no labors list, all
-            # children, or all breaking), the build is held
-            # with a logged reason — fail loud, never queue a
-            # doomed build.
-            _forge = _workshop_or_furnace(s, "MetalsmithsForge")
-            _anvil = _ind_stocks.get("anvil_units")
-            if (has_b and has_s and has_u and not any(
-                    d.action == "build_workshop" for d in decisions)
-                    and _woodfurnace is not None
-                    and _smelter is not None and _forge is None
-                    and (s["stone"] or 0) >= 1
-                    and isinstance(_anvil, int) and _anvil >= 1):
-                _site = _first_free_site(workshop_sites, decisions)
-                if _site is not None:
-                    # LP-21: an insane forge-labor holder counts
-                    # as no holder — he takes no orders, so a
-                    # forge built for him would sit unclaimed.
-                    _forge_holders = [
-                        c for c in s["citizen_list"]
-                        if isinstance(c, dict)
-                        and isinstance(c.get("labors"), list)
-                        and any(_lab in c["labors"]
-                                for _lab in _FORGE_LABORS)
-                        and _able_holder(c)]
-                    if _forge_holders:
-                        decisions.append(Decision(
-                            4, "production", "build a forge",
-                            f"wood furnace and smelter stand, "
-                            f"{_anvil} anvil(s) and stone on hand, "
-                            f"and {len(_forge_holders)} citizen(s) "
-                            f"hold a forge labor — the forge is "
-                            f"the metal chain's third step",
-                            "build_workshop",
-                            {"kind": "forge", "pos": list(_site)},
-                            goal_key="production:forge"))
-                    else:
-                        _forge_cands = [
-                            c for c in s["citizen_list"]
-                            if isinstance(c, dict)
-                            and isinstance(c.get("id"), int)
-                            and not isinstance(c.get("id"), bool)
-                            and isinstance(c.get("labors"), list)
-                            and not any(_lab in c["labors"]
-                                        for _lab in _FORGE_LABORS)
-                            and c.get("profession") not in
-                            _NONWORKING_PROFESSIONS]
-                        if _forge_cands:
-                            from .stress import rank_candidates
-                            _forge_cands = rank_candidates(
-                                _forge_cands)
-                        if _forge_cands:
-                            _chosen = _forge_cands[0]
-                            _name = (_chosen.get("name")
-                                     or f"#{_chosen['id']}")
-                            decisions.append(Decision(
-                                2, "needs",
-                                f"enable {_FORGE_ENABLE_LABOR} "
-                                f"on {_name}",
-                                f"forge build is ready (furnace "
-                                f"and smelter stand, {_anvil} "
-                                f"anvil(s), stone on hand) but no "
-                                f"citizen holds a forge labor — "
-                                f"the build would sit unclaimed, "
-                                f"so {_name} takes "
-                                f"{_FORGE_ENABLE_LABOR} first",
-                                "labor_toggle",
-                                {"unit": _chosen["id"],
-                                 "labor": _FORGE_ENABLE_LABOR,
-                                 "on": True},
-                                goal_key="labor:"
-                                f"{_FORGE_ENABLE_LABOR}:"
-                                f"{_chosen['id']}"))
-                        else:
-                            _held = (
-                                "forge build is ready (furnace "
-                                "and smelter stand, anvil and "
-                                "stone on hand) but no citizen "
-                                "holds a forge labor and no dwarf "
-                                "can take one — the build is held, "
-                                "not queued doomed")
-                            decisions.append(Decision(
-                                4, "production",
-                                "forge build held: no dwarf can "
-                                "take a forge labor",
-                                _held, "log", {"message": _held},
-                                goal_key="production:forge:held"))
-            # Rule 9: smelt — a MATERIAL-SPECIFIC SmeltOre manager
-            # order for the most plentiful smeltable ore, one order
-            # per tick, capped at fuel on hand (each boulder burns
-            # one fuel and yields FOUR bars — live 2026-12-04:
-            # 1 native-gold boulder + 1 charcoal -> 4 gold bars,
-            # "Smelt native gold Ore (1) has been completed").
-            # The order is the manager route, never queue_job:
-            # the direct path is disproved (four shapes consumed
-            # ore+fuel, no bar) and a BARE order (no ore named)
-            # dispatches as "Smelt unknown material Ore" and eats
-            # 1 fuel + 1 arbitrary boulder with no bar. The
-            # manager_order_create action refuses a bare SmeltOre
-            # order and resolves ore_token live to the ore's
-            # 0-based raws.inorganics index (the index is
-            # world-specific; an ipairs scan reads one too low —
-            # 188 is GARNIERITE, gold is 189). Held when: no
-            # manager (the appoint decision is the surfaced
-            # prerequisite — an order with no manager sits
-            # unvalidated), no smelter, no fuel (rule 1 makes
-            # charcoal first), no smeltable ore on hand (an ore
-            # with no known product is never picked), or a smelt
-            # already in flight (a queued SmeltOre job or a
-            # pending SmeltOre order — one smelt at a time, so the
-            # fuel/ore counts are never double-spent). No office
-            # check here — the snapshot carries no office field;
-            # the task ensures the office at runtime instead.
-            if (has_b and has_s and has_j and _smelter is not None
-                    and manager is not False
-                    and _ore.get("available")
-                    and isinstance(_fuel_have, int) and _fuel_have >= 1
-                    and _count_jobs(s, "SmeltOre") == 0
-                    and _pending_manager_order_amount(s, "SmeltOre")
-                    == 0):
-                _smelt_pick = None
-                for _token in sorted((_ore.get("ore") or {}).keys()):
-                    if _ind_smelt(_token) is None:
-                        continue
-                    if (_smelt_pick is None
-                            or (_ore["ore"][_token]
-                                > _ore["ore"][_smelt_pick])):
-                        _smelt_pick = _token
-                if _smelt_pick is not None:
-                    _take = min(_ore["ore"][_smelt_pick], _fuel_have)
-                    _product = _ind_smelt(_smelt_pick)["product"]
-                    decisions.append(Decision(
-                        4, "production",
-                        f"smelt {_smelt_pick} ore",
-                        f"smelter stands, "
-                        f"{_ore['ore'][_smelt_pick]} {_smelt_pick} "
-                        f"boulder(s) and {_fuel_have} fuel on hand — "
-                        f"a material-specific SmeltOre order "
-                        f"({_take} x {_smelt_pick} -> "
-                        f"{_take * 4} {_product} bars)",
-                        "manager_order_create",
-                        {"job_type": "SmeltOre", "amount": _take,
-                         "ore_token": _smelt_pick},
-                        goal_key="production:smelt_ore"))
-            # Rule 6: lye stock for the soap chain (R2-21
-            # remainder3 — make_lye JOB_SPEC landed with live
-            # proof, proof/r2-21-remainder3, un-dormanting the
-            # 2026-12-04 gate). One bucket of lye kept on hand:
-            # ashery built, ash >= 2 (one ash bar stays for
-            # the direct potash route), an empty bucket free,
-            # lye known-zero, no MakeLye already queued. P4
-            # production, never P1: soap is not survival, and
-            # surplus lye beyond the one bucket is the
-            # fertilizer rule's potash input, not stockpiled.
-            _ashery = _workshop_or_furnace(s, "Ashery")
-            _ash = s.get("ash_units")
-            _lye = s.get("lye_units")
-            _buckets = s.get("bucket_units")
-            if (has_b and has_s and has_j
-                    and _ashery is not None
-                    and _ashery.get("construction_stage")
-                    in (None, 3)
-                    and isinstance(_ash, int) and _ash >= 2
-                    and _lye == 0
-                    and isinstance(_buckets, int)
-                    and _buckets >= 1
-                    and _count_jobs(s, "MakeLye") == 0):
-                decisions.append(Decision(
-                    4, "production",
-                    "make lye at the ashery",
-                    f"ashery stands, {_ash} ash bar(s) and "
-                    f"{_buckets} empty bucket(s) on hand, no "
-                    f"lye in stock — one bucket of lye is the "
-                    f"soap chain's stock (surplus lye feeds "
-                    f"potash; one ash bar stays for the "
-                    f"direct potash route)",
-                    "queue_job",
-                    {"building_id": _ashery["id"],
-                     "job": "make_lye", "count": 1},
-                    goal_key="production:make_lye"))
-
-
+    # -- 4b. Beds: shared _bed_decisions (RR3-5 remainder4).
+    decisions.extend(_bed_decisions(s, bed_sites, decisions))
+    # -- 4d. Industries: shared _industry_decisions (RR3-5
+    # remainder4).
+    decisions.extend(_industry_decisions(
+        state, s, workshop_sites, decisions, manager=manager))
     # -- 5. Expansion: stairwell + storage + farm ---------------------
-    # The stone dig itself moved to rule 2a3 (stone-supply): below
-    # STONE_FLOOR at needs P2, in the safety net, with a held log
-    # naming any block. Section 5 keeps the stairwell extension, the
-    # food stockpile and the farm rule.
-    # Stairwell extension (clothing-weave-reachability): when
-    # the thread is stranded (reachable 0, total > 0) and the
-    # fort still needs clothes, extend the entrance stairwell
-    # one level per tick toward the cavern floor
-    # (state["stairwell"] from the daemon's column probe).
-    # Placed before the shallow dig so the strand wins the
-    # expansion slot while it holds — the stone dig waits
-    # behind it (one carve per tick); a fort with no strand
-    # never sees this rule. The step is state-driven (the probe
-    # reads the live column each tick), so a premature ok from
-    # dig_to_completion cannot advance the stairwell past the
-    # terrain: the probe re-names the same step until it carves.
-    # The pick + able-miner guards are the shallow dig's (a
-    # stairwell without a miner or a pick is a posted job nobody
-    # claims). No pending abstention: dig_to_completion's LP-13
-    # dedupe waits on an in-flight job, and a stuck designation
-    # with no job is re-designated (which re-flags process_dig).
-    # state, not s: s is the derived _summary (it carries the
-    # stocks/units/buildings the rules read), and the daemon's
-    # stairwell probe rides on the raw tick state.
-    _stairwell = state.get("stairwell") \
-        if isinstance(state, dict) else None
-    if (has_s and isinstance(_stairwell, dict)
-            and isinstance(_stairwell.get("next"), dict)
-            and not _shelter_route_digging
-            and _dig_allowed and not _no_pick_at_all
-            and _clothing.get("available")
-            and _clothing.get("thread_reachable_known")
-            and (_clothing.get("thread_reachable") or 0) == 0
-            and (_clothing.get("thread") or 0) > 0
-            and sum((_clothing.get("need") or {}).values()) > 0):
-        _step = _stairwell["next"]
-        _sx, _sy, _sz = _step["x"], _step["y"], _step["z"]
-        decisions.append(Decision(
-            5, "expansion",
-            f"extend the stairwell: carve {_step['mode']} "
-            f"at ({_sx},{_sy},{_sz})",
-            f"thread stranded — {(_clothing.get('thread') or 0)} "
-            f"thread, 0 reachable from the loom, "
-            f"{sum((_clothing.get('need') or {}).values())} "
-            f"garments needed — extend the entrance stairwell "
-            f"one level toward the cavern floor",
-            "dig_to_completion",
-            {"box": [_sx, _sy, _sz, _sx, _sy, _sz],
-             "mode": _step["mode"],
-             "surface_z": (dig_site.get("surface_z")
-                           if isinstance(dig_site, dict) else None),
-             "buildings": s["buildings"],
-             "entrance": [_sx, _sy]},
-            goal_key="expansion:stairwell"))
+    # Stairwell extension: shared _expansion_dig_decisions
+    # (RR3-5 remainder4).
+    decisions.extend(_expansion_dig_decisions(
+        state, s, dig_site, _clothing,
+        _shelter_route_digging, _dig_allowed,
+        _no_pick_at_all))
     # Food storage (food-buffer-rot): survival needs P2 via the
     # shared step (see food_stockpile_decision for the live
     # evidence — the expansion-P5 shape deferred 6/6 proposals
@@ -8019,8 +8192,9 @@ def decide(state: dict[str, Any],
                 _held, "log", {"message": _held},
                 goal_key="expansion:food-stockpile:held"))
     # Farm (safety-net-farm): the shared _farm_decisions rule
-    # — decide() runs it whole, the safety net carries its P2
-    # survival half on model ticks. The PLANT toggle is
+    # — decide() runs it whole, the safety net carries every
+    # actionable step on model ticks (RR3-5 remainder4). The
+    # PLANT toggle is
     # suppressed when rule 1b/1c already toggled a labor this
     # tick (one toggle per tick, rule 1b's discipline).
     for _farm_d in _farm_decisions(
@@ -8031,40 +8205,9 @@ def decide(state: dict[str, Any],
             continue
         decisions.append(_farm_d)
 
-    # -- Trade depot (TRADING.md §8, depot track f32cb13) ----------
-    # Lowest priority: a depot is infrastructure, never survival.
-    # Fires only on a buildable plan from the daemon's derivation
-    # (wagon-path probe + plan_depot) and only while no depot
-    # exists. The site and material come from the plan, never from
-    # the model — a model-supplied site would bypass the wagon
-    # gates. A malformed plan is no decision, never a guessed
-    # build; the plan's own refusals already say why it is not
-    # buildable.
-    if depot_plan is not None and has_b:
-        _depot_exists = any(
-            isinstance(b, dict) and b.get("type") == "TradeDepot"
-            for b in s["buildings"])
-        if depot_plan.get("buildable") and not _depot_exists:
-            _site = depot_plan.get("site")
-            _mat = depot_plan.get("material")
-            _pos = _site.get("pos") if isinstance(_site, dict) else None
-            _stock = _mat.get("stock") if isinstance(_mat, dict) else None
-            if (isinstance(_pos, (list, tuple)) and len(_pos) == 3
-                    and all(isinstance(v, int)
-                            and not isinstance(v, bool) for v in _pos)
-                    and isinstance(_stock, str) and _stock):
-                _path = _site.get("wagon_path_length")
-                _path_text = (f", wagon path {_path}"
-                              if isinstance(_path, (int, float))
-                              else "")
-                decisions.append(Decision(
-                    5, "needs", "build the trade depot",
-                    f"depot plan buildable at {list(_pos)}{_path_text}, "
-                    f"material {_stock} — no depot exists yet",
-                    "build_depot",
-                    {"pos": list(_pos), "material": _stock},
-                    goal_key="trade:depot"))
-
+    # -- Trade depot: shared _depot_decisions (RR3-5
+    # remainder4).
+    decisions.extend(_depot_decisions(s, depot_plan))
     # -- VG-35 gather gate -------------------------------------------
     # Re-suspension alone does not converge if the planner keeps
     # adding competing jobs faster than the rule drains them: the
@@ -9619,7 +9762,8 @@ def _safety_net_decisions(state: dict[str, Any],
                           Any = None,
                           suspended_reachable: Any = None,
                           animals: Any = None,
-                          fishing: Any = None
+                          fishing: Any = None,
+                          depot_plan: Any = None
                           ) -> list[Decision]:
     """The safety-net decisions for one model tick, or [].
 
@@ -9913,6 +10057,17 @@ def _safety_net_decisions(state: dict[str, Any],
             if net_d.action == "create_zone" and \
                     kw.get("zone_type") == \
                     nkw.get("zone_type"):
+                return True
+            if net_d.action == "build_depot" and \
+                    d.action == "build_depot":
+                return True
+            # Model dig only: an earlier net dig (stone
+            # supply) coexists with the stairwell carve in
+            # decide() too — different budgets, both run.
+            if net_d.action == "dig_to_completion" and \
+                    d.fallback_reason != SAFETY_NET_REASON and \
+                    d.action in ("dig_to_completion",
+                                 "designate_dig"):
                 return True
         return False
 
@@ -10293,15 +10448,17 @@ def _safety_net_decisions(state: dict[str, Any],
                 claimed.append(_sp_step)
         except Exception:  # noqa: BLE001 - storage stays out
             pass
-    # Farm (safety-net-farm): the P2 survival half of the
-    # shared _farm_decisions rule — fallow seeded plot crop
-    # set, urgent underground staple build when the surface
-    # biome is dead / food-drink critical, and the PLANT
-    # toggle. Before this the farm rule lived in decide()
-    # only, so on model ticks it never fired deterministically
-    # (live food 0 edible, decision 860; PLANT improvised by
-    # the model, decision 859). Held/fallow logs and the P5
-    # surface build stay rule-tick work (net=True filters
+    # Farm (safety-net-farm + RR3-5 remainder4): every
+    # actionable step of the shared _farm_decisions rule —
+    # fallow seeded plot crop set, urgent underground staple
+    # build when the surface biome is dead / food-drink
+    # critical, the P5 farm-scaling builds (surface plot to
+    # target, peacetime underground staple/irrigation), and
+    # the PLANT toggle. Before this the farm rule lived in
+    # decide() only, so on model ticks it never fired
+    # deterministically (live food 0 edible, decision 860;
+    # PLANT improvised by the model, decision 859).
+    # Held/fallow logs stay rule-tick work (net=True filters
     # them). No double-fire with the model: a model crop set
     # on the same plot, any model farm-plot build, or a model
     # PLANT enable this tick suppresses the net's copy (the
@@ -10463,6 +10620,102 @@ def _safety_net_decisions(state: dict[str, Any],
                 claimed.append(_sd)
         except Exception:  # noqa: BLE001 - stone stays out
             pass
+    # Production / clothing / beds / industries, expansion
+    # digging, trade depot (RR3-5 remainder4): rules 4, 4c,
+    # 4b, 4d, the section-5 stairwell extension and the depot
+    # build lived in decide() only, so on model ticks the
+    # carpenter/kitchen/loom/clothier builds, the weave/shoe/
+    # shirt/trouser jobs, bed placement and making, the metal
+    # chain (furnace/smelter/forge/charcoal/smelt/lye), the
+    # stairwell carve toward stranded thread and the depot
+    # waited for a rule tick or the model — the last RR3-5
+    # families. The shared helpers run here in decide()
+    # order, after stone supply, at decide() priorities
+    # (P4 production / P5 expansion+depot spend the
+    # non-survival budget and age; the forge-labor toggle is
+    # P2 needs as in decide()). The farm-scaling P5 builds
+    # ride in the farm block above. Held logs stay rule-tick
+    # only (the forge held log; well precedent). Blocked keys
+    # skip; a model copy suppresses via _route_suppressed /
+    # _model_suppresses_survival (same queue job, manager
+    # order, workshop/furniture kind, depot, dig, labor
+    # enable), and a build whose tile a claimed decision
+    # already took waits a tick (the carpenter/kitchen fixed
+    # sites and the bed/depot pos read no claimed list in
+    # decide(); on a model tick the model's own build counts).
+    # One-build-per-tick gates inside clothing/industries
+    # read claimed, so an earlier net/model workshop build
+    # sequences them exactly as an earlier decide() build
+    # did. Not gated on last_dwarf_insane: decide() emits
+    # these ungated too, and parity is the point. Each
+    # family isolated; malformed clothing/industries/
+    # stairwell/depot inputs degrade inside the helpers.
+    try:
+        _net_bed_sites: Any = _bed_sites(
+            sites.get("bed_sites")
+            if isinstance(sites, dict) else None)
+    except Exception:  # noqa: BLE001 - beds stay out
+        _net_bed_sites = None
+    try:
+        _net_shelter_route = _sealable_shelter_decision(
+            state, s, dig_site,
+            bool(_net_gate.get("no_pick")))
+        if _route_held_by_alert(state, _net_shelter_route):
+            _net_shelter_route = None
+        _net_shelter_digging = (
+            _net_shelter_route is not None
+            and _net_shelter_route.action
+            == "dig_to_completion")
+    except Exception:  # noqa: BLE001 - fail closed
+        _net_shelter_digging = True
+    for _family in (
+            lambda: _production_workshop_decisions(
+                s, workshop_sites, claimed, _blocked),
+            lambda: _clothing_decisions(
+                state, s, workshop_sites, claimed),
+            lambda: (_bed_decisions(s, _net_bed_sites, claimed)
+                     if _net_bed_sites is not None else []),
+            lambda: _industry_decisions(
+                state, s, workshop_sites, claimed,
+                manager=manager),
+            lambda: _expansion_dig_decisions(
+                state, s, dig_site, None,
+                _net_shelter_digging,
+                bool(_net_gate.get("allowed")),
+                bool(_net_gate.get("no_pick"))),
+            lambda: _depot_decisions(s, depot_plan)):
+        try:
+            _family_rows = _family()
+        except Exception:  # noqa: BLE001 - family stays out
+            continue
+        for _pd in _family_rows:
+            if _pd.action == "log":
+                continue
+            if _pd.goal_key in _blocked:
+                continue
+            if _route_suppressed(_pd):
+                continue
+            _pkw = _pd.kwargs if isinstance(_pd.kwargs, dict) \
+                else {}
+            _pos = _pkw.get("pos")
+            if _pd.action in ("build_workshop",
+                              "build_furniture",
+                              "build_depot",
+                              "create_zone") \
+                    and isinstance(_pos, (list, tuple)) \
+                    and len(_pos) == 3 and any(
+                        d.action in ("build_workshop",
+                                     "build_furniture",
+                                     "build_depot",
+                                     "create_zone")
+                        and isinstance(d.kwargs, dict)
+                        and isinstance(
+                            d.kwargs.get("pos"), (list, tuple))
+                        and list(d.kwargs["pos"]) == list(_pos)
+                        for d in claimed):
+                continue
+            net.append(_credit(_pd))
+            claimed.append(_pd)
     # Manager appoint (rule 3): the net runs on model ticks, where
     # decide() never runs — without this a missing manager waits
     # for a rule tick, and HAL decides ~70% of ticks, so the
@@ -11110,7 +11363,8 @@ class Planner:
                     logged_suspended_constructions=
                     self._suspended_construction_logged,
                     suspended_reachable=suspended_reachable,
-                    animals=animals, fishing=fishing)
+                    animals=animals, fishing=fishing,
+                    depot_plan=depot_plan)
                 _merged = _merge_safety_net(
                     attempt.decisions, _net,
                     self._deferred_first_seen, now_tick)

@@ -5115,14 +5115,38 @@ def _hospital_decisions(hospital_step: Any,
                         "hospital staffing held: no dwarf resolved",
                         _held, "log", {"message": _held},
                         goal_key=_h_goal + ":held"))
+            elif _h_action == "build_furniture":
+                _kind = _h_kwargs.get("kind")
+                _pos = _h_kwargs.get("pos")
+                if (_kind in ("Bed", "Table", "Chest")
+                        and isinstance(_pos, (list, tuple))
+                        and len(_pos) == 3
+                        and all(type(v) is int for v in _pos)):
+                    out.append(Decision(
+                        _h_priority, _h_domain, _h_decision,
+                        _h_reason, "build_furniture",
+                        {"kind": _kind,
+                         "pos": tuple(_pos)},
+                        goal_key=_h_goal))
+                else:
+                    _held = (f"{_h_reason} — but no free tile "
+                             f"inside the hospital zone could "
+                             f"be resolved, so furnishing is "
+                             f"held")
+                    out.append(Decision(
+                        _h_priority, _h_domain,
+                        "hospital furniture held: no zone tile",
+                        _held, "log", {"message": _held},
+                        goal_key=_h_goal + ":held"))
             elif _h_action == "log":
                 out.append(Decision(
                     _h_priority, _h_domain, _h_decision,
                     _h_reason, "log", dict(_h_kwargs),
                     goal_key=_h_goal))
             # Any other action is dropped: the hospital step's
-            # contract is create_zone / labor_toggle / log, and
-            # an unknown action must never reach the executor.
+            # contract is create_zone / build_furniture /
+            # labor_toggle / log, and an unknown action must
+            # never reach the executor.
     return out
 
 

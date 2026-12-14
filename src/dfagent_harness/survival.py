@@ -2027,9 +2027,20 @@ def hospital_next_step(wounded: Any,
     or None when there is nothing wounded or the summary is absent
     / malformed (unknown is never read as "no hospital needed").
     Order: hospital zone first (no zone, no treatment), then
-    staffing gaps (no diagnostician, no treatment), then supplies.
-    A surgery proposal is NEVER auto-queued here: R2-11 marks it
-    requires_model_decision, so it surfaces to the model instead.
+    the bed inside the zone (a zone with no bed treats
+    nobody), then staffing (diagnosis cannot wait on a
+    table item being made — live 2026-12-14: no accessible
+    TABLE item held the whole chain), then table/chest;
+    traction bench is named
+    in the summary but does not block, it is only for
+    compound fractures and has no queue_job spec yet), then
+    staffing gaps (no diagnostician, no treatment), then
+    supplies. A surgery proposal is NEVER auto-queued here:
+    R2-11 marks it requires_model_decision, so it surfaces
+    to the model instead. Triage decides who is a patient:
+    a wounded citizen the game requests no healthcare for
+    (syndrome wounds, every rq_* flag false, live
+    2026-12-14) is not a patient and fires no step.
     """
     patients = wounded_citizens(wounded)
     if not patients:
@@ -2039,6 +2050,9 @@ def hospital_next_step(wounded: Any,
     triage = hospital.get("triage")
     hosp = hospital.get("hospital")
     if not isinstance(triage, dict) or not isinstance(hosp, dict):
+        return None
+    total = triage.get("total")
+    if type(total) is int and total == 0:
         return None
     if triage.get("needs_hospital") is True \
             and hosp.get("hospital_present") is not True:
@@ -2053,6 +2067,29 @@ def hospital_next_step(wounded: Any,
             "action": "create_zone",
             "kwargs": {"zone_type": "hospital"},
             "goal_key": "needs:hospital:zone"}
+    if hosp.get("hospital_present") is True:
+        missing = hosp.get("missing")
+        if isinstance(missing, list):
+            kind_for = {"bed": "Bed", "table": "Table",
+                        "chest": "Chest"}
+            for name in ("bed",):
+                if name in missing:
+                    return {
+                        "priority": 2, "domain": "needs",
+                        "decision": (
+                            f"furnish the hospital "
+                            f"(build a {kind_for[name]} in "
+                            f"the hospital zone)"),
+                        "reason": (
+                            f"{len(patients)} wounded "
+                            f"citizen(s); hospital zone "
+                            f"exists but has no {name} — "
+                            f"patients cannot be treated "
+                            f"in an unfurnished zone"),
+                        "action": "build_furniture",
+                        "kwargs": {"kind": kind_for[name]},
+                        "goal_key":
+                            f"needs:hospital:furniture:{name}"}
     staffing = hospital.get("staffing")
     if isinstance(staffing, dict):
         gaps = staffing.get("gaps")
@@ -2091,6 +2128,26 @@ def hospital_next_step(wounded: Any,
                     "action": "labor_toggle",
                     "kwargs": {"labor": labor},
                     "goal_key": "needs:hospital:staffing"}
+    if hosp.get("hospital_present") is True:
+        missing = hosp.get("missing")
+        if isinstance(missing, list):
+            kind_for = {"table": "Table", "chest": "Chest"}
+            for name in ("table", "chest"):
+                if name in missing:
+                    return {
+                        "priority": 2, "domain": "needs",
+                        "decision": (
+                            f"furnish the hospital "
+                            f"(build a {kind_for[name]} in "
+                            f"the hospital zone)"),
+                        "reason": (
+                            f"{len(patients)} wounded "
+                            f"citizen(s); hospital zone "
+                            f"exists but has no {name}"),
+                        "action": "build_furniture",
+                        "kwargs": {"kind": kind_for[name]},
+                        "goal_key":
+                            f"needs:hospital:furniture:{name}"}
     supplies = hospital.get("supplies")
     if isinstance(supplies, dict) and supplies.get("short") is True:
         return {

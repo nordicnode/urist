@@ -2668,7 +2668,10 @@ def watcher_record_to_event(
     ``resolve_unit`` maps a unit id to ``{name, citizen, race, pos}``
     from the daemon's last snapshot — used for UNIT_DEATH, whose unit
     is already gone from the game. Without it, deaths carry the id
-    only.
+    only. A pet's record also carries ``owner_id``/``owner_name``
+    (the pet_owner relation, resolved against the previous
+    snapshot's citizens) so the diary can name whose pet died;
+    malformed owner fields are dropped, never guessed.
     """
     kind = record.get("kind")
     tick = record.get("tick")
@@ -2703,6 +2706,12 @@ def watcher_record_to_event(
                              "citizen": resolved.get("citizen", True),
                              "race": resolved.get("race"),
                              "pos": resolved.get("pos")})
+                owner_id = resolved.get("owner_id")
+                owner_name = resolved.get("owner_name")
+                if type(owner_id) is int and isinstance(
+                        owner_name, str) and owner_name.strip():
+                    data["owner_id"] = owner_id
+                    data["owner_name"] = owner_name.strip()
         # The dedup key carries the occurrence (year/tick), like
         # job_completed: id alone blocked a genuine second death
         # of the same unit id (rewound timeline, id reuse across
@@ -3379,6 +3388,29 @@ class EventPoller:
                                         "citizen": False,
                                         "race": h.get("race"),
                                         "pos": h.get("pos")})
+            # Livestock/pets: a pet death must name its owner in
+            # the diary. units.lua carries the animal's owner
+            # unit id (its Pet slot); the owner's name resolves
+            # against the same previous snapshot's citizens. An
+            # owner who is not a citizen in that snapshot (dead,
+            # departed, malformed) leaves owner_name unset — the
+            # death still lands, unnamed-owner, never guessed.
+            citizen_names = {
+                uid: c.get("name")
+                for uid, c in _citizens(prev_state).items()
+                if isinstance(c.get("name"), str) and c.get("name")}
+            for uid, a in _other_units(prev_state).items():
+                if a.get("kind") != "livestock":
+                    continue
+                entry = {"name": a.get("name"),
+                         "citizen": False,
+                         "race": a.get("race"),
+                         "pos": a.get("pos")}
+                owner = a.get("owner")
+                if type(owner) is int and owner in citizen_names:
+                    entry["owner_id"] = owner
+                    entry["owner_name"] = citizen_names[owner]
+                lookup.setdefault(uid, entry)
 
             def resolver(uid: int) -> Optional[dict[str, Any]]:
                 return lookup.get(uid)

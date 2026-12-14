@@ -9,7 +9,10 @@
 -- `.type` field — verify via the observe `buildings` section.
 -- Prints one JSON object.
 local ok, err = pcall(function()
-  local btype = df.building_type[PARAMS.kind]
+  -- Chest is the harness kind name; the 0.47.05
+  -- building_type is Box (live 2026-12-14).
+  local kind = PARAMS.kind == 'Chest' and 'Box' or PARAMS.kind
+  local btype = df.building_type[kind]
   if btype == nil then error('unknown furniture kind: ' .. tostring(PARAMS.kind)) end
   local b, berr = dfhack.buildings.constructBuilding{
     pos = {x = PARAMS.x, y = PARAMS.y, z = PARAMS.z},

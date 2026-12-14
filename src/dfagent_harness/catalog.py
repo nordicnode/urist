@@ -578,7 +578,7 @@ NOTES: dict[str, dict[str, Any]] = {
     "build_furniture": {
         "params": {
             "kind": "The furniture type, e.g. Bed, Table, Chair, "
-                    "Door, Cabinet, Chest, Chain.",
+                    "Door, Cabinet, Chest, Chain, TractionBench.",
         },
         "constraints": [
             "Placing a bed needs a bed ITEM in stock — wood alone "

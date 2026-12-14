@@ -24,6 +24,26 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-14 — branch `track/rr4-9-repeat-memory` (RR4-9 cross-turn repetition, UNMERGED; coordinator gates)
+
+Root cause of thr-ade's 53%-failure-by-repetition: M1 driver
+outcome feedback was single-turn (cleared on render) and the
+observation byte-identical turns 2-4 with no decision history,
+so by the repeat turn nothing named the earlier failure; the
+live planner already had LoopDetector + history, the driver had
+neither. Fix in scripts/m1_driver.py: run-long failure memory
+(signature = action + canonical kwargs, count dropped) rendered
+every prompt, unchanged re-proposals within 3 turns dropped
+before execution (action_dropped_repeat, noted in outcomes),
+success clears, guidance-off D strips both. Live scratch
+:182/5082/8882, same brew-warn-base + qwen4-35b-a3b 1-day M1:
+12 executed 8 ok / 4 failed (33% vs 53%), zero executed repeats,
+turn-4 task:farm re-proposal dropped live (prompt memory alone
+did not stop the proposal; suppression stopped the execution).
+Suite 9379 passed, ruff clean. Pre-push self-review done: one
+finding fixed (malformed last_turn sort guard), no other issues.
+Proof: proof/rr4-9/PROOF.md. Scratch torn down rc=0, check rc=0.
+
 ## 2026-12-14 — branch `track/relief-meal-value-gate` (EatGoodMeal value gate, UNMERGED; coordinator gates)
 
 Relief cooking no longer re-orders meals that cannot satisfy

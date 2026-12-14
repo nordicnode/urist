@@ -268,6 +268,68 @@ def dropped_actions_note(count: int) -> str:
             "most important ones next turn.")
 
 
+#: RR4-9 cross-turn repetition (thr-ade M1 run, 2026-12-14): 53%
+#: of executed actions failed, all by repetition across turns —
+#: task:farm no-crop re-proposed turn 3 after failing turn 1,
+#: dig_to_completion entrance-refused re-proposed turn 4 after
+#: failing turn 2. Root cause: outcome feedback was single-turn
+#: (last_action_results cleared on render) and the observation
+#: was byte-identical turns 2-4, so by the repeat turn nothing in
+#: the prompt said the action had already failed. The driver now
+#: keeps a run-long failure memory: every failed action signature
+#: renders in every later prompt, and an unchanged re-proposal
+#: inside the suppression window is dropped before execution
+#: (logged, and noted in the next outcomes) instead of burning
+#: the turn re-failing. The window is bounded so a transient
+#: failure (a unit standing on a build site) can be retried
+#: later; a deterministic one (no crop this season, a refused
+#: entrance) re-fails at most once per window, not every turn.
+REPEAT_SUPPRESS_TURNS = 3
+#: Distinct failed signatures rendered per prompt (most recent
+#: first). Bounds prompt growth on a long run.
+FAILURE_MEMORY_LINES = 8
+
+
+def action_signature(name: Any, kwargs: Any) -> str:
+    """Identity of a proposed action for failure memory: name +
+    canonical kwargs. A failed attempt's batch ``count`` is
+    dropped — the model jitters it turn to turn (task:farm x2
+    re-proposed unchanged in thr-ade; loop_detector precedent:
+    quantity is not identity, site/job/kind are). Malformed
+    kwargs (non-dict, unserialisable) key on their repr, never
+    raise: a signature must exist for every proposal."""
+    kw = dict(kwargs) if isinstance(kwargs, dict) else {}
+    kw.pop("count", None)
+    try:
+        canon = json.dumps(kw, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        canon = repr(kw)
+    return f"{name} {canon}"
+
+
+def failure_memory_lines(memory: Any) -> list[str]:
+    """Render the run's failure memory for the prompt: one line
+    per distinct failed signature, most recent first, capped.
+    Malformed entries are skipped, never raise."""
+    if not isinstance(memory, dict):
+        return []
+    rows = [r for r in memory.values() if isinstance(r, dict)
+            and isinstance(r.get("name"), str)]
+    rows.sort(key=lambda r: r.get("last_turn")
+              if isinstance(r.get("last_turn"), int) else 0,
+              reverse=True)
+    lines = []
+    for r in rows[:FAILURE_MEMORY_LINES]:
+        params = r.get("params") or {}
+        shown = (f" {json.dumps(params, sort_keys=True, default=str)}"
+                 if params else "")
+        lines.append(
+            f"- {r['name']}{shown} failed x{r.get('failures', 1)} "
+            f"(last turn {r.get('last_turn')}): "
+            f"{str(r.get('reason') or '')[:180]}")
+    return lines
+
+
 def observation_text(snap: dict | None, strip: frozenset = frozenset()
                      ) -> str:
     """The observation text the model sees: the snapshot's sections
@@ -1192,6 +1254,12 @@ class M1Driver:
         # dropped — the model is never told about a drop that did
         # not happen.
         self.dropped_action_note: str = ""
+        # RR4-9: run-long failure memory, signature -> record
+        # (name, params, reason, failures, last_turn). Rendered
+        # in every prompt (except guidance-off D) and consulted
+        # before execution to drop unchanged repeats inside
+        # REPEAT_SUPPRESS_TURNS. A success clears its signature.
+        self.failure_memory: dict[str, dict] = {}
         # Run-start re-grounding text (R3-P0-3): rendered once in
         # run() from the journal/store, shown to the model only on
         # tick 1. None until _reground() runs.
@@ -1428,6 +1496,49 @@ class M1Driver:
         return ("suggestion" not in guidance_stripped_sections(
             self._guidance_off()))
 
+    def _record_outcome(self, name: str, kwargs: Any, ok: Any,
+                        reason: Any) -> None:
+        """RR4-9: fold one executed action's outcome into the
+        failure memory. Failure records/refreshes the signature;
+        success clears it (the blocking condition evidently
+        changed). Never raises on malformed input."""
+        memory = getattr(self, "failure_memory", None)
+        if not isinstance(memory, dict):
+            memory = self.failure_memory = {}
+        sig = action_signature(name, kwargs)
+        if ok:
+            memory.pop(sig, None)
+            return
+        params = dict(kwargs) if isinstance(kwargs, dict) else {}
+        params.pop("count", None)
+        row = memory.get(sig) or {"name": name, "params": params,
+                                  "failures": 0}
+        row["reason"] = str(reason or "")[:300]
+        row["failures"] = int(row.get("failures") or 0) + 1
+        row["last_turn"] = self.tick_no
+        memory[sig] = row
+
+    def _repeat_of_failure(self, name: str, kwargs: Any) -> dict | None:
+        """The failure-memory row when this proposal is an
+        unchanged repeat of a failure inside the suppression
+        window, else None. Guidance-off D disables suppression
+        with the rest of the guidance (ablation integrity: the
+        bare protocol must stay bare)."""
+        if self._guidance_off() == "d":
+            return None
+        memory = getattr(self, "failure_memory", None)
+        if not isinstance(memory, dict):
+            return None
+        row = memory.get(action_signature(name, kwargs))
+        if not isinstance(row, dict):
+            return None
+        last = row.get("last_turn")
+        if not isinstance(last, int):
+            return None
+        if self.tick_no - last <= REPEAT_SUPPRESS_TURNS:
+            return row
+        return None
+
     def _prompt(self, snap: dict) -> list[dict]:
         group = self._guidance_off()
         strip = guidance_stripped_sections(group)
@@ -1472,6 +1583,23 @@ class M1Driver:
                     "--- LAST TURN'S ACTION OUTCOMES ---\n"
                     + "\n".join(lines))
                 self.last_action_results = []
+            # RR4-9: failure memory renders every turn, not once —
+            # the single-turn outcomes above are exactly what the
+            # thr-ade repeats fell out of. getattr: offline tests
+            # build the driver with __new__ and may not set it.
+            mem_lines = failure_memory_lines(
+                getattr(self, "failure_memory", None))
+            if mem_lines:
+                user_parts.append(
+                    "--- FAILED ACTIONS THIS RUN — DO NOT REPEAT "
+                    "UNCHANGED ---\n"
+                    "These already failed. Do not propose the same "
+                    "action with the same parameters again: it will "
+                    "be dropped without executing. Change the "
+                    "parameters to address the failure reason, do "
+                    "the unblock step the reason names, or pick a "
+                    "different action.\n"
+                    + "\n".join(mem_lines))
         if (self.stall_ticks >= STALL_ESCALATE_TICKS
                 and self._suggestion_available()):
             user_parts.append(
@@ -2456,6 +2584,9 @@ class M1Driver:
                                 f"{kind}:{name} -> "
                                 f"{'OK' if succeeded else 'FAILED'}: "
                                 f"{reason[:200]}")
+                            self._record_outcome(
+                                f"{kind}:{name}", {}, succeeded,
+                                reason)
                             # The reset fires only when the
                             # fallback actually achieved something
                             # (fallback_succeeded): a task whose
@@ -2481,9 +2612,35 @@ class M1Driver:
                                       error=str(exc)[:300])
                             self.last_action_results.append(
                                 f"{kind}:{name} -> ERROR: {str(exc)[:200]}")
+                            self._record_outcome(
+                                f"{kind}:{name}", {}, False, str(exc))
             else:
                 self.stall_ticks = 0
+                attempted = 0
                 for done_count, a in enumerate(executed):
+                    # RR4-9: an unchanged repeat of a recent failure
+                    # is dropped, not re-executed. Checked here, not
+                    # at proposal time, so a duplicate later in the
+                    # same turn (first copy just failed) drops too.
+                    repeat = self._repeat_of_failure(
+                        a["action"], a.get("kwargs") or {})
+                    if repeat is not None:
+                        self._log(
+                            "action_dropped_repeat", name=a["action"],
+                            reason=(f"unchanged repeat of a failure "
+                                    f"on turn {repeat.get('last_turn')}"
+                                    f": {repeat.get('reason', '')}"
+                                    )[:300],
+                            params=a.get("kwargs") or {})
+                        self.last_action_results.append(
+                            f"{a['action']} -> DROPPED: unchanged "
+                            f"repeat of the turn "
+                            f"{repeat.get('last_turn')} failure "
+                            f"({str(repeat.get('reason') or '')[:150]}"
+                            f") — change the parameters or pick a "
+                            f"different action")
+                        continue
+                    attempted += 1
                     action_started = time.monotonic()
                     try:
                         if a["action"].startswith("task:"):
@@ -2539,12 +2696,20 @@ class M1Driver:
                             f"{a['action']} -> "
                             f"{'OK' if res.get('ok') else 'FAILED'}: "
                             f"{str(res.get('reason') or res.get('detail', '') or res.get('fix', ''))[:250]}")
+                        self._record_outcome(
+                            a["action"], a.get("kwargs") or {},
+                            res.get("ok"),
+                            res.get("reason") or res.get("detail", "")
+                            or res.get("fix", ""))
                         self.actions_taken += 1
                     except Exception as exc:
                         self._log("action_error", name=a["action"],
                                   error=str(exc)[:300])
                         self.last_action_results.append(
                             f"{a['action']} -> ERROR: {str(exc)[:250]}")
+                        self._record_outcome(
+                            a["action"], a.get("kwargs") or {},
+                            False, str(exc))
                     # Stale-plan guard: a long action may itself have
                     # advanced the clock (build/task waits unpause the
                     # fort). The remaining actions were planned against
@@ -2582,6 +2747,13 @@ class M1Driver:
                         f"{len(skipped)} action(s) skipped: clock moved "
                         f"{tick} -> {moved} during {a.get('action')}")
                     break
+                if executed and attempted == 0:
+                    # Every proposal was an unchanged repeat: the
+                    # turn did no work, so it counts toward the
+                    # stall escalation/fallback like an idle turn
+                    # instead of resetting it forever.
+                    self.stall_ticks += 1
+                    self.idle_ticks += 1
             try:
                 self._advance_clock(tick + self.args.window, tick)
             except Exception as exc:

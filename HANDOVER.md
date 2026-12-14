@@ -24,6 +24,29 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/rr3-11-barrel-refill` (RR3-11 live leg + parallel barrel refill, UNMERGED; coordinator gates merge/deploy)
+
+RR3-11: live leg verified — standing barrel floor
+(c0f5f08) fires post-deploy (decisions 1009-1184,
+drink 422-798u, brews executing, none blocked), but
+refill is one bench serial (~1 barrel/2000 ticks,
+scratch jobs 1349-1351 with 3 holders; empties drain
+to 0-2 behind x5-x7 batches). Fix: top-up splits
+across every Carpenters (per-shop goal keys), want
+capped at wood - queued (scratch decision 1
+guaranteed-failure queue), standing step builds a
+second carpenter on deep deficit (want >= 4, 8+
+citizens, verified site) + CARPENTER staffing toggle,
+idle-hands maps the barrel queue to CARPENTER.
+Scratch :181/5081 live proof: second carpenter #27
+built, planner split 2+2 (jobs 1621-1624), both
+benches claimed simultaneously (ticks 397421/398938),
+empties 4 -> 10 floor met. Suite 9177 passed (rebased on 47e39d4), ruff
+clean. Proof: `proof/rr3-11-barrel-refill/PROOF.md`;
+scratch torn down rc=0, check rc=0. Register RR3-11
+CLOSED (pending merge/deploy; post-deploy live check
+owed for the second-carpenter build + split queue).
+
 ## 2026-12-13 — branch `track/rr4-1-ages` (RR4-1 deferred ages + loop memory survive daemon restart, UNMERGED; coordinator gates merge/deploy)
 
 RR4-1: deferred ages rebuilt at Planner construction from the

@@ -68,6 +68,17 @@ that could unblock it.
   and brewing blocked with plants, wood and an idle carpenter
   on hand (live decisions 973/980/989). Known wood 0 stands
   down while wood supply refills the reserve.
+- Barrel refill rate (RR3-11): one Carpenters workshop works
+  one barrel job at a time however many CARPENTER holders it
+  has (~1 barrel per 2000 ticks, scratch jobs 1349-1351 with
+  3 holders), so the top-up splits across every Carpenters
+  workshop (per-shop goal keys `drink:barrels:<id>`; one shop
+  keeps plain `drink:barrels`). The standing step also builds
+  a second carpenter when the deficit is deep
+  (`BARREL_PARALLEL_MIN_WANT` 4+) behind one shop on a fort
+  with 8+ citizens and a verified site, and toggles CARPENTER
+  so holders match shops (cap 2). Idle-hands likewise maps a
+  queued MakeBarrel queue to CARPENTER (want 2 at 3+ queued).
 - Brewable plants = `PLANT:…:DRINK` entries in stocks `by_material`
   (trader-held goods are filtered out of stocks — caravan merchants
   hold most of the fort's apparent drink/food; see OBSERVE.md).

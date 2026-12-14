@@ -267,13 +267,15 @@ def waiting_work(summary: Any) -> dict[str, Any]:
     shape (jobs, buildings, stocks). Returns {"queued":
     {job_type: count} for non-personal queued jobs,
     "brew_at_still": brews queued at Still rects,
+    "barrel_jobs": MAKE WOODEN BARREL jobs queued,
     "idle_workshops": [{id, subtype}] built with nothing
     queued at them, "fallow_plots": fallow FarmPlot count,
     "brewable_stacks": int|None, "food_stacks": int}.
     Malformed input reads as no waiting work, never a raise
     and never an invented job."""
     out: dict[str, Any] = {
-        "queued": {}, "brew_at_still": 0, "idle_workshops": [],
+        "queued": {}, "brew_at_still": 0, "barrel_jobs": 0,
+        "idle_workshops": [],
         "fallow_plots": 0, "brewable_stacks": None,
         "food_stacks": 0,
     }
@@ -291,6 +293,14 @@ def waiting_work(summary: Any) -> dict[str, Any]:
                 continue
             queued = out["queued"]
             queued[jtype] = queued.get(jtype, 0) + 1
+            # Barrel refill (RR3-11): a MakeBarrel queue is
+            # CustomReaction like a brew, but its reaction
+            # names the labor — CARPENTER. Without this the
+            # idle-hands rule never staffed the barrel queue
+            # (one holder, 5 queued, 9 jobless on scratch).
+            if job.get("reaction") == "MAKE WOODEN BARREL" \
+                    or jtype == "MakeBarrel":
+                out["barrel_jobs"] += 1
     stills = _workshops(summary, "Still")
     for still in stills:
         out["brew_at_still"] += _jobs_at(
@@ -364,9 +374,14 @@ def _holders(citizens: Any, labor: str) -> int:
 def _want(labor: str, queued: int) -> int:
     """Hands wanted for a labor: HERBALIST scales with the
     queued GatherPlants backlog (LP-26 Run B, planner 1b —
-    want 4 at 15+ queued, else 2); the rest are fixed."""
+    want 4 at 15+ queued, else 2); CARPENTER wants 2 once
+    3+ barrel jobs queue (RR3-11: refill parallelizes across
+    workshops only with a holder per bench); the rest are
+    fixed."""
     if labor == "HERBALIST" and queued >= _HERBALIST_BACKLOG:
         return _HERBALIST_WANT_BACKLOG
+    if labor == "CARPENTER" and queued >= 3:
+        return 2
     return _LABOR_WANTS.get(labor, 1)
 
 
@@ -406,6 +421,8 @@ def idle_hands_step(summary: Any) -> Optional[dict[str, Any]]:
             pairs.append((count, labor))
     if work["brew_at_still"] > 0:
         pairs.append((work["brew_at_still"], "BREWER"))
+    if work.get("barrel_jobs", 0) > 0:
+        pairs.append((work["barrel_jobs"], "CARPENTER"))
     pairs.sort(key=lambda p: (-p[0], p[1]))
     # The candidate pool is the workable idle adults, ranked
     # stress-aware. A malformed citizen (classify() rejects)

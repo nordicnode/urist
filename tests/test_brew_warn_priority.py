@@ -88,7 +88,11 @@ def _warn_state(drink=18, barrels=0, units=18, stacks=9,
     """The staged live shape: drink at warn, brewable stacks in
     stock, empty barrels as given, Still/Carpenters as given."""
     state = load_state()
-    _set_stock(state, drink_units=drink, empty_barrels=barrels)
+    # wood 20 per the staged shape above (fixture has 3;
+    # RR3-11 caps the barrel want at wood - queued, so the
+    # floor-sized counts below need the staged wood).
+    _set_stock(state, drink_units=drink, empty_barrels=barrels,
+               wood_units=20)
     _plants(state, units, stacks)
     if still:
         _add_workshop(state, "Still", 10)

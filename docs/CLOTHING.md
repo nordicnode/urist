@@ -660,6 +660,10 @@ code or probed live, not remembered.
   read reachable stock, with unreachable stock named
   separately. The stairwell rule extends the entrance
   stairwell toward the cavern floor while thread is stranded.
+  RR4-4 generalises the probe to wood/stone/blocks/boulders/
+  rough gems/corpses/garments: garments on hand are reachable
+  loose garments when known, stranded garments named in the
+  Clothing line.
 * **The material probe picked the scarcest wood.** `probe_material`
   returned the FIRST accessible item's material (IN_PLAY order,
   which shifts as items move); it landed on ash (2 logs) and the

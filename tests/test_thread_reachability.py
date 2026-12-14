@@ -230,7 +230,9 @@ class TestProbePopulation(unittest.TestCase):
         self.assertIn("container_forbidden", lua)
         self.assertIn("trader_held", lua)
         self.assertIn("df.item_type.CLOTH", lua)
-        self.assertIn("cloth_reachable_units", lua)
+        # RR4-4: per-kind fields built as <kind>_reachable_units
+        self.assertIn("'_reachable_units'", lua)
+        self.assertIn("'cloth', 'wood', 'stone'", lua)
         self.assertNotIn("world.items.all", lua)
 
     def test_apply_to_stocks_malformed(self):

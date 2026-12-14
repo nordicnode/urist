@@ -380,6 +380,44 @@ def compute_clothing(state: Any) -> dict[str, Any]:
             worn_items[slot] += count
     on_hand = {slot: max(0, (totals[slot] or 0) - worn_items[slot])
                for slot in SLOT_BY_TYPE.values()}
+    # RR4-4: garments on hand are REACHABLE LOOSE garments
+    # when the probe has run — a shirt stranded in the
+    # caverns is not clothing a naked dwarf can take, and
+    # headline-minus-worn read it as on hand. The probe
+    # buckets loose stock only (worn excluded), so reachable
+    # loose replaces the subtraction outright; unknown reach
+    # keeps headline-minus-worn (transient).
+    _g_reach = stocks.get("garments_reachable")
+    _g_loose = stocks.get("garments_loose_total")
+    _g_known = (
+        stocks.get("garments_reachable_known") is True
+        and isinstance(_g_reach, dict)
+        and isinstance(_g_loose, dict)
+        and all(isinstance(_g_reach.get(s), int)
+                and not isinstance(_g_reach.get(s), bool)
+                and _g_reach[s] >= 0
+                and isinstance(_g_loose.get(s), int)
+                and not isinstance(_g_loose.get(s), bool)
+                and _g_loose[s] >= 0
+                for s in ("upper_clothes", "upper_armor",
+                          "lower", "footwear", "hand", "head")))
+    garments_unreachable: dict[str, int] = {}
+    if _g_known:
+        _slot_map = {"upper": "upper_clothes",
+                     "lower": "lower",
+                     "footwear": "footwear",
+                     "hand": "hand", "head": "head"}
+        for _slot, _probe_slot in _slot_map.items():
+            on_hand[_slot] = min(_g_reach[_probe_slot],
+                                 _g_loose[_probe_slot])
+            garments_unreachable[_slot] = max(
+                0, _g_loose[_probe_slot]
+                - _g_reach[_probe_slot])
+        upper_armor = min(_g_reach["upper_armor"],
+                          _g_loose["upper_armor"])
+        garments_unreachable["upper_armor"] = max(
+            0, _g_loose["upper_armor"]
+            - _g_reach["upper_armor"])
     covered_count = sum(1 for r in coverage if r["covered"])
     slot_covered = {slot: sum(1 for r in coverage if r[slot])
                     for slot in FLOOR_SLOTS}
@@ -508,6 +546,9 @@ def compute_clothing(state: Any) -> dict[str, Any]:
         "cloth_reachable": cloth_reach,
         "cloth_reachable_known": cloth_reach_known,
         "cloth_unreachable": cloth_unreachable,
+        # RR4-4 reachable loose garments (on_hand above).
+        "garments_reachable_known": _g_known,
+        "garments_unreachable": garments_unreachable,
         "thread_reserve": THREAD_RESERVE,
         "cloth_reserve": CLOTH_RESERVE,
         # What the chain can make right now without touching
@@ -578,6 +619,14 @@ def clothing_snapshot_lines(summary: dict[str, Any]) -> list[str]:
            else "?")
     lines = [f"Clothing: {cloth_txt}, {thread_txt}, "
              f"leather {leather}, dye {dye}."]
+    _g_unreach = summary.get("garments_unreachable") or {}
+    _g_stranded = sum(v for v in _g_unreach.values()
+                      if isinstance(v, int)
+                      and not isinstance(v, bool))
+    if summary.get("garments_reachable_known") and _g_stranded:
+        lines[0] = lines[0][:-1] + (
+            f"; {_g_stranded} garment(s) stranded out of "
+            f"reach (not on hand).")
     citizens = summary["citizens"]
     covered = summary["covered"]
     exceptions: list[str] = []

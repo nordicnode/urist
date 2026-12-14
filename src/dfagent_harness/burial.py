@@ -122,7 +122,13 @@ def burial_counts(summary: Any) -> dict[str, Any]:
     if dead is None:
         raw = s.get("dead")
         dead = len(raw) if isinstance(raw, list) else 0
+    # RR4-4: corpse_units in the summary is REACHABLE loose
+    # corpses when the probe has run (planner summary);
+    # corpse_total/corpse_unreachable name the stranded
+    # remainder, which no coffin can bury (slab route).
     corpses = _count(s.get("corpse_units"))
+    corpses_total = _count(s.get("corpse_total"))
+    corpses_unreachable = _count(s.get("corpse_unreachable"))
     loose = _count(s.get("coffin_units"))
     buildings = s.get("buildings")
     built = []
@@ -138,7 +144,10 @@ def burial_counts(summary: Any) -> dict[str, Any]:
     need = dead if corpses is None else min(dead, corpses)
     supply = (loose or 0) + len(built) + queued + ordered
     return {
-        "dead": dead, "corpses": corpses, "need": need,
+        "dead": dead, "corpses": corpses,
+        "corpses_total": corpses_total,
+        "corpses_unreachable": corpses_unreachable,
+        "need": need,
         "loose_coffins": loose, "built_coffins": len(built),
         "enabled_coffins": len(enabled),
         "unenabled_coffins": unenabled,
@@ -413,10 +422,21 @@ def burial_snapshot_line(summary: Any) -> str:
     if not isinstance(summary, dict):
         return ""
     counts = burial_counts(summary)
-    if counts["need"] <= 0 and not counts["corpses"]:
+    if counts["need"] <= 0 and not counts["corpses"] \
+            and not counts.get("corpses_unreachable"):
         return ""
+    stranded = ""
+    if counts.get("corpses_unreachable"):
+        stranded = (f"; {counts['corpses_unreachable']} "
+                    f"corpse(s) stranded out of reach "
+                    f"(cannot be hauled to a coffin — "
+                    f"memorial slab route)")
+    _corpse_label = ("reachable loose corpse(s)"
+                     if counts.get("corpses_unreachable")
+                     is not None else "loose corpse(s)")
     return (f"Burial: {counts['need']} dead citizen(s) await "
-            f"burial; {counts['corpses']} loose corpse(s); "
+            f"burial; {counts['corpses']} {_corpse_label}"
+            f"{stranded}; "
             f"coffins {counts['loose_coffins']} loose / "
             f"{counts['built_coffins']} built / "
             f"{counts['enabled_coffins']} burial-enabled / "

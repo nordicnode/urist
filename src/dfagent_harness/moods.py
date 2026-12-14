@@ -334,9 +334,14 @@ DEMAND_STOCK_KEY: dict[str, str] = {
     "BAR": "metal_bar_units",
     "CLOTH": "cloth_units",
     "THREAD": "thread_units",
-    "BOULDER": "stone_units",
-    "ROUGH": "stone_units",
-    "BLOCKS": "stone_units",
+    # RR4-4: the probe buckets boulder/rough-gem/blocks
+    # separately, so each demand reads its own reachable
+    # subset instead of the stone aggregate upper bound
+    # (headline fallback when reach unknown: boulder/rough
+    # headlines are probe-synthesised, absent = by_type).
+    "BOULDER": "boulder_units",
+    "ROUGH": "rough_gem_units",
+    "BLOCKS": "blocks_units",
 }
 
 # Announcement types that mark a dwarf as insane, dumped live
@@ -707,19 +712,21 @@ def _stock_have(stocks: dict[str, Any], items: dict[str, Any] | None,
                 demand: dict[str, Any]) -> tuple[int | None, str | None]:
     """Have-count for one demand, or (None, reason) when unknowable.
 
-    THREAD/CLOTH have is REACHABLE stock when the probe has
-    run (RR3-1): a moody weaver cannot fetch cavern webs, so
-    the headline must not read as a satisfied demand. A
-    material-specific row is capped at the reachable total
-    (an upper bound, noted as such).
+    Have is REACHABLE stock when the probe has run (RR3-1
+    textiles, RR4-4 wood/boulder/rough/blocks): a moody
+    dwarf cannot fetch cavern stock, so the headline must
+    not read as a satisfied demand. A material-specific row
+    is capped at the reachable total (an upper bound, noted
+    as such).
     """
     item_type = demand["item_type"]
     material = demand.get("material")
     _reach_cap = None
-    if item_type in ("THREAD", "CLOTH"):
-        from .thread_reach import reachable_stock
-        _reach_cap = reachable_stock(
-            stocks, DEMAND_STOCK_KEY[item_type])
+    _demand_key = DEMAND_STOCK_KEY.get(item_type)
+    if _demand_key is not None:
+        from .thread_reach import REACH_KEYS, reachable_stock
+        if _demand_key in REACH_KEYS:
+            _reach_cap = reachable_stock(stocks, _demand_key)
     if material is not None:
         by_material = stocks.get("by_material")
         if isinstance(by_material, list):
@@ -742,12 +749,19 @@ def _stock_have(stocks: dict[str, Any], items: dict[str, Any] | None,
         val = _reach_cap if _reach_cap is not None \
             else stocks.get(key)
         if isinstance(val, int) and not isinstance(val, bool):
-            note = None
-            if key == "stone_units":
-                note = ("stone_units counts boulders, rough gems "
-                        "and blocks together; the count is an upper "
-                        "bound for this demand")
-            return val, note
+            return val, None
+        # Pre-probe collect: boulder/rough headlines are
+        # probe-synthesised and absent — fall back to the
+        # stone aggregate upper bound (the old behaviour,
+        # noted as such), never unknown.
+        if key in ("boulder_units", "rough_gem_units"):
+            val = stocks.get("stone_units")
+            if isinstance(val, int) \
+                    and not isinstance(val, bool):
+                return val, (
+                    "stone_units counts boulders, rough gems "
+                    "and blocks together; the count is an "
+                    "upper bound for this demand")
     if items is not None:
         by_type = items.get("by_type")
         if isinstance(by_type, list):

@@ -342,6 +342,20 @@ def _stock_int(value: Any) -> Optional[int]:
     return value if type(value) is int else None
 
 
+def _reachable_stock(stocks: Any, key: str) -> Optional[int]:
+    """Reachable units of a probed headline (RR4-4), headline
+    fallback when reach unknown, None when unreadable."""
+    from .thread_reach import reachable_stock
+    return reachable_stock(stocks, key)
+
+
+def _unreachable_stock(stocks: Any, key: str) -> Optional[int]:
+    """Stranded units of a probed headline, None when the
+    reach is unknown (never a guessed zero)."""
+    from .thread_reach import unreachable_stock
+    return unreachable_stock(stocks, key)
+
+
 def _as_list(value: Any) -> list[Any]:
     """A list read, or [] when the value is not a list. A
     malformed section list reads as empty, never a raise."""
@@ -542,7 +556,15 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         # behavior instead of reading as starving.
         "edible_raw": _stock_int(stocks.get("edible_raw_units")),
         "eat_now": _eat_now_units(stocks, items),
-        "wood": _stock_int(stocks.get("wood_units")),
+        # RR4-4: wood/stone are REACHABLE stock when the
+        # probe has run — cavern logs/boulders must not
+        # suppress felling/digging or cover a build. Totals
+        # ride alongside so reasons can name the stranded
+        # remainder; unknown reach = headline (transient).
+        "wood": _reachable_stock(stocks, "wood_units"),
+        "wood_total": _stock_int(stocks.get("wood_units")),
+        "wood_unreachable": _unreachable_stock(
+            stocks, "wood_units"),
         # R2-21 remainder: potash/ash (fertilizer chain) and
         # loose nest box items (egg route); None on old
         # collects, never guessed zero.
@@ -557,7 +579,10 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
             stocks.get("bucket_units")),
         "lye_units": _stock_int(stocks.get("lye_units")),
         "milk_units": _stock_int(stocks.get("milk_units")),
-        "stone": _stock_int(stocks.get("stone_units")),
+        "stone": _reachable_stock(stocks, "stone_units"),
+        "stone_total": _stock_int(stocks.get("stone_units")),
+        "stone_unreachable": _unreachable_stock(
+            stocks, "stone_units"),
         "seeds": _stock_int(stocks.get("seeds_units")),
         # Barrels for brewing are EMPTY barrels (stocks.lua counts
         # them since 2026-11-27): a barrel holding drink cannot take
@@ -679,6 +704,17 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         summary[_key] = (_v if isinstance(_v, int)
                          and not isinstance(_v, bool) and _v >= 0
                          else None)
+    # RR4-4: burial need reads REACHABLE loose corpses — a
+    # corpse stranded in the caverns cannot be hauled to a
+    # coffin, so it must not order coffin production (the
+    # ghost/slab route owns that dwarf). Total + unreachable
+    # ride alongside for the snapshot line.
+    if summary["corpse_units"] is not None:
+        summary["corpse_total"] = summary["corpse_units"]
+        summary["corpse_units"] = _reachable_stock(
+            stocks, "corpse_units")
+        summary["corpse_unreachable"] = _unreachable_stock(
+            stocks, "corpse_units")
     # Well ledger inputs (R2-12, wells.py): loose components
     # from stocks.lua, same unknown discipline — no by_type
     # fallback (placed/reserved components are not stock).
@@ -689,6 +725,11 @@ def _summary(state: dict[str, Any]) -> dict[str, Any]:
         summary[_key] = (_v if isinstance(_v, int)
                          and not isinstance(_v, bool) and _v >= 0
                          else None)
+    # RR4-4: blocks are the ashery/well build material —
+    # cavern blocks are not buildable stock.
+    if summary["blocks_units"] is not None:
+        summary["blocks_units"] = _reachable_stock(
+            stocks, "blocks_units")
     return summary
 
 
@@ -2012,10 +2053,12 @@ def _shelter_lock_decisions(state: dict[str, Any], tier: Any,
             # normal case; build_wall takes the nearest
             # accessible log/block either way.
             stocks = state.get("stocks")
-            wood = stocks.get("wood_units") \
-                if isinstance(stocks, dict) else None
-            stone = stocks.get("stone_units") \
-                if isinstance(stocks, dict) else None
+            # RR4-4: reachable only — a wall gated on cavern
+            # wood/stone never gets built.
+            wood = (_reachable_stock(stocks, "wood_units")
+                    if isinstance(stocks, dict) else None)
+            stone = (_reachable_stock(stocks, "stone_units")
+                     if isinstance(stocks, dict) else None)
             if (_is_int(wood) and wood >= 1) or \
                     (_is_int(stone) and stone >= 1):
                 out.append(Decision(

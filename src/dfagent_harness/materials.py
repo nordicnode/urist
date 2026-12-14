@@ -685,13 +685,14 @@ def stock_count(stocks: dict[str, Any], key: str) -> Optional[int]:
     shortage)."""
     if not isinstance(stocks, dict):
         return None
-    if key in ("thread_units", "cloth_units"):
-        # Usable textile stock is REACHABLE stock when the
-        # probe has run (RR3-1): a weave/garment precondition
-        # gated on the headline queues a job that cancels
-        # when the thread/cloth sits in the caverns. Unknown
-        # reach falls back to the headline (transient).
-        from .thread_reach import reachable_stock
+    from .thread_reach import REACH_KEYS, reachable_stock
+    if key in REACH_KEYS:
+        # Usable stock is REACHABLE stock when the probe has
+        # run (RR3-1 textiles, RR4-4 wood/stone/blocks/
+        # boulder/rough-gem/corpse): a precondition gated on
+        # the headline queues a job that cancels when the
+        # stock sits in the caverns. Unknown reach falls back
+        # to the headline (transient — probe runs every tick).
         return reachable_stock(stocks, key)
     if key == "brewable_plants":
         return brewable_plants(stocks)

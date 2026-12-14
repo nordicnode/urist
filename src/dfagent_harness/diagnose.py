@@ -128,7 +128,14 @@ def diagnose_failure(action: str, reason: str,
     the same generic fix."""
     reason_l = (reason or "").lower()
     action_l = (action or "").lower()
-    wood = _n(state, "wood_units")
+    # RR4-4: reachable wood — cavern logs do not fix a
+    # wood shortage.
+    _stocks_d = state.get("stocks") if isinstance(state, dict) \
+        else None
+    from .thread_reach import reachable_stock as _reach_d
+    wood = (_reach_d(_stocks_d, "wood_units")
+            if isinstance(_stocks_d, dict)
+            else _n(state, "wood_units"))
     wood_txt = f"Wood: {wood}." if wood is not None else ""
     drink = _n(state, "drink_units")
     food = _n(state, "food_units")

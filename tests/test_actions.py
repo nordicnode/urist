@@ -270,6 +270,9 @@ class FakeGame:
         # tests name its indices, never the live world's: gold
         # is 189 there, 2 here; the shape is what is tested).
         self.nobles = {}
+        # probe_nobles citizens count; None = field absent
+        # (old probe shape, office ensure must fall through).
+        self.nobles_citizens = None
         self.inorganics = ["LIMONITE", "GARNIERITE", "NATIVE_GOLD"]
         # resolve_material.lua: token -> (mat_type, mat_index).
         # Tests set the entries their case needs; an absent token
@@ -683,7 +686,10 @@ class FakeGame:
             return {"ok": False, "token": token,
                     "error": f"no inorganic raw {token!r}"}
         if name == "probe_nobles.lua":
-            return {"ok": True, "nobles": dict(self.nobles)}
+            out = {"ok": True, "nobles": dict(self.nobles)}
+            if self.nobles_citizens is not None:
+                out["citizens"] = self.nobles_citizens
+            return out
         if name == "rooms.lua":
             rooms = []
             for b in self.buildings:
@@ -3232,6 +3238,36 @@ class TestEnsureManagerOffice(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertEqual(r.error_kind, "precondition")
         self.assertIn("no manager appointed", r.reason)
+
+    def test_below_20_citizens_needs_no_office(self):
+        # Live 2026-12-14 scratch, 7 citizens: the PrepareMeal
+        # order validated with no office while ensure queued a
+        # chair, waited 600 ticks and failed. Below pop 20 the
+        # office is not required; ok without touching chairs.
+        self.game.nobles_citizens = 7
+        r = actions.act(self.client, "ensure_manager_office")
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("needs no office yet", r.reason)
+        self.assertEqual(r.detail["citizens"], 7)
+        self.assertFalse(r.detail["office_required"])
+        chairs = [b for b in self.game.buildings
+                  if b.get("type") == "Chair"]
+        self.assertEqual(chairs, [])
+
+    def test_at_20_citizens_office_still_ensured(self):
+        self.game.nobles_citizens = 20
+        self._chair(10)
+        r = actions.act(self.client, "ensure_manager_office")
+        self.assertTrue(r.ok, r.reason)
+        self.assertIn("Meager Office", r.reason)
+
+    def test_malformed_citizens_falls_through_to_ensure(self):
+        for bad in ("7", True, 7.5, -1):
+            self.game.nobles_citizens = bad
+            self._chair(10 + len(str(bad)))
+            r = actions.act(self.client, "ensure_manager_office")
+            self.assertTrue(r.ok, (bad, r.reason))
+            self.assertIn("Meager Office", r.reason)
 
     def test_no_chair_no_carpenter_fails(self):
         self.game.buildings = [b for b in self.game.buildings

@@ -284,10 +284,16 @@ read from the code, not remembered.
   one meal job type, `PrepareMeal`. There are no
   PrepareEasyMeal/PrepareFineMeal/PrepareLavishMeal job types. So the
   meal kind is not a job type, and the harness's `cook` action queues a
-  meal without choosing its kind. How the game records the choice is
-  UNVERIFIED (see section 14, open question 1). Until the probe in
-  phase 2 answers it, the harness controls meal kind only indirectly,
-  through the ingredients it makes available (section 9).
+  meal without choosing its kind. Probe 2026-12-14
+  (`proof/mood-meal-siege/`): a manager order with item_type FOOD /
+  item_subtype 2 (roast in this world's raws: biscuits 0, stew 1,
+  roast 2) dispatched a PrepareMeal job carrying subtype 2, but the
+  output was still subtype-0 biscuits — order subtype does not select
+  meal kind on this route. EatGoodMeal satisfaction is value-gated:
+  cohort dwarves ate 12☼/unit biscuits with focus unchanged, then a
+  >20☼/unit meal reset focus −60000→+394 (wiki: meal worth over
+  20☼ or a preferred food). The harness controls meal value only
+  indirectly, through ingredients/cook quality (section 9).
 * **No kitchen permissions action.** There is no harness action for the
   cook/brew allow list (the y-menu Kitchen subtab). The farming plan
   already marks the write route UNVERIFIED. The kitchen work probes it

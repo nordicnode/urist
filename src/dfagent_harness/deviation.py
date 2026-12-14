@@ -51,10 +51,10 @@ then a pure read over journal rows:
 the HARNESS_ROLE 8.2 aggregates (deviation rate, deviation
 success rate) computed from the journal alone. Reflection turns
 worked deviations into ``deviation_worked`` lessons carrying the
-model's stated reason verbatim and the parsed metric evidence;
-minting a skill candidate from a lesson stays manual (the
-journal holds no fort identity or absolute tick to mint honest
-evidence from -- see reflection.py).
+model's stated reason verbatim and the parsed metric evidence,
+and capture.py mints a skill candidate from each worked
+deviation whose record carries fort identity + absolute ticks
+(a second distinct verdict promotes it).
 """
 from __future__ import annotations
 
@@ -186,16 +186,45 @@ def _parse_suggestion(event: dict[str, Any]) -> Optional[dict]:
         parsed = json.loads(detail)
     except ValueError:
         return None
-    if not isinstance(parsed, dict) \
-            or set(parsed) - {"suggestion", "job"}:
+    if not isinstance(parsed, dict) or set(parsed) - {
+            "suggestion", "job", "fort", "save_dir", "abs_tick"}:
         return None
     suggestion, job = parsed.get("suggestion"), parsed.get("job")
     if suggestion is not None and not isinstance(suggestion, str):
         return None
     if job is not None and not isinstance(job, str):
         return None
+    fort, save_dir = parsed.get("fort"), parsed.get("save_dir")
+    for value in (fort, save_dir):
+        if value is not None and (not isinstance(value, str)
+                                  or not value.strip()
+                                  or len(value) > 200):
+            return None
+    abs_tick = parsed.get("abs_tick")
+    if abs_tick is not None and (isinstance(abs_tick, bool)
+                                 or not isinstance(abs_tick, int)
+                                 or abs_tick < 0):
+        return None
     return {"event_id": event.get("id"), "tick": event.get("tick"),
-            "at": _at(event), "suggestion": suggestion, "job": job}
+            "at": _at(event), "suggestion": suggestion, "job": job,
+            "fort": fort, "save_dir": save_dir,
+            "abs_tick": abs_tick}
+
+
+def _event_abs_tick(event: dict[str, Any]) -> Optional[int]:
+    """Absolute tick from a journal event's tick+year columns,
+    or None when either half is missing/malformed (pre-year
+    rows, hand-written fixtures). Never guessed."""
+    from .clock import absolute_tick
+    year, tick = event.get("year"), event.get("tick")
+    if isinstance(year, bool) or isinstance(tick, bool) \
+            or not isinstance(year, int) \
+            or not isinstance(tick, int):
+        return None
+    try:
+        return absolute_tick(year, tick)
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_outcome(event: dict[str, Any]) -> Optional[dict]:
@@ -217,7 +246,9 @@ def _parse_outcome(event: dict[str, Any]) -> Optional[dict]:
                 metric[field] = int(metric[field])
     return {"kind": event.get("kind"), "goal_key": goal_key,
             "action": action, "detail": detail.strip(),
-            "at": _at(event), "metric": metric}
+            "at": _at(event), "metric": metric,
+            "event_id": event.get("id"),
+            "abs_tick": _event_abs_tick(event)}
 
 
 def detect(decisions: list[dict[str, Any]],
@@ -330,6 +361,9 @@ def detect(decisions: list[dict[str, Any]],
         counts[verdict] += 1
         records.append({
             "tick": owner["tick"],
+            "fort": owner.get("fort"),
+            "save_dir": owner.get("save_dir"),
+            "abs_tick": owner.get("abs_tick"),
             "suggestion": owner["suggestion"],
             "suggestion_job": owner["job"],
             "verdict": verdict,
@@ -343,7 +377,9 @@ def detect(decisions: list[dict[str, Any]],
             } for r, job in zip(rows, jobs)
                 if job != owner["job"]],
             "outcome": ({"detail": evidence["detail"],
-                         "metric": evidence["metric"]}
+                         "metric": evidence["metric"],
+                         "event_id": evidence.get("event_id"),
+                         "abs_tick": evidence.get("abs_tick")}
                         if evidence else None),
         })
     records.sort(key=lambda r: (r["decision_ids"][0] or 0)

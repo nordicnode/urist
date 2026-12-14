@@ -3176,6 +3176,7 @@ class Daemon:
         # every interval.
         self._reflection_thread: Optional[threading.Thread] = None
         self._reflection_last_error: Optional[str] = None
+        self._offerings_last_error: Optional[str] = None
         # Fortress history (docs/HISTORY.md): one season tracker per
         # daemon, the previous season's end stocks/population (the
         # next record's start values), and the last full collect
@@ -4578,7 +4579,11 @@ class Daemon:
                         f"{result['importance']} lessons "
                         f"{len(result['lessons'])} "
                         f"(+{len(result['lessons_added'])} new, "
-                        f"{len(result['lessons_updated'])} updated)")
+                        f"{len(result['lessons_updated'])} updated; "
+                        f"capture minted "
+                        f"{result.get('capture', {}).get('minted')} "
+                        f"promoted "
+                        f"{result.get('capture', {}).get('promoted')})")
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -8444,6 +8449,32 @@ class Daemon:
             FreeInferenceClient("deepseek-v4-flash"),
             feed, self.state_dir)
 
+    def _briefing_offerings(self) -> Optional[dict[str, Any]]:
+        """R2-28 briefing fold-in for this tick's snapshot:
+        promoted skills / deviation lessons / synthesis lines
+        per briefing kind (reflection.briefing_offerings).
+        A corrupt store degrades to no offerings and journals
+        once per distinct error -- never a dead tick, never
+        silent."""
+        try:
+            from .reflection import briefing_offerings
+            offerings = briefing_offerings(self.state_dir)
+        except Exception as exc:  # noqa: BLE001 - degrade
+            message = f"{type(exc).__name__}: {exc}"
+            if message != getattr(
+                    self, "_offerings_last_error", None):
+                self._offerings_last_error = message
+                try:
+                    self.journal.log_event(
+                        "reflection_error",
+                        f"briefing offerings unavailable: "
+                        f"{message}")
+                except Exception:  # noqa: BLE001
+                    pass
+            return None
+        self._offerings_last_error = None
+        return offerings or None
+
     def _record_snapshot(self, state: dict[str, Any]
                          ) -> Optional[str]:
         """Build the per-tick assembled snapshot (milestone 5) and
@@ -8707,7 +8738,8 @@ class Daemon:
                                 self, "_farm_plan", None),
                             manager_present=_manager_present,
                             animals=getattr(
-                                self, "_animals", None))
+                                self, "_animals", None),
+                            offerings=self._briefing_offerings())
 
         except Exception as exc:  # noqa: BLE001 - never kill the tick
             self.journal.log_event("snapshot_error",
@@ -8798,7 +8830,9 @@ class Daemon:
                                  accounting_consume=False,
                                  record_baselines=False,
                                  animals=getattr(
-                                     self, "_animals", None))
+                                     self, "_animals", None),
+                                 offerings=(
+                                     self._briefing_offerings()))
             # loop_tick: the planner loop tick this snapshot
             # was assembled for — the HAL decider's staleness
             # clock (a decision's base_loop_tick is measured

@@ -38,16 +38,29 @@ Lessons distilled (each carries its evidence pointers):
 - ``deviation_worked``: the model ignored the suggestion in
   force, acted otherwise, and the outcome tracker verified a
   measurable improvement (deviation.py). The lesson carries the
-  model's reason verbatim + the parsed metric evidence; it does
-  not mint a skill candidate (the journal records no fort
-  identity or absolute tick to mint honest evidence from).
+  model's reason verbatim + the parsed metric evidence, and
+  the same pass mints a skill candidate from it (capture.py:
+  fort identity + absolute ticks now ride the journal record;
+  a second distinct verdict promotes). A deviation whose
+  record predates that journaling is refused by name in the
+  lesson evidence, never minted on invented identity.
+
+Each run also writes a deterministic synthesis over the
+lessons + capture report + library (``synthesize``): bounded
+lines naming what worked, what keeps failing, and what is
+offered where, stored beside the lessons and read back with
+them. It is structured distillation, NOT model-written
+prose -- that half of dreaming is still unbuilt and is named
+as such in docs/SKILLS.md. ``briefing_offerings`` folds the
+promoted skills, deviation lessons, and per-event synthesis
+lines into the attention briefings (promoted skills only,
+declared event tags only, bounded per kind).
 
 The daemon runs ``reflect`` on its own thread
 (``reflection_interval_s`` / ``reflection_threshold`` config);
 the routes (GET /v1/reflection, POST /v1/reflection/run) read
 and force it from the HTTP thread. Nothing here runs on the
-planner tick, touches the game, or injects anything into the
-snapshot -- lessons are offered on demand, like skills.
+planner tick or touches the game.
 
 Persistence mirrors skills.py: atomic write, a missing file is
 an empty store, a corrupt/inconsistent file fails loudly.
@@ -126,19 +139,57 @@ def _validate_lesson(value: Any) -> dict[str, Any]:
     return value
 
 
+def _validate_synthesis(value: Any) -> Any:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {
+            "method", "headline", "lines", "by_event",
+            "counts", "deviations", "run"} \
+            or value["method"] != "deterministic" \
+            or not isinstance(value["headline"], str) \
+            or not value["headline"].strip() \
+            or len(value["headline"]) > 500 \
+            or not isinstance(value["lines"], list) \
+            or len(value["lines"]) > 12 \
+            or any(not isinstance(x, str) or len(x) > 300
+                   for x in value["lines"]) \
+            or not isinstance(value["by_event"], dict) \
+            or not isinstance(value["counts"], dict) \
+            or not isinstance(value["deviations"], dict) \
+            or isinstance(value["run"], bool) \
+            or not isinstance(value["run"], int) \
+            or value["run"] < 0:
+        raise ReflectionError("stored synthesis has the wrong "
+                              "shape")
+    for kind, lines in value["by_event"].items():
+        if not isinstance(kind, str) \
+                or not isinstance(lines, list) \
+                or len(lines) > 4 \
+                or any(not isinstance(x, str) or len(x) > 300
+                       for x in lines):
+            raise ReflectionError(
+                "stored synthesis by_event invalid")
+    return value
+
+
 def _load(state_dir: Path) -> dict[str, Any]:
     path = store_path(state_dir)
     if not path.exists():
         return {"version": STORE_VERSION,
                 "watermark": {"decision_id": 0, "event_id": 0},
-                "lessons": [], "runs": []}
+                "lessons": [], "runs": [], "synthesis": None}
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         raise ReflectionError(
             f"reflection store {path} is unreadable: {exc}")
-    if not isinstance(raw, dict) or set(raw) != {
+    # "synthesis" is optional on load: stores written before
+    # synthesis existed load with None and gain one next run.
+    if not isinstance(raw, dict) or not {
             "version", "watermark", "lessons", "runs"} \
+            <= set(raw) <= {
+            "version", "watermark", "lessons", "runs",
+            "synthesis"} \
             or raw["version"] != STORE_VERSION \
             or not isinstance(raw["lessons"], list) \
             or not isinstance(raw["runs"], list) \
@@ -148,6 +199,8 @@ def _load(state_dir: Path) -> dict[str, Any]:
                    or v < 0 for v in raw["watermark"].values()):
         raise ReflectionError(
             f"reflection store {path} has the wrong shape")
+    raw["synthesis"] = _validate_synthesis(
+        raw.get("synthesis"))
     lessons = [_validate_lesson(x) for x in raw["lessons"]]
     keys = [x["key"] for x in lessons]
     if len(set(keys)) != len(keys):
@@ -186,9 +239,9 @@ def _read_journal(state_dir: Path) -> tuple[list[dict[str, Any]],
             if "decisions" in tables:
                 cols = {r[1] for r in db.execute(
                     "PRAGMA table_info(decisions)")}
-                want = ["id", "at", "tick", "domain", "reason",
-                        "action", "goal_key", "ok", "result",
-                        "kwargs", "decider"]
+                want = ["id", "at", "tick", "year", "domain",
+                        "reason", "action", "goal_key", "ok",
+                        "result", "kwargs", "decider"]
                 sel = ", ".join(
                     c if c in cols else f"NULL AS {c}"
                     for c in want)
@@ -197,10 +250,16 @@ def _read_journal(state_dir: Path) -> tuple[list[dict[str, Any]],
                                  f"SELECT {sel} FROM decisions "
                                  "ORDER BY id ASC")]
             if "daemon_events" in tables:
+                ecols = {r[1] for r in db.execute(
+                    "PRAGMA table_info(daemon_events)")}
+                year_sel = "year" if "year" in ecols \
+                    else "NULL AS year"
                 events = [{"id": r[0], "at": r[1], "tick": r[2],
-                           "kind": r[3], "detail": r[4]}
+                           "year": r[3], "kind": r[4],
+                           "detail": r[5]}
                           for r in db.execute(
-                              "SELECT id, at, tick, kind, detail "
+                              "SELECT id, at, tick, "
+                              f"{year_sel}, kind, detail "
                               "FROM daemon_events ORDER BY id ASC")]
             return decisions, events
         finally:
@@ -260,7 +319,9 @@ def _ids(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "last_tick": max(ticks) if ticks else None}
 
 
-def _distil(state_dir: Path, decisions, events) -> list[dict]:
+def _distil(state_dir: Path, decisions, events,
+            deviations: Any = None,
+            capture: Any = None) -> list[dict]:
     lessons: list[dict[str, Any]] = []
     failed = [r for r in decisions if r["ok"] == 0]
     succeeded = [r for r in decisions if r["ok"] == 1]
@@ -374,19 +435,19 @@ def _distil(state_dir: Path, decisions, events) -> list[dict]:
             "evidence": {"event_kind": kind,
                          "seasons": [f"{s} {y}" for y, s in seasons]}})
 
-    # Deviations that worked (deviation.py): the capture raw
-    # material. One lesson per (action, goal_key, suggestion
-    # job) pattern, count = worked ticks. The evidence carries
-    # the model's stated reason verbatim and the outcome
-    # tracker's parsed metric read, so a candidate capture has
-    # everything except what the journal cannot give it: fort
-    # identity and an absolute tick. Reflection does NOT mint
-    # the candidate -- inventing a fort name to satisfy the
-    # evidence shape would be a fabricated success record.
-    from .deviation import detect as _detect_deviations
+    # Deviations that worked (deviation.py). One lesson per
+    # (action, goal_key, suggestion job) pattern, count =
+    # worked ticks. The evidence carries the model's stated
+    # reason verbatim, the outcome tracker's parsed metric
+    # read, the fort identity + absolute ticks the journal now
+    # records, and what capture did with it this pass (minted
+    # / promoted / already recorded / refused, named).
+    if deviations is None:
+        from .deviation import detect as _detect_deviations
+        deviations = _detect_deviations(decisions, events)
+    capture = capture if isinstance(capture, dict) else {}
     worked: dict[tuple, list] = defaultdict(list)
-    for record in _detect_deviations(
-            decisions, events)["deviations"]:
+    for record in deviations["deviations"]:
         if record["verdict"] != "worked":
             continue
         seen = set()
@@ -400,6 +461,38 @@ def _distil(state_dir: Path, decisions, events) -> list[dict]:
             worked.items()):
         record, act = pairs[-1]
         outcome = record["outcome"] or {}
+        from .capture import (candidate_payload,
+                              event_kinds_for)
+        _payload, _refusal = candidate_payload(record, act)
+        if _payload is not None:
+            _name = _payload["name"]
+            _events = _payload["events"]
+            if _name in capture.get("promoted", []):
+                _capture = f"promoted skill {_name}"
+            elif _name in capture.get("minted", []):
+                _capture = f"candidate minted as {_name}"
+            elif _name in capture.get("recorded", []):
+                _capture = (f"further success recorded on "
+                            f"{_name}")
+            else:
+                _skipped = [x["reason"] for x in
+                            capture.get("skipped", [])
+                            if isinstance(x, dict)
+                            and x.get("name") == _name]
+                if _skipped:
+                    _capture = f"candidate {_name}: {_skipped[0]}"
+                elif _name in {r["name"] for r in library}:
+                    _capture = f"already recorded as {_name}"
+                else:
+                    _capture = (f"candidate {_name} not in the "
+                                "library (dropped on re-test "
+                                "or verdict already captured)")
+        else:
+            _name = None
+            _metric = (outcome.get("metric") or {}).get(
+                "metric")
+            _events = event_kinds_for(goal_key, _metric)
+            _capture = f"not captured: {_refusal}"
         lessons.append({
             "key": _key("deviation_worked",
                         [action, goal_key, suggestion_job]),
@@ -418,9 +511,14 @@ def _distil(state_dir: Path, decisions, events) -> list[dict]:
                 "kwargs": act["kwargs"],
                 "outcome": outcome.get("detail"),
                 "metric": outcome.get("metric"),
-                "capture": "candidate-ready except fort identity "
-                           "and absolute tick, which the journal "
-                           "does not record",
+                "fort": record.get("fort"),
+                "save_dir": record.get("save_dir"),
+                "abs_tick": record.get("abs_tick"),
+                "outcome_abs_tick": outcome.get("abs_tick"),
+                "outcome_event_id": outcome.get("event_id"),
+                "events": _events,
+                "candidate": _name,
+                "capture": _capture,
                 "decision_ids": [a["id"] for _, a in pairs[:5]],
                 "first_tick": pairs[0][0]["tick"],
                 "last_tick": record["tick"]}})
@@ -434,6 +532,137 @@ def deviation_summary(state_dir: Path) -> dict[str, Any]:
     from .deviation import detect
     decisions, events = _read_journal(Path(state_dir))
     return detect(decisions, events)["counts"]
+
+
+def synthesize(lessons: Any, capture: Any,
+               deviation_counts: Any, library: Any,
+               run_no: int) -> dict[str, Any]:
+    """Deterministic synthesis over one reflection pass.
+
+    Structured lines, bounded (12), each traceable to a lesson,
+    a capture outcome, or a library record -- no prose is
+    invented beyond naming the record. ``by_event`` carries
+    the lines relevant to one briefing kind (from deviation
+    lessons' declared event tags and promoted skills' tags),
+    which is what briefing fold-in surfaces. Model-written
+    synthesis is NOT this; it remains unbuilt (docs/SKILLS.md).
+    """
+    lessons = [x for x in lessons if isinstance(x, dict)] \
+        if isinstance(lessons, list) else []
+    capture = capture if isinstance(capture, dict) else {}
+    library = [r for r in library if isinstance(r, dict)] \
+        if isinstance(library, list) else []
+    by_kind = Counter(x.get("kind") for x in lessons)
+    candidates = [r for r in library
+                  if r.get("status") == "candidate"]
+    promoted = [r for r in library
+                if r.get("status") == "skill"]
+    lines: list[str] = []
+    by_event: dict[str, list[str]] = defaultdict(list)
+    for lesson in sorted(
+            lessons, key=lambda x: (-(x.get("count") or 0),
+                                    str(x.get("key")))):
+        summary = lesson.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        line = summary.strip()[:300]
+        if len(lines) < 12:
+            lines.append(line)
+        evidence = lesson.get("evidence") \
+            if isinstance(lesson.get("evidence"), dict) else {}
+        for kind in evidence.get("events") or []:
+            if isinstance(kind, str) \
+                    and len(by_event[kind]) < 4:
+                by_event[kind].append(line)
+    for record in sorted(promoted, key=lambda r: r["name"]):
+        events = record.get("events") or []
+        line = (f"verified skill {record['name']}: "
+                f"{len(record.get('successes') or [])} live "
+                f"successes"
+                + (f", offered on {', '.join(events)}"
+                   if events else ", offered on demand"))[:300]
+        if len(lines) < 12 and line not in lines:
+            lines.append(line)
+        for kind in events:
+            if len(by_event[kind]) < 4 \
+                    and line not in by_event[kind]:
+                by_event[kind].append(line)
+    counts = {"lessons": len(lessons),
+              "lessons_by_kind": dict(sorted(
+                  (str(k), v) for k, v in by_kind.items())),
+              "candidates": len(candidates),
+              "skills": len(promoted),
+              "minted": len(capture.get("minted") or []),
+              "promoted": len(capture.get("promoted") or [])}
+    headline = (f"{len(lessons)} lesson(s), "
+                f"{len(candidates)} candidate(s), "
+                f"{len(promoted)} verified skill(s)")[:500]
+    return _validate_synthesis({
+        "method": "deterministic", "headline": headline,
+        "lines": lines[:12],
+        "by_event": {k: v[:4] for k, v in
+                     sorted(by_event.items())},
+        "counts": counts,
+        "deviations": (deviation_counts
+                       if isinstance(deviation_counts, dict)
+                       else {}),
+        "run": run_no})
+
+
+def briefing_offerings(state_dir: Path) -> dict[str, Any]:
+    """What attention briefings fold in, per briefing kind:
+    promoted skills declared relevant to the kind (never
+    candidates), deviation lessons tagged for it, and the
+    synthesis lines for it. Bounded: 2 skills, 2 lessons,
+    2 synthesis lines per kind. Read-only; a corrupt store
+    raises (the snapshot caller degrades + journals)."""
+    from . import skills as skills_mod
+    state_dir = Path(state_dir)
+    store = _load(state_dir)
+    offerings: dict[str, dict[str, Any]] = {}
+
+    def slot(kind: str) -> dict[str, Any]:
+        return offerings.setdefault(
+            kind, {"skills": [], "lessons": [],
+                   "synthesis": []})
+
+    try:
+        library = skills_mod.list_skills(state_dir)
+    except skills_mod.SkillError as exc:
+        raise ReflectionError(str(exc))
+    promoted = sorted(
+        (r for r in library if r["status"] == "skill"),
+        key=lambda r: (-len(r["successes"]), r["name"]))
+    for record in promoted:
+        summary = {
+            "name": record["name"],
+            "sequence": record["sequence"],
+            "verification": record["verification"],
+            "successes": len(record["successes"]),
+            "evidence": record["successes"][-1]}
+        for kind in record["events"]:
+            if len(slot(kind)["skills"]) < 2:
+                slot(kind)["skills"].append(summary)
+    for lesson in sorted(
+            store["lessons"],
+            key=lambda x: (-x["count"], x["key"])):
+        if lesson["kind"] != "deviation_worked":
+            continue
+        for kind in lesson["evidence"].get("events") or []:
+            if isinstance(kind, str) \
+                    and len(slot(kind)["lessons"]) < 2:
+                slot(kind)["lessons"].append({
+                    "kind": lesson["kind"],
+                    "summary": lesson["summary"][:300],
+                    "count": lesson["count"],
+                    "candidate": lesson["evidence"].get(
+                        "candidate")})
+    synthesis = store.get("synthesis") or {}
+    for kind, lines in (synthesis.get("by_event")
+                        or {}).items():
+        slot(kind)["synthesis"] = lines[:2]
+    return {k: v for k, v in offerings.items()
+            if v["skills"] or v["lessons"] or v["synthesis"]}
 
 
 def reflect(state_dir: Path, *, force: Any = False,
@@ -457,9 +686,33 @@ def _reflect_locked(state_dir: Path, force: bool,
     if not force and score < threshold:
         return {"ran": False, "due": False, "importance": score,
                 "threshold": threshold, "new": counts,
-                "lessons": store["lessons"]}
+                "lessons": store["lessons"],
+                "synthesis": store.get("synthesis")}
     run_no = (store["runs"][-1]["run"] + 1) if store["runs"] else 1
-    distilled = _distil(state_dir, decisions, events)
+    # Capture before distillation so each deviation lesson can
+    # name what capture did; synthesis after, over both.
+    from .capture import capture_worked
+    from .deviation import detect as _detect
+    from . import skills as skills_mod
+    deviations = _detect(decisions, events)
+    # Capture only verdicts newer than the last watermark: a
+    # candidate dropped on re-test (skills.record_failure)
+    # must stay dropped, not re-mint from its old verdict on
+    # the next pass. A failed pass raises before the
+    # watermark advances, so its verdicts retry next pass.
+    _since = store["watermark"]["event_id"]
+    _fresh = {"counts": deviations["counts"], "deviations": [
+        r for r in deviations["deviations"]
+        if isinstance((r.get("outcome") or {}).get("event_id"),
+                      int)
+        and r["outcome"]["event_id"] > _since]}
+    try:
+        capture = capture_worked(state_dir, _fresh)
+        library = skills_mod.list_skills(state_dir)
+    except skills_mod.SkillError as exc:
+        raise ReflectionError(str(exc))
+    distilled = _distil(state_dir, decisions, events,
+                        deviations=deviations, capture=capture)
     existing = {x["key"]: x for x in store["lessons"]}
     added, updated = [], []
     for lesson in distilled:
@@ -471,6 +724,9 @@ def _reflect_locked(state_dir: Path, force: bool,
         existing[lesson["key"]] = _validate_lesson(lesson)
     store["lessons"] = sorted(existing.values(),
                               key=lambda x: x["key"])
+    store["synthesis"] = synthesize(
+        store["lessons"], capture, deviations["counts"],
+        library, run_no)
     store["watermark"] = {
         "decision_id": max([r["id"] for r in decisions], default=0),
         "event_id": max([r["id"] for r in events], default=0)}
@@ -479,11 +735,13 @@ def _reflect_locked(state_dir: Path, force: bool,
            "decisions_read": len(decisions),
            "events_read": len(events),
            "lessons_added": added, "lessons_updated": updated,
+           "capture": capture,
            "watermark": dict(store["watermark"])}
     store["runs"] = (store["runs"] + [run])[-_MAX_RUNS:]
     _save(state_dir, store)
     return {"ran": True, "due": score >= threshold, **run,
-            "lessons": store["lessons"]}
+            "lessons": store["lessons"],
+            "synthesis": store["synthesis"]}
 
 
 def read_reflection(state_dir: Path,
@@ -493,4 +751,5 @@ def read_reflection(state_dir: Path,
     return {"assessment": assess(state_dir, threshold),
             "lessons": store["lessons"], "runs": store["runs"],
             "watermark": store["watermark"],
+            "synthesis": store.get("synthesis"),
             "deviations": deviation_summary(state_dir)}

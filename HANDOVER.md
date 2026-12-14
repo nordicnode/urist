@@ -24,6 +24,32 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/r2-28-capture` (R2-28 capture/synthesis/briefing, UNMERGED; coordinator gates merge/deploy)
+
+Automatic candidate capture + deterministic synthesis +
+briefing fold-in built + live-proved; R2-28 stays OPEN
+(remainder: model-written synthesis, capture beyond
+outcome-verified food/drink routes, acted-where-no-suggestion
+/ idle-tick capture). Planner journals fort/save_dir/abs_tick
+on suggestion_offered; capture.py mints a candidate from a
+worked deviation (verbatim params/reason, refusals named,
+same verdict = one success, watermark-scoped so dropped
+candidates stay dropped), second distinct verdict promotes;
+reflection writes synthesis (headline/lines/by_event) and
+returns capture report; promoted skills + deviation lessons
++ synthesis lines fold into attention briefings (2/2/2 per
+kind, candidates never). Live VM scratch :98/5001/8770,
+external decider: build_still suggestion, task:gather
+deviation x4, eat_now 32->35 and 35->37 distinct verdicts,
+dev-task-gather-808be97d7f promoted (Erushtathtat
+r228c-clean, abs ticks 50501323-50510155), synthesis run 5,
+staged low-food (18 items forbidden, disclosed) snapshot +
+attention briefing carried Verified skill/Lesson/Synthesis
+lines, tick 101323->113707. Suite 9090 passed (2 skipped, 13 deselected), ruff clean.
+Proof: `proof/r2-28-capture/PROOF.md`. Scratch torn down
+verified DOWN (teardown+check rc 0; daemon SIGKILL after
+SIGTERM grace); main fort untouched (5000/8766 listening).
+
 ## 2026-12-14 — branch `track/r2-21-remainder` (R2-21 eggs/shear/gelding/fertilizer, UNMERGED; coordinator gates merge/deploy)
 
 Restart track (first agent errored on runtime restart;

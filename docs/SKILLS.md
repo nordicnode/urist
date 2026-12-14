@@ -85,34 +85,68 @@ so re-runs are idempotent:
   distress) recorded in >= 2 season records.
 - `deviation_worked` — automatic deviation detection
   (`deviation.py`): the planner journals the suggestion in
-  force (`suggestion_offered`, with its extracted job) before
-  every model-decider tick; reflection joins model rows to it
-  and a tick that ignored the suggestion, acted otherwise, and
-  got an `outcome_verified` metric improvement for that route
+  force (`suggestion_offered`, with its extracted job, the
+  fort identity, and the absolute tick) before every
+  model-decider tick; reflection joins model rows to it and a
+  tick that ignored the suggestion, acted otherwise, and got
+  an `outcome_verified` metric improvement for that route
   becomes a lesson carrying the model's reason verbatim and
   the parsed before/peak evidence. `GET /v1/reflection` also
   carries the deviation counts/rates (followed / deviated /
-  worked / failed / pending). Detection does not mint a skill
-  candidate: the journal records no fort identity or absolute
-  tick, and inventing either would fabricate evidence.
+  worked / failed / pending).
+
+## Automatic capture, synthesis, briefing fold-in
+
+The same reflection pass mints a skill candidate from each
+worked deviation (`capture.py`), with no caller: evidence
+fort/tick range/metric come from the journal record itself
+(fort identity + absolute tick on `suggestion_offered`, the
+verdict event's tick+year for the range end). A deviation
+whose record predates that journaling, whose action is not a
+catalog action, whose params are not the action's real
+parameters, or whose model stated no reason is refused by
+name in the lesson evidence — never minted on invented
+identity, never with params silently dropped. A second
+worked deviation verified by a distinct outcome verdict
+records a second success and promotes; the same verdict
+credited to several ticks is one success. Event tags derive
+from the outcome route (food -> `low_food`, drink ->
+`low_drink`), never from the reason text. Capture is
+idempotent across passes and restarts.
+
+Each run also writes a deterministic synthesis over the
+lessons + capture report + library: bounded lines naming
+what worked, what keeps failing, and what is offered where,
+stored in `reflection.json` and returned by
+`GET /v1/reflection` (`synthesis`, with per-event lines in
+`by_event`). It is structured distillation, not
+model-written prose.
+
+Briefings fold the offering in: an attention item whose
+briefing kind has promoted skills declared relevant to it
+carries them (option with evidence, never an instruction),
+plus deviation lessons and synthesis lines for that kind —
+bounded at 2 skills / 2 lessons / 2 synthesis lines per
+kind. Candidates are never folded in; one success is not
+offered unasked.
 
 - `GET /v1/reflection` — assessment (due/importance/threshold),
-  lessons, runs; `?threshold=<int>` overrides the assessment.
+  lessons, runs, synthesis, deviation counts;
+  `?threshold=<int>` overrides the assessment.
 - `POST /v1/reflection/run` — one pass in the HTTP thread;
   body `{}` (threshold-gated), `{"force": true}`, and/or
   `{"threshold": <int>}`. Malformed bodies/filters are 400.
-
-Lessons are offered on demand only; nothing is injected into
-the snapshot or briefings.
+  The run result carries the capture report
+  (minted/promoted/recorded/skipped with reasons).
 
 ## Not built (the R2-28 remainder)
 
-- Automatic capture: turning a `deviation_worked` lesson into
-  a skill candidate without a caller. Blocked on the journal
-  recording fort identity + absolute tick for honest evidence;
-  capture stays explicit until then.
 - Model-written synthesis over the lessons (the dreaming half
-  beyond deterministic distillation).
-- Folding pre-fetched skills (or lessons) into attention
-  briefings automatically. The routes exist; nothing attaches
-  their results to a briefing or snapshot yet.
+  beyond deterministic distillation): no model call is wired
+  into reflection; the synthesis above is deterministic.
+- Capture from acted-where-no-suggestion ticks and from idle
+  ticks: detection counts the former separately and cannot
+  see the latter (no rows), so neither mints.
+- Outcome routes beyond food/drink: capture mints only what
+  the outcome tracker verifies, which today is survival
+  routes only.

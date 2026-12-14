@@ -346,6 +346,8 @@ _JOB_LABOR: dict[tuple[str, Optional[str]], str] = {
     # R2-21 animal jobs: MILK/SHEARING/BUTCHER job_skills ->
     # MILK/SHEARER/BUTCHER unit_labors (fixture).
     ("MilkCreature", None): "MILK",
+    # CHEESEMAKING skill -> MAKE_CHEESE labor (fixture).
+    ("MakeCheese", None): "MAKE_CHEESE",
     ("ShearCreature", None): "SHEARER",
     ("SlaughterAnimal", None): "BUTCHER",
     # Fishery (fishery-route): PROCESSFISH skill -> CLEAN_FISH
@@ -531,6 +533,7 @@ _JOB_MATERIALS: dict[tuple[str, Optional[str]],
     ("PullLever", None): [],
     # R2-21 animal jobs need animals, not items.
     ("MilkCreature", None): [],
+    ("MakeCheese", None): [("milk_units", 1, "1 unit of milk")],
     ("ShearCreature", None): [],
     ("SlaughterAnimal", None): [],
     # Fishery: consumes a raw fish (no stocks key; see

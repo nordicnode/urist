@@ -68,6 +68,65 @@ local ok, err = pcall(function()
   -- restraint is for prisoners, never a guard animal.
   local restraints = dfh_arr()
   local restraint_of = {}
+  -- Reachability anchor: one living citizen. A restraint no
+  -- citizen can walk to (chain tile or any neighbour) can
+  -- never draw the HAUL_ANIMALS job that chains a guard to
+  -- it (R2-21 follow-up: chain #25 boxed in by other
+  -- buildings, assigned ~60k ticks, never chained). No
+  -- citizen / unreadable map = reachable nil (unknown),
+  -- never a guessed false.
+  local anchor = nil
+  for _, u in ipairs(df.global.world.units.active) do
+    if dfh_try(function()
+        return dfhack.units.isCitizen(u) end, false)
+        and not dfh_try(function()
+          return dfhack.units.isDead(u) end, false) then
+      anchor = u.pos
+      break
+    end
+  end
+  -- Reachable means the haul can actually happen, not just
+  -- pathing: chain #25 [99,97,55] reads canWalkBetween=true
+  -- on every neighbour yet never drew a haul job in ~60k
+  -- ticks (twice; the same dog chained on #22 in ~20 s).
+  -- Its only non-building floor neighbour is [99,98] — the
+  -- rest are wagon/chain/cage tiles or a boulder. #22 has
+  -- four. The hauler and the animal each need a stand tile
+  -- beside the chain, so reachable = at least two
+  -- neighbours that are floor-shaped, carry no building,
+  -- and walk to a citizen.
+  local FLOOR_SHAPES = {FLOOR = true, RAMP_UP = true,
+    RAMP_DOWN = true, STAIR_UP = true, STAIR_DOWN = true,
+    STAIR_UPDOWN = true, PEBBLES = true}
+  local function restraint_reachable(b)
+    if anchor == nil then return nil end
+    local stands = 0
+    for dx = -1, 1 do
+      for dy = -1, 1 do
+        if dx ~= 0 or dy ~= 0 then
+          local x, y = b.centerx + dx, b.centery + dy
+          local shape = dfh_try(function()
+            local tt = dfhack.maps.getTileType(x, y, b.z)
+            return df.tiletype_shape[
+              df.tiletype.attrs[tt].shape]
+          end, nil)
+          local occ = dfh_try(function()
+            local block = dfhack.maps.getTileBlock(x, y, b.z)
+            return block.occupancy[x % 16][y % 16].building
+          end, nil)
+          if shape ~= nil and FLOOR_SHAPES[tostring(shape)]
+              and occ ~= nil and tonumber(occ) == 0 then
+            local ok = dfh_try(function()
+              return dfhack.maps.canWalkBetween(
+                {x = x, y = y, z = b.z}, anchor)
+            end, nil)
+            if ok == true then stands = stands + 1 end
+          end
+        end
+      end
+    end
+    return stands >= 2
+  end
   for _, b in ipairs(df.global.world.buildings.all) do
     if b:getType() == df.building_type.Cage then
       local assigned = dfh_arr()
@@ -102,6 +161,7 @@ local ok, err = pcall(function()
             return b.is_room end, false) == true)
           and (dfh_try(function()
             return b.flags.justice end, false) == true),
+        reachable = restraint_reachable(b),
       }
     end
     if b:getType() == df.building_type.Civzone

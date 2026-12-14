@@ -561,6 +561,9 @@ local ok, err = pcall(function()
   -- proof/r2-21-remainder3). Usable stock only, like every
   -- headline: a forbidden lye bucket is not potash input.
   local lye_units, milk_units = 0, 0
+  -- R2-21 milk-completion: cheese headline (the make_cheese
+  -- outcome read). Usable stock only, like milk/lye.
+  local cheese_units = 0
   local nest_box_subtype = nil
   do
     local n = dfhack.items.getSubtypeCount(df.item_type.TOOL)
@@ -699,6 +702,9 @@ local ok, err = pcall(function()
             and string.sub(tok, -5) == ':MILK' then
           milk_units = milk_units + qty
         end
+      end
+      if t == df.item_type.CHEESE and is_usable then
+        cheese_units = cheese_units + qty
       end
     end
     -- ANY_EDIBLE_RAW already excludes rotten/forbidden; the
@@ -984,6 +990,7 @@ local ok, err = pcall(function()
       potash_units = bar_mat_units('POTASH'),
       lye_units = lye_units,
       milk_units = milk_units,
+      cheese_units = cheese_units,
       nest_box_units = nest_box_units,
       anvil_units = getu(df.item_type.ANVIL).units,
       barrels = getu(df.item_type.BARREL).stacks,

@@ -189,6 +189,7 @@ _PRODUCTION_JOBS: dict[str, tuple[str, str]] = {
     "make_ash": ("ash", "ash_units"),
     "make_potash_from_ash": ("potash", "potash_units"),
     "make_lye": ("lye", "lye_units"),
+    "make_cheese": ("cheese", "cheese_units"),
     "weave_cloth": ("cloth", "cloth_items"),
     "make_shirt": ("shirts", "shirt_items"),
     "make_trousers": ("trousers", "trouser_items"),
@@ -204,6 +205,7 @@ _PRODUCTION_JOBS: dict[str, tuple[str, str]] = {
 _PRODUCTION_MANAGER = {
     "MakeCage": "make_cage", "MakeWeapon": "make_weapon",
     "MakeChain": "make_chain", "SmeltOre": "smelt_ore",
+    "MakeCheese": "make_cheese",
 }
 #: Workshop kinds whose build is a production route (the
 #: survival kinds still/kitchen/butcher/fishery classify to

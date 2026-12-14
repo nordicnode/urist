@@ -127,6 +127,40 @@ def _decision(priority: int, decision: str, reason: str,
             "goal_key": goal_key}
 
 
+def _labor_decision(summary: dict[str, Any], labor: str,
+                    priority: int, reason: str,
+                    ) -> Optional[dict[str, Any]]:
+    """Enable ``labor`` on one sane citizen when no known
+    holder exists, else None. Lite collects carry no labors
+    field at all (live 2026-12-13: citizen_list entries
+    without "labors" — the MILK toggle never fired and the
+    milk jobs sat unclaimed), so unknown labors read as no
+    known holder: enabling the labor on one citizen is
+    harmless if he already holds it, and the alternative is
+    a job nobody works. Insane citizens count as no holder
+    and are never picked (LP-21)."""
+    from .moods import is_insane
+    raw = summary.get("citizen_list")
+    citizens = [c for c in raw if isinstance(c, dict)
+                and _is_int(c.get("id"))] \
+        if isinstance(raw, list) else []
+    def _holds(c):
+        labors = c.get("labors")
+        return isinstance(labors, list) and labor in labors
+    if not citizens or any(
+            _holds(c) and not is_insane(c) for c in citizens):
+        return None
+    pick = next((c for c in citizens
+                 if not _holds(c) and not is_insane(c)), None)
+    if pick is None:
+        return None
+    return _decision(
+        priority, f"enable {labor}", reason,
+        "labor_toggle",
+        {"unit": pick["id"], "labor": labor, "on": True},
+        f"labor:{labor}:{pick['id']}")
+
+
 def animal_decisions(summary: dict[str, Any], animals: Any,
                      sites: Any, workshop_sites: Any,
                      claimed: set,
@@ -140,6 +174,9 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
       pen_pasture zone on the daemon's verified grass site
       (sites["pasture_site"]), else a held log naming the
       missing grass site. One assign per tick.
+    * Cheese: milk known in stock converts at a built
+      farmer's workshop at any food level (one job per
+      container, MAKE_CHEESE labor enabled beside it).
     * Milk: milk-ready animals at food warn/critical queue
       milk_creature at a built farmer's workshop (P3 warn, P1
       critical); no shop + critical + a verified workshop site
@@ -154,7 +191,11 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
       no site is a held log. One animal per tick.
     """
     rows = _animals._rows(animals, "animals")
-    if not rows:
+    # Cheese conversion reads only the summary (milk in stock
+    # can be traded in with no herd at all), so an empty herd
+    # is silence only when there is also no milk to convert.
+    _milk = summary.get("milk_units")
+    if not rows and not (_is_int(_milk) and _milk >= 1):
         return []
     out: list[dict[str, Any]] = []
     claimed = set(claimed)
@@ -448,12 +489,21 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
     # assigns a work animal: that is irreversible and the
     # animal follows its owner into danger, so it stays a
     # model decision (guidance names it).
-    empty_restraints = [
-        r for r in _animals._rows(animals, "restraints")
-        if _is_int(r.get("id")) and not r.get("assigned")
-        and r.get("jail") is not True
-        and (r.get("stage") is None
-             or (_is_int(r.get("stage")) and r["stage"] >= 1))]
+    # Reachable posts only when reach is known: a restraint
+    # no citizen can walk to never draws the haul job, so
+    # posting there re-fires forever and chains nothing
+    # (chain #25, ~60k ticks). Unknown reach (old collect)
+    # stays eligible; known-reachable sorts first.
+    empty_restraints = sorted(
+        (r for r in _animals._rows(animals, "restraints")
+         if _is_int(r.get("id")) and not r.get("assigned")
+         and r.get("jail") is not True
+         and r.get("reachable") is not False
+         and (r.get("stage") is None
+              or (_is_int(r.get("stage"))
+                  and r["stage"] >= 1))),
+        key=lambda r: (r.get("reachable") is not True,
+                       r["id"]))
     if empty_restraints:
         guard = next(
             (a for a in sorted(
@@ -571,6 +621,67 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
                         f"food:clutch:{box['id']}"))
                     break
 
+    # Cheese (R2-21 milk-completion): milk in a bucket is not
+    # a meal and ties the bucket up; one MakeCheese manager
+    # order at a farmer's workshop converts the whole
+    # container into
+    # cheese (edible, cookable) and frees the bucket. Fires
+    # at any food level (P3, P1 when critical) whenever milk
+    # is known in stock — the milk route above only queues
+    # milking at warn/critical, so without this leg a bucket
+    # of milk sat forever (the remainder3 completion gap).
+    # No shop + critical + a site builds the shop, same goal
+    # key as the milk build so the two never double-build.
+    milk_units = summary.get("milk_units")
+    if _is_int(milk_units) and milk_units >= 1:
+        farmers = _built_workshop(summary, "Farmers")
+        if farmers is not None:
+            labor = _labor_decision(
+                summary, "MAKE_CHEESE",
+                1 if eat_crit else 3,
+                f"{milk_units} unit(s) of milk in stock but "
+                f"no citizen holds MAKE_CHEESE — the cheese "
+                f"job would sit unworked")
+            if labor is not None:
+                out.append(labor)
+            pending_cheese = sum(
+                o["amount_left"] for o in
+                summary.get("manager_orders") or []
+                if isinstance(o, dict)
+                and str(o.get("job_type_name", "")).lower()
+                == "makecheese"
+                and _is_int(o.get("amount_left")))
+            if (pending_cheese == 0
+                    and _count_active_jobs(
+                        summary, "MakeCheese") == 0):
+                out.append(_decision(
+                    1 if eat_crit else 3,
+                    "make cheese from the milk",
+                    f"{milk_units} unit(s) of milk in stock — "
+                    f"order cheese at farmer's workshop "
+                    f"#{farmers['id']} (MAKE_CHEESE labor; one "
+                    f"order converts the whole container and "
+                    f"frees the bucket; manager order — the "
+                    f"direct job cancels live)",
+                    "manager_order_create",
+                    {"job_type": "MakeCheese", "amount": 1},
+                    "food:cheese"))
+        elif eat_crit and not _pending_workshop(
+                summary, "Farmers"):
+            site = _first_free_site(workshop_sites, claimed)
+            if site is not None:
+                out.append(_decision(
+                    2, "build a farmer's workshop "
+                       "(cheese route)",
+                    f"edible food {eat_txt} (critical) and "
+                    f"{milk_units} unit(s) of milk in stock "
+                    f"but no farmer's workshop to make cheese "
+                    f"at",
+                    "build_workshop",
+                    {"kind": "farmers", "pos": list(site)},
+                    "food:farmers"))
+                _claim(site)
+
     if not (eat_crit or eat_warn):
         return out
     milk_ready = sorted(
@@ -609,40 +720,14 @@ def animal_decisions(summary: dict[str, Any], animals: Any,
                     "food:milk-bucket"))
             milk_blocked = True
         if farmers is not None and not milk_blocked:
-            from .moods import is_insane as _is_insane
-            # Lite collects carry no labors field at all
-            # (live 2026-12-13: citizen_list entries without
-            # "labors" — the toggle never fired and the milk
-            # jobs sat unclaimed). Unknown labors read as
-            # no known holder: enabling MILK on one citizen
-            # is harmless if he already holds it, and the
-            # alternative is a milk job nobody works.
-            citizens = [c for c in
-                        summary.get("citizen_list", [])
-                        if isinstance(c, dict)
-                        and _is_int(c.get("id"))]
-            def _holds(c):
-                labors = c.get("labors")
-                return isinstance(labors, list) \
-                    and "MILK" in labors
-            if citizens and not any(
-                    _holds(c) and not _is_insane(c)
-                    for c in citizens):
-                pick = next((c for c in citizens
-                             if not _holds(c)
-                             and not _is_insane(c)), None)
-                if pick is not None:
-                    out.append(_decision(
-                        1 if eat_crit else 3,
-                        "enable MILK",
-                        f"{len(milk_ready)} animal(s) "
-                        f"milk-ready (unit ids {milk_ready}) "
-                        f"but no citizen holds MILK — the "
-                        f"milk job would sit unworked",
-                        "labor_toggle",
-                        {"unit": pick["id"], "labor": "MILK",
-                         "on": True},
-                        f"labor:MILK:{pick['id']}"))
+            labor = _labor_decision(
+                summary, "MILK", 1 if eat_crit else 3,
+                f"{len(milk_ready)} animal(s) milk-ready "
+                f"(unit ids {milk_ready}) but no citizen "
+                f"holds MILK — the milk job would sit "
+                f"unworked")
+            if labor is not None:
+                out.append(labor)
             if _count_jobs(summary, "MilkCreature") == 0:
                 out.append(_decision(
                     1 if eat_crit else 3,

@@ -209,55 +209,122 @@ local function dfh_try(fn, default)
   return default
 end
 
--- Relations for one unit (citizens): family from relationship_ids
--- (indexed by unit_relationship_type — verified live: the named
--- slots resolve, and probe_unit.lua already reads .Pet) + the
+-- Relations for one unit: family from relationship_ids + the
 -- histfig social web (histfig_links, type from the link's _type
 -- subtype, e.g. histfig_hf_link_deityst -> "deity").
 -- hf_to_unit maps histfig id -> the fort unit with that histfig
 -- (built once per collect by the caller). Each relation:
 -- {type, name, histfig_id, unit_id (nil when not in the fort),
 --  in_fort, strength (histfig link strength, nil for family)}.
--- Family slots read: Pet, Spouse, Mother, Father, Lover — the
--- single-valued person relations in relationship_ids. The other
--- slots are transient/mechanical (LastAttacker, GroupLeader,
--- Draggee, Dragger, RiderMount) and are not relations in the
--- diary's sense. Verified live 2026-11-27: the fort's 7 dwarves
--- each carry one deity link (Rakas) and no family links yet
--- (all relationship_ids slots -1); person-link subtype names are
+-- relationship_ids slots hold UNIT ids, not histfig ids (live
+-- 2026-12-14: spouses 10122<->10124 in each other's Spouse slot;
+-- the old reader treated the value as a histfig id and named an
+-- unrelated figure — spouse slot 10124 rendered "Avuz", histfig
+-- 10124, instead of Uvash Berkat unit 10124). The Pet slot is
+-- directional: an ANIMAL's own Pet slot holds its OWNER's unit
+-- id (cat 10206 Pet=10205; owner 10205's Pet slot is -1), so a
+-- citizen's pets are found by reverse-scanning active units for
+-- Pet == u.id, and an animal's slot renders as "pet_owner".
+-- Family slots read: Spouse, Mother, Father, Lover, Pet. The
+-- other slots are transient/mechanical (LastAttacker,
+-- GroupLeader, Draggee, Dragger, RiderMount) and are not
+-- relations in the diary's sense. A slot unit that no longer
+-- exists is dropped, never named from the raw id (the histfig
+-- links still carry the person). Person-link subtype names are
 -- derived generically from _type, so a spouse/friend link reads
 -- the same way when one appears.
-local function dfh_relations(u, hf_to_unit)
+-- pet_units: the caller's reverse-scan result, the active
+-- units whose Pet slot names u (built by units.lua /
+-- probe_unit.lua, which already walk the active list —
+-- the prelude itself must stay walk-free, it is prepended
+-- to every helper including the no-world-walk probes).
+local function dfh_relations(u, hf_to_unit, pet_units)
   local rels = dfh_arr()
   local seen = {}
+  local function unit_name(target)
+    local name = dfhack.TranslateName(
+      dfhack.units.getVisibleName(target))
+    if name == nil or name == "" then
+      -- An unnamed pet/work animal still needs a readable name:
+      -- its race ("dog"), never a blank the diary drops.
+      name = dfh_try(function()
+        return dfhack.units.getRaceName(target) end, nil)
+    end
+    return name
+  end
+  local function add_unit(reltype, target, strength)
+    if target == nil then return end
+    local key = reltype .. ":unit:" .. tostring(target.id)
+    if seen[key] then return end
+    seen[key] = true
+    local hfid = target.hist_figure_id
+    if hfid ~= nil and hfid >= 0 then
+      seen[reltype .. ":" .. tostring(hfid)] = true
+    else
+      hfid = nil
+    end
+    rels[#rels+1] = {
+      type = reltype,
+      name = unit_name(target),
+      histfig_id = hfid,
+      unit_id = target.id,
+      in_fort = hfid ~= nil and hf_to_unit ~= nil
+        and hf_to_unit[hfid] == target,
+      strength = strength,
+    }
+  end
   local function add(reltype, hfid, strength)
     if hfid == nil or hfid == -1 then return end
     local key = reltype .. ":" .. tostring(hfid)
     if seen[key] then return end
-    seen[key] = true
     local target = hf_to_unit and hf_to_unit[hfid] or nil
-    local name = nil
     if target then
-      name = dfhack.TranslateName(dfhack.units.getVisibleName(target))
-    else
-      local hf = dfh_try(function()
-        return df.historical_figure.find(hfid) end, nil)
-      if hf then name = dfhack.TranslateName(hf.name) end
+      -- Same person the slot reader already emitted: one entry,
+      -- and it keeps the slot's strength-nil family shape.
+      add_unit(reltype, target, strength)
+      return
     end
+    seen[key] = true
+    local name = nil
+    local hf = dfh_try(function()
+      return df.historical_figure.find(hfid) end, nil)
+    if hf then name = dfhack.TranslateName(hf.name) end
     rels[#rels+1] = {
       type = reltype,
       name = name,
       histfig_id = hfid,
-      unit_id = target and target.id or nil,
-      in_fort = target ~= nil,
+      unit_id = nil,
+      in_fort = false,
       strength = strength,
     }
   end
-  for _, slot in ipairs({"Pet", "Spouse", "Mother", "Father",
+  for _, slot in ipairs({"Spouse", "Mother", "Father",
                          "Lover"}) do
-    local hfid = dfh_try(function()
+    local uid = dfh_try(function()
       return u.relationship_ids[slot] end, nil)
-    add(string.lower(slot), hfid, nil)
+    if uid ~= nil and uid >= 0 then
+      add_unit(string.lower(slot),
+               dfh_try(function() return df.unit.find(uid) end,
+                       nil),
+               nil)
+    end
+  end
+  -- Pet direction (see header): this unit's own Pet slot is its
+  -- owner (animal side); units whose Pet slot names this unit
+  -- are its pets (owner side). Both render, deduped against the
+  -- histfig pet_owner link below.
+  local owner_id = dfh_try(function()
+    return u.relationship_ids.Pet end, nil)
+  if owner_id ~= nil and owner_id >= 0 then
+    add_unit("pet_owner",
+             dfh_try(function()
+               return df.unit.find(owner_id) end, nil),
+             nil)
+  end
+  for _, other in ipairs(pet_units or {}) do
+    if other.id ~= u.id then
+      add_unit("pet", other, nil)
+    end
   end
   local hf = dfh_try(function()
     return df.historical_figure.find(u.hist_figure_id) end, nil)

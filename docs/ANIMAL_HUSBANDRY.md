@@ -156,6 +156,21 @@ training, pregnancy, marks, wounds), and
 derived life events. `GET /v1/animals` now also returns
 nest_boxes/training_zones/cages/restraints/wild_caged rows
 (the guidance already pointed at them).
+Update 2026-12-14 (R2-21 milk-completion,
+`proof/r2-21-milk-completion/PROOF.md`): milk conversion
+landed — MakeCheese manager order (the direct bare job
+cancels live; MAKE_CHEESE labor; one order converts the
+whole milk container and frees the bucket; no butter job
+exists in
+0.47.05), planner converts known milk stock at any food
+level, stocks carries a cheese_units headline. Relations
+reader corrected generally: relationship_ids slots hold
+UNIT ids (the old reader named an unrelated histfig), a
+citizen's pets reverse-scan from animals' Pet slots, an
+animal renders pet_owner, and probe_unit returns relations
+for animals too. Guard posts prefer reachable restraints
+(probe_animals reachable via canWalkBetween; known-
+unreachable posts are skipped).
 Planner/snapshot wiring landed 2026-12-12 (animal-planner,
 `proof/animal-planner/PROOF.md`): the daemon probes the herd
 per tick, the snapshot carries an Animals section with the

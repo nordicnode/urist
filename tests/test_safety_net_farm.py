@@ -163,9 +163,10 @@ class SafetyNetFarmTests(unittest.TestCase):
         self.assertFalse(any(d.action == "log" for d in net
                              if "farm" in d.goal_key))
 
-    def test_peacetime_surface_build_stays_off_net(self):
-        # No plot, seeds + still, nothing critical: the P5
-        # expansion build is rule-tick work, not a safety net.
+    def test_peacetime_surface_build_rides_net(self):
+        # RR3-5 remainder4: no plot, seeds + still, nothing
+        # critical — the P5 farm-scaling build rides the net
+        # at its decide() priority (it was rule-tick only).
         state = load_state()
         state["buildings"]["list"].append({
             "id": 10, "type": "Workshop", "subtype": "Still",
@@ -176,8 +177,12 @@ class SafetyNetFarmTests(unittest.TestCase):
             {"type": "Workshop", "count": 1})
         net = _safety_net_decisions(
             state, None, SITES, [], farm_plan={})
-        self.assertFalse(any(d.action == "build_farm_plot"
-                             for d in net))
+        builds = [d for d in net
+                  if d.action == "build_farm_plot"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0].goal_key, "expansion:farm")
+        self.assertEqual(builds[0].priority, 5)
+        self.assertEqual(builds[0].domain, "expansion")
 
     def test_no_plan_no_crop_guess_on_net(self):
         state = load_state()

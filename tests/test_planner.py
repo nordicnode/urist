@@ -10632,7 +10632,8 @@ class SafetyNetTests(unittest.TestCase):
     def test_tick_journals_net_rows_as_rule(self):
         # End to end through tick(): the model brew journals
         # as llm:stub-model, the 1h/1i rows as rule/safety_net
-        # — and all three execute.
+        # — and all execute, plus the production carpenter
+        # build (RR3-5 remainder4: rule 4 rides the net).
         state = self._breaking_state()
         with tempfile.TemporaryDirectory() as tmp:
             planner = self._planner(
@@ -10655,7 +10656,8 @@ class SafetyNetTests(unittest.TestCase):
             self.assertEqual(
                 rows["queue_job:deadbeef"]["status"], "executed")
             for key in ("needs:meeting-area",
-                        "idle:labor:HERBALIST:0"):
+                        "idle:labor:HERBALIST:0",
+                        "production:carpenter"):
                 self.assertEqual(rows[key]["decider"], "rule")
                 self.assertEqual(rows[key]["fallback_reason"],
                                  "safety_net")
@@ -10664,7 +10666,8 @@ class SafetyNetTests(unittest.TestCase):
                 {r["goal_key"] for r in records
                  if r["status"] == "executed"},
                 {"queue_job:deadbeef", "needs:meeting-area",
-                 "idle:labor:HERBALIST:0"})
+                 "idle:labor:HERBALIST:0",
+                 "production:carpenter"})
             planner.journal.close()
 class TestManagerOfficeChain(unittest.TestCase):
     """The appoint -> office -> order chain (2026-12-06, decision

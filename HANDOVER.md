@@ -41,6 +41,29 @@ Live scratch :201/5101/8901, torn down rc=0 check rc=0.
 Proof `proof/r2-16-remainder4/PROOF.md`. R2-16 stays OPEN:
 export mode, natural guild mandate, sheriff-only
 interrogation, literal Zokunthob crime.
+## 2026-12-14 — branch `track/rr3-5-remainder4` (safety-net production/clothing/beds/industries/expansion/farm-scaling/depot, UNMERGED; coordinator gates)
+
+RR3-5 last slice: rules 4/4c/4b/4d, section-5 stairwell
+digging, P5 farm-scaling builds and trade depot ride the
+safety net via shared helpers extracted verbatim from
+decide() (13-state full-output parity vs origin/main
+identical). Every family in the original safety-net audit
+enumeration now rides the net; only forge held / farm
+fallow log rows stay rule-tick. **RR3-5 closable** on that
+enumeration (memorial slab 4a was never in it, not
+claimed). Empty-model live scratch (:202/5102/8902,
+brew-warn-base, disclosed staging, VM restart mid-leg2 and
+rebuild): kitchen build, bed place + make_bed x3, wood
+furnace build + charcoal, make_trousers x2, stairwell dig
+x2 all executed rule/safety_net ok=1; farm scaling placed
+plots #25/#30 (ok=0 construction timeout-read, stated).
+Carpenter build suppressed live by the drink chain's
+same-kind build (designed); depot plan never buildable on
+this fort, weave/loom/smelter/forge/lye not reached live —
+all pinned by 27 new tests + parity, stated in proof.
+Suite 9507 passed / 2 skipped / 1999 subtests, ruff clean.
+Teardown verified (daemon 7611/DF 4637/Xvfb 4560 down,
+ports free). Proof `proof/rr3-5-remainder4/PROOF.md`.
 
 ## 2026-12-14 — branch `track/r2-1-single-run` (R2-1 single-run block+change-course, UNMERGED; coordinator gates)
 

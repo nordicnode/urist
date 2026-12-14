@@ -24,6 +24,29 @@ numbers); this file is the internal record and may carry them.
   checked against one of those sources; where a status is not
   recorded anywhere it says so instead of guessing.
 
+## 2026-12-13 — branch `track/rr4-1-ages` (RR4-1 deferred ages + loop memory survive daemon restart, UNMERGED; coordinator gates merge/deploy)
+
+RR4-1: deferred ages rebuilt at Planner construction from the
+journal's still-open deferred episodes (latest-batch rows,
+first-seen = abs_tick − journalled age_ticks; closed episodes
+never resurrect), rewind-guarded before decide() on the first
+live tick with a durable `deferred_age_cleared` event.
+`loop_block_history` (newest-1000) and `craft_futility_history`
+(oldest-200 — fresh engagements past 200 marker rows were
+invisible) now return the newest window PLUS still-open
+openers, the outcome_history RR3-10 shape. Live scratch
+:176/5076/8876, real daemon + external decider, seeded
+deferral history disclosed (craft age 26544 live shape,
+aged-cage 15000): daemon1 executed starved craft (job 1438),
+aged-cage re-deferred at age 15000; daemon1 SIGKILLed, daemon2
+executed aged-cage ahead of fresh P1 (job 1449) and refused
+the loop-blocked barrel as blocked. Suite 9148 passed, 2
+failures proven pre-existing/environmental (catalog pin fails
+identically on clean origin/main; dfh pid test passes
+isolated), ruff clean. Proof: `proof/rr4-1-ages/PROOF.md`;
+scratch torn down rc=0, check rc=0. Register RR4-1 row added
+CLOSED (pending merge/deploy).
+
 ## 2026-12-13 — branch `track/thr-b-live-obs` (THR-B live observation + RR3-6/7/9 flips, UNMERGED; coordinator gates merge)
 
 THR-B CLOSED: merged-main (`c9656ef`, incl. `47b719c`)

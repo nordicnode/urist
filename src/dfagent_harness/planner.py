@@ -7686,6 +7686,16 @@ class Journal:
         a non-int (bools included) or below-1 limit raises
         ValueError; a huge limit is clamped to the read cap
         (DECISIONS_MAX_LIMIT).
+
+        RR4-1: the newest ``limit`` events PLUS the opener of a
+        still-open craft block however old — the outcome_history
+        (RR3-10) shape. The old read was ``ORDER BY id ASC LIMIT
+        200``: the OLDEST 200, so once 200 marker rows existed a
+        fresh engagement was never read at all and every restart
+        re-ran the futile queues. The scan reads every marker
+        row (one per engagement/clear, so it grows with planner
+        episodes, not game ticks) and returns at most ``limit``
+        + 1 rows.
         """
         if (not isinstance(limit, int) or isinstance(limit, bool)
                 or limit < 1):
@@ -7697,10 +7707,26 @@ class Journal:
             "FROM daemon_events "
             "WHERE kind IN ('loop_blocked', 'loop_unblocked') "
             "AND detail LIKE ? "
-            "ORDER BY id ASC LIMIT ?",
-            (f"%{CRAFT_FUTILE_REASON}%", limit)).fetchall()
+            "ORDER BY id ASC",
+            (f"%{CRAFT_FUTILE_REASON}%",)).fetchall()
         keys = ("id", "at", "tick", "year", "kind", "detail")
-        return [dict(zip(keys, r)) for r in rows]
+        out = [dict(zip(keys, r)) for r in rows]
+        if len(out) <= limit:
+            return out
+        # The still-open opener, by rebuild_craft_futility's own
+        # acceptance (marker + goal=needs:craft): a later clear
+        # closes it, marker rows for other goals never touch it.
+        opener = None
+        for row in out:
+            detail = row["detail"]
+            if not isinstance(detail, str) \
+                    or "goal=needs:craft" not in detail:
+                continue
+            opener = row if row["kind"] == "loop_blocked" else None
+        keep = {row["id"] for row in out[-limit:]}
+        if opener is not None:
+            keep.add(opener["id"])
+        return [row for row in out if row["id"] in keep]
 
     @_locked
     def loop_block_history(self, limit: int = 1000
@@ -7711,13 +7737,19 @@ class Journal:
         (``_failed``) from these at construction, so a daemon
         restart resumes with the known blocks instead of
         re-running the loop until severity 2 re-engages. The
-        newest ``limit`` events are read (then reversed to
-        oldest-first for replay): a block older than the window
-        whose unblock is inside it replays as a no-op clear, and
-        only a still-open block older than the whole window is
-        lost — the same re-discovery cost as before this rebuild,
-        never a wrong block. ``limit`` is validated like
-        ``craft_futility_history``'s.
+        newest ``limit`` events are returned PLUS the opener of
+        every still-open block however old (RR4-1, the
+        outcome_history RR3-10 shape): a newest-1000 window alone
+        lost a still-open block older than the window on restart
+        — the loop then re-ran until severity 2 re-engaged,
+        exactly what LP-6 exists to prevent. A block whose
+        unblock is inside the window replays as a no-op clear; a
+        cleared block never resurrects (its opener is kept only
+        while no later unblock for the same key exists). The
+        scan reads every block/unblock row (10 + 10 on the live
+        journal, 2026-12-13; one row per engagement/clear) and
+        returns at most ``limit`` + one row per open block.
+        ``limit`` is validated like ``craft_futility_history``'s.
         """
         if (not isinstance(limit, int) or isinstance(limit, bool)
                 or limit < 1):
@@ -7728,10 +7760,26 @@ class Journal:
             "SELECT id, at, tick, year, kind, detail "
             "FROM daemon_events "
             "WHERE kind IN ('loop_blocked', 'loop_unblocked') "
-            "ORDER BY id DESC LIMIT ?",
-            (limit,)).fetchall()
+            "ORDER BY id ASC").fetchall()
         keys = ("id", "at", "tick", "year", "kind", "detail")
-        return [dict(zip(keys, r)) for r in reversed(rows)]
+        out = [dict(zip(keys, r)) for r in rows]
+        if len(out) <= limit:
+            return out
+        # Still-open openers, keyed by rebuild_loop_blocks' own
+        # parse (_loop_block_key): an unparseable row neither
+        # opens nor clears, exactly as the rebuild treats it.
+        openers: dict[tuple, dict[str, Any]] = {}
+        for row in out:
+            key = _loop_block_key(row["detail"])
+            if key is None:
+                continue
+            if row["kind"] == "loop_blocked":
+                openers[key] = row
+            else:
+                openers.pop(key, None)
+        keep = {row["id"] for row in out[-limit:]}
+        keep.update(row["id"] for row in openers.values())
+        return [row for row in out if row["id"] in keep]
 
     @_locked
     def outcome_history(self, limit: int = 1000
@@ -7789,6 +7837,100 @@ class Journal:
         keep = open_state_row_ids(out)
         keep.update(row["id"] for row in out[-limit:])
         return [row for row in out if row["id"] in keep]
+
+    @_locked
+    def deferred_history(self) -> list[dict[str, Any]]:
+        """The still-open deferred decisions, oldest first (RR4-1).
+
+        The Planner rebuilds its deferred ages
+        (``_deferred_first_seen``) from these at construction, so
+        a daemon restart resumes with an aged decision still
+        aged — THR-B's starved tier needs ``STARVED_AGE_TICKS``
+        (10000) game ticks of deferral, and a restart used to
+        reset every age to 0 and re-starve the row. Each deferred
+        row already journals ``detail.age_ticks`` (THR
+        measurement pass), so the episode's first-seen tick is
+        ``abs_tick - age_ticks`` on the latest deferred row; no
+        new schema, no writes.
+
+        A deferral episode is still open only when its latest
+        deferred row sits in the journal's latest decision batch
+        (same tick/year as the newest decision row): in memory,
+        ``tick()`` prunes first-seen entries for every goal not
+        deferred that tick, so a goal absent from — or executed
+        in — a later batch had its age reset live, and replay
+        must not resurrect it. A later non-deferred row for the
+        same goal_key (executed/blocked/backoff in the same
+        batch, journalled after the deferred row) also closes
+        the episode. Rows a rewind guard cleared
+        (``deferred_age_cleared`` events naming the deferred row
+        id, written by ``_prune_rebuilt_deferred``) stay closed
+        across later restarts. Each row gains ``abs_tick`` (the
+        absolute tick of the latest batch; a missing/malformed
+        latest tick/year reads as no open episodes, never a
+        guessed clock). One row per goal_key: the latest.
+        """
+        latest = self._db.execute(
+            "SELECT tick, year FROM decisions "
+            "WHERE tick IS NOT NULL AND year IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        if latest is None:
+            return []
+        tick, year = latest
+        if type(tick) is not int or type(year) is not int \
+                or year < 1 or not 0 <= tick < TICKS_PER_YEAR:
+            return []
+        rows = self._db.execute(
+            "SELECT " + self._DECISION_COLUMNS + " FROM decisions "
+            "WHERE status = 'deferred' AND tick = ? AND year = ? "
+            "ORDER BY id ASC", (tick, year)).fetchall()
+        by_goal: dict[str, dict[str, Any]] = {}
+        for row in self._decisions_from_rows(rows):
+            goal = row.get("goal_key")
+            if isinstance(goal, str) and goal:
+                by_goal[goal] = row  # latest deferred row wins
+        if not by_goal:
+            return []
+        # A later non-deferred row for the goal closes the
+        # episode (it executed / blocked / backed off after the
+        # deferral was journalled).
+        for goal, row in list(by_goal.items()):
+            later = self._db.execute(
+                "SELECT 1 FROM decisions WHERE goal_key = ? "
+                "AND id > ? AND COALESCE(status, '') != 'deferred' "
+                "LIMIT 1", (goal, row["id"])).fetchone()
+            if later is not None:
+                del by_goal[goal]
+        if not by_goal:
+            return []
+        # Rewind clears: a deferred_age_cleared event naming a
+        # deferred row id at or past this episode's row keeps it
+        # closed. Malformed clear rows are skipped, never raised
+        # over — the rewind guard re-runs on the first live tick
+        # either way, so a lost clear costs one re-check.
+        cleared: dict[str, int] = {}
+        for (detail,) in self._db.execute(
+                "SELECT detail FROM daemon_events "
+                "WHERE kind = 'deferred_age_cleared'").fetchall():
+            try:
+                parsed = json.loads(detail) if detail else None
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(parsed, dict):
+                continue
+            goal = parsed.get("goal_key")
+            row_id = parsed.get("deferred_id")
+            if isinstance(goal, str) and goal \
+                    and type(row_id) is int:
+                cleared[goal] = max(cleared.get(goal, 0), row_id)
+        out = []
+        for goal, row in by_goal.items():
+            if cleared.get(goal, 0) >= row["id"]:
+                continue
+            row["abs_tick"] = year * TICKS_PER_YEAR + tick
+            out.append(row)
+        out.sort(key=lambda r: r["id"])
+        return out
 
     @_locked
     def decisions_in_range(self, tick_start: int,
@@ -8230,6 +8372,31 @@ _LOOP_BLOCK_DETAIL = re.compile(
     r"(?: — [^:]*)? :: (?P<reason>.*)$", re.DOTALL)
 
 
+def _loop_block_key(detail: Any) -> Optional[tuple]:
+    """The (action, goal_key, site) a loop block/unblock detail
+    names, or None when it does not parse as a block record
+    (non-string, wrong shape, site not a 3- or 6-int pos/box).
+    Shared by ``Journal.loop_block_history`` (which openers are
+    still open, RR4-1) and ``rebuild_loop_blocks`` so the two
+    can never disagree about which block a row opens or clears.
+    """
+    if not isinstance(detail, str):
+        return None
+    m = _LOOP_BLOCK_DETAIL.match(detail.strip())
+    if m is None:
+        return None
+    site: tuple = ()
+    if m.group("site") is not None:
+        try:
+            site = tuple(int(v) for v in
+                         m.group("site").split(", "))
+        except ValueError:
+            return None
+        if len(site) not in (3, 6):
+            return None
+    return (m.group("action"), m.group("goal"), site)
+
+
 def rebuild_loop_blocks(events: Any) -> dict[str, Any]:
     """Rebuild the general failure memory from journal rows (LP-6).
 
@@ -8279,19 +8446,12 @@ def rebuild_loop_blocks(events: Any) -> dict[str, Any]:
             continue
         if CRAFT_FUTILE_REASON in detail:
             continue  # rebuild_craft_futility owns this block
-        m = _LOOP_BLOCK_DETAIL.match(detail.strip())
-        if m is None:
+        key = _loop_block_key(detail)
+        if key is None:
             continue
-        site: tuple = ()
-        if m.group("site") is not None:
-            try:
-                site = tuple(int(v) for v in
-                             m.group("site").split(", "))
-            except ValueError:
-                continue
-            if len(site) not in (3, 6):
-                continue
-        key = (m.group("action"), m.group("goal"), site)
+        m = _LOOP_BLOCK_DETAIL.match(detail.strip())
+        assert m is not None  # _loop_block_key just matched it
+        site = key[2]
         if kind == "loop_unblocked":
             failed.pop(key, None)
             engaged.pop(key, None)
@@ -8307,6 +8467,87 @@ def rebuild_loop_blocks(events: Any) -> dict[str, Any]:
         else:
             engaged[key] = tick
     return {"failed": failed, "engaged_ticks": engaged}
+
+
+def rebuild_deferred_first_seen(rows: Any) -> dict[str, Any]:
+    """Rebuild the deferred ages from journal rows (RR4-1).
+
+    ``_deferred_first_seen`` was per daemon run, so every restart
+    reset every deferral age to 0 — and THR-B's starved tier
+    needs ``STARVED_AGE_TICKS`` (10000) game ticks of deferral,
+    so a restart loop shorter than that re-starved an aged
+    decision forever (live journal: needs:craft deferred at age
+    26544, id 971, then ages reset on restart and no starved row
+    since). The durable journal already records each deferral
+    with ``detail.age_ticks`` (THR measurement pass), so the
+    first-seen tick is ``abs_tick - age_ticks`` on the episode's
+    latest deferred row (``Journal.deferred_history`` selects
+    the still-open episodes). Returns {"first_seen": {goal_key:
+    abs tick}, "rebuilt": {goal_key: {"first_seen", "last_abs",
+    "row_id"}}, "records": [deferred-queue records]} — the
+    rebuilt markers feed the rewind guard
+    (``_prune_rebuilt_deferred``), the records republish the
+    queue for the snapshot before the first post-restart tick.
+
+    Malformed rows are skipped, never raised over: a non-list
+    input, a non-dict row, a missing/empty goal_key, a non-int
+    ``abs_tick``, or an age that would put first-seen before
+    tick 0. A missing/malformed ``age_ticks`` (a pre-THR row, a
+    corrupt detail) reads as age 0 — first-seen is the deferral
+    tick itself, the conservative direction (never a promotion
+    the journal cannot prove). A journal failure rebuilds to
+    empty (the Planner wraps this call so construction never
+    dies on it).
+    """
+    state: dict[str, Any] = {"first_seen": {}, "rebuilt": {},
+                             "records": []}
+    if not isinstance(rows, list):
+        return state
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        goal = row.get("goal_key")
+        abs_tick = row.get("abs_tick")
+        if not isinstance(goal, str) or not goal:
+            continue
+        if not isinstance(abs_tick, int) \
+                or isinstance(abs_tick, bool) or abs_tick < 0:
+            continue
+        detail = row.get("detail")
+        age = detail.get("age_ticks") \
+            if isinstance(detail, dict) else None
+        if not isinstance(age, int) or isinstance(age, bool) \
+                or age < 0:
+            age = 0
+        first_seen = abs_tick - age
+        if first_seen < 0:
+            continue
+        state["first_seen"][goal] = first_seen
+        row_id = row.get("id")
+        state["rebuilt"][goal] = {
+            "first_seen": first_seen, "last_abs": abs_tick,
+            "row_id": row_id if type(row_id) is int else None}
+        eff = detail.get("effective_priority") \
+            if isinstance(detail, dict) else None
+        if not isinstance(eff, int) or isinstance(eff, bool):
+            priority = row.get("priority")
+            eff = (effective_priority(priority, age)
+                   if isinstance(priority, int)
+                   and not isinstance(priority, bool) else None)
+        record = {
+            "priority": row.get("priority"),
+            "domain": row.get("domain"),
+            "decision": row.get("decision"),
+            "reason": row.get("reason"),
+            "action": row.get("action"),
+            "kwargs": row.get("kwargs")
+            if isinstance(row.get("kwargs"), dict) else {},
+            "goal_key": goal, "status": "deferred", "ok": None,
+            "age_ticks": age}
+        if eff is not None:
+            record["effective_priority"] = eff
+        state["records"].append(record)
+    return state
 
 
 # ----------------------------------------------------------------------
@@ -9453,11 +9694,29 @@ class Planner:
         # ``age_ticks`` (game ticks since first deferral). Ages
         # are in game ticks — the same unit as the jobs section's
         # job ages — so the two sections never disagree about
-        # what "ticks" means. Per daemon run, like the maps
-        # above: a restart resets every age to 0, and the
-        # journal's deferred rows are the durable record.
+        # what "ticks" means. Rebuilt from the durable journal at
+        # construction (RR4-1, rebuild just below): a restart no
+        # longer resets every age to 0 and re-starves an aged
+        # decision below THR-B's STARVED_AGE_TICKS tier. The
+        # rebuilt markers (_deferred_rebuilt) feed the rewind
+        # guard (_prune_rebuilt_deferred): a restart onto a save
+        # rewound past the last deferral drops exactly those
+        # ages, durably. A journal failure rebuilds to empty,
+        # never kills startup (ages then re-accrue from the next
+        # deferral, as before this rebuild).
         self._deferred_first_seen: dict[str, int] = {}
         self._deferred: list[dict[str, Any]] = []
+        self._deferred_rebuilt: dict[str, dict[str, Any]] = {}
+        try:
+            _ages = rebuild_deferred_first_seen(
+                self.journal.deferred_history())
+            self._deferred_first_seen = dict(_ages["first_seen"])
+            self._deferred = list(_ages["records"])
+            self._deferred_rebuilt = dict(_ages["rebuilt"])
+        except Exception:  # noqa: BLE001 - never kill startup
+            self._deferred_first_seen = {}
+            self._deferred = []
+            self._deferred_rebuilt = {}
         # Survival escalation (2026-12-04): the ignored-need
         # count, need goal_key -> consecutive model ticks that
         # ignored it while the rule engine's survival answer
@@ -10249,6 +10508,17 @@ class Planner:
                 self.journal.log_event(
                     "planner_error",
                     f"loop state rewind check failed: {exc}",
+                    tick=tick)
+            # RR4-1: journal-rebuilt deferred ages are settled
+            # against the live clock BEFORE decide() ages on
+            # them — a restart onto a rewound save must not
+            # promote a decision on the void timeline's age.
+            try:
+                self._prune_rebuilt_deferred(now_tick, tick, year)
+            except Exception as exc:  # noqa: BLE001 - advisory
+                self.journal.log_event(
+                    "planner_error",
+                    f"prune_rebuilt_deferred failed: {exc}",
                     tick=tick)
             try:
                 self._outcome_observe(s, now_tick, tick, year)
@@ -12326,6 +12596,59 @@ class Planner:
                 f"{reason}",
                 tick=tick)
 
+    def _prune_rebuilt_deferred(self, now_tick: Any,
+                                tick: Any, year: Any) -> None:
+        """Confirm or clear journal-rebuilt deferred ages (RR4-1).
+
+        The deferred twin of ``_prune_rebuilt_loop_blocks``, on
+        the absolute clock (the ages themselves are absolute, so
+        no year-local caveat): a live tick at or past an
+        episode's last deferral confirms it (marker drops, age
+        stands); a tick before it means the fort rewound past
+        that deferral, so exactly that age is undone — the
+        first-seen entry and the republished queue record go —
+        and the clear is journalled as ``deferred_age_cleared``
+        naming the deferred row id, so a later restart does not
+        resurrect the void timeline's age once the game
+        re-advances past it. A first-seen entry that no longer
+        matches the rebuild was re-based live since the restart
+        (a deferral on a degraded clock): live state supersedes,
+        marker drops only. A malformed clock skips the check
+        (fail closed: the age stands until tick()'s end-of-tick
+        prune drops a goal that stops deferring).
+        """
+        if not self._deferred_rebuilt:
+            return
+        if not isinstance(now_tick, int) \
+                or isinstance(now_tick, bool):
+            return
+        for goal, marker in list(self._deferred_rebuilt.items()):
+            if self._deferred_first_seen.get(goal) \
+                    != marker.get("first_seen"):
+                self._deferred_rebuilt.pop(goal, None)
+                continue
+            if now_tick >= marker["last_abs"]:
+                self._deferred_rebuilt.pop(goal, None)
+                continue
+            del self._deferred_first_seen[goal]
+            self._deferred = [
+                r for r in self._deferred
+                if r.get("goal_key") != goal]
+            self._deferred_rebuilt.pop(goal, None)
+            self.journal.log_event(
+                "deferred_age_cleared",
+                json.dumps(
+                    {"goal_key": goal,
+                     "deferred_id": marker.get("row_id"),
+                     "reason": "fort rewound past the last "
+                               f"deferral (abs tick {now_tick} "
+                               f"< {marker['last_abs']})"},
+                    sort_keys=True),
+                tick=tick if isinstance(tick, int)
+                and not isinstance(tick, bool) else None,
+                year=year if isinstance(year, int)
+                and not isinstance(year, bool) else None)
+
     def _prune_failures(self, state: dict[str, Any],
                         dig_site: Optional[dict[str, Any]]) -> None:
         """Drop failure records whose cause no longer holds
@@ -12393,12 +12716,14 @@ class Planner:
         priority, domain, decision, reason, action, kwargs,
         goal_key, and ``age_ticks`` (game ticks since the goal key
         was first seen deferred). Copies, so a caller cannot
-        mutate the Planner's queue. Empty before the first tick
-        with a deferral — the snapshot then renders "nothing
-        pending", which is the truth for a tick that deferred
-        nothing (and the live fort's 1-citizen state, where
-        decide() returns at most 1 executable per tick, has no
-        deferred rows at all)."""
+        mutate the Planner's queue. Before the first tick after a
+        restart it holds the journal-rebuilt queue (RR4-1), ages
+        as of each goal's last journalled deferral; empty when
+        the last tick deferred nothing — the snapshot then
+        renders "nothing pending", which is the truth for a tick
+        that deferred nothing (and the live fort's 1-citizen
+        state, where decide() returns at most 1 executable per
+        tick, has no deferred rows at all)."""
         return [dict(d) for d in self._deferred]
 
     @staticmethod
